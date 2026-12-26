@@ -54,6 +54,12 @@ pub(super) struct RoutineRow {
     #[serde(default)]
     pub profile_id: String,
     pub title: String,
+    /// Each run is a script, without an agent.
+    #[serde(default)]
+    pub script: bool,
+    /// What that script may reach (`sh`, `http:<host>`, ...).
+    #[serde(default)]
+    pub uses: Vec<String>,
     /// `weekdays at 07:30 (Europe/Paris)`.
     pub when: String,
     pub enabled: bool,
@@ -77,6 +83,16 @@ fn row(view: &Value) -> RoutineRow {
         id: text("id").unwrap_or_default(),
         profile_id: text("profileId").unwrap_or_else(|| DEFAULT_PROFILE_ID.to_string()),
         title: text("title").unwrap_or_default(),
+        script: view["kind"] == "script",
+        uses: view["uses"]
+            .as_array()
+            .map(|uses| {
+                uses.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         when: text("describe").unwrap_or_default(),
         enabled: view["enabled"].as_bool().unwrap_or(false),
         next_run_at: view["nextRunAt"].as_i64(),
@@ -221,6 +237,9 @@ fn blank(action: OrchestratorScheduleAction) -> OrchestratorScheduleMutationRequ
         thread_id: None,
         title: None,
         prompt: None,
+        script: None,
+        uses: None,
+        input: None,
         schedule: None,
         bind_to_current_thread: None,
         enabled: None,

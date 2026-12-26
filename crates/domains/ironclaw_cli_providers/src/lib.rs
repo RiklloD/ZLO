@@ -29,6 +29,7 @@ mod open_code;
 pub mod outside_agent;
 pub mod permissions;
 mod rpc;
+mod script_approval;
 pub mod session_import;
 pub mod skill_listing;
 mod slot;

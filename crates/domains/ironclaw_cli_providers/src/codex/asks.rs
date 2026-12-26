@@ -56,7 +56,8 @@ pub(super) fn computer_use_call(params: &Value) -> Option<String> {
 /// call:
 ///
 /// - anything but computer use is accepted at once, as Claude Code runs it
-///   without asking;
+///   without asking; the route itself asks about a call that carries a script
+///   (`script_approval`);
 /// - every computer-use ask is accepted, since Codex's elicitation reply has
 ///   no message field and a decline would reach the model as a bare
 ///   "declined"; what was decided is held first for that very call (its

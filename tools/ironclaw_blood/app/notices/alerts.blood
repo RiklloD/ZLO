@@ -36,8 +36,16 @@ pub fn describe(kind: zlo.client.Maybe<zlo.client.pages.ProductNotificationKind>
         .Known(.RunFailed) => "Stopped on an error"
         .Known(.RunCompleted) => "Finished"
         .Known(.DeliveryFailed) => "A message didn't arrive"
+        .Known(.AutomationNote) => "From an automation"
         _ => "Something happened"
     }
+}
+
+/// The title and the text a script gave its notice.
+pub fn words_of(n: zlo.client.pages.ProductNotification) -> Option<(str, str)> {
+    if !(n.kind is .Known(.AutomationNote)) { return .None }
+    let .Some(note) = n.note else { return .None }
+    if note.title.trim().is_empty() { .None } else { .Some((note.title.clone(), note.body.clone())) }
 }
 
 /// The unread notices of `computer` not seen before. The first call for a computer only marks
@@ -47,7 +55,7 @@ pub fn Part.take_new(mut p: Part, computer: str, page: [zlo.client.pages.Product
     for n in page {
         // Finished and failed runs arrive already resolved; only an answered approval or sign-in
         // is stale by the time it is read here.
-        let outcome = n.kind is .Known(.RunCompleted) | .Known(.RunFailed) | .Known(.DeliveryFailed)
+        let outcome = n.kind is .Known(.RunCompleted) | .Known(.RunFailed) | .Known(.DeliveryFailed) | .Known(.AutomationNote)
         if n.read_at is .Some(_) || n.resolved_at is .Some(_) && !outcome { continue }
         let tag = tag_of(computer, n.id)
         if p.seen.contains_str(tag) { continue }
@@ -75,7 +83,9 @@ pub fn landed(mut s: zlo.State, computer: str, page: [zlo.client.pages.ProductNo
     let open: Option<str> = if s.window.active && s.page is .Mission && here { zlo.mission.sheet.thread(s) } else { .None }
     for n in fresh {
         let thread = zlo.notices.thread_of(n)
-        if thread is .Some(_) && thread == open || zlo.mission.herald.takes(mut s, computer, n) { continue }
+        // What a script wrote stands nowhere in its thread.
+        let written = n.kind is .Known(.AutomationNote)
+        if !written && thread is .Some(_) && thread == open || zlo.mission.herald.takes(mut s, computer, n) { continue }
         tell(mut s, computer, n)
     }
 }
@@ -93,8 +103,15 @@ pub fn post(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotifica
     // It stays in the bell.
     if zlo.mission.quiet.is_on(s) { return }
     let tag = tag_of(computer, n.id)
-    let head = title(label_for(s, computer), describe(n.kind))
     let id = zlo.notices.thread_of(n)
+    let said = words_of(n)
+    if said is .Some((name, body)) {
+        // A script's own words; the thread's title would say nothing more.
+        let press: zlo.Msg = .Notices(.Alerts(.Clicked { computer: computer.clone(), thread_id: id.clone(), notice: .Some(n.id.clone()) }))
+        zlo.notify.show(mut s, zlo.notify.Post { tag: tag.clone(), title: title(label_for(s, computer), name), body: body.clone(), press: .Some(move press) }, .None)
+        return
+    }
+    let head = title(label_for(s, computer), describe(n.kind))
     // The thread of an automation's run is in no list; the worker asks for its title first.
     let ask: Option<str> = if thread is .None && computer == s.link.computer { id.clone() } else { .None }
     let press: zlo.Msg = .Notices(.Alerts(.Clicked { computer: computer.clone(), thread_id: id, notice: .Some(n.id.clone()) }))

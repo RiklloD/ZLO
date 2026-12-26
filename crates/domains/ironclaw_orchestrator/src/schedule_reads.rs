@@ -44,7 +44,7 @@ pub(crate) const CLEARED_NOTE: &str = "Screen reading was turned off because the
 /// A webhook schedule's prompt carries outside text (`{{body}}`): a run
 /// that can read the screen never takes it.
 pub(crate) fn refuse_on_webhook(spec: &serde_json::Value, reads: &[String]) -> Result<()> {
-    if reads.is_empty() || !crate::schedules::is_webhook(spec) {
+    if reads.is_empty() || !crate::schedule_kinds::is_webhook(spec) {
         return Ok(());
     }
     Err(OrchestratorError::request(

@@ -2,8 +2,8 @@
 
 Here the T3 tools come from the `{server}` MCP server and are named
 `mcp_{server}_t3_*` (for example `mcp_{server}_t3_delegate` and
-`mcp_{server}_t3_capabilities`). A call that can change something asks
-the person first.
+`mcp_{server}_t3_capabilities`); `zlo_script` is `mcp_{server}_zlo_script`.
+A call that can change something asks the person first.
 
 Your own general-purpose subagents (`invoke_subagent` with any `TypeName`
 other than `image-generator`, such as `self` or `research`), `start_subagent`

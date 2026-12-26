@@ -49,7 +49,9 @@ mod runtime;
 #[cfg(test)]
 mod schedule_surface_tests;
 mod schedules;
+mod script_ops;
 mod session_import;
+mod settings_tools;
 mod standing;
 #[cfg(test)]
 mod standing_tests;
@@ -86,6 +88,8 @@ pub use profiles::{
 };
 pub use project_folders::{ProjectFolders, WorkingFolder};
 pub use runtime::{AgentLoopRuntime, IRONCLAW_RUNTIME_ID};
+pub use script_ops::ProductScriptOps;
+pub use settings_tools::{SETTINGS_CHANGE_TOOL_NAME, SETTINGS_TOOL_NAME};
 pub use store_skill_files::StoreUserSkillFiles;
 pub use surface::OrchestratedProductSurface;
 pub use telemetry::OrchestratorTelemetrySink;

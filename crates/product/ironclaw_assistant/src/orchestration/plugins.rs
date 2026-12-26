@@ -805,7 +805,7 @@ const HARD_FLOOR_EFFECTS: [ironclaw_host_api::capability::EffectKind; 3] = [
 ];
 
 /// Whether a CLI agent's `plugin_call` (a loop-run origin) could run `tool`.
-fn cli_can_run(tool: &CapabilityDescriptor) -> bool {
+pub(super) fn cli_can_run(tool: &CapabilityDescriptor) -> bool {
     !always_asks(tool)
         && tool.origin_gate_matrix.as_ref().is_some_and(|m| {
             m.loop_run != ironclaw_host_api::capability::OriginGatePolicy::Forbidden

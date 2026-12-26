@@ -50,6 +50,7 @@ pub fn words(n: zlo.client.pages.ProductNotification) -> (str, zlo.mission.sky.S
         .Some(.RunBlocked) => ("Is held up", .Broken)
         .Some(.RunFailed) => ("Stopped on an error", .Broken)
         .Some(.DeliveryFailed) => ("A message did not arrive", .Broken)
+        .Some(.AutomationNote) => (if n.note is .Some(note) && !note.body.is_empty() { zlo.client.words.one_line(note.body) } else { "An automation has something to say" }, .Still)
         .Some(.RunCompleted) | .None => ("Finished", .Still)
     }
 }
@@ -67,7 +68,7 @@ fn entries(s: zlo.State) -> Vec<zlo.notices.Entry> {
 fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.notices.Entry) {
     let p = s.l.p
     let (said, sign) = words(e.item)
-    let title = if e.thread is .Some(t) { t.clone() } else if sign is .Broken { "Something went wrong" } else { "A conversation" }
+    let title = if e.item.note is .Some(note) && !note.title.is_empty() { note.title.clone() } else if e.thread is .Some(t) { t.clone() } else if sign is .Broken { "Something went wrong" } else { "A conversation" }
     let thread = zlo.notices.thread_of(e.item)
     let under: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: said.clone(), ink: if e.unread && !(sign is .Still) { zlo.mission.words.sign_ink(p, sign) } else { p.muted } }]
     if !e.computer.is_empty() { under.push(zlo.mission.desk.parts.Said { words: "on ${e.label}", ink: p.faint }) }

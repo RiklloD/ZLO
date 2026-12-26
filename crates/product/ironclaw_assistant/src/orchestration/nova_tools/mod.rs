@@ -30,7 +30,8 @@ mod routines;
 mod tools;
 pub(super) mod words;
 
-use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError, Weak};
 
 use async_trait::async_trait;
 use ironclaw_host_api::{
@@ -67,17 +68,47 @@ fn nova_capability_id(tool_name: &str) -> String {
     format!("builtin.{tool_name}")
 }
 
-/// Weak handle binding the composed `ProductSurface` into Nova's tools
-/// without creating an `Arc` cycle.
+/// Weak handle binding the composed `ProductSurface` into Nova's tools and
+/// the settings tools (`super::settings_tools`) without creating an `Arc`
+/// cycle.
 #[derive(Default)]
 pub struct NovaSurfaceHandle {
     slot: StdMutex<Option<Weak<dyn ProductSurface>>>,
     memory: Memory,
+    /// Whoever this installation belongs to. A thread does not say whether
+    /// its person is the operator, so the settings only an operator may
+    /// change compare with this. `None`: nobody is.
+    operator: Option<UserId>,
+    /// This installation's `config.toml`, once composition has said where.
+    config_file: OnceLock<PathBuf>,
 }
 
 impl NovaSurfaceHandle {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The handle of an installation that belongs to `operator`.
+    pub fn owned_by(operator: UserId) -> Self {
+        Self {
+            operator: Some(operator),
+            ..Self::default()
+        }
+    }
+
+    /// The settings tools read and change the `config.toml` at `path`.
+    pub fn keeps_config_at(&self, path: PathBuf) {
+        if self.config_file.set(path).is_err() {
+            tracing::debug!("the config file's place was said before");
+        }
+    }
+
+    pub(super) fn config_file(&self) -> Option<&PathBuf> {
+        self.config_file.get()
+    }
+
+    pub(super) fn is_operator(&self, user: &UserId) -> bool {
+        self.operator.as_ref() == Some(user)
     }
 
     pub fn bind(&self, surface: &Arc<dyn ProductSurface>) {
@@ -195,7 +226,7 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
         ),
         (
             MISSION_SCHEDULE_TOOL,
-            "Routines: work a profile does by itself, again and again, at set times. list them, create one, pause, resume, run_now or remove one.",
+            "Routines: work a profile does by itself, again and again, at set times. list them, create one, pause, resume, run_now or remove one. create wakes an agent for every run: only for work that takes thought each time. To watch or check something, have a project make a script automation instead (mission_start or mission_tell); those are listed here too, and paused, resumed, run or removed the same way.",
             json!({
                 "type": "object",
                 "properties": {
@@ -401,7 +432,7 @@ async fn is_nova_thread(engine: &Engine, thread_id: &ThreadId) -> bool {
 
 /// Build the synthetic capabilities for an orchestrated thread: Nova's scoped
 /// `mission_*` set when `thread_id` belongs to the Nova profile, or the
-/// ordinary `t3_*` orchestrator set otherwise.
+/// ordinary `t3_*` orchestrator set and the settings tools otherwise.
 pub async fn orchestrator_or_nova_capabilities(
     engine: Arc<Engine>,
     nova_surface: Option<&Arc<NovaSurfaceHandle>>,
@@ -417,7 +448,15 @@ pub async fn orchestrator_or_nova_capabilities(
             None => Ok(Vec::new()),
         }
     } else {
-        super::tools::orchestrator_capabilities(engine, fallback_user_id, unattended)
+        let mut tools =
+            super::tools::orchestrator_capabilities(engine, fallback_user_id.clone(), unattended)?;
+        if let Some(surface) = nova_surface {
+            tools.extend(super::settings_tools::settings_capabilities(
+                Arc::clone(surface),
+                fallback_user_id,
+            )?);
+        }
+        Ok(tools)
     }
 }
 

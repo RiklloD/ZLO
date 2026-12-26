@@ -13,7 +13,9 @@ use ironclaw_host_api::{
     resource::ResourceScope,
 };
 use ironclaw_runtime_policy::PlannerError;
-use ironclaw_safety::{file_change_display_text, shell_command_display_text};
+use ironclaw_safety::{
+    file_change_display_text, sanitize_display_text, shell_command_display_text,
+};
 use tracing::{debug, warn};
 
 use crate::helpers::{CapabilityInvocationStateTransition, capability_lease_error_kind};
@@ -109,6 +111,73 @@ pub(super) fn planner_error_kind(error: &PlannerError) -> &'static str {
     }
 }
 
+/// What a card shows of a program's input; what is cut is said.
+const PROGRAM_INPUT_MAX_CHARS: usize = 4_000;
+
+/// The program a call would run or store (`zlo_script`, or a `t3_schedule`
+/// that carries a script), with what it may use and is given; or what a
+/// `t3_schedule` changes of these in a stored one. The program is whole and
+/// only redacted, never cut: a yes lets all of it run. Its size is bounded
+/// where the tool takes it (`ironclaw_host_api::script::MAX_SCRIPT_SOURCE_BYTES`);
+/// one over that never runs, and the card says so instead of showing part of it.
+fn program_display_text(capability_id: &str, input: &serde_json::Value) -> Option<String> {
+    let name = capability_id.rsplit('.').next().unwrap_or(capability_id);
+    let given = |field: &str| input.get(field).filter(|value| !value.is_null());
+    let program = match name {
+        "zlo_script" => Some(given("code")?),
+        "t3_schedule" => given("script"),
+        _ => return None,
+    };
+    let program = program
+        .and_then(serde_json::Value::as_str)
+        .filter(|program| !program.trim().is_empty());
+    if program.is_none() && (name == "zlo_script" || given("uses").or(given("input")).is_none()) {
+        return None;
+    }
+    if program.is_some_and(|p| p.len() > ironclaw_host_api::script::MAX_SCRIPT_SOURCE_BYTES) {
+        return Some("[too long to run, so it is not shown]".to_string());
+    }
+    let mut parts = Vec::new();
+    for field in ["title", "id"] {
+        if let Some(line) = given(field).and_then(serde_json::Value::as_str) {
+            parts.push(line.lines().next().unwrap_or_default().to_string());
+        }
+    }
+    if let Some(uses) = given("uses").and_then(serde_json::Value::as_array) {
+        let uses: Vec<&str> = uses.iter().filter_map(serde_json::Value::as_str).collect();
+        parts.push(format!("Uses: {}", uses.join(" · ")));
+    }
+    if let Some(when) = given("schedule") {
+        parts.push(format!("When: {when}"));
+    }
+    if let Some(data) = given("input") {
+        let data = data.to_string();
+        let shown: String = data.chars().take(PROGRAM_INPUT_MAX_CHARS).collect();
+        let more = data.chars().count() - shown.chars().count();
+        parts.push(match more {
+            0 => format!("Input: {shown}"),
+            more => format!("Input: {shown}… ({more} more characters)"),
+        });
+    }
+    parts.push(
+        program
+            .unwrap_or("(Its program stays as it is.)")
+            .to_string(),
+    );
+    let text = parts.join("\n\n");
+    // Characters that make text read in another order than it runs.
+    let text: String = text
+        .chars()
+        .map(|c| match c {
+            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {
+                '\u{FFFD}'
+            }
+            c => c,
+        })
+        .collect();
+    Some(sanitize_display_text(&text))
+}
+
 /// Append what the call would do to an approval's `reason`, under a label a
 /// reader takes it from (`ApprovalAsk::for_request`): the command, the file it
 /// changes and how, the address, or the words it sends. The approval outlives the live
@@ -121,6 +190,11 @@ pub fn add_capability_input_display_hint(
 ) {
     let capability_id = capability_id.as_str();
     let field = |name: &str| input.get(name).and_then(serde_json::Value::as_str);
+    if let Some(program) = program_display_text(capability_id, input) {
+        reason.push_str("\n\nProgram:\n");
+        reason.push_str(&program);
+        return;
+    }
     let is_shell = capability_id == "shell" || capability_id.ends_with(".shell");
     let (label, shown) = if is_shell {
         ("Command", field("command").map(shell_command_display_text))
@@ -536,5 +610,29 @@ mod tests {
             ),
             "asked\n\nMessage:\nGo on."
         );
+    }
+
+    /// A yes lets all of it run, so none of it may be left out: neither the
+    /// end of a long program nor what it reaches beyond its text.
+    #[test]
+    fn an_approval_shows_the_whole_program_and_what_it_uses() {
+        let program = format!("{}zlo.sh(\"last line\")?", "zlo.log(\"x\")\n".repeat(2_000));
+        for (tool, field) in [("zlo_script", "code"), ("t3_schedule", "script")] {
+            let mut reason = "Approve.".to_string();
+            let capability = CapabilityId::new(format!("builtin.{tool}")).expect("id");
+            let input = serde_json::json!({field: program, "uses": ["http:*"]});
+            add_capability_input_display_hint(&mut reason, &capability, &input);
+            assert!(reason.contains("Uses: http:*"), "{tool}");
+            assert!(reason.ends_with("zlo.sh(\"last line\")?"), "{tool}");
+        }
+
+        // A stored program that may reach more, or is given something else.
+        let widened = hint(
+            "builtin.t3_schedule",
+            json!({"action": "update", "id": "s1", "uses": ["http:*"], "input": {"to": "all"}}),
+        );
+        for shown in ["s1", "Uses: http:*", r#"Input: {"to":"all"}"#] {
+            assert!(widened.contains(shown), "{shown}: {widened}");
+        }
     }
 }

@@ -1,0 +1,35 @@
+[package]
+name = "ironclaw_script"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Blood scripts: compiles a short program against the embedded `zlo` SDK, keeps the finished program, runs it in a closed box and hands every effect it asks for to the host"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.ironclaw]
+layer = "runtimes"
+
+[dependencies]
+async-trait = { workspace = true }
+# The program's `now` call: the computer's local time and its offset.
+chrono = { workspace = true, features = ["clock", "std"] }
+hex = { workspace = true }
+ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+# `HttpScriptOps`: a script's `http` call leaves through the policy egress.
+ironclaw_network = { path = "../../substrates/ironclaw_network" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+# The empty private folder a program runs in.
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "process", "io-util"] }
+tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# Resource limits, no-new-privileges and process groups of the programs.
+libc = { workspace = true }
+
+[lints]
+workspace = true

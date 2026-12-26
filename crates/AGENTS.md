@@ -37,7 +37,7 @@ Do not eagerly load every crate guide. Route, then read.
 | [`events/`](./events/AGENTS.md) | What already happened: redacted evidence vocabulary, durable stores, replay-derived projections, admission-checked streams. | You are changing event vocabulary, event persistence, a read model, or stream delivery. |
 | [`domains/`](./domains/AGENTS.md) | Typed record/service owners behind the kernel: threads, conversations, triggers, orchestrator, CLI runtimes, usage, memory, supermemory, skills, auth, attachments, extractors, identity, llm, trace_commons, outbound, web_app, notifications. | You are changing a domain's record grammar, service contract, or invariants. |
 | [`kernel/`](./kernel/AGENTS.md) | The authority perimeter, one crate per mediation stage: trust → authorization → approvals → resources → runtime_policy → capabilities → processes → turns → host_runtime. | You are changing what is *allowed to happen* or how recovery stays safe. |
-| [`lanes/`](./lanes/AGENTS.md) | Execution for already-authorized work: wasm, wasm_limiter, mcp, sandbox, computer_use. | You are changing how an approved invocation physically runs. |
+| [`lanes/`](./lanes/AGENTS.md) | Execution for already-authorized work: wasm, wasm_limiter, mcp, sandbox, computer_use, script. | You are changing how an approved invocation physically runs. |
 | [`loop/`](./loop/AGENTS.md) | Replaceable agent behavior and its hosting: agent_loop, loop_host, turn_runner, hooks. | You are changing what the agent decides next, or the drivers/port adapters that host it. |
 | [`extensions/`](./extensions/AGENTS.md) | Everything "installable package": manifest registry, generic host, product-side manager, shared support, and `packages/` — one self-contained directory per package, the only place vendor names may appear. | You are adding or changing an integration, its manifest, or extension lifecycle machinery. |
 | [`product/`](./product/AGENTS.md) | First-party userland above the kernel: assistant, operator, openai_compat, webui, host_ingress. | You are changing user-facing behavior, a transport, or ProductSurface orchestration. |
@@ -95,7 +95,7 @@ files carry their members' exact layers.
 
 ## Workspace facts
 
-**68 packages**: 66 under `crates/`, plus the root package
+**69 packages**: 67 under `crates/`, plus the root package
 `ironclaw_integration_tests` (the in-process Reborn integration suite,
 `tests/integration/`) and `tools/ironclaw_stress`. One documented exclusion:
 `tools/ironclaw_silk_decoder`, a standalone helper that is
@@ -105,7 +105,8 @@ placement exceptions remain. The gate is
 against the documented tree (PROPOSAL §5); on 2026-08-18 it reports:
 `target tree: OK (68 workspace members against 68 documented packages, 1
 documented exclusion(s), 0 owned exception(s))` (re-derived after adding the
-notification inbox crate).
+notification inbox crate). `ironclaw_script` joined on 2026-12-25; the gate has not been
+re-run since, so the 69 above is counted, not reported.
 
 Under `crates/extensions/packages/`, 94 package directories: 5 are workspace
 crates (`slack`, `telegram`, `web-app`, `memory-native`, `mem0`) and 89 are data-only

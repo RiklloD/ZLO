@@ -1,3 +1,4 @@
+// arch-exempt: large_file, a program's approval is drawn by the gate this file owns (its text is in script_approval.rs); the bridge awaits decomposition, plan #25
 //! What a coding-agent CLI turn needs from IronClaw while it runs, shared by
 //! every driver:
 //!
@@ -36,6 +37,7 @@ use ironclaw_product_contracts::approval_prompt::ApprovalAsk;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
+mod claim;
 mod detail;
 pub mod snapshot;
 use snapshot::{SegmentView, TurnEnd};
@@ -265,13 +267,11 @@ pub struct CallClaim {
     /// The CLI's own id for the call, when its protocol has one: its
     /// result finishes the call's row.
     call_id: Option<String>,
-}
-
-impl CallClaim {
-    pub fn with_call_id(mut self, call_id: Option<String>) -> Self {
-        self.call_id = call_id;
-        self
-    }
+    /// The owner is asked even on a "Full access" profile
+    /// ([`CliBridge::request_approval_always`]).
+    always_asks: bool,
+    /// The call has its row already: an approval draws no second one.
+    drawn: bool,
 }
 
 /// What a session token stands for.
@@ -1010,7 +1010,7 @@ impl CliBridge {
                     let claim = CallClaim {
                         live: true,
                         said,
-                        call_id: None,
+                        ..CallClaim::default()
                     };
                     // An approval always cuts: its reason is the text
                     // since the last call, never an earlier call's.
@@ -1070,10 +1070,13 @@ impl CliBridge {
             );
         }
         let call_id = claim.call_id.clone();
-        if self.profile_full_access(thread).await {
+        let drawn = claim.drawn;
+        if !claim.always_asks && self.profile_full_access(thread).await {
             // The profile lookup awaited: the turn may have ended meanwhile.
             let decision = if self.is_live(thread, run_id) {
-                self.tool_started(thread, run_id, tool_name, input, call_id);
+                if !drawn {
+                    self.tool_started(thread, run_id, tool_name, input, call_id);
+                }
                 ToolDecision::Allow
             } else {
                 ToolDecision::Deny("The turn ended.".into())
@@ -1162,7 +1165,7 @@ impl CliBridge {
             thread: thread.clone(),
             gate,
         });
-        if decision == ToolDecision::Allow {
+        if decision == ToolDecision::Allow && !drawn {
             self.tool_started(thread, run_id, tool_name, input, call_id);
         }
         (decision, receipt)
@@ -1343,8 +1346,12 @@ fn file_of<'a>(tool_name: &str, input: &'a Value) -> Option<&'a str> {
 }
 
 /// What the approval shows of the call: the command or path for the common
-/// tools, else the bounded JSON input.
+/// tools, a script whole (the route refuses one too long to show), else the
+/// bounded JSON input.
 fn gate_body(tool_name: &str, input: &Value, here: &here::Here) -> Option<String> {
+    if let Some(program) = crate::script_approval::body(tool_name, input) {
+        return Some(ironclaw_safety::sanitize_display_text(&here.told(&program)));
+    }
     if let Some(file) = file_of(tool_name, input) {
         return Some(truncate_chars(&here.file(file), GATE_BODY_MAX_CHARS));
     }

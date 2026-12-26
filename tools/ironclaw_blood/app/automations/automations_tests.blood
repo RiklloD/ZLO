@@ -129,3 +129,10 @@ test "a routine made in a chat is run, renamed, paused, resumed and deleted from
         assert acts(mut s) == "r1 Act.Delete"
     }
 }
+
+/// Only what its text shows is found again in a changed script: the rest was approved with it and stays.
+test "what a script may reach beyond its text outlives an edit" {
+    let script = "// see example.org\nlet all = 2 * 60\nzlo.get(\"https://api.github.com/x\")?"
+    let kept = zlo.automation_script.extra(script, ["http:*", "http:api.github.com", "http:example.org", "sh", "tool:t3_thread"])
+    assert std.text.join(kept, " ") == "http:* http:example.org tool:t3_thread"
+}

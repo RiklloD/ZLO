@@ -333,7 +333,7 @@ pub(crate) fn build_product_surface_with_channel_connection(
         None => Arc::new(api) as _,
     };
     // Vertical runtime modules decorate last, in registry boot order:
-    // history & plugins, config sync, computer use, usage, extensions UI,
+    // history & plugins, scripts, config sync, computer use, usage, extensions UI,
     // hooks, skills, memory.
     let decorated = runtime.modules.apply_surface_decorators(
         &crate::modules::SurfaceDecorationContext {
@@ -635,7 +635,7 @@ mod tests;
 
 /// Where each caller's `/workspace` lives on this disk, for workspace
 /// `@`-mentions (ZLO with a remote backend names files by workspace path).
-fn workspace_folders(
+pub(crate) fn workspace_folders(
     runtime: &RebornRuntime,
 ) -> Arc<dyn ironclaw_assistant::orchestration::WorkspaceFolders> {
     match &runtime.workspace_host_root {

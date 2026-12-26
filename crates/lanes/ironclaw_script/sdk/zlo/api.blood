@@ -1,0 +1,337 @@
+/// What a script can do, in one flat list. A function whose doc shows `?` can
+/// fail with `zlo.Failed`.
+namespace zlo
+
+// ---- in and out
+
+/// What the run was started with; null when nothing was given.
+pub fn input() -> Json needs { Host } { Host.input() }
+
+/// The answer of the run. The last `out` or `say` counts.
+pub fn out<T: std.Json>(value: T) needs { Host } { Host.out(json(value)) }
+
+/// Adds a line to an answer in words.
+pub fn say(text: str) needs { Host } { Host.say(text) }
+
+/// A line for the run's log: not part of the answer.
+pub fn log(text: str) needs { Host } { Host.log(text) }
+
+// ---- tools
+
+/// Runs one of the agent's tools: `zlo.tool("t3_thread", zlo.obj().set("action", "list"))?`.
+pub fn tool<T: std.Json>(name: str, input: T) -> Json needs { Host } fails { Failed } {
+    Host.call("tool", obj().set("name", name).set("input", input))?
+}
+
+/// The tools whose name or description has `query`, as a list of
+/// `{name, description, input_schema}`.
+pub fn tools(query: str) -> Json needs { Host } fails { Failed } {
+    Host.call("tools", obj().set("query", query))?
+}
+
+/// Gives `prompt` to a fresh agent, waits, and answers what it said. The agent
+/// knows only the prompt.
+pub fn ask(prompt: str) -> str needs { Host } fails { Failed } {
+    let task = tool("t3_delegate", obj().set("task", prompt).set("context", "brief").set("mode", "wait"))?
+    if task.has("error") { fail Failed { code: "ask_failed", message: task.str("error") } }
+    if !task.has("summary") {
+        let state = task.str("status")
+        fail Failed { code: "no_answer", message: "the agent gave no answer (${state})" }
+    }
+    task.str("summary")
+}
+
+/// The JSON inside a text: words or a code fence around it are dropped. For
+/// what a model answers: `zlo.find_json(zlo.ask("... Answer with JSON only.")?)?`.
+pub fn find_json(text: str) -> Json fails { Failed } { parse(json_part(text))? }
+
+// ---- commands
+
+/// What a command left behind. An exit code other than 0 is not a failure.
+@derive(std.Eq)
+pub struct Ran {
+    pub code: i64
+    pub stdout: str
+    pub stderr: str
+    pub timed_out: bool
+}
+
+pub fn Ran.ok(r: Ran) -> bool { r.code == 0 && !r.timed_out }
+
+/// Runs a shell command in the thread's folder.
+pub fn sh(command: str) -> Ran needs { Host } fails { Failed } {
+    ran_of(Host.call("sh", obj().set("command", command))?)
+}
+
+/// `sh` with a time limit of its own.
+pub fn sh_within(command: str, limit_ms: i64) -> Ran needs { Host } fails { Failed } {
+    ran_of(Host.call("sh", obj().set("command", command).set("timeout_ms", limit_ms))?)
+}
+
+/// The command's stdout without its last line break; a command that ends with
+/// another code than 0 is a failure.
+pub fn sh_ok(command: str) -> str needs { Host } fails { Failed } {
+    let r = sh(command)?
+    if !r.ok() {
+        let how = if r.timed_out { "ran out of time" } else { "ended with code ${r.code}" }
+        let why = if r.stderr.is_empty() { tail(r.stdout, 600) } else { tail(r.stderr, 600) }
+        fail Failed { code: "command_failed", message: "`${short(command, 200)}` ${how}: ${why}" }
+    }
+    without_break(r.stdout)
+}
+
+/// The command's stdout, read as JSON.
+pub fn sh_json(command: str) -> Json needs { Host } fails { Failed } { parse(sh_ok(command)?)? }
+
+/// `text` as one word for the shell. Use it for everything that comes from
+/// elsewhere: `zlo.sh("git log ${zlo.quote(branch)}")?`.
+pub fn quote(text: str) -> str {
+    let inside = text.replace("'", "'\\''")
+    "'${inside}'"
+}
+
+// ---- http
+
+/// An answer over HTTP. A status such as 404 is not a failure.
+@derive(std.Eq)
+pub struct Reply {
+    pub status: i64
+    pub headers: Json
+    pub body: str
+}
+
+/// Whether the status is 200 to 299.
+pub fn Reply.ok(r: Reply) -> bool { r.status >= 200 && r.status < 300 }
+
+pub fn Reply.json(r: Reply) -> Json fails { Failed } { parse(r.body)? }
+
+pub fn get(url: str) -> Reply needs { Host } fails { Failed } { http(obj().set("url", url))? }
+
+/// The JSON at `url`; a status other than 200 to 299 is a failure (`http_404`).
+pub fn get_json(url: str) -> Json needs { Host } fails { Failed } {
+    let r = get(url)?
+    expect_ok(r, url)?
+    r.json()?
+}
+
+/// Posts `body` as JSON. Answers what came back: JSON, or a text that is none.
+pub fn post_json<T: std.Json>(url: str, body: T) -> Json needs { Host } fails { Failed } {
+    let r = http(obj().set("method", "POST").set("url", url)
+        .set("headers", obj().set("content-type", "application/json"))
+        .set("body", std.json.encode<T>(body)))?
+    expect_ok(r, url)?
+    if r.body.is_empty() { return null() }
+    parse(r.body) ?? json(r.body)
+}
+
+/// Any request: `url`, and as needed `method`, `headers` (an object) and
+/// `body` (a text, or JSON, which is then sent as such).
+pub fn http(request: Json) -> Reply needs { Host } fails { Failed } {
+    reply_of(Host.call("http", ready(request))?)
+}
+
+// ---- state that lasts from run to run
+
+/// What was kept under `key`; null when nothing was.
+pub fn kv_get(key: str) -> Json needs { Host } fails { Failed } { Host.call("kv.get", obj().set("key", key))? }
+
+pub fn kv_set<T: std.Json>(key: str, value: T) needs { Host } fails { Failed } {
+    let _ = Host.call("kv.set", obj().set("key", key).set("value", value))?
+}
+
+pub fn kv_delete(key: str) needs { Host } fails { Failed } {
+    let _ = Host.call("kv.delete", obj().set("key", key))?
+}
+
+/// Everything kept, as an object.
+pub fn kv_all() -> Json needs { Host } fails { Failed } { Host.call("kv.all", obj())? }
+
+/// Whether `value` differs from the one given at the last call with this key,
+/// and keeps it. The first call answers false: there was nothing to compare.
+pub fn changed<T: std.Json>(key: str, value: T) -> bool needs { Host } fails { Failed } {
+    let place = "changed:${key}"
+    let now = mark_of(std.json.encode<T>(value))
+    let before = kv_get(place)?
+    if before.as_str() == now { return false }
+    kv_set(place, now)?
+    !before.is_null()
+}
+
+/// True the first time it is asked about `key`, false ever after.
+pub fn once(key: str) -> bool needs { Host } fails { Failed } {
+    let place = "once:${key}"
+    if kv_get(place)?.as_bool() { return false }
+    kv_set(place, true)?
+    true
+}
+
+// ---- time: milliseconds everywhere
+
+/// A moment. `iso` is in UTC, `local` on the person's clock.
+@derive(std.Eq)
+pub struct Time {
+    pub ms: i64
+    pub iso: str
+    pub local: str
+    pub offset_minutes: i64
+}
+
+pub fn now() -> Time needs { Host } fails { Failed } {
+    let t = Host.call("now", obj())?
+    Time { ms: t.int("ms"), iso: t.str("iso"), local: t.str("local"), offset_minutes: t.int("offset_minutes") }
+}
+
+/// The person's date, `2026-12-25`.
+pub fn Time.date(t: Time) -> str { if t.local.len() < 10 { "" } else { t.local[0..10].clone() } }
+
+/// The person's hour, 0 to 23.
+pub fn Time.hour(t: Time) -> i64 {
+    if t.local.len() < 13 { 0 } else { std.num.parse_i64(t.local[11..13]) ?? 0 }
+}
+
+/// The person's day of the week: 1 is Monday, 7 is Sunday.
+pub fn Time.weekday(t: Time) -> i64 {
+    let days: i64 = std.i64.div_floor(t.ms + t.offset_minutes * 60_000, 86_400_000)
+    std.i64.rem_floor(days + 3, 7) + 1
+}
+
+/// The moment a text names, in ms: `2026-12-25T09:00:00+01:00`, or a date alone
+/// (its midnight in UTC).
+pub fn parse_time(text: str) -> i64 fails { Failed } {
+    let whole = if text.len() == 10 { "${text}T00:00:00Z" } else { text.clone() }
+    let t: std.time.Timestamp = std.time.parse_rfc3339(whole) catch {
+        std.Malformed { .. } => fail Failed { code: "not_a_time", message: "`${short(text, 60)}` is not a time such as 2026-12-25T09:00:00Z" }
+    }
+    t.ns / 1_000_000
+}
+
+/// A moment in ms as text, in UTC.
+pub fn iso(ms: i64) -> str {
+    let held: i64 = std.num.clamp<i64>(ms, -9_000_000_000_000, 9_000_000_000_000)
+    std.time.format_rfc3339(std.time.Timestamp { ns: held * 1_000_000 })
+}
+
+pub fn sleep(ms: i64) needs { Host } fails { Failed } {
+    let _ = Host.call("sleep", obj().set("ms", ms))?
+}
+
+pub fn seconds(n: i64) -> i64 { n * 1_000 }
+
+pub fn minutes(n: i64) -> i64 { n * 60_000 }
+
+pub fn hours(n: i64) -> i64 { n * 3_600_000 }
+
+pub fn days(n: i64) -> i64 { n * 86_400_000 }
+
+// ---- automations: these fail with `not_an_automation` in a script an agent runs once
+
+/// Runs this automation again in `in_ms`, unless its schedule runs it sooner.
+pub fn again(in_ms: i64) needs { Host } fails { Failed } {
+    let _ = Host.call("again", obj().set("in_ms", in_ms))?
+}
+
+/// Switches this automation off.
+pub fn stop(reason: str) needs { Host } fails { Failed } {
+    let _ = Host.call("stop", obj().set("reason", reason))?
+}
+
+/// Wakes the automation's agent with `message`: this is what costs tokens.
+pub fn wake(message: str) needs { Host } fails { Failed } {
+    let _ = Host.call("wake", obj().set("message", message))?
+}
+
+// ---- the person's inbox
+
+/// A notice in the person's inbox, on every device.
+pub fn notify(title: str, body: str) needs { Host } fails { Failed } {
+    let _ = Host.call("notify", obj().set("title", title).set("body", body))?
+}
+
+/// The threads in the inbox, as a list of rows with `thread_id`, `title`,
+/// `state`, `status`, `last_activity_at` and `snooze_until`.
+pub fn inbox() -> Json needs { Host } fails { Failed } { Host.call("inbox.list", obj())?.at("rows") }
+
+/// Puts a thread away until a moment, in ms.
+pub fn snooze(thread: str, until_ms: i64) needs { Host } fails { Failed } {
+    let _ = Host.call("inbox.mark", obj().set("thread", thread).set("action", "snooze").set("until", until_ms))?
+}
+
+/// Ends a thread's snooze.
+pub fn unsnooze(thread: str) needs { Host } fails { Failed } { inbox_mark(thread, "wake")? }
+
+/// Files a thread away as done.
+pub fn settle(thread: str) needs { Host } fails { Failed } { inbox_mark(thread, "settle")? }
+
+pub fn unsettle(thread: str) needs { Host } fails { Failed } { inbox_mark(thread, "unsettle")? }
+
+pub fn inbox_pin(thread: str) needs { Host } fails { Failed } { inbox_mark(thread, "pin")? }
+
+pub fn inbox_unpin(thread: str) needs { Host } fails { Failed } { inbox_mark(thread, "unpin")? }
+
+// ---- inside
+
+priv fn inbox_mark(thread: str, action: str) needs { Host } fails { Failed } {
+    let _ = Host.call("inbox.mark", obj().set("thread", thread).set("action", action))?
+}
+
+priv fn ran_of(r: Json) -> Ran {
+    Ran { code: r.int("code"), stdout: r.str("stdout"), stderr: r.str("stderr"), timed_out: r.bool("timed_out") }
+}
+
+priv fn reply_of(r: Json) -> Reply {
+    Reply { status: r.int("status"), headers: r.at("headers"), body: r.str("body") }
+}
+
+priv fn expect_ok(r: Reply, url: str) fails { Failed } {
+    if !r.ok() {
+        fail Failed { code: "http_${r.status}", message: "${short(url, 200)} answered ${r.status}: ${short(r.body, 400)}" }
+    }
+}
+
+/// The request as ZLO takes it: its body is a text.
+priv fn ready(request: Json) -> Json {
+    let r: Json = request.clone()
+    let body = r.at("body")
+    if body.v.is_object() || body.v.is_array() {
+        let headers = r.at("headers")
+        if !headers.has("content-type") && !headers.has("Content-Type") {
+            headers.put("content-type", "application/json")
+        }
+        r.put("headers", headers)
+        r.put("body", body.to_text())
+    }
+    r
+}
+
+/// From the first bracket to the last one; all of it when there is none.
+priv fn json_part(text: str) -> str {
+    let size: u64 = text.len()
+    let from: u64 = std.num.min<u64>(text.find("{") ?? size, text.find("[") ?? size)
+    let end: u64 = size
+    while end > from && text.byte(end - 1) != '}' && text.byte(end - 1) != ']' { end -= 1 }
+    if from >= end { return text.clone() }
+    text[from..end].clone()
+}
+
+priv fn without_break(text: str) -> str {
+    let end: u64 = text.len()
+    while end > 0 && (text.byte(end - 1) == '\n' || text.byte(end - 1) == '\r') { end -= 1 }
+    text[0..end].clone()
+}
+
+/// The end of `text`, about `max` bytes of it.
+priv fn tail(text: str, max: u64) -> str {
+    if text.len() <= max { return without_break(text) }
+    let from: u64 = text.floor_char_boundary(text.len() - max)
+    without_break(text[from..text.len()])
+}
+
+/// A text to compare with later: itself while it is short, else its length and
+/// a hash, so that a whole page never fills the state.
+priv fn mark_of(text: str) -> str {
+    let size: u64 = text.len()
+    if size <= 200 { return "=${text}" }
+    let h: u64 = 0xcbf2_9ce4_8422_2325u64
+    for i in 0..size { h = (h ^ text.byte(i).to_u64()).wrapping_mul(0x0000_0100_0000_01b3u64) }
+    "#${size}:${h}"
+}

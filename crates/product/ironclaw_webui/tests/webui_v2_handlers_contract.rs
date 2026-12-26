@@ -1520,6 +1520,7 @@ impl StubServices {
                         },
                         thread_id: Some("thread-alpha".to_string()),
                         turn_run_id: Some("run-alpha".to_string()),
+                        note: None,
                         created_at: Utc::now(),
                         updated_at: Utc::now(),
                         read_at: None,

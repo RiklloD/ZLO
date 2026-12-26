@@ -100,16 +100,21 @@ pub enum BridgeCallApproval {
 }
 
 /// Bridge tools that hold their own approval gate for the exact call they
-/// make (`plugin_call` asks about the plugin tool and its input), so a
+/// make (`plugin_call` asks about the plugin tool and its input, `zlo_script`
+/// is asked about on the route with its whole program, `script_approval`), so a
 /// driver that can verify the call reaches ZLO's route lets the outer MCP
 /// call through instead of asking twice. Claude can (`--strict-mcp-config`:
 /// ZLO's is its only MCP server); so can Antigravity, whose sessions know
 /// ZLO's server by a per-runtime random name no other server can borrow.
-pub const SELF_GATED_BRIDGE_TOOLS: [&str; 1] = ["plugin_call"];
+pub const SELF_GATED_BRIDGE_TOOLS: [&str; 2] = ["plugin_call", crate::script_approval::SCRIPT_TOOL];
 
-/// Whether `server`'s tool `tool` is one of ZLO's self-gated bridge tools.
-pub fn is_self_gated(server: &str, tool: &str) -> bool {
-    server == crate::bridge::MCP_SERVER_NAME && SELF_GATED_BRIDGE_TOOLS.contains(&tool)
+/// Whether the call of `server`'s tool `tool` with `arguments` is asked about
+/// by ZLO's own route: one of the self-gated tools, or a schedule that carries
+/// a script.
+pub fn is_self_gated(server: &str, tool: &str, arguments: &Value) -> bool {
+    server == crate::bridge::MCP_SERVER_NAME
+        && (SELF_GATED_BRIDGE_TOOLS.contains(&tool)
+            || crate::script_approval::carries_program(tool, arguments))
 }
 
 /// [`handle_mcp`] plus the bridge's extra tools, when it has any.
@@ -138,6 +143,17 @@ pub(crate) async fn handle_with_tools(
             let id = message.get("id").cloned()?;
             return Some(json!({"jsonrpc": "2.0", "id": id,
                 "error": {"code": -32602, "message": "unknown tool"}}));
+        }
+    }
+    // A program runs, or is stored to run, only once the person has read it.
+    if method == "tools/call"
+        && let Some(id) = message.get("id")
+    {
+        let arguments = crate::decision_ledger::call_arguments(message["params"].get("arguments"));
+        if let Some(refused) =
+            crate::script_approval::refusal(bridge, grant, name, &arguments).await
+        {
+            return Some(json!({"jsonrpc": "2.0", "id": id, "result": refused}));
         }
     }
     if providers.is_empty() && !closed {

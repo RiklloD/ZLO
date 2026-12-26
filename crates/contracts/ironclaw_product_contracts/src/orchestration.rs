@@ -389,8 +389,9 @@ pub enum OrchestratorScheduleAction {
 
 /// One schedule mutation from the desktop. `schedule` is the `t3_schedule`
 /// spec (`{type:'interval', everyMs}`, `{type:'fixed_time', timeOfDay,
-/// weekdays, timezone}`, `{type:'cron', expression, timezone}` or
-/// `{type:'webhook'}`); `signature` is `{header, prefix, encoding,
+/// weekdays, timezone}`, `{type:'cron', expression, timezone}`,
+/// `{type:'webhook'}`, `{type:'manual'}` or `{type:'event', on, thread?}`);
+/// `signature` is `{header, prefix, encoding,
 /// generate: true}` — the desktop never sends a secret — or `null` to
 /// turn signing off.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -406,6 +407,17 @@ pub struct OrchestratorScheduleMutationRequest {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// A program in Blood that runs in place of a prompt; the two exclude
+    /// each other. One that does not compile is refused with its diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    /// What the script may reach (`sh`, `http:<host>`, `tool:<name>`, ...).
+    /// Absent: read from the script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<Vec<String>>,
+    /// What every run of the script is given as `args`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -440,13 +452,19 @@ where
     Ok(Some(Option::deserialize(d)?))
 }
 
-/// Validate a schedule spec (and optionally its prompt) without storing it.
+/// Validate a schedule spec (and optionally its prompt or script) without
+/// storing it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrchestratorSchedulePreviewRequest {
     pub schedule: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Compiled, not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,16 +473,39 @@ pub struct OrchestratorScheduleRequest {
     pub schedule_id: String,
 }
 
+/// The runs of one schedule, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestratorScheduleRunsRequest {
+    pub schedule_id: String,
+    /// [`SCHEDULE_RUNS_DEFAULT_LIMIT`] when absent, at most
+    /// [`SCHEDULE_RUNS_MAX_LIMIT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+pub const SCHEDULE_RUNS_DEFAULT_LIMIT: u32 = 50;
+pub const SCHEDULE_RUNS_MAX_LIMIT: u32 = 200;
+
 /// Every schedule of the caller (`t3_schedule` rows, agent- or
 /// desktop-made): `{ok, schedules: [...]}`. Webhook URLs are masked.
 pub const ORCHESTRATOR_SCHEDULES_VIEW: ProductView<serde_json::Value, serde_json::Value> =
     ProductView::unpaginated("orchestrator.schedules");
 
 /// `{ok, schedule, describe, nextRuns: [unix ms; ≤3]}` or the error document.
+/// With a script also `uses` and `diagnostics: [{line, column, code, message,
+/// hint}]`; one that does not compile is `ok: false, error: "does_not_compile"`.
 pub const ORCHESTRATOR_SCHEDULE_PREVIEW_VIEW: ProductView<
     OrchestratorSchedulePreviewRequest,
     serde_json::Value,
 > = ProductView::unpaginated("orchestrator.schedule_preview");
+
+/// A script schedule's kept runs: `{ok, runs: [{id, trigger, startedAt,
+/// endedAt, status, output, error, log, calls, runMs, quietCount, woke}]}`.
+pub const ORCHESTRATOR_SCHEDULE_RUNS_VIEW: ProductView<
+    OrchestratorScheduleRunsRequest,
+    serde_json::Value,
+> = ProductView::unpaginated("orchestrator.schedule_runs");
 
 /// A webhook schedule's full URL and signing secret, for an explicit
 /// Reveal/Copy. Never logged; the list view carries neither.

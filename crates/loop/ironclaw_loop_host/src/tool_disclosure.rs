@@ -56,6 +56,9 @@ pub(crate) const CORE_TOOL_NAMES: &[&str] = &[
     // installed plugin out, and its description names those plugins. Deferred
     // behind tool_search, the agent could not know they exist.
     "plugins",
+    // code mode: it stands in for a row of the calls above, so an agent that
+    // has to search for it first has already made them one by one.
+    "zlo_script",
     // outbound delivery lane. Kept core deliberately: the loop driver host
     // renders the delivery-guidance block only while BOTH tools are on the
     // visible surface (`delivery_tools_visible`), and that surface is the
@@ -1053,6 +1056,8 @@ mod tests {
             "plugins",
             // ironclaw_assistant's question tool (external_tool.ask_user).
             "ask_user",
+            // ironclaw_orchestrator's code mode (builtin.zlo_script).
+            "zlo_script",
         ];
         let mut covered_names = BTreeSet::new();
 
@@ -1770,9 +1775,11 @@ mod tests {
         // profile leaves installed plugins out, and stands in for every
         // schema those plugins would otherwise advertise. 16/13 since
         // `ask_user` (2026-12-22): behind `tool_search`, agents guessed
-        // instead of asking.
+        // instead of asking. 17/14 since `zlo_script` (2026-12-25): one call of
+        // it stands in for a row of others, whose answers then stay out of the
+        // context, but only when the agent sees it before the first of them.
         assert!(
-            CORE_TOOL_NAMES.len() <= 16 && non_bridge_core <= 13,
+            CORE_TOOL_NAMES.len() <= 17 && non_bridge_core <= 14,
             "core grew to {} names ({non_bridge_core} non-bridge): {CORE_TOOL_NAMES:?}",
             CORE_TOOL_NAMES.len()
         );

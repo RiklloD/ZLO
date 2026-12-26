@@ -103,6 +103,13 @@ pub fn ago(ms: i64, now: i64) -> str {
 
 /// How a schedule's last run went. `status` is what the thread of that run is doing now.
 pub fn last_run(x: zlo.client.schedules.ScheduleInfo, status: Option<zlo.client.inbox.InboxStatus>, now: i64) -> Option<Last> {
+    if x.is_script() {
+        // It has a conversation to open only once it woke its agent.
+        if x.latest() is .Some(r) {
+            let sign: zlo.mission.sky.Sign = match r.status { .Known(.Running) => .Working, .Known(.Failed) | .Known(.TimedOut) => .Broken, _ => .Still }
+            return .Some(Last { said: zlo.timetable.script_run(r, now), sign, thread: last_thread(x) })
+        }
+    }
     let (said, sign): (str, zlo.mission.sky.Sign) = match x.last_outcome() {
         .Never => return .None
         .Failed { .. } => (if x.last_run_at is .Some(at) { "Could not start ${ago(at.ms, now)}" } else { "Could not start" }, .Broken)
@@ -118,7 +125,7 @@ pub fn last_run(x: zlo.client.schedules.ScheduleInfo, status: Option<zlo.client.
 
 /// The thread of a schedule's last run.
 pub fn last_thread(x: zlo.client.schedules.ScheduleInfo) -> Option<str> {
-    if x.last_run_thread_id is .Some(id) { .Some(id.clone()) } else if x.last_run_at is .Some(_) { .Some(x.thread_id.clone()) } else { .None }
+    if x.last_run_thread_id is .Some(id) { .Some(id.clone()) } else if x.last_run_at is .Some(_) && !x.is_script() { .Some(x.thread_id.clone()) } else { .None }
 }
 
 /// A schedule as its computer lists it.

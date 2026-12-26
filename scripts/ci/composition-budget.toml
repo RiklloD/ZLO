@@ -556,7 +556,12 @@ observed_date = "2026-12-01"
 # 31146 -> 31531 for host_management + image_gen module wiring.
 # ✎ 2026-12-18 (mission control): 31531 -> 31540 for MissionHintBus, MissionGateSources,
 # and NovaSurfaceHandle assembly wiring (observed 31840 = 31540 + 300, zero added headroom).
-loc_ceiling = 31540
+# ✎ 2026-12-25 (Blood scripts): 31540 -> 31649 for the `scripts` module, which wires the
+# script lane, its HTTP operations and the product's script operations into the
+# orchestrator (observed 31949 = 31649 + 300, zero added headroom).
+# ✎ 2026-12-25 (settings tools): 31649 -> 31656, their seven lines of wiring, which landed
+# beside the scripts module.
+loc_ceiling = 31656
 # Working slack for in-flight PRs. Sized so routine parallel module migrations
 # don't collide on this file while large unreviewed inflow still trips the gate.
 loc_tolerance = 300
@@ -565,8 +570,8 @@ loc_tolerance = 300
 loc_nudge_slack = 200
 # Informational — observed when this file was last updated. Not consulted for
 # the pass/fail decision.
-loc_observed = 31531
-loc_observed_date = "2026-12-10"
+loc_observed = 31949
+loc_observed_date = "2026-12-25"
 
 # --- Dispatch (Arc<dyn>) ratchet ------------------------------------------
 # A companion metric for the "reduce traits & dispatch" goal (issue #6168 / the

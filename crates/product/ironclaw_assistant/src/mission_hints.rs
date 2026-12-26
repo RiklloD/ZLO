@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_orchestrator::engine::TurnCompletedListener;
 use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
+use ironclaw_product_contracts::app_settings::AppSettingsAsk;
 use ironclaw_product_contracts::mission::{
     GardenPlace, LookedAt, MissionHintEvent, MissionHintKind, MissionLiveVerb,
     MissionPresentDirective, WorkPlan, WorkPulse,
@@ -28,6 +29,8 @@ use ironclaw_turns::{
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
+
+use crate::app_settings::AppAsks;
 
 const BUS_CAPACITY: usize = 256;
 pub const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(250);
@@ -206,6 +209,7 @@ struct RawMissionHint {
     thread_id: Option<String>,
     live_verb: Option<MissionLiveVerb>,
     present: Option<MissionPresentDirective>,
+    app_settings: Option<AppSettingsAsk>,
 }
 
 impl RawMissionHint {
@@ -228,6 +232,7 @@ pub struct MissionHintBus {
     live_verbs: Arc<StdMutex<HashMap<String, LiveVerbEntry>>>,
     /// What each person had before them as they turned to Nova.
     places: Arc<StdMutex<HashMap<(TenantId, UserId), LookedAt>>>,
+    app_asks: AppAsks,
 }
 
 impl Default for MissionHintBus {
@@ -259,6 +264,7 @@ impl MissionHintBus {
             revision: Arc::new(AtomicU64::new(1)),
             live_verbs: Arc::new(StdMutex::new(HashMap::new())),
             places: Arc::new(StdMutex::new(HashMap::new())),
+            app_asks: AppAsks::default(),
         }
     }
 
@@ -353,6 +359,7 @@ impl MissionHintBus {
             thread_id,
             live_verb: None,
             present: None,
+            app_settings: None,
         });
         revision
     }
@@ -556,6 +563,26 @@ impl MissionHintBus {
             thread_id: Some(thread_id),
             live_verb: Some(live_verb),
             present: None,
+            app_settings: None,
+        });
+    }
+
+    pub(crate) fn app_asks(&self) -> &AppAsks {
+        &self.app_asks
+    }
+
+    /// Put a question about its own preferences to `caller`'s app. As an
+    /// activity without a thread it is nothing to an app that cannot answer.
+    pub(crate) fn notify_app_settings(&self, caller: &ProductSurfaceCaller, ask: AppSettingsAsk) {
+        self.send_raw(RawMissionHint {
+            tenant_id: caller.tenant_id.clone(),
+            user_id: Some(caller.user_id.clone()),
+            revision: self.next_revision(),
+            kind: MissionHintKind::Activity,
+            thread_id: None,
+            live_verb: None,
+            present: None,
+            app_settings: Some(ask),
         });
     }
 
@@ -574,6 +601,7 @@ impl MissionHintBus {
             thread_id: directive.thread_id.clone(),
             live_verb: None,
             present: Some(directive),
+            app_settings: None,
         });
         revision
     }
@@ -682,9 +710,9 @@ impl MissionHintBus {
             let mut last_sent: Option<Instant> = None;
 
             loop {
-                let immediate = pending
-                    .as_ref()
-                    .is_some_and(|e| matches!(e.kind, MissionHintKind::Present));
+                let immediate = pending.as_ref().is_some_and(|e| {
+                    matches!(e.kind, MissionHintKind::Present) || e.app_settings.is_some()
+                });
                 let can_send_now = pending.is_some()
                     && (immediate
                         || last_sent.is_none_or(|sent_at| sent_at.elapsed() >= coalesce_window));
@@ -733,6 +761,7 @@ impl MissionHintBus {
                                     live_verb: None,
                                     also: Vec::new(),
                                     present: None,
+                                    app_settings: None,
                                 });
                             }
                             Err(broadcast::error::RecvError::Closed) => return,
@@ -766,6 +795,7 @@ fn merge_pending(existing: Option<MissionHintEvent>, incoming: RawMissionHint) -
             live_verb: incoming.live_verb,
             also: Vec::new(),
             present: incoming.present,
+            app_settings: incoming.app_settings,
         },
         Some(mut prev) => {
             let first = prev.from.unwrap_or(prev.revision).min(incoming.revision);
@@ -790,6 +820,9 @@ fn merge_pending(existing: Option<MissionHintEvent>, incoming: RawMissionHint) -
             }
             if incoming.present.is_some() {
                 prev.present = incoming.present;
+            }
+            if incoming.app_settings.is_some() {
+                prev.app_settings = incoming.app_settings;
             }
             prev
         }

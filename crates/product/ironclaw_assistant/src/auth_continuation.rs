@@ -892,6 +892,7 @@ mod tests {
                 action: NotificationAction::OpenThread {
                     thread_id: ThreadId::new("thread-auth").expect("thread"),
                 },
+                note: None,
                 initial_state: NotificationInitialState::Open,
                 occurred_at: Utc::now(),
             })
@@ -985,6 +986,7 @@ mod tests {
                 action: NotificationAction::OpenThread {
                     thread_id: ThreadId::new("thread-auth").expect("thread"),
                 },
+                note: None,
                 initial_state: NotificationInitialState::Open,
                 occurred_at: Utc::now(),
             })

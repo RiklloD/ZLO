@@ -490,6 +490,7 @@ async fn production_product_surface_uses_the_durable_notification_inbox() {
                 action: ironclaw_notifications::NotificationAction::OpenThread { thread_id },
                 initial_state: ironclaw_notifications::NotificationInitialState::Open,
                 occurred_at: Utc::now(),
+                note: None,
             }),
     )
     .await
@@ -824,6 +825,7 @@ async fn runtime_replay_resolves_historical_terminal_approval_notification() {
             },
             initial_state: ironclaw_notifications::NotificationInitialState::Open,
             occurred_at: Utc::now(),
+            note: None,
         })
         .await
         .expect("seed unresolved approval notification");

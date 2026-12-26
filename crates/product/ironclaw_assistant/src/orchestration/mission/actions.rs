@@ -7,6 +7,9 @@ use ironclaw_host_api::ids::{ActivityId, ThreadId};
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{ProfileId, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_product_contracts::app_settings::{
+    APP_SETTINGS_ANSWER_COMMAND_ID, APP_SETTINGS_ASK_COMMAND_ID, AppSettingsRequest,
+};
 use ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest;
 use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::mission::*;
@@ -620,6 +623,14 @@ pub(in crate::orchestration) async fn dispatch_command(
         MISSION_PRESENT_COMMAND_ID => {
             let req: MissionPresentDirective = decode_mission_input(input)?;
             encode_mission_output(present(engine, caller, gates, req, mission_hints).await?)?
+        }
+        APP_SETTINGS_ASK_COMMAND_ID => {
+            let req: AppSettingsRequest = decode_mission_input(input)?;
+            encode_mission_output(mission_hints.ask_app(caller, req.change).await?)?
+        }
+        APP_SETTINGS_ANSWER_COMMAND_ID => {
+            mission_hints.app_answered(caller, decode_mission_input(input)?);
+            encode_mission_output(MissionAck::default())?
         }
         MISSION_READ_ANSWER_COMMAND_ID => {
             let for_nova = input

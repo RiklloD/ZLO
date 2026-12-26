@@ -1,6 +1,7 @@
 # ironclaw_notifications
 
-The durable, metadata-only user notification inbox domain. It owns notification
+The durable user notification inbox domain: metadata only, with one exception,
+the words of an automation's own note (below). It owns notification
 identity, recipient scoping, lifecycle timestamps, pagination, idempotent
 publication, and the filesystem-backed store contract.
 
@@ -20,6 +21,24 @@ The store persists through `ScopedFilesystem`, so composition selects the real
 backend and provides tenant/user-rewritten mounts. Records contain metadata and
 typed references only; prompts, replies, tool payloads, secrets, and backend
 diagnostics are forbidden.
+
+## The one kind with words
+
+`NotificationKind::AutomationNote` (`automation_note`, stable key `note`) is what
+the person's own script says to them (`zlo.notify`). It is the only kind that may
+carry text, and it must: a `NotificationNote { title, body }`, at most 120 and 500
+characters, without control characters (the body keeps its newlines). Publishing
+a note on any other kind, or this kind without one, is refused. It always opens the
+automation's thread and is born resolved by its producer.
+
+A script can write a note every few seconds, so unarchived notes may fill at most
+half of the record bound; past that a publish fails, and approvals keep their room.
+
+On disk a note's `kind` is `run_completed`, with the real one in the additive
+`kind_v2` and the words in `note`: a schema-v1 reader refuses an inbox with a kind
+it does not know. It shows a finished run of that thread instead. If it rewrites
+the inbox the words are lost, and the current reader tells the kind by the id,
+which must therefore end in `:note`.
 
 ## Producer safety contract
 
