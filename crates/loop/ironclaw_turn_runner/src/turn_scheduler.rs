@@ -128,6 +128,12 @@ impl TurnRunSchedulerConfig {
         self.inner.wake_channel_capacity()
     }
 
+    /// See [`ProcessSupervisorConfig::with_worker_lock_dir`].
+    pub fn with_worker_lock_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.inner = self.inner.with_worker_lock_dir(dir);
+        self
+    }
+
     pub fn with_max_concurrent_runs(mut self, maximum: usize) -> Self {
         self.inner = self.inner.with_max_concurrent_processes(maximum);
         self

@@ -1301,6 +1301,11 @@ pub struct FailProcessRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoverExpiredProcessLeasesRequest {
     pub now: Timestamp,
+    /// Workers proven to have ended. Their leases count as expired whatever
+    /// time they have left, and their work needs no grace window. Never name a
+    /// worker here that merely went quiet: it would be doubled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_workers: Vec<ProcessWorkerId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_filter: Option<ResourceScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

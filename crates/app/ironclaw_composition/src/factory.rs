@@ -394,6 +394,10 @@ pub(crate) struct RebornRuntimeStores {
     /// The host folder mounted at `/projects/workspace` (what `/workspace`
     /// names), set with `orchestrator`: workspace `@`-mentions read below it.
     pub(crate) workspace_host_root: Option<std::path::PathBuf>,
+    /// Where the process journal's workers prove that they live. Set only for
+    /// the embedded database, which no other computer can use at the same time;
+    /// a PostgreSQL journal recovers by lease time alone.
+    pub(crate) process_worker_lock_dir: Option<std::path::PathBuf>,
     /// Filled with `orchestrator` so the gate reads each thread's profile
     /// approval mode.
     pub(crate) profile_approval_engine: crate::profile_approval_mode::ProfileApprovalEngineSlot,

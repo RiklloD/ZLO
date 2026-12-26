@@ -1584,6 +1584,7 @@ pub(super) async fn build_backend_production(
         nova_surface: Arc::new(ironclaw_assistant::orchestration::NovaSurfaceHandle::new()),
         cli_bridge: None,
         workspace_host_root: None,
+        process_worker_lock_dir: None,
         profile_approval_engine,
         trigger_manual_fire_runner,
         trigger_create_hook,

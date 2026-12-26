@@ -1417,15 +1417,15 @@ where
             let Some(snapshot) = decode_process(&candidate)? else {
                 continue;
             };
-            let expired = snapshot
-                .lease
-                .as_ref()
-                .and_then(|lease| lease.lease_expires_at)
-                .is_some_and(|expires_at| expires_at <= request.now);
-            if !expired {
+            let over = snapshot.lease.as_ref().is_some_and(|lease| {
+                super::state::lease_is_over(lease, request.now, &request.ended_workers)
+            });
+            if over {
+                rows.push(candidate);
+            } else if request.ended_workers.is_empty() {
+                // Ordered by expiry: nothing behind this one is over either.
                 break;
             }
-            rows.push(candidate);
         }
     }
     Ok(rows)
