@@ -68,6 +68,39 @@ resolve_link() {
   printf '%s' "$p"
 }
 
+# Succeed only when $1 is strictly below $HOME after resolving links. The
+# lexical check rejects direct escapes and '..' components; the physical
+# check also catches a symlinked ancestor of a profile not created yet.
+profile_path_in_home() {
+  [ -n "${HOME:-}" ] || return 1
+  case "$1" in
+    "$HOME"/*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *'/../'*|*'/..'|../*) return 1 ;;
+    "$HOME"|"$HOME/") return 1 ;;
+  esac
+  [ ! -L "$1" ] || return 1
+  [ ! -d "$1" ] || return 1
+
+  home_real=$(cd "$HOME" 2>/dev/null && pwd -P) || return 1
+  probe=$1
+  while [ ! -d "$probe" ]; do
+    [ "$probe" != / ] || break
+    probe=$(dirname "$probe")
+  done
+  [ -d "$probe" ] || return 1
+  probe_real=$(cd "$probe" 2>/dev/null && pwd -P) || return 1
+  if [ "$home_real" = / ]; then
+    return 0
+  fi
+  case "$probe_real" in
+    "$home_real"|"$home_real"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # ZLO's data folder as the backend $1 resolves it: `config path --home`
 # prints only that path, after moving a pre-ZLO ~/.ironclaw/reborn to
 # ~/.zlo. Fails when the backend fails or prints anything but one
@@ -292,6 +325,11 @@ path_line() {
 write_path_block() {
   file=$(resolve_link "$1")
   line=$2
+  if ! profile_path_in_home "$file"; then
+    warn "$1 resolves to $file outside the installer home; left it as it is"
+    printf '  %s\n' "$line" >&2
+    return 1
+  fi
   [ "$file" = "$1" ] || say "$1 is a link; editing its target $file"
   # none: no block; ok: exactly one opening line followed by its closing
   # line; bad: anything else (unclosed, repeated, out of order).
@@ -495,7 +533,23 @@ main() {
     [ -x "$HOME/.cargo/bin/cargo" ] || {
       say "installing Rust (rustup)"
       # The repo pins its toolchain in rust-toolchain.toml; cargo fetches it on first build.
-      curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+      # Never pipe a network response straight into a shell: keep it in a private file,
+      # validate that it is a non-empty shell script, and remove it on every exit path.
+      tmp_rustup=$(mktemp "${TMPDIR:-/tmp}/zlo-rustup.XXXXXX") || die "could not create a private rustup temporary file"
+      trap 'rm -f "$tmp_rustup"' 0 1 2 15
+      chmod 600 "$tmp_rustup"
+      if ! curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$tmp_rustup"; then
+        die "could not download the rustup installer"
+      fi
+      [ -s "$tmp_rustup" ] || die "downloaded rustup installer is empty"
+      rustup_first_line=$(sed -n '1p' "$tmp_rustup") || die "could not read the downloaded rustup installer"
+      case "$rustup_first_line" in
+        '#!'*'/sh'*| '#!'*'/bash'*| '#!'*'/env sh'*| '#!'*'/env bash'*) ;;
+        *) die "downloaded rustup installer does not start with a shell shebang" ;;
+      esac
+      sh "$tmp_rustup" -y --no-modify-path --default-toolchain none
+      rm -f "$tmp_rustup"
+      trap - 0 1 2 15
     }
     PATH="$HOME/.cargo/bin:$PATH"
     export PATH

@@ -26,6 +26,20 @@ WGPU="$TOOLS/wgpu-$WGPU_VERSION"
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
 
+# Require one filename directly below an exact, pinned release prefix. The
+# callers separately allowlist the host/architecture used to build the name.
+require_release_url() {
+  local rest
+  case "$1" in
+    "$2"/*) ;;
+    *) die "refusing release URL outside $2: $1" ;;
+  esac
+  rest=${1#"$2"/}
+  case "$rest" in
+    ""|*/*|*..*|*'?'*|*'#'*) die "refusing non-canonical release URL: $1" ;;
+  esac
+}
+
 find_blood() {
   if [ -n "${BLOOD:-}" ]; then echo "$BLOOD"; return; fi
   for c in "$TOOLS/blood" "$HOME/.local/blood/blood" "$HOME/.blood/bin/blood"; do
@@ -44,20 +58,30 @@ install_toolchain() {
       *) die "no prebuilt Blood for $(uname -sm)" ;;
     esac
     tmp=$(mktemp -d)
-    local a="blood-$BLOOD_VERSION-$host.tar.gz" base="$BLOOD_REPO/releases/download/v$BLOOD_VERSION"
-    curl -fsSL "$base/$a" -o "$tmp/$a"
-    curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+    local a="blood-$BLOOD_VERSION-$host.tar.gz"
+    local base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+    require_release_url "$base/$a" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+    require_release_url "$base/SHA256SUMS.txt" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+    curl --proto '=https' --tlsv1.2 -fsSL "$base/$a" -o "$tmp/$a"
+    curl --proto '=https' --tlsv1.2 -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
     (cd "$tmp" && grep "  $a\$" SHA256SUMS.txt > one.sha256 &&
       if command -v sha256sum >/dev/null; then sha256sum -c one.sha256; else shasum -a 256 -c one.sha256; fi)
     mkdir -p "$TOOLS" && tar -xzf "$tmp/$a" -C "$TOOLS"
     rm -rf "$tmp"
   fi
   if [ "$(uname -s)" = Linux ] && [ ! -e "$WGPU/lib/libwgpu_native.a" ]; then
-    local arch sum
-    arch=$(uname -m); sum=WGPU_SHA256_$arch
+    local arch sum url
+    arch=$(uname -m)
+    case "$arch" in
+      x86_64) sum=WGPU_SHA256_x86_64 ;;
+      aarch64) sum=WGPU_SHA256_aarch64 ;;
+      *) die "no prebuilt wgpu-native for $arch" ;;
+    esac
     [ -n "${!sum:-}" ] || die "no prebuilt wgpu-native for $arch"
     tmp=$(mktemp -d)
-    curl -fsSL -o "$tmp/w.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-$arch-release.zip"
+    url="https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-$arch-release.zip"
+    require_release_url "$url" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION"
+    curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/w.zip" "$url"
     echo "${!sum}  $tmp/w.zip" | sha256sum -c -
     python3 -I -m zipfile -e "$tmp/w.zip" "$tmp/w"
     mkdir -p "$TOOLS"

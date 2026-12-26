@@ -202,13 +202,27 @@ fn read_token_file_checked(path: &Path) -> anyhow::Result<Option<String>> {
 /// `onboard --dry-run` — on the principle that a wrongly-permissioned but
 /// otherwise valid token should be repaired in place rather than
 /// rejected (repair-over-reject: least user breakage, and it matches the
-/// 0600 discipline [`write_token_file`] already enforces for freshly
+/// 0600 discipline [`write_token_file_locked`] already enforces for freshly
 /// written tokens).
 #[cfg(unix)]
 fn repair_token_file_mode(path: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let metadata =
-        fs::metadata(path).with_context(|| format!("stat {} for mode repair", path.display()))?;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options
+        .open(path)
+        .with_context(|| format!("open {} for mode repair", path.display()))?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("stat {} for mode repair", path.display()))?;
+    if !metadata.is_file() {
+        anyhow::bail!(
+            "{} is not a regular file; refusing to repair its permissions",
+            path.display()
+        );
+    }
     let mode = metadata.permissions().mode() & 0o777;
     if mode == 0o600 {
         return Ok(());
@@ -219,7 +233,9 @@ fn repair_token_file_mode(path: &Path) -> anyhow::Result<()> {
         mode = format!("{mode:o}"),
         "repairing WebChat v2 token file permissions to 0600"
     );
-    fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    // Change the already-open, no-follow handle rather than a path that could
+    // have been swapped for a symlink since the token was read.
+    file.set_permissions(fs::Permissions::from_mode(0o600))
         .with_context(|| format!("repair permissions on {}", path.display()))
 }
 
@@ -245,6 +261,115 @@ pub(crate) fn webui_token_file_is_valid(reborn_home: &Path) -> anyhow::Result<bo
     )
 }
 
+/// An exclusive OS lock for one WebUI token file. The lock is released when
+/// the guard is dropped (or the process exits), including on error paths.
+struct TokenFileLock {
+    _file: fs::File,
+}
+
+/// Create the token directory if needed and make it private. A symlink or
+/// non-directory at the directory path is refused rather than followed.
+fn ensure_token_directory(parent: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    let metadata =
+        fs::symlink_metadata(parent).with_context(|| format!("stat {}", parent.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        anyhow::bail!(
+            "{} is not a plain directory; refusing to store the WebChat v2 token there",
+            parent.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("set permissions on {}", parent.display()))?;
+    }
+    Ok(())
+}
+
+/// Take the exclusive sibling `.lock` for `path`. The lock file is created
+/// with `0600` permissions and is never followed through a final symlink.
+fn lock_token_file(path: &Path) -> anyhow::Result<TokenFileLock> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("{} has no parent directory", path.display()))?;
+    ensure_token_directory(parent)?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("{} has no file name", path.display()))?;
+    let mut lock_name = file_name.to_os_string();
+    lock_name.push(".lock");
+    let lock_path = path.with_file_name(lock_name);
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // O_NONBLOCK also prevents a planted FIFO from blocking lock setup.
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            anyhow::bail!(
+                "{} is a symlink; refusing to lock the WebChat v2 token through it",
+                lock_path.display()
+            );
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).with_context(|| format!("stat {}", lock_path.display())),
+    }
+
+    let file = options
+        .open(&lock_path)
+        .with_context(|| format!("open {}", lock_path.display()))?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("stat {}", lock_path.display()))?;
+    if !metadata.is_file() {
+        anyhow::bail!(
+            "{} is not a regular file; refusing to lock the WebChat v2 token through it",
+            lock_path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("set permissions on {}", lock_path.display()))?;
+    }
+    file.lock()
+        .with_context(|| format!("lock {}", lock_path.display()))?;
+    Ok(TokenFileLock { _file: file })
+}
+
+/// Refuse to replace a token path that is a symlink or another non-regular
+/// file. The caller holds [`TokenFileLock`] while doing this check and write.
+fn reject_unsafe_token_path(path: &Path) -> anyhow::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            anyhow::bail!(
+                "{} is a symlink; refusing to replace the WebChat v2 token file",
+                path.display()
+            );
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            anyhow::bail!(
+                "{} is not a regular file; refusing to replace the WebChat v2 token file",
+                path.display()
+            );
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("stat {}", path.display())),
+    }
+}
+
 /// Ensure `<reborn_home>/webui-token` holds a valid (>= entropy floor)
 /// token, generating and writing one with `0600` permissions (unix) if
 /// none exists yet.
@@ -257,22 +382,25 @@ pub(crate) fn webui_token_file_is_valid(reborn_home: &Path) -> anyhow::Result<bo
 /// (never silently treated as "missing, go ahead and overwrite it").
 pub(crate) fn ensure_webui_token_file(reborn_home: &Path) -> anyhow::Result<FileWriteAction> {
     let file_path = webui_token_file_path(reborn_home);
-    // One read decides: a second look could see a file the desktop app's
-    // backend created (and already accepted) in between, and replace it.
+    // Keep the lock across the read, mode repair, and write: another process
+    // cannot replace the file between deciding what to do and doing it.
+    let lock = lock_token_file(&file_path)?;
     match read_token_file_checked(&file_path)? {
-        // No file: create it the same no-clobber way `serve` does; losing
-        // that race keeps the winner's token.
-        None => Ok(if provision_missing_webui_token_file(reborn_home)? {
-            FileWriteAction::Wrote
-        } else {
-            FileWriteAction::Preserved
-        }),
+        // No file: create it the same no-clobber way `serve` does. The lock
+        // serializes the check; persist_noclobber remains a second guard.
+        None => Ok(
+            if provision_missing_webui_token_file_locked(&file_path, &lock)? {
+                FileWriteAction::Wrote
+            } else {
+                FileWriteAction::Preserved
+            },
+        ),
         Some(contents) if contents.trim().len() >= WEBUI_TOKEN_MIN_BYTES => {
             repair_token_file_mode(&file_path)?;
             Ok(FileWriteAction::Preserved)
         }
         Some(_) => {
-            write_token_file(&file_path, &generate_webui_token())?;
+            write_token_file_locked(&file_path, &generate_webui_token(), &lock)?;
             Ok(FileWriteAction::Overwrote)
         }
     }
@@ -289,8 +417,9 @@ pub(crate) fn ensure_webui_token_file(reborn_home: &Path) -> anyhow::Result<File
 /// the operator before calling this).
 pub(crate) fn rotate_webui_token_file(reborn_home: &Path) -> anyhow::Result<()> {
     let file_path = webui_token_file_path(reborn_home);
+    let lock = lock_token_file(&file_path)?;
     let token = generate_webui_token();
-    write_token_file(&file_path, &token)
+    write_token_file_locked(&file_path, &token, &lock)
 }
 
 /// Create `<reborn_home>/webui-token` with a fresh token when no file is
@@ -303,11 +432,22 @@ pub(crate) fn rotate_webui_token_file(reborn_home: &Path) -> anyhow::Result<()> 
 /// the same home at once agree on one token instead of each keeping its own.
 pub(crate) fn provision_missing_webui_token_file(reborn_home: &Path) -> anyhow::Result<bool> {
     let file_path = webui_token_file_path(reborn_home);
-    if read_token_file_checked(&file_path)?.is_some() {
+    let lock = lock_token_file(&file_path)?;
+    provision_missing_webui_token_file_locked(&file_path, &lock)
+}
+
+/// The locked form of [`provision_missing_webui_token_file`]. The caller
+/// must already hold `lock`; keeping this separate avoids recursive locking
+/// when [`ensure_webui_token_file`] takes the same lock.
+fn provision_missing_webui_token_file_locked(
+    file_path: &Path,
+    lock: &TokenFileLock,
+) -> anyhow::Result<bool> {
+    if read_token_file_checked(file_path)?.is_some() {
         return Ok(false);
     }
     let token = generate_webui_token();
-    match write_token_file_inner(&file_path, &token, Persist::NoClobber) {
+    match write_token_file_inner(file_path, &token, Persist::NoClobber, lock) {
         Ok(()) => Ok(true),
         Err(WriteTokenError::AlreadyExists) => Ok(false),
         Err(WriteTokenError::Other(error)) => Err(error),
@@ -325,9 +465,10 @@ fn generate_webui_token() -> String {
 }
 
 /// Write `token` to `path` atomically (temp file + rename) with `0600`
-/// permissions on unix, creating the parent directory if needed.
-fn write_token_file(path: &Path, token: &str) -> anyhow::Result<()> {
-    match write_token_file_inner(path, token, Persist::Replace) {
+/// permissions on unix. The caller holds the sibling OS lock; passing the
+/// guard here makes it impossible to accidentally use this helper unlocked.
+fn write_token_file_locked(path: &Path, token: &str, lock: &TokenFileLock) -> anyhow::Result<()> {
+    match write_token_file_inner(path, token, Persist::Replace, lock) {
         Ok(()) => Ok(()),
         Err(WriteTokenError::AlreadyExists) => Err(anyhow::anyhow!(
             "{} appeared while it was being replaced",
@@ -357,9 +498,15 @@ impl From<anyhow::Error> for WriteTokenError {
     }
 }
 
-fn write_token_file_inner(path: &Path, token: &str, mode: Persist) -> Result<(), WriteTokenError> {
+fn write_token_file_inner(
+    path: &Path,
+    token: &str,
+    mode: Persist,
+    _lock: &TokenFileLock,
+) -> Result<(), WriteTokenError> {
     use std::io::Write as _;
 
+    reject_unsafe_token_path(path).map_err(WriteTokenError::Other)?;
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("{} has no parent directory", path.display()))?;
@@ -476,7 +623,21 @@ pub(crate) fn resolve_webui_token(
     // propagates real I/O errors instead of reading them as "absent" —
     // an unreadable token file must fail closed here, not silently fall
     // through to the "neither source found" error below.
-    let file_value = read_token_file_checked(&file_path)?
+    let initial_file_value = read_token_file_checked(&file_path)?;
+    // If a file existed, serialize the acceptance/mode-repair path with
+    // rotation and re-read after taking the lock. The guard stays alive
+    // through the match below; a missing file remains a read-only miss.
+    let lock = if initial_file_value.is_some() {
+        Some(lock_token_file(&file_path)?)
+    } else {
+        None
+    };
+    let current_file_value = if lock.is_some() {
+        read_token_file_checked(&file_path)?
+    } else {
+        initial_file_value
+    };
+    let file_value = current_file_value
         .map(|contents| contents.trim().to_string())
         .filter(|trimmed| !trimmed.is_empty());
 
@@ -738,6 +899,71 @@ mod tests {
         rotate_webui_token_file(dir.path()).expect("rotate must succeed");
 
         assert!(webui_token_file_is_valid(dir.path()).expect("query must succeed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rotate_webui_token_file_is_locked_atomic_and_preserves_private_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755))
+            .expect("loosen home permissions");
+        let home = dir.path().to_path_buf();
+        ensure_webui_token_file(&home).expect("seed token");
+
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let home = home.clone();
+                std::thread::spawn(move || rotate_webui_token_file(&home))
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("rotation thread").expect("rotate");
+        }
+
+        let path = webui_token_file_path(&home);
+        assert!(webui_token_file_is_valid(&home).expect("valid rotated token"));
+        let mode = |path: &Path| {
+            fs::metadata(path)
+                .expect("stat private token path")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&home), 0o700, "home must be private");
+        assert_eq!(mode(&path), 0o600, "token must be 0600");
+        assert_eq!(
+            mode(&dir.path().join("webui-token.lock")),
+            0o600,
+            "lock file must be 0600"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rotate_webui_token_file_rejects_a_symlink_without_touching_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("elsewhere");
+        fs::write(&target, VALID_TOKEN).expect("write symlink target");
+        let path = webui_token_file_path(dir.path());
+        std::os::unix::fs::symlink(&target, &path).expect("create symlink");
+
+        let error = rotate_webui_token_file(dir.path())
+            .expect_err("rotation must refuse a symlinked token path");
+        assert!(error.to_string().contains("symlink"), "error: {error}");
+        assert!(
+            fs::symlink_metadata(&path)
+                .expect("stat symlink")
+                .file_type()
+                .is_symlink(),
+            "the symlink must remain in place"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("read symlink target"),
+            VALID_TOKEN,
+            "rotation must not write through the symlink"
+        );
     }
 
     #[test]
