@@ -168,3 +168,23 @@ five seconds, off-screen on Wayland at 1440x900, the Intel chip, the computer co
 | `mission-ember` | 128 | 42 |
 
 So neither costs more than two runs of one build differ by. At rest all of them draw nothing: 4 ms of processor time a second.
+
+## The garden under a conversation (2026-12-26)
+
+While an agent works the garden moves sixty times a second. It did so too under a whole conversation, where nobody sees it.
+Now what moves in it without end waits there (`zlo.mission.stage.covered`): under a whole conversation, any pane in a narrow
+window and an opened picture, one second after that came. A flight still arrives, and the garden goes on at its pace, from where it
+stood, with the first frame in which it is seen. Off-screen on Wayland at 1440x900, the Intel chip, the computer quiet, one agent at
+work, median of five runs in turns:
+
+| | Before | After |
+|---|---|---|
+| A finished conversation over it: frames a second | 60 | 0.7 |
+| the same, processor | 513 ms a second | 8 |
+| the same, graphics chip | 410 million cycles a second | under 1 |
+| A conversation that is being answered over it: frames a second | 60 | 54 |
+| the same, processor | 630 ms a second | 640 |
+| the same, graphics chip | 407 million cycles a second | 81 |
+| The garden in view: frames a second | 60 | 59 |
+
+A conversation that is being answered asks for its own frames, so there only the chip is spared.
