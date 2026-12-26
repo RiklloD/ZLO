@@ -40,10 +40,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::CapabilityPermissionStoreError as ToolPermissionStoreError;
 
-/// Default for the auto-approve toggle when a user has never set it. ON so new
-/// users aren't prompted per tool call. Single source of truth — the dispatch
-/// path and the settings API both resolve unset state through this.
-pub const AUTO_APPROVE_DEFAULT_ENABLED: bool = true;
+/// Default for the auto-approve toggle when a user has never set it. OFF so
+/// fresh users get an explicit opt-in rather than silent auto-approval for
+/// `SpawnProcess`, `WriteFilesystem`, `DeleteFilesystem`, `Network`, and
+/// `UseSecret`. Single source of truth — the dispatch path and the settings
+/// API both resolve unset state through this.
+pub const AUTO_APPROVE_DEFAULT_ENABLED: bool = false;
 
 const SETTING_PREFIX: &str = "/approvals/auto-approve";
 const SETTING_CAS_RETRY_ATTEMPTS: usize = 3;
@@ -359,9 +361,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn defaults_to_enabled_when_unset() {
+    async fn defaults_to_disabled_when_unset() {
         let store = memory_store();
-        assert!(store.is_enabled(&scope("alice", None, None)).await.unwrap());
+        assert!(!store.is_enabled(&scope("alice", None, None)).await.unwrap());
     }
 
     #[tokio::test]
@@ -413,7 +415,7 @@ mod tests {
             .await
             .unwrap();
         // Explicit off for bob so the per-user isolation assertion doesn't ride
-        // on the unset default (which is now ON).
+        // on the unset default (which is now OFF).
         store
             .set(input(scope("bob", None, None), false))
             .await
