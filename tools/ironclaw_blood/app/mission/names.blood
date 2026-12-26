@@ -36,6 +36,10 @@ pub fn at(s: zlo.State, x: f32, y: f32) -> Option<zlo.mission.model.NodeId> {
         }
         for g in rig.globes { if if named { on_words(g.tag, x, y, 0.0) } else { on_disc(g.tag, x, y) } { return .Some(.Profile(g.id.clone())) } }
     }
+    // Visible bodies and labels always win over the spot a planet rose from.
+    if s.mission.hover is .Some(.Profile(id)) {
+        for g in rig.globes { if g.id == id && g.over_resting_disc(x, y) { return .Some(.Profile(id.clone())) } }
+    }
     .None
 }
 
