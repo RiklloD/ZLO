@@ -505,16 +505,6 @@ pub struct MissionAttentionResponse {
     pub items: Vec<AttentionItem>,
 }
 
-/// Presence mode controlling Nova's escalation ladder.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MissionPresenceMode {
-    #[default]
-    Here,
-    Away,
-    Quiet,
-}
-
 /// Payload-light SSE hint kind on `/api/webchat/v2/mission/events`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -19,7 +19,6 @@
 //! So this module is field shapes plus the `serde` contract, and nothing that
 //! validates, decodes, or dispatches.
 
-use ironclaw_host_api::turn::SanitizedCancelReason;
 use serde::{Deserialize, Serialize};
 
 /// Browser body for WebUI create-thread mutation.
@@ -264,28 +263,6 @@ pub struct ProductResolveGateRequest {
     pub feedback: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProductCancelReason {
-    UserRequested,
-    Superseded,
-    Timeout,
-    OperatorRequested,
-    Policy,
-}
-
-impl From<ProductCancelReason> for SanitizedCancelReason {
-    fn from(value: ProductCancelReason) -> Self {
-        match value {
-            ProductCancelReason::UserRequested => Self::UserRequested,
-            ProductCancelReason::Superseded => Self::Superseded,
-            ProductCancelReason::Timeout => Self::Timeout,
-            ProductCancelReason::OperatorRequested => Self::OperatorRequested,
-            ProductCancelReason::Policy => Self::Policy,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "resolution", rename_all = "snake_case")]
 pub enum ProductGateResolution {
@@ -382,33 +359,11 @@ mod tests {
         assert!(anchored_parts("").is_empty());
     }
 
-    /// The list-request builders are the only way a caller narrows a read, and
-    /// each setter is the difference between a bounded page and a full-table
-    /// scan. They are consumed through `?limit=`/`?cursor=` query decoding, so
-    /// a setter writing the wrong field is invisible until a page misbehaves.
-    #[test]
-    fn list_request_builders_set_exactly_the_field_they_name() {
-        let threads = ProductListThreadsRequest::default()
-            .set_limit(25)
-            .set_cursor("cursor-9");
-        assert_eq!(threads.limit, Some(25));
-        assert_eq!(threads.cursor.as_deref(), Some("cursor-9"));
-
-        // The defaults are the contract for a caller that sets nothing: an
-        // unset limit means "service default", and completed automations are
-        // excluded unless asked for.
-        let untouched = ProductListAutomationsRequest::default();
-        assert_eq!(untouched.limit, None);
-        assert_eq!(untouched.run_limit, None);
-        assert!(!untouched.include_completed);
-        assert!(!ProductListThreadsRequest::default().needs_approval);
-    }
-
     /// The wire tag set is the browser contract; a renamed variant silently
     /// breaks every deployed client, so the encoding is pinned here rather than
     /// only where the value is produced.
     #[test]
-    fn gate_resolution_and_cancel_reason_keep_their_wire_tags() {
+    fn gate_resolution_keeps_its_wire_tags() {
         assert_eq!(
             serde_json::to_value(ProductGateResolution::Approved { always: true })
                 .expect("serialize"),
@@ -425,14 +380,6 @@ mod tests {
             })
             .expect("serialize"),
             serde_json::json!({"resolution": "credential_provided", "credential_ref": "cred-1"})
-        );
-        assert_eq!(
-            serde_json::to_value(ProductCancelReason::OperatorRequested).expect("serialize"),
-            serde_json::json!("operator_requested")
-        );
-        assert_eq!(
-            SanitizedCancelReason::from(ProductCancelReason::Superseded),
-            SanitizedCancelReason::Superseded
         );
     }
 

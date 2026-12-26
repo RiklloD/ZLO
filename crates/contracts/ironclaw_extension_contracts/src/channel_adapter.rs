@@ -11,10 +11,6 @@
 //! authenticated-session ingress, so that manifest mode intentionally requires
 //! no ingress implementation. The package never reports metadata (the resolved
 //! manifest is the authority) and never touches the delivery store.
-//!
-//! These DTOs are the seam between generic host pipelines and concrete
-//! protocol crates; the old metadata-carrying `ProductAdapter` is retired as
-//! its callers cut over (implementation.md §5).
 
 use std::sync::Arc;
 
@@ -124,16 +120,6 @@ pub trait ChannelDelivery: Send + Sync {
 /// ([`ReplyTransport::reconciles_at`](crate::channel::ReplyTransport::reconciles_at));
 /// `check_binding` proves every manifest axis agrees with its implementation
 /// at activation.
-///
-/// What left the trait entirely, and where it went:
-/// - `activate`/`cleanup` → `[channel.ingress.registration]` /
-///   `[channel.ingress.deregistration]` recipes the host runs through
-///   existing restricted egress with existing credential injection.
-/// - notification delivery → [`ChannelDelivery::deliver`]. One run can stream an answer
-///   into an open tab *and* fire a push; those are two axes, not two intents.
-/// - the three notification-setup methods → host-owned per-user delivery
-///   registrations, so the host can answer "is this user set up?" before a
-///   send instead of discovering it inside the vendor path.
 ///
 /// Ingress has the same complete-envelope shape as output: one translator
 /// method each way. [`ChannelIngress::receive`] resolves vendor handles before

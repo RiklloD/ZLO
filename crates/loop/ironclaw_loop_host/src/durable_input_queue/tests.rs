@@ -864,7 +864,7 @@ async fn in_memory_handoff_store_conformance() {
 async fn withdraw_takes_back_only_an_unread_steer_from_an_open_queue() {
     for durable in [true, false] {
         let thread_service = Arc::new(InMemorySessionThreadService::default());
-        let queue: Box<dyn ConformanceQueueDyn> = if durable {
+        let queue: Box<dyn ConformanceQueue> = if durable {
             Box::new(durable_queue(Arc::clone(&thread_service)))
         } else {
             Box::new(in_memory_queue(Arc::clone(&thread_service)))
@@ -910,9 +910,6 @@ async fn withdraw_takes_back_only_an_unread_steer_from_an_open_queue() {
         );
     }
 }
-
-trait ConformanceQueueDyn: HostInputQueue + HostInputEnqueuePort + HostInputQueueReconcile {}
-impl<Q: HostInputQueue + HostInputEnqueuePort + HostInputQueueReconcile> ConformanceQueueDyn for Q {}
 
 /// The origin cursor is the unique run-start position: the first enqueued
 /// input's cursor is sequence 1, strictly after origin (sequence 0), and a
@@ -1478,12 +1475,9 @@ async fn conformance_terminal_reconcile_settles_and_stays_settled<Q: Conformance
         .expect("reconcile");
     assert_eq!(rejected, vec![accepted.message_id]);
 
-    // NOTE: once the closed queue fully settles, its record is reclaimed and
-    // the tombstone goes with it — this pins the window where the closed
-    // record still exists (an unsettled sibling row keeps it alive). Here the
-    // queue settled, so a late enqueue recreates a fresh queue; the admission
-    // layer's run-state re-check is what rejects it in production. What must
-    // hold at THIS seam: reconciling again stays a no-op and nothing is
+    // The record is reclaimed, so a late enqueue would create a fresh queue;
+    // the admission layer's run-state re-check rejects it in production. What
+    // must hold at THIS seam: reconciling again stays a no-op and nothing is
     // redelivered.
     let again = queue
         .settle_unconsumed(run_id, RunQueueEnding::Stopped)

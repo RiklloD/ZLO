@@ -1,6 +1,6 @@
 use ironclaw_product_contracts::prompt_source::BlockedAuthPromptRequest;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -24,8 +24,8 @@ use ironclaw_loop_contracts::{
 };
 use ironclaw_product_contracts::approval_prompt::{ApprovalAsk, is_approval_gate_ref};
 use ironclaw_product_contracts::outbound::{
-    GatePromptView, ProductGateKind, ProductOutboundPayload, ProductProjectionItem,
-    ProductProjectionState,
+    GatePromptView, PROJECTION_TEXT_MAX_BYTES, ProductGateKind, ProductOutboundPayload,
+    ProductProjectionItem, ProductProjectionState,
 };
 use ironclaw_threads::{FinalizedAssistantMessageByRunRequest, SessionThreadService, ThreadScope};
 use ironclaw_turns::{
@@ -41,6 +41,8 @@ use ironclaw_host_api::failure::summary::{
     checkpoint_rejection_host_explanation_from_detail, pinned_failure_summary_for_category,
     reborn_failure_summary_for_category_and_detail,
 };
+
+use super::PRODUCT_BASELINE_FINISHED_RUNS;
 
 pub(super) const WEBUI_TURN_EVENT_PAGE_LIMIT: usize = 256;
 const FAILURE_EXPLANATION_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -197,19 +199,26 @@ impl TurnEventBridge {
                 payloads: Vec::new(),
             });
         };
+        // A subscriber without a cursor has the transcript from the timeline
+        // and wants how the thread stands. Replaying from the origin cost a
+        // transcript read and three frames for every turn ever taken. One with
+        // a cursor is owed every event it missed.
+        let from_head = after.is_none();
         let mut after_cursor = after;
         let mut payloads = Vec::new();
         let mut next_cursor;
         loop {
-            let page = match service
-                .updates(TurnEventProjectionRequest {
-                    scope: scope.clone(),
-                    owner_user_id: Some(caller_user_id.clone()),
-                    after: after_cursor.clone(),
-                    limit: WEBUI_TURN_EVENT_PAGE_LIMIT,
-                })
-                .await
-            {
+            let request = TurnEventProjectionRequest {
+                scope: scope.clone(),
+                owner_user_id: Some(caller_user_id.clone()),
+                after: after_cursor.clone(),
+                limit: WEBUI_TURN_EVENT_PAGE_LIMIT,
+            };
+            let page = match if from_head {
+                service.tail(request).await
+            } else {
+                service.updates(request).await
+            } {
                 Ok(page) => page,
                 Err(TurnEventProjectionError::RebaseRequired {
                     requested,
@@ -248,8 +257,13 @@ impl TurnEventBridge {
                 external_calls: external_calls.as_deref(),
                 thread_service,
             };
-            payloads.extend(turn_event_payloads_for_page(context, page.entries).await?);
-            if !page.truncated || after_cursor.as_ref() == Some(&page.next_cursor) {
+            let entries = if from_head {
+                baseline_turn_events(page.entries)
+            } else {
+                page.entries
+            };
+            payloads.extend(turn_event_payloads_for_page(context, entries).await?);
+            if from_head || !page.truncated || after_cursor.as_ref() == Some(&page.next_cursor) {
                 break;
             }
             after_cursor = Some(page.next_cursor);
@@ -271,6 +285,27 @@ struct TurnEventPayloadContext<'a> {
     approval_requests: Option<&'a dyn ApprovalRequestStorePort>,
     external_calls: Option<&'a dyn ExternalToolCatalog>,
     thread_service: Option<&'a dyn SessionThreadService>,
+}
+
+/// How each run of `newest` stands, by its last event: the runs still going,
+/// those that did not end well, and the newest that did.
+fn baseline_turn_events(newest: Vec<TurnLifecycleEvent>) -> Vec<TurnLifecycleEvent> {
+    let mut seen = HashSet::new();
+    let mut completed = 0;
+    let mut baseline = newest
+        .into_iter()
+        .rev()
+        .filter(|event| projects_run_status(&event.kind) && seen.insert(event.run_id))
+        .filter(|event| {
+            if event.status != TurnStatus::Completed {
+                return true;
+            }
+            completed += 1;
+            completed <= PRODUCT_BASELINE_FINISHED_RUNS
+        })
+        .collect::<Vec<_>>();
+    baseline.reverse();
+    baseline
 }
 
 async fn turn_event_payloads_for_page(
@@ -396,6 +431,11 @@ async fn finalized_reply_projection_item(
     let Some(body) = message.content else {
         return Ok(None);
     };
+    // Longer than an event may carry: the run still completes, and its end is
+    // when a client reads the thread timeline, which has the whole text.
+    if body.len() > PROJECTION_TEXT_MAX_BYTES {
+        return Ok(None);
+    }
     Ok(Some(ProductProjectionItem::Text {
         id: message.message_id.to_string(),
         run_id: Some(event.run_id),

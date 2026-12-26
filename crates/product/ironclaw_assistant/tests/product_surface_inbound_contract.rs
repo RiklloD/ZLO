@@ -8,9 +8,9 @@ use ironclaw_assistant::{
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, ThreadId, UserId};
 use ironclaw_host_api::turn::{DENIAL_FEEDBACK_MAX_CHARS, DenialFeedback};
 use ironclaw_product_contracts::inbound_requests::{
-    ProductCancelReason, ProductCancelRunRequest, ProductCreateThreadRequest,
-    ProductGateResolution, ProductInboundAttachment, ProductResolveGateRequest,
-    ProductRetryRunRequest, ProductSubmitTurnRequest,
+    ProductCancelRunRequest, ProductCreateThreadRequest, ProductGateResolution,
+    ProductInboundAttachment, ProductResolveGateRequest, ProductRetryRunRequest,
+    ProductSubmitTurnRequest,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceValidationCode,
@@ -545,14 +545,6 @@ fn cancel_reason_defaults_to_user_requested() {
     };
 
     assert_eq!(request.reason, SanitizedCancelReason::UserRequested);
-}
-
-#[test]
-fn cancel_reason_serializes_as_snake_case() {
-    assert_eq!(
-        serde_json::to_value(ProductCancelReason::Policy).expect("reason json"),
-        json!("policy")
-    );
 }
 
 fn b64(bytes: &[u8]) -> String {

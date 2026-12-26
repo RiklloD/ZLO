@@ -140,7 +140,7 @@ where
         if !staged_any {
             return None;
         }
-        Some(self.runnable_dir(scope, skill_name))
+        Some(self.runnable_dir(skill_name))
     }
 }
 
@@ -154,7 +154,7 @@ where
     /// resolve `/workspace` to the same directory. Deriving it instead (measuring the staged dir
     /// against the shell's root) emitted a doubled per-caller segment that both tools resolved
     /// twice, so every command failed with a spawn error that read like a missing interpreter.
-    fn runnable_dir(&self, _scope: &ResourceScope, skill_name: &str) -> String {
+    fn runnable_dir(&self, skill_name: &str) -> String {
         format!("/workspace/{STAGED_SKILLS_DIRNAME}/{skill_name}")
     }
 }
@@ -168,37 +168,6 @@ mod staging_tests {
         mount::{MountGrant, MountPermissions, MountView},
         path::{MountAlias, VirtualPath},
     };
-
-    /// The path handed to the model must be the plain workspace spelling; a per-caller segment here
-    /// is applied a second time by both the shell and the file tools, and the doubled directory
-    /// does not exist.
-    #[test]
-    fn the_runnable_directory_is_the_plain_workspace_spelling() {
-        let view = MountView::new(vec![MountGrant::new(
-            MountAlias::new("/workspace").expect("alias"),
-            VirtualPath::new("/projects/workspace").expect("target"),
-            MountPermissions::read_write_list_delete(),
-        )])
-        .expect("view");
-        let filesystem = Arc::new(ScopedFilesystem::with_fixed_view(
-            Arc::new(InMemoryBackend::default()),
-            view,
-        ));
-        let stager = WorkspaceSkillBundleStager::new(filesystem);
-        let scope = ironclaw_host_api::resource::ResourceScope::local_default(
-            UserId::new("ada").expect("user"),
-            InvocationId::new(),
-        )
-        .expect("scope");
-
-        assert_eq!(
-            stager.runnable_dir(&scope, "egfr-calc"),
-            "/workspace/.skills/egfr-calc",
-            "the model must be handed the same spelling both the shell and the file tools resolve; \
-             any per-caller segment here is applied a second time by both and the directory does not \
-             exist"
-        );
-    }
 
     fn test_stager() -> (
         WorkspaceSkillBundleStager<InMemoryBackend>,

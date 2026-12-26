@@ -657,45 +657,6 @@ async fn runtime_capability_failure_preserves_scrubbed_cause_through_resolution(
 }
 
 #[tokio::test]
-async fn runtime_capability_failure_without_backend_message_inlines_fallback_diagnostic() {
-    let capability_id = CapabilityId::new("demo.echo").expect("valid capability id");
-    let provider_id = ExtensionId::new("demo").expect("valid provider id");
-    let failure =
-        RuntimeCapabilityFailure::new(capability_id.clone(), FailureKind::OperationFailed, None);
-    let port = runtime_capability_port(
-        &capability_id,
-        &provider_id,
-        Arc::new(QueuedHostRuntime::new(
-            vec![visible_capability(
-                capability_id.clone(),
-                provider_id.clone(),
-            )],
-            vec![Ok(RuntimeCapabilityOutcome::Failed(failure))],
-        )),
-        Arc::new(RecordingResultWriter::default()),
-        dummy_milestone_sink(),
-        "thread-runtime-capability-missing-diagnostic",
-    )
-    .await;
-
-    let outcome = invoke_visible_runtime_capability(&port)
-        .await
-        .expect("runtime failure maps to a recoverable loop outcome");
-    let Resolution::Done(outcome) = outcome else {
-        panic!("expected a recoverable failure");
-    };
-    let Some(ModelFailureDiagnostic::Diagnostic { text }) = outcome.verdict.diagnostic() else {
-        panic!("a missing backend message must not produce a bare failure category");
-    };
-    assert!(
-        text.as_str()
-            .contains("did not provide additional diagnostic detail"),
-        "unexpected fallback diagnostic: {}",
-        text.as_str()
-    );
-}
-
-#[tokio::test]
 async fn runtime_capability_unavailable_returns_failed_outcome_and_emits_failure_milestone() {
     let capability_id = CapabilityId::new("demo.echo").expect("valid capability id");
     let provider_id = ExtensionId::new("demo").expect("valid provider id");

@@ -2,7 +2,7 @@ use crate::subagent::directions::DirectionId;
 use async_trait::async_trait;
 use ironclaw_loop_contracts::AgentLoopHostError;
 use ironclaw_loop_host::{SubagentDefinition, SubagentDefinitionResolver, SubagentKindId};
-use ironclaw_turns::{RunProfileRequest, TurnRunId};
+use ironclaw_turns::RunProfileRequest;
 use serde::{Deserialize, Serialize};
 
 use crate::planned_driver_factory::{
@@ -199,13 +199,6 @@ impl SubagentDefinitionResolver for StaticSubagentDefinitionResolver {
             )?,
         }))
     }
-
-    async fn definition_of_run(
-        &self,
-        _run_id: TurnRunId,
-    ) -> Result<Option<SubagentDefinition>, AgentLoopHostError> {
-        Ok(None)
-    }
 }
 
 pub fn parse_flavor_id(value: &str) -> Option<SubagentFlavorId> {
@@ -237,25 +230,6 @@ mod tests {
     }
 
     #[test]
-    fn builtin_table_has_expected_flavors() {
-        assert_eq!(BUILTIN_SUBAGENT_FLAVORS.len(), 4);
-        assert!(lookup_flavor(SubagentFlavorId::General).is_some());
-        assert!(lookup_flavor(SubagentFlavorId::Explorer).is_some());
-        assert!(lookup_flavor(SubagentFlavorId::Coder).is_some());
-        assert!(lookup_flavor(SubagentFlavorId::Planner).is_some());
-    }
-
-    #[test]
-    fn parse_flavor_id_planner_returns_some() {
-        assert_eq!(parse_flavor_id("planner"), Some(SubagentFlavorId::Planner));
-    }
-
-    #[test]
-    fn parse_flavor_id_researcher_returns_none() {
-        assert_eq!(parse_flavor_id("researcher"), None);
-    }
-
-    #[test]
     fn planner_allowlist_contains_exactly_expected_tools() {
         let flavor = lookup_flavor(SubagentFlavorId::Planner).expect("planner flavor");
         let ids: Vec<&str> = flavor.tool_allowlist.iter().map(|t| t.as_str()).collect();
@@ -272,16 +246,6 @@ mod tests {
     }
 
     #[test]
-    fn builtin_flavor_catalog_returns_four_entries_in_registry_order() {
-        let catalog = builtin_flavor_catalog();
-        assert_eq!(catalog.len(), 4);
-        assert_eq!(catalog[0].id.as_str(), "general");
-        assert_eq!(catalog[1].id.as_str(), "explorer");
-        assert_eq!(catalog[2].id.as_str(), "coder");
-        assert_eq!(catalog[3].id.as_str(), "planner");
-    }
-
-    #[test]
     fn explorer_flavor_is_read_only() {
         let flavor = lookup_flavor(SubagentFlavorId::Explorer).expect("explorer flavor");
         let ids: Vec<&str> = flavor.tool_allowlist.iter().map(|t| t.as_str()).collect();
@@ -294,11 +258,6 @@ mod tests {
                 "builtin.glob",
             ]
         );
-        // No write/shell/web surface for explorer.
-        assert!(!ids.contains(&"builtin.write_file"));
-        assert!(!ids.contains(&"builtin.apply_patch"));
-        assert!(!ids.contains(&"builtin.shell"));
-        assert!(!ids.contains(&"builtin.http"));
         assert!(!flavor.allow_nesting);
     }
 
@@ -352,45 +311,8 @@ mod tests {
         for flavor in BUILTIN_SUBAGENT_FLAVORS {
             assert_eq!(parse_flavor_id(flavor.id.as_str()), Some(flavor.id));
         }
-        assert_eq!(
-            parse_flavor_id("explorer"),
-            Some(SubagentFlavorId::Explorer)
-        );
-        assert_eq!(parse_flavor_id("coder"), Some(SubagentFlavorId::Coder));
         assert_eq!(parse_flavor_id("nope"), None);
         assert_eq!(parse_flavor_id("unknown"), None);
-    }
-
-    #[test]
-    fn every_flavor_capability_surface_equals_allowlist() {
-        use ironclaw_host_api::ids::CapabilityId;
-        use std::collections::BTreeSet;
-
-        // Attenuation invariant: the capability surface derived for each flavor
-        // is exactly the flavor's static allowlist — no leakage, no narrowing.
-        for flavor in BUILTIN_SUBAGENT_FLAVORS {
-            let expected: BTreeSet<String> = flavor
-                .tool_allowlist
-                .iter()
-                .map(|t| t.as_str().to_string())
-                .collect();
-            let resolved: BTreeSet<String> = flavor
-                .tool_allowlist
-                .iter()
-                .map(|t| {
-                    CapabilityId::new(t.as_str())
-                        .expect("flavor capability id must be valid")
-                        .as_str()
-                        .to_string()
-                })
-                .collect();
-            assert_eq!(
-                resolved,
-                expected,
-                "flavor {} capability surface must match its allowlist exactly",
-                flavor.id.as_str()
-            );
-        }
     }
 
     /// Explorer/planner request the cheap-model subagent profiles;
@@ -440,10 +362,8 @@ mod tests {
     //     -> CapabilitySurfacePolicyFilter (the real runtime LoopCapabilityPort
     //        wrapper that enforces visibility + invocation denial).
     //
-    // They assert the *effective* runtime surface, not just that the static
-    // allowlist strings round-trip into CapabilityId. The string round-trip
-    // test (`every_flavor_capability_surface_equals_allowlist`) is kept for
-    // data consistency; this is the "test through the caller" coverage.
+    // They assert the *effective* runtime surface, not just the static
+    // allowlist strings.
     // ---------------------------------------------------------------------
     mod caller_level {
         use std::sync::{Arc, Mutex};

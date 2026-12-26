@@ -300,24 +300,18 @@ pub struct SubagentThreadMetadata {
     pub subagent_kind: SubagentKindId,
     pub mode: SpawnSubagentMode,
     pub result_ref: LoopResultRef,
-    /// Provider-call identity of the spawn result placeholder. Recovery
-    /// copies this into the reconstructed await edge.
+    /// Provider-call identity of the spawn result placeholder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_provider_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<String>,
     /// The spawning parent's `LoopRunContext`, cached verbatim at spawn time
-    /// (`finish_spawn` already has it in hand — no new store fetch). Lets
-    /// `ironclaw_turn_runner`'s `reconstruct_edge` rebuild a lost/never-opened
-    /// await-edge with zero live `agent_turn_runtime` lookups for the parent,
-    /// avoiding the re-entrant deadlock of querying the store from inside
-    /// the child's own commit-observer callback. New field on fresh threads
-    /// only — the capability is deny-filtered in prod, so no old-thread
-    /// migration is needed.
+    /// (`finish_spawn` already has it in hand, no new store fetch).
+    /// New field on fresh threads only: the capability is deny-filtered in
+    /// prod, so no old-thread migration is needed.
     pub parent_run_context: LoopRunContext,
     /// The spawn-time gate ref (also computed in `finish_spawn`), including
-    /// the shared D3 batch-gate value when this spawn is part of a group —
-    /// reconstruction has no other way to recover that shared value.
+    /// the shared D3 batch-gate value when this spawn is part of a group.
     pub gate_ref: TurnGateRef,
 }
 
@@ -424,7 +418,6 @@ struct SpawnCompensationState {
     /// `abandon_awaited_child` is the enclosing `run_context.run_id` at
     /// rollback time.
     edge_written: Option<(TurnScope, TurnRunId)>,
-    result_written: Option<LoopResultRef>,
     submitted_child_tree: Option<(TurnScope, TurnRunId)>,
     submitted_child_run: Option<(TurnScope, TurnActor, TurnRunId)>,
     thread_written: Option<(ThreadScope, ThreadId)>,
@@ -1000,7 +993,6 @@ impl SubagentSpawnCapabilityPort {
             })
             .await?;
         let result_ref = write_result.result_ref;
-        compensation.result_written = Some(result_ref.clone());
         let child_thread_metadata_json = child_thread_metadata(SubagentThreadMetadata {
             kind: SubagentThreadKind::Subagent,
             parent_run_id: self.run_context.run_id,

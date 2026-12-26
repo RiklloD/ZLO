@@ -105,7 +105,8 @@ fn pill(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, words: s
 
 /// A row of a card with a switch at its end.
 fn switch_row(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, words: str, is_on: bool, off: bool, move msg: zlo.Msg) {
-    inset(mut v, key, 0.0) { mut v =>
+    // `inset` by hand: a message cannot be moved through two bodies.
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Hug, min_h: 48.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 zlo.kit.line_fill(mut v, l, "t", title, l.sm().medium())

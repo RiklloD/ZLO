@@ -48,7 +48,7 @@ impl TextOnlyModelReplyDriver {
 #[async_trait]
 impl AgentLoopDriver for TextOnlyModelReplyDriver {
     fn descriptor(&self) -> AgentLoopDriverDescriptor {
-        AgentLoopDriverDescriptor::from_trusted_static(
+        AgentLoopDriverDescriptor::new(
             TEXT_ONLY_DRIVER_ID,
             RunProfileVersion::new(TEXT_ONLY_DRIVER_VERSION),
         )
@@ -93,8 +93,7 @@ impl AgentLoopDriver for TextOnlyModelReplyDriver {
             ParentLoopOutput::AssistantReply(reply) => reply,
             ParentLoopOutput::CapabilityCalls(_) => {
                 return Err(AgentLoopDriverError::Failed {
-                    reason_kind: loop_failure_kind_name(LoopFailureKind::InvalidModelOutput)
-                        .to_string(),
+                    reason_kind: LoopFailureKind::InvalidModelOutput.as_str().to_string(),
                     detail: None,
                 });
             }
@@ -153,7 +152,7 @@ fn completed_final_reply(
 ) -> Result<LoopCompleted, AgentLoopDriverError> {
     let exit_id = LoopExitId::new(format!("exit:{run_id}-final-reply")).map_err(|_| {
         AgentLoopDriverError::Failed {
-            reason_kind: loop_failure_kind_name(LoopFailureKind::DriverBug).to_string(),
+            reason_kind: LoopFailureKind::DriverBug.as_str().to_string(),
             detail: None,
         }
     })?;
@@ -213,14 +212,14 @@ fn map_host_error(stage: HostStage, error: AgentLoopHostError) -> AgentLoopDrive
             reason: format!("{stage_name}: {}", error.kind.as_str()),
         },
         AgentLoopHostErrorKind::InvalidOutput => AgentLoopDriverError::Failed {
-            reason_kind: loop_failure_kind_name(LoopFailureKind::InvalidModelOutput).to_string(),
+            reason_kind: LoopFailureKind::InvalidModelOutput.as_str().to_string(),
             detail: error.detail.clone(),
         },
         AgentLoopHostErrorKind::Internal => AgentLoopDriverError::Unavailable {
             reason: format!("{stage_name}: unavailable"),
         },
         AgentLoopHostErrorKind::TranscriptWriteFailed => AgentLoopDriverError::Failed {
-            reason_kind: loop_failure_kind_name(LoopFailureKind::DriverBug).to_string(),
+            reason_kind: LoopFailureKind::DriverBug.as_str().to_string(),
             detail: None,
         },
         AgentLoopHostErrorKind::BudgetExceeded
@@ -231,20 +230,20 @@ fn map_host_error(stage: HostStage, error: AgentLoopHostError) -> AgentLoopDrive
         | AgentLoopHostErrorKind::BudgetAccountingFailed
         | AgentLoopHostErrorKind::ContentFiltered
         | AgentLoopHostErrorKind::PolicyDenied => AgentLoopDriverError::Failed {
-            reason_kind: loop_failure_kind_name(LoopFailureKind::ModelError).to_string(),
+            reason_kind: LoopFailureKind::ModelError.as_str().to_string(),
             detail: error.detail.clone(),
         },
         AgentLoopHostErrorKind::CredentialUnavailable => AgentLoopDriverError::Failed {
-            reason_kind: loop_failure_kind_name(LoopFailureKind::ModelError).to_string(),
+            reason_kind: LoopFailureKind::ModelError.as_str().to_string(),
             detail: error.detail.clone(),
         },
         AgentLoopHostErrorKind::CheckpointRejected => AgentLoopDriverError::Failed {
-            reason_kind: loop_failure_kind_name(LoopFailureKind::CheckpointRejected).to_string(),
+            reason_kind: LoopFailureKind::CheckpointRejected.as_str().to_string(),
             detail: error.detail.clone(),
         },
         AgentLoopHostErrorKind::Unauthorized | AgentLoopHostErrorKind::StaleSurface => {
             AgentLoopDriverError::Failed {
-                reason_kind: loop_failure_kind_name(LoopFailureKind::DriverBug).to_string(),
+                reason_kind: LoopFailureKind::DriverBug.as_str().to_string(),
                 detail: error.detail.clone(),
             }
         }
@@ -259,30 +258,6 @@ fn host_stage_name(stage: HostStage) -> &'static str {
         HostStage::Transcript => "transcript",
         HostStage::Checkpoint => "checkpoint",
         HostStage::Input => "input",
-    }
-}
-
-fn loop_failure_kind_name(kind: LoopFailureKind) -> &'static str {
-    match kind {
-        LoopFailureKind::ModelError => "model_error",
-        LoopFailureKind::ContextBuildFailed => "context_build_failed",
-        LoopFailureKind::CapabilityProtocolError => "capability_protocol_error",
-        LoopFailureKind::IterationLimit => "iteration_limit",
-        LoopFailureKind::InvalidModelOutput => "invalid_model_output",
-        LoopFailureKind::CheckpointRejected => "checkpoint_rejected",
-        LoopFailureKind::CheckpointUnavailable => "checkpoint_unavailable",
-        LoopFailureKind::TranscriptWriteFailed => "transcript_write_failed",
-        LoopFailureKind::DriverBug => "driver_bug",
-        LoopFailureKind::InterruptedUnexpectedly => "interrupted_unexpectedly",
-        LoopFailureKind::NoProgressDetected => "no_progress_detected",
-        LoopFailureKind::PolicyDenied => "policy_denied",
-        LoopFailureKind::GateNotSupported => "gate_not_supported",
-        LoopFailureKind::WallClockLimit => "wall_clock_limit",
-        LoopFailureKind::ModelCallLimit => "model_call_limit",
-        LoopFailureKind::CapabilityInvocationLimit => "capability_invocation_limit",
-        // LoopFailureKind is `#[non_exhaustive]`; fail closed if a new variant
-        // lands in `ironclaw_turns` ahead of this matcher being updated.
-        _ => "driver_bug",
     }
 }
 
@@ -487,7 +462,7 @@ mod tests {
         assert_eq!(
             mapped,
             AgentLoopDriverError::Failed {
-                reason_kind: loop_failure_kind_name(LoopFailureKind::ModelError).to_string(),
+                reason_kind: LoopFailureKind::ModelError.as_str().to_string(),
                 detail: None,
             }
         );
@@ -565,7 +540,7 @@ mod tests {
         assert_eq!(
             mapped,
             AgentLoopDriverError::Failed {
-                reason_kind: loop_failure_kind_name(LoopFailureKind::ModelError).to_string(),
+                reason_kind: LoopFailureKind::ModelError.as_str().to_string(),
                 detail: None,
             }
         );

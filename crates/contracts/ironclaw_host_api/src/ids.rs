@@ -566,15 +566,4 @@ mod tests {
             "builtin__shell"
         );
     }
-
-    #[test]
-    fn for_capability_external_tool_multi_segment_suffix_round_trips() {
-        // Multi-segment suffixes are not expected from the live lane (client
-        // tool names cannot contain dots), but the carve-out only strips the
-        // reserved prefix, so anything downstream of it stays untouched.
-        assert_eq!(
-            ProviderToolName::encode_capability_str("external_tool.foo"),
-            "foo"
-        );
-    }
 }

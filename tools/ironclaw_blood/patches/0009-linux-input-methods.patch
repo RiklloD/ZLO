@@ -1,4 +1,4 @@
-ui: input methods and dead keys on Linux
+ui: input methods on Linux
 
 Wayland's zwp_text_input_v3 was written but its protocol files were not there, so it was never built. They are
 now, and it is told once that text is written, not at every move of the caret: each `enable` starts the input
@@ -11,31 +11,29 @@ package.blood named libdbus but not the folder of its headers, so nothing that n
 names it now, and third_party/dbus has the one header systems keep out of /usr/include. Accessibility, which
 needs D-Bus too, keeps its own switch and stays off.
 
-Dead keys and the Compose key work on both without an input method, by the locale's own table (xkbcommon).
-
 Style.caret_for: an editor of the app's own (a control with on_input) marks the box that is its caret, so the
 input method knows that it takes text, and where its candidates belong. Only ui's own fields could say so.
 
 macOS: caret_for sets the same ime_cursor its fields do, so nothing is to be added there.
 
 diff --git a/pkg/ui/linux/AGENTS.md b/pkg/ui/linux/AGENTS.md
-index e6520f6..65a0778 100644
+index b0e230b9..90502356 100644
 --- a/pkg/ui/linux/AGENTS.md
 +++ b/pkg/ui/linux/AGENTS.md
-@@ -12,6 +12,6 @@ on the translation units in `linux_c()` (`shell_linux.c` includes the Wayland an
+@@ -32,6 +32,6 @@ Run `blood test pkg/ui/window/wayland_tests.blood` with `DISPLAY` unset and `WAY
  
  ## Traps
  - `shaders_wgsl.h` embeds `shaders.wgsl.inc` directly with C23 `#embed`. Keep the `.inc` suffix: the native object cache tracks it as a header dependency.
--- `third_party/` is `wayland-scanner` 1.22 output for xdg-shell and xdg-decoration-unstable-v1; regenerate, never hand-edit. The optional text-input-v3 bindings are absent. AT-SPI stays off by default (`UI_LINUX_A11Y_ENABLED = 0`).
-+- `third_party/` is `wayland-scanner` 1.22 output for xdg-shell and xdg-decoration-unstable-v1; regenerate, never hand-edit. The text-input-v3 bindings are there too. AT-SPI stays off by default (`UI_LINUX_A11Y_ENABLED = 0`).
+-- `third_party/` is `wayland-scanner` output (1.22 for xdg-shell and xdg-decoration-unstable-v1, 1.23.1 for cursor-shape-v1); regenerate, never hand-edit. The optional text-input-v3 bindings are absent. AT-SPI stays off by default (`UI_LINUX_A11Y_ENABLED = 0`).
++- `third_party/` is `wayland-scanner` output (1.22 for xdg-shell and xdg-decoration-unstable-v1, 1.23.1 for cursor-shape-v1); regenerate, never hand-edit. The text-input-v3 bindings are there too. AT-SPI stays off by default (`UI_LINUX_A11Y_ENABLED = 0`).
  - WGSL storage carries no f16: each `f16x4` is `vec2<u32>` read by `unpack2x16float`; `meta` is `info` (reserved word).
  - App-specific desktop host pieces (icons, SVG, dictionary, media, notifications, tabs, file watching, daemon socket) stay in each app's own host layer.
 diff --git a/pkg/ui/linux/hand_linux_test.c b/pkg/ui/linux/hand_linux_test.c
 new file mode 100644
-index 0000000..f00530f
+index 00000000..a04d6620
 --- /dev/null
 +++ b/pkg/ui/linux/hand_linux_test.c
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,128 @@
 +// What a hand brings on Linux (glide_linux.c, drop_linux.c, ime_linux.c), without a display:
 +//   cc -I.. -I. hand_linux_test.c -o t -lm ... && ./t
 +#include "shell_linux.c"
@@ -157,34 +155,20 @@ index 0000000..f00530f
 +    free(many);
 +}
 +
-+static void dead_keys(void) {
-+    fresh();
-+    setenv("LC_ALL", "en_US.UTF-8", 1);
-+    g_s.xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-+    assert(!ui_linux_compose(&g_s, XKB_KEY_e));
-+    assert(ui_linux_compose(&g_s, XKB_KEY_dead_acute) && ui_linux_compose(&g_s, XKB_KEY_e));
-+    uint8_t out[UI_IME_BUF_CAP];
-+    size_t n = ui_ime_commit_queue_pop(&g_s.ime_commits, out, sizeof(out));
-+    assert(n == 2u && memcmp(out, "\xC3\xA9", 2) == 0);
-+    ui_linux_compose_close(&g_s);
-+    xkb_context_unref(g_s.xkb_ctx);
-+}
-+
 +int main(void) {
 +    coast_and_stop();
 +    notches();
 +    files();
-+    dead_keys();
 +    puts("hand_linux_test: ok");
 +    return 0;
 +}
 diff --git a/pkg/ui/linux/ime_linux.c b/pkg/ui/linux/ime_linux.c
 new file mode 100644
-index 0000000..a5ea77e
+index 00000000..97640f83
 --- /dev/null
 +++ b/pkg/ui/linux/ime_linux.c
-@@ -0,0 +1,267 @@
-+// Input methods where the window system brings none, and dead keys everywhere.
+@@ -0,0 +1,232 @@
++// Input methods where the window system brings none.
 +//
 +// On Wayland the compositor speaks for the input method (zwp_text_input_v3, wayland_linux.c). On X11 this
 +// asks it itself, over D-Bus: org.freedesktop.portal.IBus, which IBus and Fcitx 5 both answer. Every key goes
@@ -195,50 +179,15 @@ index 0000000..a5ea77e
 +
 +#if UI_LINUX_HAS_SHELL
 +
-+// ---- dead keys and the Compose key ----
++// ---- IBus and Fcitx over D-Bus ----
 +
-+// Whether 'sym' was part of a sequence: its text goes out once that is whole.
-+UI_LINUX_INTERNAL bool ui_linux_compose(LinuxShell *s, xkb_keysym_t sym) {
-+    if (!s->compose_tried) {
-+        s->compose_tried = true;
-+        const char *lang = getenv("LC_ALL");
-+        if (!lang || !lang[0]) lang = getenv("LC_CTYPE");
-+        if (!lang || !lang[0]) lang = getenv("LANG");
-+        if (!lang || !lang[0]) lang = "C";
-+        struct xkb_compose_table *table = s->xkb_ctx ? xkb_compose_table_new_from_locale(s->xkb_ctx, lang, XKB_COMPOSE_COMPILE_NO_FLAGS) : NULL;
-+        s->compose = table ? xkb_compose_state_new(table, XKB_COMPOSE_STATE_NO_FLAGS) : NULL;
-+        xkb_compose_table_unref(table);
-+    }
-+    if (!s->compose || xkb_compose_state_feed(s->compose, sym) != XKB_COMPOSE_FEED_ACCEPTED) return false;
-+    switch (xkb_compose_state_get_status(s->compose)) {
-+        case XKB_COMPOSE_COMPOSING: return true;
-+        case XKB_COMPOSE_CANCELLED: xkb_compose_state_reset(s->compose); return true;
-+        case XKB_COMPOSE_COMPOSED: {
-+            char text[64];
-+            int n = xkb_compose_state_get_utf8(s->compose, text, sizeof(text));
-+            xkb_compose_state_reset(s->compose);
-+            if (n > 0 && (size_t)n < sizeof(text)) ui_linux_ime_commit(s, text, (uint32_t)n, false);
-+            return true;
-+        }
-+        default: return false;
-+    }
-+}
-+
-+UI_LINUX_INTERNAL void ui_linux_compose_close(LinuxShell *s) {
-+    xkb_compose_state_unref(s->compose);
-+    s->compose = NULL;
-+    s->compose_tried = false;
-+}
-+
++#if UI_LINUX_HAS_ATSPI
 +UI_LINUX_INTERNAL void ui_linux_ime_commit(LinuxShell *s, const char *text, uint32_t len, bool composed) {
 +    pthread_mutex_lock(&s->mu);
 +    ui_linux_ime_queue_commit_locked(s, (const uint8_t *)text, len, composed, mono_ns());
 +    pthread_mutex_unlock(&s->mu);
 +}
 +
-+// ---- IBus and Fcitx over D-Bus ----
-+
-+#if UI_LINUX_HAS_ATSPI
 +// 'at' is the caret in the preedit, in bytes; an empty text ends it.
 +static void ui_linux_ime_preedit(LinuxShell *s, const char *text, uint32_t at) {
 +    size_t len = ui_utf8_clamp((const uint8_t *)text, strlen(text), UI_IME_BUF_CAP - 1u);
@@ -452,18 +401,18 @@ index 0000000..a5ea77e
 +#endif
 +#endif
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 509ebe2..c4e29ac 100644
+index 36ede110..8c712ef4 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -280,6 +280,7 @@ UI_LINUX_INTERNAL void drain_wake(LinuxShell *s) {
- UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
+@@ -378,6 +378,7 @@ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
+     compose_reset(s);
      if (s->focused == on) return;
      s->focused = on;
 +    if (s->kind == UI_SURFACE_XCB) ui_linux_ime_focus(s, on);
      push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
  }
  
-@@ -409,7 +410,6 @@ UI_LINUX_INTERNAL void ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32
+@@ -506,7 +507,6 @@ UI_LINUX_INTERNAL void ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32
      wayland_gpu_dims(s, es, gw_out, gh_out, es_out);
  }
  
@@ -471,7 +420,7 @@ index 509ebe2..c4e29ac 100644
  UI_LINUX_INTERNAL void ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts) {
      UiImeCommitQueue *q = &s->ime_commits;
      uint32_t queued = ui_ime_commit_queue_push(q, bytes, len);
-@@ -426,7 +426,6 @@ UI_LINUX_INTERNAL void ui_linux_ime_queue_commit_locked(LinuxShell *s, const uin
+@@ -523,7 +523,6 @@ UI_LINUX_INTERNAL void ui_linux_ime_queue_commit_locked(LinuxShell *s, const uin
          }
      }
  }
@@ -479,15 +428,7 @@ index 509ebe2..c4e29ac 100644
  
  UI_LINUX_INTERNAL void set_size(LinuxShell *s, uint32_t w, uint32_t h) {
      if (w < 1u || h < 1u) return;
-@@ -512,6 +511,7 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
-     uint32_t ev_mods = linux_key_event_mods(mods, is_repeat);
-     uint64_t ts = mono_ns();
-     int32_t named = named_key_code(sym);
-+    if (!is_repeat && (mods & (MOD_PRIMARY | MOD_SUPER)) == 0u && ui_linux_compose(s, sym)) return;
-     // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
-     // and nowhere else.
-     bool primary = (mods & MOD_PRIMARY) != 0;
-@@ -549,6 +549,7 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
+@@ -707,6 +706,7 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
  #ifdef UI_LINUX_SHELL_UNITY
  #include "glide_linux.c"
  #include "drop_linux.c"
@@ -495,7 +436,44 @@ index 509ebe2..c4e29ac 100644
  #include "wayland_linux.c"
  #include "xinput_linux.c"
  #include "x11_linux.c"
-@@ -968,6 +969,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+@@ -1030,11 +1030,13 @@ static void reset_fd_watches(uint64_t host) {
+ // Wait on the display, wake pipe and this window's armed watches together. A zero
+ // host is a Wayland protocol-only wait: it must not consume a wake-only watch.
+ UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout) {
+-    struct pollfd fds[2 + UI_FD_WATCH_CAP];
++    struct pollfd fds[3 + UI_FD_WATCH_CAP];
+     uint64_t handles[UI_FD_WATCH_CAP];
+     fds[0] = display ? *display : (struct pollfd){ .fd = -1 };
+     fds[1] = (struct pollfd){ .fd = s->wake_fds[0], .events = POLLIN };
+-    nfds_t n = 2;
++    // What an input method says on X11 only ends the wait; the turn after it reads it.
++    fds[2] = (struct pollfd){ .fd = ui_linux_ime_fd(s), .events = POLLIN };
++    nfds_t n = 3;
+     if (host) {
+         pthread_mutex_lock(&g_fd_mu);
+         for (uint32_t i = 0; i < UI_FD_WATCH_CAP; i++) {
+@@ -1042,7 +1044,7 @@ UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pol
+             if (w->host != host) continue;
+             if (w->pending_ns) timeout = 0;
+             if (!w->armed) continue;
+-            handles[n - 2] = w->handle;
++            handles[n - 3] = w->handle;
+             fds[n++] = (struct pollfd){ .fd = w->fd, .events = POLLIN };
+         }
+         s->fd_waiting = timeout > 0;
+@@ -1053,9 +1055,9 @@ UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pol
+     if (host) {
+         pthread_mutex_lock(&g_fd_mu);
+         s->fd_waiting = false;
+-        for (nfds_t i = 2; ready > 0 && i < n; i++) {
++        for (nfds_t i = 3; ready > 0 && i < n; i++) {
+             if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+-            LinuxFdWatch *w = fd_watch_locked(handles[i - 2]);
++            LinuxFdWatch *w = fd_watch_locked(handles[i - 3]);
+             if (!w || !w->armed) continue;
+             w->armed = false;
+             if (w->kind) w->pending_ns = mono_ns();
+@@ -1266,6 +1268,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
      }
      ui_linux_glide_step(s, now);
      if (s->drop_n > 0u) ui_linux_files_feed(s);
@@ -503,16 +481,15 @@ index 509ebe2..c4e29ac 100644
      if (drive_ticks && now >= s->next_tick_ns) {
          push(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
          s->next_tick_ns = now + TICK_NS;
-@@ -1208,6 +1210,8 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
-     ui_gpu_destroy(s->gpu);
+@@ -1899,6 +1902,7 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
      teardown_wayland(s);
      teardown_x11(s);
-+    ui_linux_compose_close(s);
+     compose_close(s);
 +    ui_linux_ime_close(s);
      if (s->xkb_ctx) xkb_context_unref(s->xkb_ctx);
-     linux_unwatch_all(s);
      if (s->wake_fds[0] >= 0) close(s->wake_fds[0]);
-@@ -1723,7 +1727,6 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
+     if (s->wake_fds[1] >= 0) close(s->wake_fds[1]);
+@@ -2447,7 +2451,6 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
  uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count) {
      BORROW_SHELL(s, host);
      if (!s || s->dead || !cursor || count == 0u) return 0u;
@@ -520,7 +497,7 @@ index 509ebe2..c4e29ac 100644
      UiImeCursor next = cursor[0];
      if (next.active == 0u) {
          pthread_mutex_lock(&s->mu);
-@@ -1731,15 +1734,17 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+@@ -2455,15 +2458,17 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
          s->ime_preedit[0] = '\0';
          pthread_mutex_unlock(&s->mu);
      }
@@ -542,7 +519,7 @@ index 509ebe2..c4e29ac 100644
      BORROW_SHELL(s, host);
      if (!s || s->dead || !out || out_cap == 0u) return 0u;
      size_t cap = out_cap > (uint64_t)UI_IME_BUF_CAP ? (size_t)UI_IME_BUF_CAP : (size_t)out_cap;
-@@ -1752,11 +1757,6 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+@@ -2476,11 +2481,6 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
      }
      pthread_mutex_unlock(&s->mu);
      return n;
@@ -555,21 +532,20 @@ index 509ebe2..c4e29ac 100644
  // The queue holds dropped files' paths too, so it is there without an input method.
  uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 7f5b5be..a0899e8 100644
+index 85b14e2f..c96fc9fd 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -14,6 +14,10 @@
+@@ -15,6 +15,9 @@
  #if UI_LINUX_HAS_TEXT_INPUT
  #include "third_party/text-input-unstable-v3-client-protocol.h"
  #endif
 +#if UI_LINUX_HAS_ATSPI
 +#include <dbus/dbus.h>
 +#endif
-+#include <xkbcommon/xkbcommon-compose.h>
  #include "../ui_host_table.h"
  #include "../ui_shell_core.h"
  #include <errno.h>
-@@ -200,6 +204,9 @@ typedef struct LinuxShell {
+@@ -226,6 +229,9 @@ typedef struct LinuxShell {
      int32_t                           ti_preedit_pend_end;
      char                              ti_commit_pend[UI_IME_BUF_CAP];
      uint32_t                          ti_commit_pend_len;
@@ -579,11 +555,11 @@ index 7f5b5be..a0899e8 100644
  #endif
      struct wl_callback   *frame_cb;
      bool                  frame_skipped;
-@@ -289,6 +296,17 @@ typedef struct LinuxShell {
+@@ -326,6 +332,15 @@ typedef struct LinuxShell {
      uint32_t     ime_preedit_len;
      UiImeCommitQueue ime_commits;
  
-+    // Input methods on X11, and dead keys (ime_linux.c).
++    // Input methods on X11 (ime_linux.c).
 +    bool         ime_on;               // text is being written
 +#if UI_LINUX_HAS_ATSPI
 +    DBusConnection *ibus;
@@ -591,13 +567,11 @@ index 7f5b5be..a0899e8 100644
 +    bool         ibus_focused, ibus_gone;
 +    uint64_t     ibus_tried_ns;
 +#endif
-+    struct xkb_compose_state *compose;
-+    bool         compose_tried;
 +
      // Files of another program over the window, and those let go that are not told yet (drop_linux.c).
      bool         drop_held;
      double       drop_x, drop_y;
-@@ -348,9 +366,7 @@ UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
+@@ -392,9 +407,7 @@ UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
  UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
  UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
  UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
@@ -607,14 +581,14 @@ index 7f5b5be..a0899e8 100644
  
  // Scrolling after the hand, and pinches (glide_linux.c).
  UI_LINUX_INTERNAL bool     ui_linux_glides(const LinuxShell *s);
-@@ -364,6 +380,17 @@ UI_LINUX_INTERNAL void     ui_linux_glide_step(LinuxShell *s, uint64_t now);
+@@ -408,6 +421,17 @@ UI_LINUX_INTERNAL void     ui_linux_glide_step(LinuxShell *s, uint64_t now);
  UI_LINUX_INTERNAL void     ui_linux_glide_still(LinuxShell *s, bool still);
  UI_LINUX_INTERNAL void     ui_linux_pinch(LinuxShell *s, double by, uint32_t mods);
  
-+// Input methods on X11, and dead keys (ime_linux.c).
-+UI_LINUX_INTERNAL bool     ui_linux_compose(LinuxShell *s, xkb_keysym_t sym);
-+UI_LINUX_INTERNAL void     ui_linux_compose_close(LinuxShell *s);
++// Input methods on X11 (ime_linux.c).
++#if UI_LINUX_HAS_ATSPI
 +UI_LINUX_INTERNAL void     ui_linux_ime_commit(LinuxShell *s, const char *text, uint32_t len, bool composed);
++#endif
 +UI_LINUX_INTERNAL void     ui_linux_ime_pump(LinuxShell *s);
 +UI_LINUX_INTERNAL int      ui_linux_ime_fd(const LinuxShell *s);
 +UI_LINUX_INTERNAL bool     ui_linux_ime_key(LinuxShell *s, uint32_t sym, uint32_t code, uint32_t state, bool released);
@@ -625,17 +599,17 @@ index 7f5b5be..a0899e8 100644
  // Files dragged onto the window (drop_linux.c).
  #define UI_DROP_MOST 512u
  #define UI_DROP_LIST_MAX (1u << 20)
-@@ -402,6 +429,7 @@ UI_LINUX_INTERNAL void     xi_event(LinuxShell *s, const xcb_ge_generic_event_t
- UI_LINUX_INTERNAL void     configure_x11_window_size(LinuxShell *s);
+@@ -448,6 +472,7 @@ UI_LINUX_INTERNAL bool     x11_panel_origin(LinuxShell *s, float *xy);
+ UI_LINUX_INTERNAL bool     x11_set_panel_origin(LinuxShell *s, float x, float y);
  UI_LINUX_INTERNAL void     sync_x11_min_size(LinuxShell *s);
  UI_LINUX_INTERNAL bool     open_x11(LinuxShell *s);
 +UI_LINUX_INTERNAL void     x11_root_place(LinuxShell *s, int32_t *x, int32_t *y);
  UI_LINUX_INTERNAL void     teardown_x11(LinuxShell *s);
  UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
- UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, int timeout);
+ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
 diff --git a/pkg/ui/linux/third_party/dbus/dbus-arch-deps.h b/pkg/ui/linux/third_party/dbus/dbus-arch-deps.h
 new file mode 100644
-index 0000000..f770959
+index 00000000..f7709596
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/dbus/dbus-arch-deps.h
 @@ -0,0 +1,20 @@
@@ -661,7 +635,7 @@ index 0000000..f770959
 +#endif
 diff --git a/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h b/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h
 new file mode 100644
-index 0000000..bbdd458
+index 00000000..bbdd4584
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h
 @@ -0,0 +1,838 @@
@@ -1504,10 +1478,10 @@ index 0000000..bbdd458
 +
 +#endif
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 9eb0035..1df5e7c 100644
+index c6100685..1f0ce4fe 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -750,12 +750,43 @@ static void ti_copy_str(char *dst, uint32_t *len_out, const char *src) {
+@@ -930,12 +930,43 @@ static void ti_copy_str(char *dst, uint32_t *len_out, const char *src) {
      *len_out = (uint32_t)n;
  }
  
@@ -1552,7 +1526,7 @@ index 9eb0035..1df5e7c 100644
      s->ti_pending_preedit = false;
      s->ti_preedit_pend_len = 0u;
      s->ti_pending_commit = false;
-@@ -1237,23 +1268,9 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
+@@ -1543,23 +1574,9 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
  #if UI_LINUX_HAS_TEXT_INPUT
  UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next) {
      if (!s->ti) return 0u;
@@ -1580,10 +1554,10 @@ index 9eb0035..1df5e7c 100644
      return 1u;
  }
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index 5616022..2cc8ad0 100644
+index b7360742..11cd301a 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -1306,7 +1306,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+@@ -1480,7 +1480,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                  xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
                  bool core_override = false;
                  xkb_keysym_t core_sym = x11_lookup_core_keysym(s, kp->detail, kp->state, xkb_sym, &core_override);
@@ -1594,16 +1568,16 @@ index 5616022..2cc8ad0 100644
                      if (core_sym != XKB_KEY_NoSymbol) {
                          key_down_sym_repeat(s, core_sym, xkb_keysym_to_utf32(core_sym), is_rep);
                      }
-@@ -1319,6 +1321,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+@@ -1493,6 +1495,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
              x11_repeat_record_release(
                  &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
                  s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
 +            if (!s->no_key && s->xkb_st && s->ime_on) (void)ui_linux_ime_key(s, xkb_state_key_get_one_sym(s->xkb_st, kr->detail), (uint32_t)kr->detail - 8u, kr->state & 0xFFu, true);
          } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
              s->x11_has_rel = false;
-             // A keyboard grab (a menu, a WM drag) or the pointer's own focus moves no window focus.
-@@ -1617,14 +1620,22 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
-     }
+             compose_reset(s);
+@@ -1820,6 +1823,13 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
+     if (s->kind == UI_SURFACE_XCB) s->cur_kind = UI_CURSOR_DEFAULT;
  }
  
 +// Where the window's corner is on the screen, in pixels.
@@ -1613,25 +1587,14 @@ index 5616022..2cc8ad0 100644
 +    free(r);
 +}
 +
- UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, int timeout) {
--    struct pollfd pfds[3] = {
-+    struct pollfd pfds[4] = {
-         { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN },
-         { .fd = s->wake_fds[0], .events = POLLIN },
-         { .fd = s->watch_ep, .events = POLLIN },
-+        { .fd = ui_linux_ime_fd(s), .events = POLLIN },
-     };
+ UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, uint64_t host, int timeout) {
+     struct pollfd display = { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN };
      // A closed X server hangs its connection up and never sends another event.
--    if (poll(pfds, 3, timeout) > 0) {
-+    if (poll(pfds, 4, timeout) > 0) {
-         if (pfds[1].revents & POLLIN) drain_wake(s);
-         if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) shell_die(s);
-     }
 diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
-index 3016a01..ff8978a 100644
+index 25d9f2b7..713b1b52 100644
 --- a/pkg/ui/linux_shell_tests.blood
 +++ b/pkg/ui/linux_shell_tests.blood
-@@ -346,6 +346,23 @@ test "W1-A: ui_host_table.h enforces 16-slot gen/ABA safety, deferred close, and
+@@ -375,6 +375,23 @@ test "W1-A: ui_host_table.h enforces 16-slot gen/ABA safety, deferred close, and
      }
  }
  
@@ -1655,24 +1618,8 @@ index 3016a01..ff8978a 100644
  test "W1-A: ui_shell_core.h enforces lock-free wake coalescing, monotonic close, and bounded live-poll depth" {
      provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
          let td = std.r#test.TempDir.with_prefix("ui_shell_core")?
-@@ -1380,6 +1397,7 @@ static int32_t named_key_code(xkb_keysym_t sym) { return sym == XKB_KEY_Return ?
- static uint64_t mono_ns(void) { return 1uLL; }
- static int g_fs_toggles = 0;
- static uint64_t toggle_fullscreen(LinuxShell *s) { (void)s; g_fs_toggles++; return 0u; }
-+static bool ui_linux_compose(LinuxShell *s, xkb_keysym_t sym) { (void)s; (void)sym; return false; }
- static HostEvent g_events[8];
- static int g_event_count = 0;
- static void push(LinuxShell *s, HostEvent ev) {
-@@ -2543,6 +2561,7 @@ static uint64_t mono_ns(void) { return 1uLL; }
- static int32_t named_key_code(xkb_keysym_t sym) { return sym == XKB_KEY_space ? 32 : 0; }
- static uint32_t xkb_keysym_to_utf32(xkb_keysym_t sym) { return sym; }
- static uint64_t toggle_fullscreen(LinuxShell *s) { (void)s; return 0u; }
-+static bool ui_linux_compose(LinuxShell *s, xkb_keysym_t sym) { (void)s; (void)sym; return false; }
- static HostEvent g_ev[16];
- static int g_n = 0;
- static void push(LinuxShell *s, HostEvent ev) { (void)s; if (g_n < 16) g_ev[g_n++] = ev; }
 diff --git a/pkg/ui/offer_tests.blood b/pkg/ui/offer_tests.blood
-index e20ddd0..6fc7cfc 100644
+index e20ddd01..6fc7cfc7 100644
 --- a/pkg/ui/offer_tests.blood
 +++ b/pkg/ui/offer_tests.blood
 @@ -62,3 +62,25 @@ test "the host's events say it all" {
@@ -1702,12 +1649,12 @@ index e20ddd0..6fc7cfc 100644
 +    assert at.active == 1u32 && at.x == 30.0 && at.y == 10.0 && at.h == 20.0
 +}
 diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
-index d4ba1ee..1e4b7eb 100644
+index 026d06bc..f24f4f52 100644
 --- a/pkg/ui/package.blood
 +++ b/pkg/ui/package.blood
-@@ -29,7 +29,7 @@ Package {
+@@ -30,7 +30,7 @@ Package {
          linux: Link {
-             c_sources: ["linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c"]
+             c_sources: ["linux/wayland_stubs.c", "linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c"]
              include_dirs: ["linux", "linux/third_party", "mac"]
 -            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
 +            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/include/dbus-1.0", "-I/usr/local/include"]
@@ -1715,10 +1662,10 @@ index d4ba1ee..1e4b7eb 100644
                  "m",
                  "optional=wayland-client",
 diff --git a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
-index 9e6a44f..92a2ef1 100644
+index 10a29ae3..4d382fc2 100644
 --- a/pkg/ui/slab/field.blood
 +++ b/pkg/ui/slab/field.blood
-@@ -218,6 +218,13 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
+@@ -219,6 +219,13 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
      shown.ime_cursor = ui.ImeCursor.inactive()
@@ -1733,10 +1680,10 @@ index 9e6a44f..92a2ef1 100644
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index 557e513..8f97d51 100644
+index 846f9139..60d2c84e 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -460,6 +460,9 @@ pub struct Style {
+@@ -489,6 +489,9 @@ pub struct Style {
      scroll_fade_foot: bool = true
      /// Draw keyboard focus around this shape instead of the larger action box.
      focus_for: ui.Id = ui.NO_KEY
@@ -1746,7 +1693,7 @@ index 557e513..8f97d51 100644
      enter_dy: f32 = 0.0
      vibrancy: bool = false
      /// Clips descendants, local group marks, canvas strokes, and attached triangles to the
-@@ -822,6 +825,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+@@ -853,6 +856,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      if s.overlay { d.has_overlay = true }
      if s.scales() { d.has_scale = true }
      if s.scroll_fade > 0.0 && std.os.target() is .Linux { d.has_ends = true }
@@ -1754,7 +1701,7 @@ index 557e513..8f97d51 100644
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
      d.palette.tail_bucket = b
-@@ -961,6 +965,8 @@ pub struct Decl {
+@@ -1056,6 +1060,8 @@ pub struct Decl {
      has_scale: bool = false
      /// The same latch for `scroll_fade`.
      has_ends: bool = false
@@ -1763,7 +1710,7 @@ index 557e513..8f97d51 100644
      /// Nodes whose fixed axes participate in placement springs, in declaration order.
      sprung: Vec<u32>
      /// Owner generation paired with this declaration; zero for unowned decoration.
-@@ -1136,6 +1142,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+@@ -1238,6 +1244,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
      d.has_overlay = false
      d.has_scale = false
      d.has_ends = false

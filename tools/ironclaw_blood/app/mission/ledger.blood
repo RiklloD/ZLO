@@ -74,7 +74,14 @@ pub struct Ledger {
     at: Option<str> = .None
     /// What was searched for when the lines were made.
     sought: str = ""
+    /// What `top.came` was made of, and how often it was, for the tests.
+    of: Option<Of> = .None
+    pub made: u64 = 0
 }
+
+/// What came in hangs on the map, on whose it is, and on the minute: nothing is told before its time.
+@derive(std.Eq)
+struct Of { turn: u64, minute: i64, whose: Option<str> }
 
 pub struct Part { pub open: Option<Ledger> = .None }
 
@@ -230,7 +237,20 @@ fn Ledger.gather(mut x: Ledger, now: i64, zone: zlo.local.Zone) {
 pub fn refresh(mut s: zlo.State) -> bool {
     let (whose, every): (Option<str>, bool) = if s.mission.ledger.open is .Some(x) { (x.profile_id.clone(), x.every) } else { return false }
     let top = zlo.mission.timeline.top(s, whose, every)
-    if s.mission.ledger.open is .Some(x) { if x.top == top && !x.lines.is_empty() { return false } }
+    let of = Of { turn: s.mission.store.turn, minute: s.wall_ms / 60_000, whose: whose.clone() }
+    let anew: Option<Vec<zlo.mission.day.Light>> = if s.mission.ledger.open is .Some(x) && x.of == .Some(of.clone()) { .None } else { .Some(zlo.mission.day.came(s, whose)) }
+    let same = false
+    with(mut s) { mut x =>
+        // What it held is taken out for as long as the rest is compared: neither copied nor read through every turn.
+        let held = std.mem.take(mut x.top.came)
+        same = x.top == top && !x.lines.is_empty()
+        match move anew {
+            .None => { x.top.came = move held }
+            .Some(came) => { x.made += 1; x.of = .Some(of.clone()); if came != held { same = false }; x.top.came = move came }
+        }
+        if !same { top.came = std.mem.take(mut x.top.came) }
+    }
+    if same { return false }
     let (now, zone) = (s.wall_ms, s.zone.clone())
     with(mut s) { mut x => { x.top = move top; x.gather(now, zone) } }
     true

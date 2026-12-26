@@ -4,17 +4,6 @@
 
 use super::*;
 
-/// Build and start a Reborn agent runtime.
-///
-/// On return, the turn-runner worker is already running in the background and
-/// the returned `RebornRuntime` is ready to accept `send_user_message` calls.
-///
-/// **Currently supported profiles:** `RebornCompositionProfile::Standalone`,
-/// `RebornCompositionProfile::StandaloneUnrestricted`,
-/// `RebornCompositionProfile::HostedSingleTenant`, and
-/// `RebornCompositionProfile::Production` are wired end-to-end here. Production
-/// starts only after readiness diagnostics validate that live traffic can be
-/// exposed without a partial cutover.
 /// Assemble the generic per-user channel-connection facade from its stores.
 ///
 /// Shared by [`RebornRuntime::generic_channel_connection_facade`] (extensions

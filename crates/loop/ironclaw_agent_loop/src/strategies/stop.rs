@@ -35,9 +35,6 @@ pub(crate) trait StopConditionStrategy: Send + Sync {
     ) -> StopOutcome;
 }
 
-#[cfg(test)]
-fn assert_stop_condition_strategy_object_safe(_: &dyn StopConditionStrategy) {}
-
 /// Loop-side projection of what just happened in the completed turn.
 ///
 /// This carries refs only. Strategies that need content must read it through

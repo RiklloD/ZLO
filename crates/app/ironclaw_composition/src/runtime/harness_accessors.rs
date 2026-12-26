@@ -285,20 +285,6 @@ impl RebornRuntime {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn pairing_mint_for_test(
-        &self,
-        extension_id: &str,
-        user_id: &ironclaw_host_api::ids::UserId,
-    ) -> Option<String> {
-        let service = self.channel_pairing.as_ref()?.get(extension_id)?;
-        service
-            .issue_or_rotate(user_id)
-            .await
-            .ok()
-            .map(|issue| issue.code.as_str().to_string())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn pairing_issue_for_test(
         &self,
         extension_id: &str,
@@ -312,90 +298,6 @@ impl RebornRuntime {
                 issue.expires_at,
             )
         })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn pairing_consume_for_test(
-        &self,
-        extension_id: &str,
-        authenticated_installation_id: &str,
-        raw_code: &str,
-        actor: (&str, &str, Option<&str>, &str),
-        turn_world: (
-            Arc<dyn ironclaw_turns::TurnCoordinator>,
-            Arc<dyn ProcessGateQuerySource<Error = TurnError>>,
-            ironclaw_host_api::ids::TenantId,
-        ),
-    ) -> Result<Option<ironclaw_host_api::ids::UserId>, String> {
-        let (actor_kind, external_actor_id, conversation_space_id, conversation_id) = actor;
-        let Some(service) = self
-            .channel_pairing
-            .as_ref()
-            .and_then(|registry| registry.get(extension_id))
-        else {
-            return Ok(None);
-        };
-        let installation_id = ironclaw_host_api::product_adapter::AdapterInstallationId::new(
-            authenticated_installation_id,
-        )
-        .map_err(|error| error.to_string())?;
-        let outcome = service
-            .consume(
-                &installation_id,
-                raw_code,
-                actor_kind,
-                external_actor_id,
-                conversation_space_id,
-                conversation_id,
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        let paired_user = match outcome {
-            ChannelPairingConsumeOutcome::Paired { user_id }
-            | ChannelPairingConsumeOutcome::AlreadyPairedSameUser { user_id } => Some(user_id),
-            ChannelPairingConsumeOutcome::AlreadyBoundToOtherUser
-            | ChannelPairingConsumeOutcome::ExpiredOrUnknown => None,
-        };
-        if let Some(user_id) = paired_user.as_ref() {
-            let (turn_coordinator, turn_state, tenant_id) = turn_world;
-            let continuation = crate::factory::auth_continuation_dispatcher(
-                turn_coordinator,
-                Some(turn_state),
-                Some(Arc::clone(&self.notification_inbox)),
-            );
-            service
-                .dispatch_pairing_completion_with_for_test(user_id, tenant_id, continuation)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(paired_user)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn pairing_connected_for_test(
-        &self,
-        extension_id: &str,
-        user_id: &ironclaw_host_api::ids::UserId,
-    ) -> Option<bool> {
-        let service = self.channel_pairing.as_ref()?.get(extension_id)?;
-        service
-            .status_for(user_id)
-            .await
-            .ok()
-            .map(|status| status.connected)
-    }
-
-    /// The composed pairing registry, for building the protected pairing
-    /// route mount (`pairing/{mint,status,unpair}`). Tests only.
-    ///
-    /// Composition hands out the *registry*, not the mount: the routes live in
-    /// `ironclaw_webui` (PROPOSAL §6.9.4) and this crate does not depend on
-    /// the transport — `ironclaw_webui` is a dev-dependency here, not a
-    /// normal one, and building the mount from production code would make it
-    /// a normal one.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn channel_pairing_registry_for_test(&self) -> Option<Arc<ChannelPairingRegistry>> {
-        self.channel_pairing.as_ref().map(Arc::clone)
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -1007,6 +1007,7 @@ async fn read_run_output_emits_paired_function_call_and_raw_output() {
         .expect("read run output");
 
     assert!(!projection.assistant_finalized);
+    assert_eq!(projection.items.len(), 2);
     match &projection.items[0] {
         OpenAiResponseOutputItem::FunctionCall {
             call_id,
@@ -1099,42 +1100,6 @@ async fn read_run_output_orders_tool_items_before_assistant_message() {
         other => panic!("expected message, got {other:?}"),
     }
 }
-
-#[tokio::test]
-async fn read_run_output_in_progress_surfaces_tool_output_without_final_message() {
-    let service = Arc::new(InMemorySessionThreadService::default());
-    let scope = run_output_scope();
-    let thread_id = ThreadId::new("thread-2").expect("thread");
-    ensure_run_output_thread(&service, &scope, &thread_id).await;
-    append_run_output_tool_result(&service, &scope, &thread_id).await;
-
-    let reader = run_output_reader(service);
-    let public_id = OpenAiResponseId::new("resp_test").expect("response id");
-    let projection = reader
-        .read_run_output(
-            &run_output_projection_read(&scope, &thread_id),
-            RUN_ID.to_string(),
-            &public_id,
-        )
-        .await
-        .expect("read run output");
-
-    assert!(!projection.assistant_finalized);
-    assert_eq!(projection.items.len(), 2);
-    assert!(matches!(
-        projection.items[0],
-        OpenAiResponseOutputItem::FunctionCall { .. }
-    ));
-    assert!(matches!(
-        projection.items[1],
-        OpenAiResponseOutputItem::FunctionCallOutput { .. }
-    ));
-}
-
-// `model_entries_list_active_first_then_providers_deduped`,
-// `model_entries_fall_back_to_default_model_when_no_active_selection` and their
-// `provider_view` fixture travelled with `model_entries_from_snapshot` to
-// `ironclaw_openai_compat::mount` (WS6 OpenAI-compat eviction, 2026-08-05).
 
 // ── Prepared-turn gateway (unbound-turns adoption) ─────────────────────────
 

@@ -151,8 +151,6 @@ use ironclaw_assistant::{current_turn_gate_runs, first_turn_run_for_gate};
 pub(crate) use ironclaw_auth::product_prompt::blocked_auth_flow_canceller;
 pub use ironclaw_auth::product_prompt::product_auth_challenge_provider;
 use ironclaw_extension_host::AdminConfigurationCatalogUse;
-#[cfg(any(test, feature = "test-support"))]
-use ironclaw_extension_host::channel_pairing::ChannelPairingConsumeOutcome;
 use ironclaw_extension_host::channel_pairing::ChannelPairingRegistry;
 use ironclaw_extension_host::extension_lifecycle::RebornLocalExtensionManagementPort;
 use ironclaw_extension_manager::admin_configuration::{
@@ -352,10 +350,6 @@ pub enum RebornTurnDriveOutcome {
 pub enum RebornRuntimeError {
     #[error("reborn runtime build failed: {0}")]
     Build(#[from] RebornBuildError),
-    #[error("turn coordinator unavailable for assembled runtime")]
-    TurnCoordinatorUnavailable,
-    #[error("host runtime unavailable for assembled runtime")]
-    HostRuntimeUnavailable,
     #[error("turn submission failed: {0}")]
     TurnSubmission(String),
     #[error("turn submission rejected: {reason}")]
@@ -480,6 +474,9 @@ pub struct RebornRuntime {
     // arch-exempt: optional_arc, libSQL-only engine absent on other backends, plan #orchestrator-stage-3
     pub(crate) orchestrator: Option<Arc<ironclaw_orchestrator::engine::Engine>>,
     pub(crate) nova_surface: Arc<ironclaw_assistant::orchestration::NovaSurfaceHandle>,
+    /// The one surface [`RebornRuntime::product_surface`] hands out, once asked for.
+    shared_product_surface:
+        std::sync::Mutex<Option<Arc<dyn ironclaw_product_contracts::surface::ProductSurface>>>,
     /// Approvals, live stream and MCP tokens of CLI threads; set with `orchestrator`.
     // arch-exempt: optional_arc, libSQL-only like the engine it serves, plan #25
     pub(crate) cli_bridge: Option<Arc<ironclaw_cli_providers::bridge::CliBridge>>,
@@ -499,8 +496,6 @@ pub struct RebornRuntime {
             Arc<dyn ironclaw_processes::ProcessLifecycleLookupSource<Error = TurnError>>,
         >,
     >,
-    /// Sibling rebindable slot for the trigger delivery-target service; the
-    /// test-support repoint seam swaps both slots together.
     pub(crate) broadcast_budget_event_sink: Arc<ironclaw_resources::BroadcastBudgetEventSink>,
     pub(crate) external_tool_catalog: Arc<dyn ExternalToolCatalog>,
     pub(crate) persistent_approval_policies: Arc<ComposedPersistentApprovalPolicyStore>,
@@ -634,7 +629,7 @@ pub struct RebornRuntime {
     auth_interaction_service: Arc<dyn AuthInteractionService>,
     #[cfg(any(test, feature = "test-support"))]
     interaction_service_test_parts: Option<InteractionServiceTestParts>,
-    runtime_event_sink: Arc<dyn NonBlockingEventSink>,
+    pub(crate) runtime_event_sink: Arc<dyn NonBlockingEventSink>,
     default_run_profile_id: String,
     send_locks: Mutex<HashMap<ConversationId, Arc<Mutex<()>>>>,
     #[cfg(feature = "test-support")]
@@ -741,32 +736,6 @@ pub(crate) struct InteractionServiceTestParts {
     builtin_capability_policy: Arc<BuiltinCapabilityPolicy>,
 }
 
-/// Test-support forwarder for the `result_read` synthetic-capability wrap
-/// (durable tool-result projection seam, issue #5838). Bridges the private
-/// `capability_host` module to `test_support.rs`; mirrors the `project_create`
-/// forwarder above.
-#[cfg(feature = "test-support")]
-pub(crate) fn wrap_result_read_capability_for_test(
-    inner: std::sync::Arc<dyn ironclaw_loop_contracts::LoopCapabilityPort>,
-    thread_service: std::sync::Arc<dyn ironclaw_threads::SessionThreadService>,
-    fallback_user_id: ironclaw_host_api::ids::UserId,
-    run_context: ironclaw_loop_contracts::LoopRunContext,
-    input_resolver: std::sync::Arc<dyn ironclaw_loop_host::LoopCapabilityInputResolver>,
-    result_writer: std::sync::Arc<dyn ironclaw_loop_host::LoopCapabilityResultWriter>,
-) -> Result<
-    std::sync::Arc<dyn ironclaw_loop_contracts::LoopCapabilityPort>,
-    ironclaw_loop_contracts::AgentLoopHostError,
-> {
-    capability_host::wrap_result_read_capability_for_test(
-        inner,
-        thread_service,
-        fallback_user_id,
-        run_context,
-        input_resolver,
-        result_writer,
-    )
-}
-
 /// Test-support forwarder (harness-port-seam P1 seam) for
 /// `create_refreshing_capability_port`
 /// (`refreshing_capability_port.rs:75`), production's sole capability-port
@@ -781,24 +750,6 @@ pub(crate) async fn create_refreshing_capability_port_for_test(
     ironclaw_loop_contracts::AgentLoopHostError,
 > {
     capability_host::create_refreshing_capability_port_for_test(parts).await
-}
-
-/// Test-support forwarder exposing production's real `StagedCapabilityIo`
-/// wiring (`capability_host.rs`'s `staged_capability_io_for_test`, which mirrors
-/// `capability_wiring`'s `new_with_durable_previews` call). Bridges the
-/// private `capability_host` module to `test_support`; mirrors the
-/// `create_refreshing_capability_port_for_test` forwarder above.
-/// For tests only -- gated behind `test-support`, ships zero bytes in
-/// production builds.
-#[cfg(feature = "test-support")]
-pub(crate) fn staged_capability_io_for_test(
-    thread_service: std::sync::Arc<dyn ironclaw_threads::SessionThreadService>,
-    fallback_user_id: ironclaw_host_api::ids::UserId,
-) -> (
-    std::sync::Arc<dyn ironclaw_loop_host::LoopCapabilityInputResolver>,
-    std::sync::Arc<dyn ironclaw_loop_host::LoopCapabilityResultWriter>,
-) {
-    capability_host::staged_capability_io_for_test(thread_service, fallback_user_id)
 }
 
 #[cfg(feature = "test-support")]
@@ -817,6 +768,10 @@ pub(crate) fn staged_capability_io_with_observer_for_test(
     )
 }
 
+/// Build and start a Reborn agent runtime.
+///
+/// On return, the turn-runner worker is already running in the background and
+/// the returned [`RebornRuntime`] is ready to accept `send_user_message` calls.
 pub async fn build_reborn_runtime(
     input: RebornRuntimeInput,
 ) -> Result<RebornRuntime, RebornRuntimeError> {

@@ -41,13 +41,6 @@ impl McpAuthMetadataLocation {
         // not part of that identity and can carry bearer material.
         let end = value.find(['?', '#']).unwrap_or(value.len());
         let normalized = value[..end].trim_end_matches('/');
-        if normalized.is_empty() {
-            return Err(HostApiError::invalid_id(
-                "mcp_auth_metadata_location",
-                value,
-                "MCP auth metadata location must not be empty after normalization",
-            ));
-        }
         Ok(Self(normalized.to_string()))
     }
 

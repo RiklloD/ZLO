@@ -199,6 +199,10 @@ test "what the package does not know is set here: accents, braces, tables, colou
         "\\begin{dcases} 1 & a \\\\ 0 & b \\end{dcases}", "\\begin{pmatrix*}[r] -1 & 2 \\\\ 3 & -4 \\end{pmatrix*}", "\\overrightarrow{AB} \\underline{x}", "\\phantom{x} \\vphantom{\\int} \\smash{y}", "\\colorbox{yellow}{hi} \\fcolorbox{red}{#fff}{x}"
         "\\begin{aligned} a &= b \\\\[4pt] &= \\underbrace{c}_{d} \\end{aligned}", "\\mathsf{T} \\mathtt{x1}", "\\begin{array}{@{}*{3}{c}@{}} 1 & 2 & 3 \\end{array}"
     ] { assert (if zlo.rich.math.typeset(tex, true) is .None { tex } else { "" }) == "" }
+    // Commands a formula makes for itself, with and without arguments, are what they stand for; they end with it.
+    let (own, plain) = (formula("\\newcommand{\\R}{\\mathbb{R}} \\newcommand{\\norm}[1]{\\left\\| #1 \\right\\|} \\norm{x} \\in \\R^n"), formula("\\left\\| x \\right\\| \\in \\mathbb{R}^n"))
+    assert plain.signs.len() == 6 && own.signs.len() == 6 && own.w == plain.w && own.up == plain.up
+    for tex in ["\\R^n", "\\newcommand{\\x}{\\x} \\x", "\\newcommand{\\R}"] { assert zlo.rich.math.typeset(tex, true) is .None }
     // What nobody knows still stays as it was written, however deep it lies.
     for tex in ["\\underbrace{\\nosuch{x}}_{n}", "\\color{nosuchink} x", "\\begin{array}{cc} \\nosuch \\end{array}", "\\begin{array}{c} 1", "\\dot"] { assert zlo.rich.math.typeset(tex, true) is .None }
 }

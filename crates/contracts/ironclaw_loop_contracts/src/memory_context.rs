@@ -152,20 +152,3 @@ pub trait MemoryPromptContextService: Send + Sync {
         request: MemoryPromptContextRequest,
     ) -> Result<MemoryPromptContextLoad, AgentLoopHostError>;
 }
-
-/// No-op implementation that always returns an empty snippet list.
-///
-/// Used for backward compatibility and composability when no memory backend is
-/// configured. This preserves the existing behavior where
-/// `LoopContextBundle.memory_snippets` is always `Vec::new()`.
-pub struct EmptyMemoryPromptContextService;
-
-#[async_trait]
-impl MemoryPromptContextService for EmptyMemoryPromptContextService {
-    async fn load_memory_snippets(
-        &self,
-        _request: MemoryPromptContextRequest,
-    ) -> Result<MemoryPromptContextLoad, AgentLoopHostError> {
-        Ok(MemoryPromptContextLoad::default())
-    }
-}

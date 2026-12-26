@@ -157,12 +157,6 @@ impl UserDirectory for WebuiUserDirectory {
 mod tests {
     use super::*;
 
-    // Build a standalone resolver against a throwaway temp DB via the
-    // composition `test-support` seam, so the CLI test needs no direct
-    // libSQL dependency. Production opens the resolver on the runtime's own
-    // substrate handle (`RebornRuntime::open_reborn_identity_resolver`); here
-    // the opener's tenant only scopes legacy migration (a no-op on this fresh
-    // DB), and each directory carries its own tenant for resolution.
     fn shared_resolver() -> Arc<dyn RebornIdentityResolver> {
         // In-memory filesystem-backed resolver via the composition test-support
         // helper; no durable substrate needed for the admission/tenant tests.

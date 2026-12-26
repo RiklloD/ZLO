@@ -28,7 +28,6 @@ mod config_file;
 mod config_reload;
 mod config_restore;
 mod config_seed;
-mod doctor;
 mod home;
 mod home_migration;
 mod path_rewrite;
@@ -65,7 +64,6 @@ pub use config_restore::{ConfigTextWrite, read_config_text, restore_config_text_
 pub use config_seed::{
     RebornConfigSeedError, RebornConfigSeedOutcome, seed_default_config_file_if_missing,
 };
-pub use doctor::RebornDoctorReport;
 pub use home::{
     DEFAULT_HOME_DIR_NAME, DESKTOP_APP_LOG_RELATIVE_PATH, DESKTOP_BACKEND_PID_FILE,
     LEGACY_REBORN_HOME_ENV, REBORN_HOME_ENV, RebornConfigError, RebornHome, RebornHomeSource,

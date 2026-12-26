@@ -181,10 +181,6 @@ impl ProviderToolDefinition {
             parameters,
         }
     }
-
-    pub fn validate_name(name: &str) -> Result<ProviderToolName, AgentLoopHostError> {
-        ProviderToolName::new(name).map_err(provider_tool_name_error)
-    }
 }
 
 /// Tool call emitted by a provider-backed model.

@@ -382,24 +382,14 @@ impl LoopProgressPort for HostManagedLoopProgressPort {
                     .compaction_leak_detected(task_id, reason_kind, redacted_leak_count)
                     .await
             }
-            // Goal refresh has event types reserved in the run-profile surface,
-            // but no producer path in the current loop.
-            LoopProgressEvent::GoalRefreshStarted { .. }
-            | LoopProgressEvent::GoalRefreshCompleted { .. }
-            | LoopProgressEvent::GoalRefreshFailed { .. }
-            | LoopProgressEvent::GoalRefreshLeakDetected { .. } => Ok(()),
+            // GoalRefresh* events have no producer, so they are dropped here.
             _ => Ok(()),
         }
     }
 }
 
 /// `TurnError` -> `AgentLoopHostError` at the checkpoint-state seam.
-///
-/// Moved here with the checkpoint port that calls it (WS3 runner sheds). It is
-/// `pub` because `ironclaw_turn_runner`'s driver host maps the same errors on its
-/// own checkpoint path; every arm is typed on `ironclaw_turns` and
-/// `ironclaw_loop_contracts` vocabulary, with no runner-specific concept in it.
-pub fn turn_error_to_host_error(error: TurnError) -> AgentLoopHostError {
+fn turn_error_to_host_error(error: TurnError) -> AgentLoopHostError {
     match &error {
         TurnError::Unauthorized => crate::raw_agent_loop_host_error(
             "checkpoint_state",
@@ -483,9 +473,9 @@ mod turn_error_to_host_error_tests {
     use super::*;
     use ironclaw_turns::{TurnCapacityResource, TurnError, TurnRunId};
 
-    /// The security-relevant arm. It moved crates with the shed and became
-    /// `pub`, so a future edit could reclassify an authorization failure as a
-    /// generic one with nothing failing — raised in review on #7064.
+    /// The security-relevant arm. Without this test a future edit could
+    /// reclassify an authorization failure as a generic one with nothing
+    /// failing (raised in review on #7064).
     #[test]
     fn unauthorized_maps_to_unauthorized() {
         let error = turn_error_to_host_error(TurnError::Unauthorized);

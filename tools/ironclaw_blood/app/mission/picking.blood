@@ -22,7 +22,12 @@ pub enum What {
 pub struct Part {
     what: Option<What> = .None
     held: zlo.pages.passage.Held = zlo.pages.passage.Held {}
+    /// Where the tall blocks lay in the last layout (`zlo.kit.Reader.tall`).
+    tall: Vec<zlo.kit.Tall> = []
 }
+
+/// What scrolls these texts tells of it a frame late, so more of a tall block is drawn beyond the window.
+priv const AROUND: f32 = 400.0
 
 /// The node that holds a text's words, under the name its caller gave it.
 priv const WORDS: str = "words-to-pick"
@@ -80,6 +85,8 @@ pub fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, what: What, to: zlo
         let mine = part.what == .Some(what.clone())
         let r = zlo.kit.Reader.new(s.l.p)
         r.slid = .Some(s.rich.slid.clone())
+        r.tall = part.tall.clone()
+        r.room = .Some((0.0 - AROUND, v.vh + AROUND))
         if mine && (part.held.span() is .Some((a, b))) {
             r.from = a
             r.to = b
@@ -95,6 +102,7 @@ pub fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, what: What, to: zlo
             if q.key == id.bits && (aside || q.event.kind is .Down { .. } | .Move) {
                 r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
                 r.places = part.held.places.clone()
+                zlo.kit.look_under(mut v)
             }
         }
         r.start(0)
@@ -130,16 +138,32 @@ pub fn under(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> bool {
 /// on a line to write in, lets go of what was selected. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if !zlo.mission.pane.open(s) && !zlo.mission.talk.showing(s) {
+        s.mission.pane.picks.tall = []
         let had = s.mission.pane.picks.what is .Some(_)
         clear(mut s)
         return had
     }
     zlo.pages.passage.laid(mut s.mission.pane.picks.held, scene)
-    let .Some(p) = s.mission.pane.picks.held.picked else { return false }
-    if p.dragging { return false }
+    let again = note_tall(mut s.mission.pane.picks, scene)
+    let .Some(p) = s.mission.pane.picks.held.picked else { return again }
+    if p.dragging { return again }
     let has = scene.focused()
     let writes = s.mission.bar.input.focused || zlo.mission.sheet.writing(s) || zlo.mission.ledger.typing(s)
-    if !writes && (has.is_none() || has == zlo.mission.stage.viewport() || under(scene, has)) { return false }
+    if !writes && (has.is_none() || has == zlo.mission.stage.viewport() || under(scene, has)) { return again }
     clear(mut s)
     true
+}
+
+/// Notes where the tall blocks lie. True when one shows a part that was not drawn.
+priv fn note_tall(mut p: Part, scene: ui.Scene<zlo.Msg>) -> bool {
+    let now: Vec<zlo.kit.Tall> = []
+    let again = false
+    for b in zlo.kit.tall_in(scene) {
+        let t = zlo.kit.Tall { id: b.id, nth: 0, y: b.at.y }
+        // Asked for only when the next draw will know better.
+        if b.lacks(0.0, scene.vp().h) && !p.tall.any({ x => x == t }) { again = true }
+        now.push(t)
+    }
+    p.tall = move now
+    again
 }

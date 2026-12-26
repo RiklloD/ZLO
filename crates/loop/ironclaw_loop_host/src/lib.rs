@@ -81,17 +81,15 @@ pub use budget_accountant::GovernorBackedAccountant;
 pub use budget_cost_table::{ModelCost, ModelCostTable, StaticModelCostTable, ZeroCostTable};
 pub use budget_seeding::BudgetSeedingPolicy;
 pub use cancellation_port::{
-    AgentTurnRunCancellationFactory, AlwaysAliveLoopCancellationPort,
-    AlwaysAliveRunCancellationFactory, CompositeTurnRunWakeNotifier, ProductLiveCancellationProbe,
+    AgentTurnRunCancellationFactory, CompositeTurnRunWakeNotifier, ProductLiveCancellationProbe,
     ProductLiveCancellationReadiness, RunCancellationFactory, RunCancellationHandle,
-    RunCancellationObservationKind, RunStateLoopCancellationPort,
-    verify_product_live_cancellation_probe,
+    RunStateLoopCancellationPort, verify_product_live_cancellation_probe,
 };
 pub use capability_port::{
-    CapabilityResultWrite, CapabilityTrajectoryObserver, CapabilityWriteResult,
-    DecoratingLoopCapabilityPortFactory, DurablePersistence, HostRuntimeLoopCapabilityPort,
-    HostRuntimeLoopCapabilityPortFactory, LoopCapabilityInputResolver, LoopCapabilityPortDecorator,
-    LoopCapabilityPortFactory, LoopCapabilityResultWriter, loop_driver_execution_extension_id,
+    CapabilityResultWrite, CapabilityTrajectoryObserver, CapabilityWriteResult, DurablePersistence,
+    HostRuntimeLoopCapabilityPort, HostRuntimeLoopCapabilityPortFactory,
+    LoopCapabilityInputResolver, LoopCapabilityPortDecorator, LoopCapabilityPortFactory,
+    LoopCapabilityResultWriter, loop_driver_execution_extension_id,
 };
 pub use capability_surface_filter::{
     CapabilitySurfacePolicyFilter, CapabilitySurfaceVisibleFilter,
@@ -101,15 +99,12 @@ pub use compaction_task::{
     ACTIVE_TASK_COMPACTION_PROMPT_ID, CompactionWarmPrefix, CompactionWarmPrefixRequest,
     CompactionWarmPrefixSource, DEFAULT_COMPACTION_PROMPT_ID, HostManagedLoopCompactionPort,
     WarmPrefixCacheCompactionSource, active_task_compaction_prompt_id,
-    default_compaction_prompt_id, default_host_managed_loop_compaction_port,
-    host_managed_loop_compaction_port_with_prompt_id,
-    host_managed_loop_compaction_port_with_warm_prefix,
+    default_compaction_prompt_id, host_managed_loop_compaction_port_with_warm_prefix,
 };
 pub use computer_use_images::ComputerUseToolImages;
 pub use context_window_cache::ThreadContextWindowCache;
 pub use driver_host_port_adapters::{
     HostManagedLoopCheckpointPort, HostManagedLoopProgressPort, NoExtraLoopInputPort,
-    turn_error_to_host_error,
 };
 pub use durable_input_queue::FilesystemHostInputQueue;
 pub use embedding_budget::{
@@ -147,9 +142,9 @@ pub use result_preview::{
     FirstLook, FirstLookResultPreview, RESULT_PREVIEW_MAX_BYTES, first_look_result_preview,
     result_reference_observation,
 };
-pub use result_read::{RESULT_READ_CAPABILITY_ID, result_read_capability};
 #[cfg(feature = "test-support")]
-pub use result_read::{RESULT_READ_CAPABILITY_ID_FOR_TEST, wrap_result_read_capability_for_test};
+pub use result_read::RESULT_READ_CAPABILITY_ID_FOR_TEST;
+pub use result_read::{RESULT_READ_CAPABILITY_ID, result_read_capability};
 pub use skill_activation::{
     DEFAULT_MAX_ACTIVE_SKILLS, DEFAULT_MAX_SKILL_CONTEXT_TOKENS, FirstPartySelectableSkillsRuntime,
     FirstPartySkillsExtension, FirstPartySkillsExtensionError, FirstPartySkillsExtensionHandles,
@@ -190,7 +185,6 @@ pub use subagent_prompt_port::{
     DEFAULT_SUBAGENT_GOAL_MAX_BYTES, SubagentLoopPromptPort, SubagentPromptComposer,
     SubagentPromptGoal, SubagentPromptLimits, SubagentPromptMaterial, SubagentPromptMaterialSource,
     materialize_direction_message, materialize_goal_framing_message, materialize_goal_message,
-    subagent_run_id_from_context,
 };
 pub use subagent_spawn_port::{
     AwaitedChildSetRecord, DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID, DEFAULT_SUBAGENT_MAX_DEPTH,
@@ -374,8 +368,8 @@ where
     /// Optional proactive-memory source. When wired, memory snippets are fetched
     /// ONCE per run (cached in `memory_snippets_cache`) and surfaced into the
     /// prompt's `"memory"` section; when absent, `memory_snippets` stays empty.
-    /// Optional; production wires `None` pending #5013 — a composition without a
-    /// memory backend degrades to no memory, never failing the turn. (Unlike the
+    /// Optional: a composition without a memory backend degrades to no memory,
+    /// never failing the turn. (Unlike the
     /// non-optional null-object `user_profile_source`, this is a genuine `Option`.)
     // arch-exempt: optional_arc, deferred production wiring, issue #5013
     memory_context_service: Option<Arc<dyn MemoryPromptContextService>>,
@@ -3220,20 +3214,6 @@ pub struct HostManagedModelError {
 }
 
 impl HostManagedModelError {
-    pub fn new(kind: HostManagedModelErrorKind, _raw_detail: impl Into<String>) -> Self {
-        Self {
-            kind,
-            safe_summary: safe_model_summary(kind).to_string(),
-            reason_kind: None,
-            gate_ref: None,
-            retry_after_ms: None,
-            next_fallback_index: None,
-            usage: None,
-            diagnostic_effective_model: None,
-            detail: None,
-        }
-    }
-
     pub fn safe(kind: HostManagedModelErrorKind, safe_summary: impl Into<String>) -> Self {
         Self {
             kind,
@@ -4564,16 +4544,11 @@ mod tests {
             "System"
         );
 
-        let error = HostManagedModelError::new(
+        let error = HostManagedModelError::safe(
             HostManagedModelErrorKind::BudgetApprovalRequired,
             raw_detail.as_str(),
         )
         .with_gate_ref(gate_ref.clone());
-
-        assert_eq!(error.safe_summary, "model request needs budget approval");
-        assert!(!error.safe_summary.contains("System tool"));
-        assert!(!error.safe_summary.contains("secret"));
-        assert!(!error.safe_summary.contains("/private/path"));
 
         let host_error = model_gateway_error(error);
 

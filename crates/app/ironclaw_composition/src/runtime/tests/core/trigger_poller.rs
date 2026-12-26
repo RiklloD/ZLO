@@ -4,40 +4,6 @@
 use super::*;
 
 #[tokio::test]
-async fn standalone_runtime_readiness_reports_trigger_poller_worker() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "trigger readiness".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
-
-    let input = RebornRuntimeInput::from_build_input(
-        crate::deployment::local_filesystem_build_input(
-            "runtime-trigger-readiness-owner",
-            root.path().join("standalone"),
-        )
-        .with_runtime_policy(standalone_runtime_policy()),
-    )
-    .with_identity(RebornRuntimeIdentity {
-        tenant_id: "runtime-trigger-readiness-tenant".to_string(),
-        agent_id: "runtime-trigger-readiness-agent".to_string(),
-        source_binding_id: "runtime-trigger-readiness-source".to_string(),
-        reply_target_binding_id: "runtime-trigger-readiness-reply".to_string(),
-    })
-    .with_trigger_poller_settings(
-        TriggerPollerSettings::enabled_with_tenant_scoped_authorizer_for_test(),
-    )
-    .with_model_gateway_override(gateway);
-
-    let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-
-    assert!(runtime.readiness().workers.turn_runner);
-    assert!(runtime.readiness().workers.trigger_poller);
-
-    runtime.shutdown().await.expect("runtime shutdown");
-}
-
-#[tokio::test]
 async fn standalone_runtime_rejects_trigger_poller_without_creator_authorization() {
     let root = tempfile::tempdir().expect("tempdir");
     let gateway = Arc::new(RecordingGateway {

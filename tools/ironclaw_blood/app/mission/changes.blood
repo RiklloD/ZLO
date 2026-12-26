@@ -10,6 +10,7 @@ priv const NAMED: u64 = 7
 priv const QUOTED: u64 = 90
 
 /// A change, and the thread that made it.
+@derive(std.Eq)
 pub struct By { pub thread: str, pub change: zlo.client.mission.CodeChange }
 
 
@@ -91,15 +92,18 @@ pub fn by_node(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<By> {
     match id {
         .Task(t) => {
             let .Some(task) = s.mission.store.task(t) else { return .None }
-            if task.changed is .Some(change) { .Some(By { thread: task.thread_id.clone(), change }) } else { .None }
+            in_task(task)
         }
         .Project(p) => { let .Some(project) = s.mission.store.project(p) else { return .None }; in_project(project) }
         _ => .None
     }
 }
 
+/// A task's own.
+pub fn in_task(t: zlo.client.mission.MapTask) -> Option<By> { if t.changed is .Some(change) { .Some(By { thread: t.thread_id.clone(), change }) } else { .None } }
+
 /// A project's own, else that of the newest of its tasks that has any.
-priv fn in_project(p: zlo.client.mission.MapProject) -> Option<By> {
+pub fn in_project(p: zlo.client.mission.MapProject) -> Option<By> {
     if p.changed is .Some(change) { return .Some(By { thread: p.lead_thread_id.clone(), change }) }
     let best: Option<By> = .None
     let at: i64 = std.i64.MIN
@@ -178,6 +182,7 @@ priv fn say(mut c: Option<zlo.client.mission.CodeChange>, undone: bool) { if c i
 
 /// Every place that tells of `thread`'s change says whether it was undone.
 pub fn undone(mut s: zlo.State, thread: str, undone: bool) {
+    s.mission.store.touched()
     for f in mut s.mission.store.map.profiles {
         for p in mut f.projects {
             if p.lead_thread_id == thread { say(mut p.changed, undone) }

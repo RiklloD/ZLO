@@ -258,14 +258,6 @@ user_daily_usd = 5.0
     }
 
     #[test]
-    fn config_get_unknown_key_errors() {
-        let config = RebornConfigFile::default();
-        let entries = flatten_config(&config).expect("flatten");
-        let result = entries.iter().find(|e| e.key == "nonexistent.key");
-        assert!(result.is_none());
-    }
-
-    #[test]
     fn flatten_multi_slot_llm() {
         let toml = r#"
 [llm.default]

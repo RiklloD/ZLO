@@ -76,7 +76,7 @@ use pipeline::{DefaultExecutorPipeline, ExecutorStage, StageContext};
 use post_capability::PostCapabilityStage;
 use prompt::{PromptInput, PromptStage, PromptStep};
 use reply_admission::{ReplyAdmissionInput, ReplyAdmissionStage, ReplyAdmissionStep};
-use turn_stop::{StopInput, StopObservationInput, StopObservationStep, StopStage, StopStep};
+use turn_stop::{StopInput, StopObservationStep, StopStage, StopStep};
 
 use async_trait::async_trait;
 use ironclaw_loop_contracts::{

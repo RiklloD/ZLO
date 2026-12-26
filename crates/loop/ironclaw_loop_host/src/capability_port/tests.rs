@@ -1,6 +1,5 @@
 use super::*;
 mod capability_info_tests;
-mod decorators;
 mod failure_display;
 mod gates;
 mod invocation_context;
@@ -101,30 +100,6 @@ use ironclaw_turns::{TurnActor, TurnId, TurnRunId, TurnScope};
 
 use crate::{capability_info, capability_surface_filter::CapabilitySurfaceVisibleFilter};
 
-#[tokio::test]
-async fn decorating_factory_with_no_decorators_delegates_to_inner() {
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let inner = Arc::new(DecoratorTestPort {
-        label: "inner",
-        log: Arc::clone(&log),
-    });
-    let factory =
-        DecoratingLoopCapabilityPortFactory::new(Arc::new(DecoratorTestFactory { port: inner }));
-
-    let port = factory
-        .create_capability_port(&loop_run_context(&execution_context("decorator-empty")).await)
-        .await
-        .expect("decorated port");
-
-    let error = port
-        .visible_capabilities(VisibleCapabilityRequest {})
-        .await
-        .expect_err("test inner port should fail");
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::Unavailable);
-    assert_eq!(&*log.lock().expect("log lock"), &["inner"]);
-}
-
 fn provider_tool_call() -> ProviderToolCall {
     ProviderToolCall {
         provider_id: "provider".to_string(),
@@ -222,149 +197,6 @@ fn visible_request(context: ExecutionContext) -> ironclaw_host_runtime::VisibleC
     )
 }
 
-struct DecoratorTestFactory {
-    port: Arc<dyn LoopCapabilityPort>,
-}
-
-#[async_trait]
-impl LoopCapabilityPortFactory for DecoratorTestFactory {
-    async fn create_capability_port(
-        &self,
-        _run_context: &LoopRunContext,
-    ) -> Result<Arc<dyn LoopCapabilityPort>, AgentLoopHostError> {
-        Ok(Arc::clone(&self.port))
-    }
-}
-
-struct FailingDecoratorFactory {
-    error: AgentLoopHostError,
-}
-
-#[async_trait]
-impl LoopCapabilityPortFactory for FailingDecoratorFactory {
-    async fn create_capability_port(
-        &self,
-        _run_context: &LoopRunContext,
-    ) -> Result<Arc<dyn LoopCapabilityPort>, AgentLoopHostError> {
-        Err(self.error.clone())
-    }
-}
-
-struct DecoratorTestPort {
-    label: &'static str,
-    log: Arc<Mutex<Vec<&'static str>>>,
-}
-
-#[async_trait]
-impl LoopCapabilityPort for DecoratorTestPort {
-    async fn visible_capabilities(
-        &self,
-        _request: VisibleCapabilityRequest,
-    ) -> Result<ironclaw_loop_contracts::VisibleCapabilitySurface, AgentLoopHostError> {
-        self.log.lock().expect("log lock").push(self.label);
-        Err(AgentLoopHostError::new(
-            AgentLoopHostErrorKind::Unavailable,
-            format!("{label} failed", label = self.label),
-        ))
-    }
-
-    async fn invoke_capability(
-        &self,
-        _request: LoopRequest,
-    ) -> Result<Resolution, AgentLoopHostError> {
-        Err(AgentLoopHostError::new(
-            AgentLoopHostErrorKind::Unavailable,
-            format!("{label} unused", label = self.label),
-        ))
-    }
-
-    async fn invoke_capability_batch(
-        &self,
-        _request: LoopRequestBatch,
-    ) -> Result<ResolutionBatch, AgentLoopHostError> {
-        Err(AgentLoopHostError::new(
-            AgentLoopHostErrorKind::Unavailable,
-            format!("{label} unused", label = self.label),
-        ))
-    }
-}
-
-struct LoggingDecorator {
-    label: &'static str,
-    log: Arc<Mutex<Vec<&'static str>>>,
-}
-
-impl LoopCapabilityPortDecorator for LoggingDecorator {
-    fn decorate(
-        &self,
-        _run_context: &LoopRunContext,
-        inner: Arc<dyn LoopCapabilityPort>,
-    ) -> Arc<dyn LoopCapabilityPort> {
-        Arc::new(LoggingDecoratorPort {
-            label: self.label,
-            log: Arc::clone(&self.log),
-            inner,
-        })
-    }
-}
-
-struct LoggingDecoratorPort {
-    label: &'static str,
-    log: Arc<Mutex<Vec<&'static str>>>,
-    inner: Arc<dyn LoopCapabilityPort>,
-}
-
-#[async_trait]
-impl LoopCapabilityPort for LoggingDecoratorPort {
-    async fn visible_capabilities(
-        &self,
-        request: VisibleCapabilityRequest,
-    ) -> Result<ironclaw_loop_contracts::VisibleCapabilitySurface, AgentLoopHostError> {
-        self.log.lock().expect("log lock").push(self.label);
-        self.inner.visible_capabilities(request).await
-    }
-
-    async fn invoke_capability(
-        &self,
-        request: LoopRequest,
-    ) -> Result<Resolution, AgentLoopHostError> {
-        self.log.lock().expect("log lock").push(self.label);
-        self.inner.invoke_capability(request).await
-    }
-
-    async fn invoke_capability_batch(
-        &self,
-        request: LoopRequestBatch,
-    ) -> Result<ResolutionBatch, AgentLoopHostError> {
-        self.log.lock().expect("log lock").push(self.label);
-        self.inner.invoke_capability_batch(request).await
-    }
-}
-
-struct NoopDecorator {
-    decorate_calls: Arc<AtomicUsize>,
-}
-
-impl LoopCapabilityPortDecorator for NoopDecorator {
-    fn decorate(
-        &self,
-        _run_context: &LoopRunContext,
-        inner: Arc<dyn LoopCapabilityPort>,
-    ) -> Arc<dyn LoopCapabilityPort> {
-        self.decorate_calls.fetch_add(1, Ordering::SeqCst);
-        inner
-    }
-}
-
-fn execution_mounts() -> MountView {
-    MountView::new(vec![MountGrant::new(
-        MountAlias::new("/execution").expect("valid mount alias"),
-        VirtualPath::new("/projects/execution").expect("valid virtual path"),
-        MountPermissions::read_only(),
-    )])
-    .expect("valid mount view")
-}
-
 fn mount_view(alias: &str, target: &str) -> MountView {
     MountView::new(vec![MountGrant::new(
         MountAlias::new(alias).expect("valid mount alias"),
@@ -455,10 +287,6 @@ fn visible_capability_with_runtime_effects(
         access: VisibleCapabilityAccess::Available,
         estimated_resources: ResourceEstimate::default(),
     }
-}
-
-fn dummy_runtime() -> Arc<dyn HostRuntime> {
-    Arc::new(NoopHostRuntime)
 }
 
 fn dummy_input_resolver() -> Arc<dyn LoopCapabilityInputResolver> {

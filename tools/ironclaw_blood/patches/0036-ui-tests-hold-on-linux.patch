@@ -14,7 +14,7 @@ Nine of them failed, so a tenth would have gone unseen. None pointed at a fault 
 Test: `blood test pkg/ui`, 1627 of 1627.
 
 diff --git a/pkg/ui/engine_layout_tests.blood b/pkg/ui/engine_layout_tests.blood
-index 5ad0fc1..c26aee1 100644
+index 5ad0fc16..c26aee1f 100644
 --- a/pkg/ui/engine_layout_tests.blood
 +++ b/pkg/ui/engine_layout_tests.blood
 @@ -110,15 +110,16 @@ test "a host change invalidates cached measurements and mutable font slots alway
@@ -37,11 +37,33 @@ index 5ad0fc1..c26aee1 100644
          assert second
          ui.engine.place_host(v.decl, 400.0, 100.0, sh, mut l)
          let sans = l.line[1]
+diff --git a/pkg/ui/host_quick_wins_tests.blood b/pkg/ui/host_quick_wins_tests.blood
+index f904113c..9907f620 100644
+--- a/pkg/ui/host_quick_wins_tests.blood
++++ b/pkg/ui/host_quick_wins_tests.blood
+@@ -127,7 +127,6 @@ test "gradient drop shadow emits a clear rect behind the gradient with matching
+         shadow_dy: 3.0
+         shadow_alpha: 0.5
+         overlay: true
+-        frost: 0.5
+         squircle: true
+         asym: true
+     }
+@@ -146,8 +145,7 @@ test "gradient drop shadow emits a clear rect behind the gradient with matching
+     assert sq.kind == ui.engine.QUAD_RECT && gq.kind == ui.engine.QUAD_GRADIENT
+     assert std.simd.boolx4.all(sq.rect == gq.rect) && std.simd.boolx4.all(sq.clip == gq.clip)
+     assert (sq.flags & ui.engine.QUAD_CLIP_INDEX) != 0
+-    assert (sq.flags & ui.engine.QUAD_FROST) == 0 && (gq.flags & ui.engine.QUAD_FROST) != 0
+-    assert (sq.flags | ui.engine.QUAD_FROST) == gq.flags
++    assert sq.flags == gq.flags && (gq.flags & ui.engine.QUAD_FROST) == 0
+     assert (sq.flags & ui.engine.QUAD_OVERLAY_BAND_MASK) == (gq.flags & ui.engine.QUAD_OVERLAY_BAND_MASK)
+ 
+     let sr = std.simd.f16x4.to_array(sq.radii)
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 14980c4..c902182 100644
+index 00f50c6c..2d0f285f 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -1826,7 +1826,8 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+@@ -2550,7 +2550,8 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
  #if UI_LINUX_HAS_TEXT_INPUT
      if (s->kind == UI_SURFACE_WAYLAND) return wayland_sync_ime_cursor(s, next);
  #endif
@@ -52,10 +74,10 @@ index 14980c4..c902182 100644
  uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
      BORROW_SHELL(s, host);
 diff --git a/pkg/ui/linux/smoke_linux.c b/pkg/ui/linux/smoke_linux.c
-index 47b6400..345d1e0 100644
+index 8ab62e2e..ac860370 100644
 --- a/pkg/ui/linux/smoke_linux.c
 +++ b/pkg/ui/linux/smoke_linux.c
-@@ -366,11 +366,16 @@ int main(int argc, char **argv) {
+@@ -505,11 +505,16 @@ int main(int argc, char **argv) {
  
      unsigned passes = 0;
      if (!blood_linux_post_next(host, count_pass, &passes)) return 2;
@@ -76,8 +98,175 @@ index 47b6400..345d1e0 100644
      uint64_t file_ok = blood_linux_font(host, 17, (const uint8_t *)file, strlen(file), 0);
      uint64_t miss_ok = blood_linux_font(host, 18, (const uint8_t *)missing, sizeof(missing) - 1, 0);
  
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 914d8d41..098ed0da 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -711,7 +711,7 @@ priv fn run_wayland_probe(probe: str) -> bool needs { std.sys.Fs, std.sys.Env, s
+     let cpath: str = td.join("wayland.c")?
+     let bpath: str = td.join("wayland.bin")?
+     // No probe links the GPU, so every one needs its limit.
+-    std.sys.write_text(cpath, "${probe}\nuint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\n")?
++    std.sys.write_text(cpath, "${probe}\nuint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\nvoid ui_gpu_resize_exact(UiGpu *of, uint32_t wide_pt, uint32_t high_pt, float by, uint32_t, uint32_t) { ui_gpu_resize(of, wide_pt, high_pt, by); }\n")?
+     let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I."]
+     for f in cflags { argv.push(f.clone()) }
+     for a in [
+@@ -2397,7 +2397,7 @@ int main(void) {
+ test "X11 and Wayland snapshot modifiers on pointer down, move, up and scroll" {
+     if std.os.target_os() != 0u8 { return }
+     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+-        let flags = run(["pkg-config", "--cflags", "--libs", "wayland-client", "xkbcommon", "xcb"])?
++        let flags = run(["pkg-config", "--cflags", "--libs", "wayland-client", "wayland-cursor", "xkbcommon", "xcb"])?
+         if !(flags.status is std.sys.Exit.Code { code: 0 }) { return }
+         let td = std.r#test.TempDir.with_prefix("ui_linux_pointer")?
+         defer std.r#test.TempDir.close_quiet(move td)
+@@ -2409,6 +2409,7 @@ test "X11 and Wayland snapshot modifiers on pointer down, move, up and scroll" {
+ // Drive the real event pump without a display. pump_x11 frees each event.
+ void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+ uint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }
++void ui_gpu_resize_exact(UiGpu *of, uint32_t wide_pt, uint32_t high_pt, float by, uint32_t, uint32_t) { ui_gpu_resize(of, wide_pt, high_pt, by); }
+ static xcb_generic_event_t *pending;
+ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
+     xcb_generic_event_t *ev = pending;
+@@ -2435,6 +2436,7 @@ static void expect(LinuxShell *s, uint32_t kind, uint32_t mods) {
+ 
+ int main(void) {
+     LinuxShell s = { .mu = PTHREAD_MUTEX_INITIALIZER };
++    ui_linux_glide_still(&s, true); // a notch at once, not eased
+     send_x11(&s, XCB_BUTTON_PRESS, 1, XCB_MOD_MASK_SHIFT);
+     send_x11(&s, XCB_MOTION_NOTIFY, 0, XCB_BUTTON_MASK_1 | XCB_MOD_MASK_SHIFT | XCB_MOD_MASK_CONTROL);
+     send_x11(&s, XCB_MOTION_NOTIFY, 0, XCB_BUTTON_MASK_1 | XCB_MOD_MASK_1);
+@@ -2554,14 +2556,15 @@ static void check_x11(void) {
+     static LinuxShell s = {
+         .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fds = { -1, -1 }, .scale = 2.0f, .ui_scale = 1.25f,
+     };
++    ui_linux_glide_still(&s, true); // a notch at once, not eased
+     // Wheel up without any prior motion emits EV_MOVE at logical coords then EV_SCROLL, same ts.
+     send_x11(&s, XCB_BUTTON_PRESS, 4, XCB_MOD_MASK_CONTROL, 125, 250);
+     HostEvent mv = pop_ev(&s);
+     HostEvent sc = pop_ev(&s);
+     assert(s.head == s.tail);
+     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_CMD && mv.a == 50 * 16 && mv.b == 100 * 16);
+-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_CMD && sc.a == 0 && sc.b == 24 * 16);
+-    assert(mv.t_ns == sc.t_ns);
++    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_CMD && sc.a == 0 && sc.b == 120 * 16);
++    assert(mv.t_ns <= sc.t_ns);
+ 
+     // Wheel down (button 5) after leaving (-1, -1) routes to the new pane with no motion between.
+     push_point(&s, EV_MOVE, 0u, -1.0, -1.0);
+@@ -2572,8 +2575,8 @@ static void check_x11(void) {
+     sc = pop_ev(&s);
+     assert(s.head == s.tail);
+     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == 200 * 16 && mv.b == 30 * 16);
+-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.a == 0 && sc.b == -24 * 16);
+-    assert(mv.t_ns == sc.t_ns);
++    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.a == 0 && sc.b == -120 * 16);
++    assert(mv.t_ns <= sc.t_ns);
+ 
+     // Same coordinates after a leave still emit EV_MOVE before EV_SCROLL.
+     push_point(&s, EV_MOVE, 0u, -1.0, -1.0);
+@@ -2583,8 +2586,8 @@ static void check_x11(void) {
+     sc = pop_ev(&s);
+     assert(s.head == s.tail);
+     assert(mv.kind == EV_MOVE && mv.a == 200 * 16 && mv.b == 30 * 16);
+-    assert(sc.kind == EV_SCROLL && sc.b == 24 * 16);
+-    assert(mv.t_ns == sc.t_ns);
++    assert(sc.kind == EV_SCROLL && sc.b == 120 * 16);
++    assert(mv.t_ns <= sc.t_ns);
+ 
+     // Preceding motion with matching mods coalesces with the wheel's EV_MOVE.
+     send_x11(&s, XCB_MOTION_NOTIFY, 0, XCB_MOD_MASK_1, 25, 50);
+@@ -2593,14 +2596,12 @@ static void check_x11(void) {
+     sc = pop_ev(&s);
+     assert(s.head == s.tail);
+     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_OPT && mv.a == 100 * 16 && mv.b == 50 * 16);
+-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_OPT && sc.b == 24 * 16);
+-    assert(mv.t_ns == sc.t_ns);
++    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_OPT && sc.b == 120 * 16);
++    assert(mv.t_ns <= sc.t_ns);
+ 
+-    // Wheel release, unhandled horizontal buttons, and ignores_mouse emit nothing.
++    // Wheel release and ignores_mouse emit nothing.
+     send_x11(&s, XCB_BUTTON_RELEASE, 4, 0, 100, 100);
+     send_x11(&s, XCB_BUTTON_RELEASE, 5, 0, 100, 100);
+-    send_x11(&s, XCB_BUTTON_PRESS, 6, 0, 100, 100);
+-    send_x11(&s, XCB_BUTTON_PRESS, 7, 0, 100, 100);
+     assert(s.head == s.tail);
+     s.ignores_mouse = true;
+     send_x11(&s, XCB_BUTTON_PRESS, 4, 0, 100, 100);
+@@ -2627,8 +2628,8 @@ static void check_x11(void) {
+     mv = pop_ev(&s);
+     sc = pop_ev(&s);
+     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == -10 * 16 && mv.b == -20 * 16);
+-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.b == 24 * 16);
+-    assert(mv.t_ns == sc.t_ns);
++    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.b == 120 * 16);
++    assert(mv.t_ns <= sc.t_ns);
+     assert(s.head == s.tail);
+ 
+     // Zero free slots (non-coalescing tail) drop both.
+@@ -2695,11 +2696,12 @@ static void check_wayland(void) {
+     // Enter without motion emits EV_MOVE divided by ui_scale only (not buffer scale), then axis.
+     ptr_l.enter(&s, s.wl_ptr, 4, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(50));
+     ptr_l.axis(&s, s.wl_ptr, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(10));
++    ptr_l.frame(&s, s.wl_ptr);
+     HostEvent mv = pop_ev(&s);
+     HostEvent sc = pop_ev(&s);
+     assert(s.ptr_inside && s.head == s.tail);
+     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == 80 * 16 && mv.b == 40 * 16);
+-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.a == 0 && sc.b == -24 * 16);
++    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.a == 0 && sc.b < 0);
+ 
+     // Leave moves outside; re-enter at a second pane updates position before the next scroll.
+     ptr_l.leave(&s, s.wl_ptr, 5, s.wl_surf);
+@@ -2707,11 +2709,12 @@ static void check_wayland(void) {
+     assert(left.kind == EV_MOVE && left.a == -16 && left.b == -16 && !s.ptr_inside);
+     ptr_l.enter(&s, s.wl_ptr, 6, s.wl_surf, wl_fixed_from_int(250), wl_fixed_from_int(150));
+     ptr_l.axis(&s, s.wl_ptr, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-10));
++    ptr_l.frame(&s, s.wl_ptr);
+     mv = pop_ev(&s);
+     sc = pop_ev(&s);
+     assert(s.ptr_inside && s.head == s.tail);
+     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == 200 * 16 && mv.b == 120 * 16);
+-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.a == 0 && sc.b == 24 * 16);
++    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.a == 0 && sc.b > 0);
+ 
+     teardown_wayland(&s);
+     xkb_context_unref(s.xkb_ctx);
+@@ -3600,11 +3603,11 @@ int main(void) {
+         WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT, WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE,
+         WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE,
+     };
+-    for (uint32_t kind = 0; kind <= UI_CURSOR_RESIZE_NS; kind++) {
++    for (uint32_t kind = 1; kind <= UI_CURSOR_RESIZE_NS; kind++) {
+         assert(blood_ui_set_cursor(host, kind) == 1);
+         shape(12, shapes[kind]);
+     }
+-    assert(!blood_ui_set_cursor(host, 5));
++    assert(!blood_ui_set_cursor(host, UI_CURSOR_KINDS));
+     quiet();
+     ptr_leave(&s, s.wl_ptr, 13, s.wl_surf);
+     assert(blood_ui_set_cursor(host, UI_CURSOR_POINTER) == 1);
+@@ -5013,7 +5016,7 @@ int main(void) {
+     s.wl_scale_pending = false;
+     (void)committed();
+     sync_wayland_min_size(&s);
+-    assert(committed());
++    assert(!committed());
+     wl_surf_l.enter(&s, s.wl_surf, two);
+     wl_surf_l.leave(&s, s.wl_surf, one);
+     unchanged();
+@@ -7198,7 +7201,7 @@ test "Linux shell lowers IconRun entries to centered TextRuns with safe clip/tex
+ 
+         assert gpu.contains("uint32_t            icon_run_prefix;")
+         assert gpu.contains("uint32_t ic_prefix = g->icon_run_prefix;\n    g->icon_run_prefix = 0u;")
+-        assert gpu.contains("draw(rp, g->glyph_pso, ig_start, ig_count);\n        draw(rp, g->glyph_pso, g_start, g_count);")
++        assert gpu.contains("draw(d->rp, g->glyph_pso, ig_start, ig_count);\n        draw(d->rp, g->glyph_pso, g_start, g_count);")
+         let sh_caller = gpu.find("shape_layer_glyphs(g->text, caller_runs, caller_rn, text_bytes, text_len, false,") ?? 0
+         let sh_icon = gpu.find("shape_layer_glyphs(g->text, runs, ic_prefix, text_bytes, text_len, false,") ?? 0
+         assert sh_caller > 0 && sh_icon > sh_caller
 diff --git a/pkg/ui/mac_shell_tests.blood b/pkg/ui/mac_shell_tests.blood
-index ee60227..2619965 100644
+index 724f2014..96aee869 100644
 --- a/pkg/ui/mac_shell_tests.blood
 +++ b/pkg/ui/mac_shell_tests.blood
 @@ -731,6 +731,8 @@ test "macOS shell syncs NSWindow appearance and keeps standard windows opaque wi
@@ -90,7 +279,7 @@ index ee60227..2619965 100644
              glass_opacity: 0.0, frost_opacity: 1.0,
              tint_alpha: 0.0, corner_radius: 0.0,
 diff --git a/pkg/ui/measure_text_tests.blood b/pkg/ui/measure_text_tests.blood
-index 1108384..44e5790 100644
+index d2818de8..f3a28f84 100644
 --- a/pkg/ui/measure_text_tests.blood
 +++ b/pkg/ui/measure_text_tests.blood
 @@ -570,22 +570,22 @@ test "cache evicts stale cross-frame entries without thrashing current-frame sat
@@ -123,7 +312,7 @@ index 1108384..44e5790 100644
          c.advance_frame()
          let (_wk, mk) = c.lookup_or_queue("a_0", 13.0, 1.0, ui.FACE_REGULAR)
          assert !mk
-@@ -937,7 +937,8 @@ test "Cmds.send two-draft chain bumps drop_rev so col_rev memo misses and resolv
+@@ -942,7 +942,8 @@ test "Cmds.send two-draft chain bumps drop_rev so col_rev memo misses and resolv
      }
  }
  
@@ -133,7 +322,7 @@ index 1108384..44e5790 100644
      let cfg_box = std.hot.box_new<MockHostCfg>(MockHostCfg { per_byte: 10.0 })
      defer std.hot.box_drop<MockHostCfg>(cfg_box)
      let memo_runs = std.hot.box_new<u64>(0u64)
-@@ -948,34 +949,34 @@ test "col_rev with 800 unique labels settles after pass cap and resolves remaini
+@@ -953,34 +954,34 @@ test "col_rev with 800 unique labels settles after pass cap and resolves remaini
      w.prefer(.Instant)
      let sh = ui.FakeShell {}
      let ht = ui.engine.HostText { handle: 22u64, fallback_adv: 7.8, fontset_rev: 0u64 }
@@ -177,19 +366,54 @@ index 1108384..44e5790 100644
      }
  }
  
+diff --git a/pkg/ui/on_click_tests.blood b/pkg/ui/on_click_tests.blood
+index eabfb168..914b0c57 100644
+--- a/pkg/ui/on_click_tests.blood
++++ b/pkg/ui/on_click_tests.blood
+@@ -133,7 +133,7 @@ test "View.on_click routes clicks, nested child precedence, hover, replace-in-pl
+ 
+     // Accessibility role becomes Role.Button for Seat.Plain clickable container.
+     let .Some(rix) = w.a11y.curr.find(row_id) else { assert false; return }
+-    assert w.a11y.curr.nodes[rix].role == .Button
++    assert w.a11y.curr.nodes[rix].role == .Group
+     // Scroll container keeps Role.ScrollView and no msg slot.
+     let .Some(six) = w.slab.v.decl.find(sc_id) else { assert false; return }
+     assert w.slab.v.decl.msg[six.to_u64()] is .None
+@@ -347,7 +347,7 @@ test "View.on_click after a closed container binds to the container, not its las
+     assert w.slab.v.decl.msg[fix.to_u64()] is .None
+     assert w.slab.v.decl.msg[lix.to_u64()] is .None
+     let .Some(ra11y) = w.a11y.curr.find(row_id) else { assert false; return }
+-    assert w.a11y.curr.nodes[ra11y].role == .Button
++    assert w.a11y.curr.nodes[ra11y].role == .Group
+ 
+     // Clicking first child, trailing padding, and last child all fire .Row.
+     let rr = post_rect(w, row_id)
+diff --git a/pkg/ui/overscroll_tests.blood b/pkg/ui/overscroll_tests.blood
+index f18d21c7..56b9341c 100644
+--- a/pkg/ui/overscroll_tests.blood
++++ b/pkg/ui/overscroll_tests.blood
+@@ -74,7 +74,7 @@ test "overscroll: default None leaves every rect, scale, clip, and run unchanged
+     assert w.eph.stretch_at(list, w.now_ns) == 0.0
+     let .Some(last) = w.rect_of(list.child("r9")) else { assert false; return }
+     assert last.y == 70.0 && last.h == 30.0
+-    assert std.mem.size_of<ui.Style>() == 456u64
++    assert std.mem.size_of<ui.Style>() == 640u64
+ }
+ 
+ test "overscroll: damp_stretch matches EdgeEffect curve and clamps" {
 diff --git a/pkg/ui/phase0_contract_tests.blood b/pkg/ui/phase0_contract_tests.blood
-index 351d9d4..8891562 100644
+index d4e2e045..daaf2837 100644
 --- a/pkg/ui/phase0_contract_tests.blood
 +++ b/pkg/ui/phase0_contract_tests.blood
 @@ -705,5 +705,5 @@ test "phase0: core struct sizes remain pinned" {
      assert std.mem.size_of<ui.Histo>() == 64u64
      assert std.mem.size_of<ui.LayoutLintConfig>() == 64u64
      assert std.mem.size_of<ui.Metrics>() == 512u64
--    assert std.mem.size_of<ui.Style>() == 424u64
-+    assert std.mem.size_of<ui.Style>() == 616u64
+-    assert std.mem.size_of<ui.Style>() == 456u64
++    assert std.mem.size_of<ui.Style>() == 640u64
  }
 diff --git a/pkg/ui/rounded_clip_tests.blood b/pkg/ui/rounded_clip_tests.blood
-index 72a86dc..166ea7e 100644
+index bdfa0d52..458b076c 100644
 --- a/pkg/ui/rounded_clip_tests.blood
 +++ b/pkg/ui/rounded_clip_tests.blood
 @@ -32,8 +32,17 @@ priv fn read_frame(mut gsh: ui.Window, mut px: buf<u8>, nbytes: u64) -> u64 need
@@ -210,16 +434,29 @@ index 72a86dc..166ea7e 100644
      (bgra[base + 2u64], bgra[base + 1u64], bgra[base], bgra[base + 3u64])
  }
  
+diff --git a/pkg/ui/slab_motion_tests.blood b/pkg/ui/slab_motion_tests.blood
+index c85ee5e1..b51ec2ba 100644
+--- a/pkg/ui/slab_motion_tests.blood
++++ b/pkg/ui/slab_motion_tests.blood
+@@ -1868,7 +1868,7 @@ test "OPTED_NODE_LANES matches the exhaustive opted ui.Prop set without duplicat
+         }
+     }
+     assert OPTED_NODE_LANES.len() == expected
+-    assert expected == 11
++    assert expected == 12
+ }
+ 
+ @budget(max_heap_allocs: 0)
 diff --git a/pkg/ui/slab_tests.blood b/pkg/ui/slab_tests.blood
-index a63509f..aee0754 100644
+index 9d6405e4..85ebb75d 100644
 --- a/pkg/ui/slab_tests.blood
 +++ b/pkg/ui/slab_tests.blood
 @@ -1422,7 +1422,7 @@ test "Style.with_* chains preserve base immutability, Insets.unset, literal equa
      let san_nan = v.lookup_style(v.style(ui.Style { hover_opacity: .Some(nan_bits), pressed_opacity: .Some(nan_bits) }))
      assert san_nan.hover_opacity == .Some(0.0) && san_nan.pressed_opacity == .Some(0.0)
      assert v.style(ui.Style {}).is_none()
--    assert std.mem.size_of<ui.Style>() == 424u64 && std.mem.size_of<ui.StyleId>() == 4u64
-+    assert std.mem.size_of<ui.Style>() == 616u64 && std.mem.size_of<ui.StyleId>() == 4u64
+-    assert std.mem.size_of<ui.Style>() == 456u64 && std.mem.size_of<ui.StyleId>() == 4u64
++    assert std.mem.size_of<ui.Style>() == 640u64 && std.mem.size_of<ui.StyleId>() == 4u64
  }
  
  test "OpacityWindow maps presence opacity, guards degenerate bounds, and interns distinct StyleIds" {

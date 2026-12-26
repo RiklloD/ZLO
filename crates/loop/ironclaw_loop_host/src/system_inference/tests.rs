@@ -803,7 +803,10 @@ async fn structured_finalization_timeout_uses_progress_transport() {
 async fn cancelled_gateway_error_maps_to_cancelled() {
     let context = test_run_context("system-inference-cancelled").await;
     let gateway = Arc::new(RecordingGateway::with_result(Err(
-        crate::HostManagedModelError::new(crate::HostManagedModelErrorKind::Cancelled, "cancelled"),
+        crate::HostManagedModelError::safe(
+            crate::HostManagedModelErrorKind::Cancelled,
+            "cancelled",
+        ),
     )));
     let port = ModelGatewayBackedSystemInferencePort::new(gateway, context);
 

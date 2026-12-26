@@ -130,7 +130,7 @@ id's uniqueness contract and was removed in this revision.
 ## Migration / coexistence
 
 - `PredicateEvaluator::new()` keeps the in-memory default.
-- `PredicateEvaluator::with_backend(backend)` opt-in for production.
+- `PredicateEvaluator::with_state_backend(backend)` opt-in for production.
 - The registrar / Reborn factory wires the backend per host.
 
 ## Required tests

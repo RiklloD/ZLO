@@ -14,9 +14,8 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
 use ironclaw_auth::RuntimeCredentialAccountVisibilityPolicy;
-use ironclaw_extension_host::{FirstPartyHandlerRegistrar, FirstPartyPackageBundle};
+use ironclaw_extension_host::FirstPartyHandlerRegistrar;
 
 mod bundles;
 mod gsuite;
@@ -38,19 +37,4 @@ pub(crate) fn bundled_first_party_registrars() -> Vec<Arc<dyn FirstPartyHandlerR
 pub(crate) fn first_party_credential_account_visibility_policy()
 -> Arc<dyn RuntimeCredentialAccountVisibilityPolicy> {
     Arc::new(gsuite::GsuiteRuntimeCredentialAccountVisibilityPolicy)
-}
-
-/// Assert the neutral bundle set is non-empty at assembly time, so an
-/// accidentally-empty inventory (which compiles) cannot silently drop every
-/// first-party extension from the catalog.
-pub(crate) fn assert_first_party_bundles_present(
-    bundles: &[FirstPartyPackageBundle],
-) -> Result<()> {
-    if bundles.is_empty() {
-        bail!(
-            "the binary must inject the first-party package inventory; an empty bundle set silently \
-             removes every first-party extension, trust grant, and vendor auth recipe"
-        );
-    }
-    Ok(())
 }

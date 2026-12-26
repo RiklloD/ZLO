@@ -659,6 +659,8 @@ fn read(mut s: zlo.State) -> bool {
             for part in move zlo.chat.reply.page(text, streaming) { parts.push(match move part { .Prose(d) => .Prose(linked(move d, all)), .Rich(b) => .Rich(move b) }) }
         }
         let doc = if parts.is_empty() { linked(if streaming { zlo.kit.Doc.read_open(text) } else { zlo.kit.Doc.read(text) }, all) } else { zlo.kit.Doc.read("") }
+        // What it had a moment ago is not read again.
+        if s.mission.talk.docs.get_view(key) is .Some(was) { zlo.chat.reply.lex(mut parts, was.parts); doc.lex_after(was.doc) } else { zlo.chat.reply.lex(mut parts, []); doc.lex() }
         s.mission.talk.docs.insert(key.clone(), Read { len: text.len(), streaming, print, parts: move parts, doc: move doc })
     }
     !due.is_empty()

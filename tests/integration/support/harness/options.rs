@@ -114,7 +114,7 @@ pub(crate) struct HostRuntimeHarnessOptions {
     pub(crate) project_service_fault_injection: bool,
     /// Durable tool-result projection seam (issue #5838): when `true`, the
     /// harness backs its capability io with the REAL `StagedCapabilityIo`
-    /// (via `ironclaw_composition::test_support::staged_capability_io_for_test`,
+    /// (via `ironclaw_composition::test_support::staged_capability_io_with_observer_for_test`,
     /// wired over this harness's own local-dev `thread_service`) instead of
     /// the ephemeral `ProductLiveCapabilityIo` test double. Opt-in and
     /// explicit rather than a profile default, so the ~100 other

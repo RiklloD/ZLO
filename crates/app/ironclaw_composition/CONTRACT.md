@@ -122,7 +122,7 @@ It is the native host-owned surface that enters `ProductSurface` directly
 
 | Symbol | Role |
 |---|---|
-| `RebornRuntime::product_surface(event_stream)` | Build the v2 `Arc<dyn ProductSurface>` from an already-built `RebornRuntime`; reuses the runtime's thread service / turn coordinator, product-auth services, and runtime-owned `EventStreamManager` projection stream unless a caller supplies a custom stream |
+| `RebornRuntime::product_surface()` | The runtime's one v2 `Arc<dyn ProductSurface>`: built by the first caller, kept by the runtime and shared by all (channels, WebUI, OpenAI-compatible routes), because building it starts the work around finished turns (titles, results, notes), which may ask paid models. Reuses the runtime's thread service / turn coordinator, product-auth services, and runtime-owned `EventStreamManager` projection stream |
 | `RebornRuntime::product_auth_services()` / `RebornRuntime::readiness()` | Runtime-owned host handles consumed by the CLI/WebUI host when mounting auth routes and reporting readiness |
 | `RebornProjectionServices` (in `crates/product/ironclaw_assistant/src/projection.rs`) | Runtime-owned projection/event-stream composition; owns the single standalone `EventStreamManager` and creates product-specific `ProjectionStream` adapters over it |
 | `WebuiAuthenticator` trait | Host-supplied bearer-token verifier; returns `Option<WebuiAuthentication>` so identity and request-scoped WebUI capabilities travel together |
@@ -394,7 +394,7 @@ Per Path A in `docs/internal/reborn/how-to-port-channel-to-reborn.md`:
 ### How the standalone `ironclaw serve` consumes this
 
 The `serve` subcommand builds a full standalone `RebornRuntime`, asks
-`runtime.product_surface(None)` for the product surface, and hands
+`runtime.product_surface()` for the product surface, and hands
 the resulting router to the host-owned `ironclaw_webui`
 listener lifecycle. The default projection stream is backed by
 the runtime-owned durable event log plus `EventStreamManager`, so
@@ -426,7 +426,7 @@ interim updates. This is enforced by
 // `reborn_product_api_crates_do_not_bind_http_ingress` forbids
 // product/API crates from owning server lifecycle).
 let runtime = build_reborn_runtime(input).await?;
-let product_surface = runtime.product_surface(None)?;
+let product_surface = runtime.product_surface()?;
 let config = WebuiServeConfig::new(
     TenantId::new(host_installation_tenant)?,
     Arc::new(MyHostAuthenticator::new(...)),

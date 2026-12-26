@@ -1,6 +1,8 @@
 //! Generic execution supervision over the process journal.
 
-use std::{collections::HashMap, fmt, panic::AssertUnwindSafe, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap, fmt, panic::AssertUnwindSafe, path::PathBuf, sync::Arc, time::Duration,
+};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -20,6 +22,7 @@ use crate::{
 };
 
 use crate::supervisor_pacing::{idle_poll_delay, idle_recovery_delay, rearm_poll};
+use crate::worker_lock::{EndedWorker, WorkerLock, ended_workers};
 
 const MAX_CLAIMS_PER_DRAIN_BATCH: usize = 128;
 
@@ -34,6 +37,7 @@ pub struct ProcessSupervisorConfig {
     terminal_failure_record_backoff: Duration,
     claim_error_backoff: Duration,
     wake_channel_capacity: usize,
+    worker_lock_dir: Option<PathBuf>,
 }
 
 impl Default for ProcessSupervisorConfig {
@@ -48,6 +52,7 @@ impl Default for ProcessSupervisorConfig {
             terminal_failure_record_backoff: Duration::from_millis(100),
             claim_error_backoff: Duration::from_secs(1),
             wake_channel_capacity: 128,
+            worker_lock_dir: None,
         }
     }
 }
@@ -87,6 +92,15 @@ impl ProcessSupervisorConfig {
 
     pub fn wake_channel_capacity(&self) -> usize {
         self.wake_channel_capacity
+    }
+
+    /// Folder beside a journal on this computer in which its workers prove, by
+    /// a lock, that they live: work of a worker whose process has ended is then
+    /// recovered at the next sweep instead of when its lease has run out. Leave
+    /// it unset for a journal other computers use too.
+    pub fn with_worker_lock_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.worker_lock_dir = dir;
+        self
     }
 
     pub fn with_max_concurrent_processes(mut self, maximum: usize) -> Self {
@@ -428,6 +442,9 @@ async fn run_supervisor_loop(
         config: loop_state.config,
         worker_id: loop_state.worker_id,
     };
+    // Before the first claim: a lease of ours without the lock could only be
+    // recovered by time.
+    let worker_lock = take_worker_lock(&context).await;
     let mut tasks = JoinSet::new();
     let mut active = HashMap::new();
     // The poll is a safety net for work no wake announced. While it finds
@@ -453,6 +470,7 @@ async fn run_supervisor_loop(
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     shutdown_supervisor(&context, &mut tasks, active).await;
+                    release_worker_lock(worker_lock).await;
                     break;
                 }
             }
@@ -516,7 +534,11 @@ async fn run_supervisor_loop(
                 }
             }
             () = &mut recovery_sleep => {
-                recover_expired_leases(&context).await;
+                if recover_expired_leases(&context).await {
+                    // What was requeued is claimed now, not at the next poll.
+                    idle_polls = 0;
+                    rearm_poll(poll_sleep.as_mut(), Duration::ZERO);
+                }
                 let next = if active.is_empty() {
                     idle_recovery_delay(recovery_base)
                 } else {
@@ -867,27 +889,94 @@ fn retryable_store_error(error: &ProcessJournalStoreError) -> bool {
     )
 }
 
-async fn recover_expired_leases(context: &DrainContext) {
-    match context
-        .runtime
-        .recover_expired_process_leases(RecoverExpiredProcessLeasesRequest {
-            now: Utc::now(),
-            scope_filter: None,
-            process_kind_filter: Some(context.process_kind.clone()),
-        })
-        .await
-    {
-        Ok(response) => {
-            for state in response.recovered {
-                debug!(
-                    process_id = %state.process_id,
-                    process_kind = ?state.process_kind,
-                    status = ?state.status,
-                    "process supervisor recovered expired lease"
-                );
+/// One sweep; true when it recovered at least one process.
+async fn recover_expired_leases(context: &DrainContext) -> bool {
+    let ended = find_ended_workers(context).await;
+    let ended_ids: Vec<ProcessWorkerId> = ended
+        .iter()
+        .map(|worker| worker.worker_id.clone())
+        .collect();
+    let mut recovered_any = false;
+    loop {
+        let recovered = match context
+            .runtime
+            .recover_expired_process_leases(RecoverExpiredProcessLeasesRequest {
+                now: Utc::now(),
+                ended_workers: ended_ids.clone(),
+                scope_filter: None,
+                process_kind_filter: Some(context.process_kind.clone()),
+            })
+            .await
+        {
+            Ok(response) => response.recovered,
+            Err(error) => {
+                // The ended workers keep their files: the next sweep retries.
+                debug!(%error, "process lease recovery failed");
+                return recovered_any;
             }
+        };
+        for state in &recovered {
+            debug!(
+                process_id = %state.process_id,
+                process_kind = ?state.process_kind,
+                status = ?state.status,
+                "process supervisor recovered expired lease"
+            );
         }
-        Err(error) => debug!(%error, "process lease recovery failed"),
+        recovered_any |= !recovered.is_empty();
+        // One sweep takes a bounded number of rows. Before an ended worker is
+        // forgotten, nothing may be left in its name.
+        if ended.is_empty() || recovered.is_empty() {
+            break;
+        }
+    }
+    if !ended.is_empty() {
+        let forgotten = tokio::task::spawn_blocking(move || {
+            ended.into_iter().try_for_each(EndedWorker::forget)
+        })
+        .await;
+        report_worker_lock_error("forget ended workers", forgotten);
+    }
+    recovered_any
+}
+
+async fn take_worker_lock(context: &DrainContext) -> Option<WorkerLock> {
+    let dir = context.config.worker_lock_dir.clone()?;
+    let worker_id = context.worker_id.clone();
+    let taken = tokio::task::spawn_blocking(move || WorkerLock::take(&dir, &worker_id)).await;
+    report_worker_lock_error("take", taken).flatten()
+}
+
+async fn find_ended_workers(context: &DrainContext) -> Vec<EndedWorker> {
+    let Some(dir) = context.config.worker_lock_dir.clone() else {
+        return Vec::new();
+    };
+    let found = tokio::task::spawn_blocking(move || ended_workers(&dir)).await;
+    report_worker_lock_error("look for ended workers", found).unwrap_or_default()
+}
+
+async fn release_worker_lock(lock: Option<WorkerLock>) {
+    if let Some(lock) = lock {
+        let released = tokio::task::spawn_blocking(move || lock.release()).await;
+        report_worker_lock_error("release", released);
+    }
+}
+
+/// Without the lock, leases are recovered by time: slower, never wrong.
+fn report_worker_lock_error<T>(
+    step: &'static str,
+    result: Result<std::io::Result<T>, tokio::task::JoinError>,
+) -> Option<T> {
+    match result {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(error)) => {
+            debug!(%error, step, "process worker lock failed");
+            None
+        }
+        Err(error) => {
+            debug!(%error, step, "process worker lock task failed");
+            None
+        }
     }
 }
 
@@ -2041,6 +2130,77 @@ mod tests {
         )
         .await;
         assert_eq!(faults.relinquishes.load(Ordering::SeqCst), 1);
+    }
+
+    /// The restart after a crash: the former process is gone, so its work goes
+    /// on at once though its lease has long to run. A worker that still lives
+    /// beside this one keeps its own.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn work_of_an_ended_process_goes_on_at_once_and_a_live_ones_is_left() {
+        let locks = tempfile::tempdir().expect("lock folder");
+        let store = Arc::new(crate::ProcessJournalStore::new(
+            in_memory_backed_processes_filesystem(),
+        ));
+        let mut claimed = Vec::new();
+        for _ in 0..2 {
+            submit(&store, ProcessKind::Internal).await;
+            let worker_id = ProcessWorkerId::from_trusted(ProcessId::new().to_string());
+            let claims = store
+                .claim_next_processes(ClaimProcessesRequest {
+                    worker_id: worker_id.clone(),
+                    scope_filter: None,
+                    process_id_filter: None,
+                    process_kind_filter: Some(ProcessKind::Internal),
+                    max_processes: 1,
+                })
+                .await
+                .expect("claim process");
+            claimed.push((worker_id, claims[0].state.process_id));
+        }
+        let [(ended, cut), (live, running)] = &claimed[..] else {
+            panic!("two workers claimed");
+        };
+        crate::worker_lock::leave_ended_worker(locks.path(), ended);
+        let _live = WorkerLock::take(locks.path(), live).expect("live worker's lock");
+
+        let runtime: Arc<dyn ProcessTransitionPort<Error = ProcessJournalStoreError>> =
+            store.clone();
+        let handle = ProcessSupervisor::new(
+            Arc::clone(&runtime),
+            Arc::new(CompletingExecutor { runtime }),
+            ProcessKind::Internal,
+            // The configured paces of production: only the first sweep and the
+            // claim right behind it can be this quick.
+            ProcessSupervisorConfig::default()
+                .with_worker_lock_dir(Some(locks.path().to_path_buf())),
+        )
+        .start();
+        let status = async |process_id| {
+            store
+                .get_process_snapshot(GetProcessSnapshotRequest {
+                    scope: scope(),
+                    process_id,
+                })
+                .await
+                .expect("load process")
+                .status
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while status(*cut).await != ProcessLifecycleStatus::Completed {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the cut process is completed without waiting for its lease");
+        assert_eq!(status(*running).await, ProcessLifecycleStatus::Running);
+
+        handle.shutdown().await;
+        let left: Vec<_> = std::fs::read_dir(locks.path())
+            .expect("lock folder")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from(live.as_str())]);
     }
 
     #[tokio::test]

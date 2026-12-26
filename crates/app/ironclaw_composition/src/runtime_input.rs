@@ -73,22 +73,6 @@ impl Default for RebornRuntimeIdentity {
 pub(crate) const DEFAULT_TURN_RUNNER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const DEFAULT_TURN_RUNNER_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-// The fire-time access contract lives in `ironclaw_triggers` (CHECKLIST WS6):
-// the check is a decision about a persisted trigger's own stored scope, so the
-// request/decision vocabulary and the checkers that carry no backend belong
-// beside the trigger record and the worker that consults them.
-//
-// It is deliberately NOT re-exported from here. A relocation that leaves a
-// `pub use` behind has moved the definition and kept the old import path, which
-// is the shape §11.2.4 exists to stop — one trait, two names, and the next
-// reader cannot tell which is canonical. Composition's own consumers
-// (`trigger_fire_access.rs`, `automation/trigger_poller_trusted_submit.rs`)
-// import the four contract types from `ironclaw_triggers` directly.
-//
-// What stays in this file is the *deployment grant* the `serve`/`run` edge
-// resolves — §6.10.1 names config-as-data as composition's charter — and
-// `build_reborn_runtime` still turns one into the other.
-
 /// A single fire-time access grant. The granted scope is exact (`None` project
 /// means "no project", never a wildcard), matching
 /// [`ironclaw_triggers::TriggerFireAccessCheck`].
@@ -757,14 +741,6 @@ impl RebornRuntimeInput {
 mod tests {
     use super::*;
     #[test]
-    fn turn_runner_default_uses_fifteen_second_heartbeat() {
-        assert_eq!(
-            TurnRunnerSettings::default().heartbeat_interval,
-            Duration::from_secs(15)
-        );
-    }
-
-    #[test]
     fn from_build_input_preserves_configured_ironhub_manifest_url() {
         let manifest_url = ironclaw_extension_manager::ironhub::validated_manifest_url(
             "https://hub.ironclaw.com/test/manifest.json",
@@ -775,25 +751,6 @@ mod tests {
 
         let input = RebornRuntimeInput::from_build_input(services);
 
-        assert_eq!(input.ironhub_manifest_url, manifest_url);
-    }
-
-    #[test]
-    fn ironhub_builder_methods_preserve_validated_inputs() {
-        let shared_key = ironclaw_extension_manager::ironhub::IronhubSharedKey::new(
-            "ihub_sk_RuntimeInputTestKey00000000000000000000000000",
-        )
-        .expect("valid shared key");
-        let manifest_url = ironclaw_extension_manager::ironhub::validated_manifest_url(
-            "https://hub.ironclaw.com/test/other.json",
-        )
-        .expect("valid manifest URL");
-
-        let input = RebornRuntimeInput::default()
-            .with_ironhub_agent_shared_key(shared_key)
-            .with_ironhub_manifest_url(manifest_url.clone());
-
-        assert!(input.ironhub_agent_shared_key.is_some());
         assert_eq!(input.ironhub_manifest_url, manifest_url);
     }
 }

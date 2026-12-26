@@ -29,6 +29,8 @@ workspace dependencies in either direction.
   handle, deliberately **without** provenance), `read()`, `write()`,
   `target_matches(path_or_url)` (proves what the runtime was opened for;
   always false for caller-supplied handles).
+- `read_ahead_once(path)` — one bounded read of a database file into the
+  system's file cache; `open` calls it, a caller that builds its own handle does.
 - `LibSqlReadConnectionLease` — exposes only `query`; the connection stays
   private and the pool's `query_only` pragma rejects write SQL regardless.
 - `LibSqlWriteConnectionLease` — derefs to `libsql::Connection` for its
@@ -62,6 +64,12 @@ No ports and no traits: a caller either holds the runtime or does not write.
 - **Leases cannot be escalated** — the read lease exposes `query` only.
 - **Bounded checkout:** 10s deadline, connect retry with backoff, connection
   recycling; checkout fails at the deadline rather than queueing without bound.
+- **No file map:** every connection sets `PRAGMA mmap_size = 0`. Mapped pages
+  that the kernel dropped come back with the disk's whole read-ahead around
+  them, which turned a shortage of memory into gigabytes of reads.
+  `read_ahead_once` reads a large file through once at its opening instead, and
+  on Unix never closes that handle: closing any handle of the file would drop
+  SQLite's locks on it.
 - **Target provenance:** `target_matches` refuses to vouch for a runtime it
   did not open itself.
 - **Sole pool home** (PROPOSAL §11.2.6 "admission is singular"): the `deadpool`

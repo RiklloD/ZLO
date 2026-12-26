@@ -196,17 +196,13 @@ async fn hook_deny_blocks_capability_without_wedging_run() {
 
 /// #6945: dispatcher-owned state must not survive from one run into the next.
 ///
-/// `RebornLoopDriverHostFactory` offers three hook seams with two deliberately
-/// different lifetimes. Production wires the isolating one
-/// (`with_hook_dispatcher_builder_factory`, minted by
+/// `RebornLoopDriverHostFactory` takes a dispatcher builder factory
+/// (`with_run_scoped_hook_dispatcher_builder_factory`, minted by
 /// `ironclaw_composition::hooks` and installed at
 /// `ironclaw_turn_runner::runtime`), so the closure runs once per
-/// `build_text_only_host*` — i.e. once per run. The legacy
-/// `with_hook_dispatcher(Arc<HookDispatcher>)` adapter deliberately does the
-/// opposite and clones one dispatcher into every build. Nothing failed if a
-/// caller swapped one for the other, and `crates/loop/ironclaw_hooks/CLAUDE.md` once
-/// claimed a regression test — naming a file and two tests that never existed
-/// — which is the gap #6945 tracks.
+/// `build_text_only_host*`, i.e. once per run. A factory that handed one shared
+/// dispatcher to every build would leak that state across runs, which is the
+/// gap #6945 tracks.
 ///
 /// The observable is slot poisoning. The installed hook commits a gate-sink
 /// protocol violation, so run 1 fails closed (the capability is denied and
@@ -215,7 +211,7 @@ async fn hook_deny_blocks_capability_without_wedging_run() {
 ///
 /// - per-run dispatcher (production): run 2 gets a clean slot, the hook fires a
 ///   second time, and the fail-closed deny is re-applied — 2 fires, 0 egress.
-/// - shared dispatcher (legacy adapter): run 2 skips the poisoned hook entirely,
+/// - shared dispatcher: run 2 skips the poisoned hook entirely,
 ///   so the gate goes quiet and the capability reaches the wire — 1 fire, 1
 ///   egress. Both assertions below flip, which is what makes this red-able.
 ///
@@ -257,7 +253,7 @@ async fn poisoned_hook_slot_does_not_leak_into_the_next_run() {
         .await
         .expect("turn 2 completes");
 
-    // The load-bearing assertion. Under the legacy shared-dispatcher adapter the
+    // The load-bearing assertion. Under a shared dispatcher the
     // run-1 poison survives into run 2, the hook is skipped, and this stays at
     // one fire.
     assert_eq!(

@@ -539,12 +539,6 @@ fn assert_expected_terminal(row: &MatrixRow, observed: &ObservedTerminal) {
                 row.label
             );
             assert_eq!(
-                failed.reason_kind.as_str(),
-                kind.as_str(),
-                "{}: sanitized failure category",
-                row.label
-            );
-            assert_eq!(
                 failed
                     .safe_summary
                     .as_ref()

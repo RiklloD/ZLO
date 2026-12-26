@@ -4,82 +4,6 @@
 use super::*;
 
 #[tokio::test]
-async fn standalone_runtime_wires_input_skill_context_source_to_model_calls() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let requests = Arc::new(StdMutex::new(Vec::new()));
-    let gateway = Arc::new(RecordingGateway {
-        reply: "skill context ok".to_string(),
-        requests: Arc::clone(&requests),
-    });
-    let skill_source = Arc::new(StaticSkillContextSource::new(vec![
-        HostSkillContextCandidate::loaded(
-            skill_md(
-                "review-helper",
-                "review helper description",
-                "Use review helper prompt content.",
-            ),
-            Some(SkillTrust::Trusted),
-            Some(SkillVisibility::Visible),
-        ),
-    ]));
-    let skill_context_source: Arc<dyn HostSkillContextSource> = skill_source;
-    let input = RebornRuntimeInput::from_build_input(
-        crate::deployment::local_filesystem_build_input(
-            "runtime-skill-owner",
-            root.path().join("standalone"),
-        )
-        .with_runtime_policy(standalone_runtime_policy()),
-    )
-    .with_identity(RebornRuntimeIdentity {
-        tenant_id: "runtime-skill-tenant".to_string(),
-        agent_id: "runtime-skill-agent".to_string(),
-        source_binding_id: "runtime-skill-source".to_string(),
-        reply_target_binding_id: "runtime-skill-reply".to_string(),
-    })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
-    .with_skill_context_source(skill_context_source)
-    .with_model_gateway_override(gateway);
-
-    let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let conversation = runtime.new_conversation().await.expect("conversation");
-    let reply = tokio::time::timeout(
-        RUNTIME_SEND_TIMEOUT,
-        runtime.send_user_message(&conversation, "review this"),
-    )
-    .await
-    .expect("runtime send should finish")
-    .expect("runtime send should succeed");
-
-    assert_eq!(reply.status, TurnStatus::Completed);
-    assert_eq!(reply.text.as_deref(), Some("skill context ok"));
-    let (request_count, skill_message_content) = {
-        let requests = requests
-            .lock()
-            .expect("recording gateway requests lock poisoned");
-        let skill_message = requests[0]
-            .messages
-            .iter()
-            .find(|message| {
-                message.role == HostManagedModelMessageRole::System
-                    && message
-                        .content_ref
-                        .as_str()
-                        .starts_with("msg:snippet.skill.review-helper.")
-            })
-            .expect("model request should include skill-context system message");
-        (requests.len(), skill_message.content.clone())
-    };
-    assert_eq!(request_count, 1);
-    assert!(skill_message_content.contains("review helper description"));
-    assert!(skill_message_content.contains("Use review helper prompt content."));
-
-    runtime.shutdown().await.expect("runtime shutdown");
-}
-
-#[tokio::test]
 async fn standalone_runtime_prefers_configured_skill_context_source_over_filesystem_default() {
     let root = tempfile::tempdir().expect("tempdir");
     let storage_root = root.path().join("standalone");
@@ -794,7 +718,7 @@ async fn thread_one_authors_a_scripted_skill_and_thread_two_executes_it() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root.clone()))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
 
     let installed = invoke_product_capability(
         bundle.as_ref(),
@@ -864,7 +788,8 @@ async fn thread_one_authors_a_scripted_skill_and_thread_two_executes_it() {
     // own view, so the bytes land correctly even when the string handed to the model is wrong -- which
     // is exactly what shipped once (`/workspace/tenants/<t>/users/<u>/.skills/<name>`, resolved a
     // second time beneath the per-caller root, a directory that does not exist). That string is pinned
-    // where it is produced, by `runnable_dir_tests` in ironclaw_first_party_extension_ports.
+    // where it is produced, by `an_unsafe_entry_is_dropped_without_losing_the_rest_of_the_bundle` in
+    // `ironclaw_loop_host`'s `skill_activation/bundle_staging.rs`.
     let mut staged = Vec::new();
     find_staged_script(&storage_root.join("workspace"), &mut staged);
     assert_eq!(
@@ -936,7 +861,7 @@ async fn skills_script_from_advertised_workdir() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root.clone()))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     invoke_product_capability(
         bundle.as_ref(),
         two_thread_caller(),
@@ -1011,7 +936,7 @@ async fn a_skill_installed_without_a_description_is_still_discoverable() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
 
     invoke_product_capability(
         bundle.as_ref(),

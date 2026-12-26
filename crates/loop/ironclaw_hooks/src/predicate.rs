@@ -371,19 +371,4 @@ mod tests {
         assert_eq!(action, back);
         assert!(json.contains("\"over_threshold\""), "wire form: {json}");
     }
-
-    /// Threat-model regression: a hook author cannot smuggle arbitrary
-    /// text into the model-visible label via `DenyWithCode`. The `code`
-    /// field is typed as the enum — no `String` slot for the model-side
-    /// label exists on the closed-vocab path.
-    #[test]
-    fn deny_with_code_only_exposes_enum_variants_to_model() {
-        // This is a compile-time property; the test exists to document
-        // the intent and to fail if a future refactor turns `code` into
-        // a `String` field.
-        let _check: fn(OnExceededAction) -> Option<DenyReasonCode> = |action| match action {
-            OnExceededAction::DenyWithCode { code, .. } => Some(code),
-            _ => None,
-        };
-    }
 }

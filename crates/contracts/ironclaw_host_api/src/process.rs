@@ -276,25 +276,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn credentialed_request_preserves_shell_command_text() {
-        let request = CredentialedSandboxCommandRequest {
-            capability_id: CapabilityId::new("builtin.shell").unwrap(),
-            scope: ResourceScope::system(),
-            mounts: None,
-            command: "set -e; atlas resources | jq '.[].name'".to_string(),
-            workdir: None,
-            timeout_secs: None,
-            extra_env: HashMap::new(),
-            credential_bindings: Vec::new(),
-        };
-
-        assert_eq!(
-            request.command, "set -e; atlas resources | jq '.[].name'",
-            "credential mediation must not narrow a shell invocation to one executable"
-        );
-    }
-
-    #[test]
     fn shell_credential_context_parser_bounds_and_deduplicates_extension_ids() {
         assert_eq!(
             shell_credential_contexts(&serde_json::json!({

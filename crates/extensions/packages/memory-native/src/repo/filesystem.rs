@@ -32,7 +32,7 @@
 //! not relied upon — every consumer must work against backends that
 //! expose only CAS (see `ironclaw_filesystem/CONTRACT.md` invariant 2).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -58,6 +58,7 @@ use super::{
     ensure_document_path_does_not_conflict, scoped_memory_changed_by_key,
 };
 
+mod lookup;
 mod reembed;
 
 pub(crate) use reembed::{PendingChunk, ReembedCursor, ReembedPosition, scope_key};
@@ -566,7 +567,7 @@ where
     ) -> Result<(), FilesystemError> {
         // Path-conflict check against existing documents in the scope:
         // a new path must not shadow or be shadowed by another doc.
-        let existing_documents = self.list_documents(path.scope()).await?;
+        let existing_documents = self.conflicting_documents(path).await?;
         ensure_document_path_does_not_conflict(
             path,
             &existing_documents,
@@ -702,7 +703,7 @@ where
                 }
             }
             None => {
-                let existing_documents = self.list_documents(path.scope()).await?;
+                let existing_documents = self.conflicting_documents(path).await?;
                 ensure_document_path_does_not_conflict(
                     path,
                     &existing_documents,
@@ -789,7 +790,7 @@ where
                 }
             }
             None => {
-                let existing_documents = self.list_documents(path.scope()).await?;
+                let existing_documents = self.conflicting_documents(path).await?;
                 ensure_document_path_does_not_conflict(
                     path,
                     &existing_documents,
@@ -997,45 +998,19 @@ where
                 error.to_string(),
             )
         })?;
-        let prefix_str = format!("{}/", prefix.as_str().trim_end_matches('/'));
-        let entries = self.query_all(&prefix, &Filter::All).await?;
-        let mut documents = Vec::new();
-        let mut seen = HashSet::<String>::new();
-        for versioned in entries {
-            // Only true document records contribute to the listing.
-            if versioned
-                .entry
-                .kind
-                .as_ref()
-                .is_none_or(|kind| kind.as_str() != DOCUMENT_KIND)
-            {
-                continue;
-            }
-            let Some(relative) = versioned.path.as_str().strip_prefix(&prefix_str) else {
-                continue;
-            };
-            // Defensive sibling-suffix filter: even though kind alone
-            // should exclude these, the convention is small enough
-            // that being explicit guards against any future
-            // kind-less write landing on a sibling subtree.
-            if relative.ends_with(META_SUFFIX) || relative_is_sidecar(relative) {
-                continue;
-            }
-            if !seen.insert(relative.to_string()) {
-                continue;
-            }
-            if let Ok(document) = MemoryDocumentPath::new_with_agent(
-                scope.tenant_id(),
-                scope.user_id(),
-                scope.agent_id(),
-                scope.project_id(),
-                relative,
-            ) {
-                documents.push(document);
-            }
-        }
+        let mut documents = self.documents_at_or_below(scope, &prefix).await?;
         documents.sort();
         Ok(documents)
+    }
+
+    async fn contains_document(&self, path: &MemoryDocumentPath) -> Result<bool, FilesystemError> {
+        let virtual_path = Self::document_virtual_path(path, FilesystemOperation::ReadFile)?;
+        Ok(self
+            .filesystem
+            .get(&virtual_path)
+            .await?
+            .and_then(|versioned| versioned.entry.kind)
+            .is_some_and(|kind| kind.as_str() == DOCUMENT_KIND))
     }
 
     async fn search_documents(

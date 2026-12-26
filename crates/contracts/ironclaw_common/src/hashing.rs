@@ -22,9 +22,4 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
-
-    #[test]
-    fn sha256_hex_never_prefixes_output() {
-        assert!(!sha256_hex(b"anything").starts_with("sha256:"));
-    }
 }

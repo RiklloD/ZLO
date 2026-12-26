@@ -9,12 +9,12 @@ use ironclaw_composition::TriggerFireAccessPolicy;
 use ironclaw_composition::host_api::{AgentId, TenantId, UserId};
 use ironclaw_composition::hosted_single_tenant_runtime_policy;
 use ironclaw_composition::{
-    KeepaliveSweepSettings, OAuthClientConfig, PollSettings, RebornCompositionProfile,
-    RebornHostBindings, RebornRuntimeIdentity, RebornRuntimeInput, RebornRuntimeProfileOptions,
-    TurnRunnerSettings, build_reborn_runtime, local_runtime_build_input_with_options,
+    DEFAULT_TURN_RUNNER_WORKER_COUNT, KeepaliveSweepSettings, OAuthClientConfig, PollSettings,
+    RebornCompositionProfile, RebornHostBindings, RebornRuntimeIdentity, RebornRuntimeInput,
+    RebornRuntimeProfileOptions, TurnRunnerSettings, build_reborn_runtime,
+    local_runtime_build_input_with_options,
 };
 use ironclaw_config::{RebornBootConfig, RebornProfile, seed_default_config_file_if_missing};
-use ironclaw_extension_host::FirstPartyPackageBundle;
 use ironclaw_extension_manager::hooks::HooksActivationConfig;
 use ironclaw_operator::OperatorLogLayer;
 use ironclaw_operator::llm_admin::nearai_mcp::nearai_mcp_bootstrap_config_from_env;
@@ -587,7 +587,10 @@ pub(crate) fn build_runtime_input_with_options(
 
     #[allow(unused_mut)]
     let mut runtime_input = RebornRuntimeInput::from_build_input(services_input)
-        .with_runner_settings(runner_settings(runtime_services.config_file.as_ref())?)
+        .with_runner_settings(runner_settings(
+            runtime_services.config_file.as_ref(),
+            runtime_services.profile,
+        )?)
         .with_trigger_poller_settings(trigger_poller_settings(
             runtime_services.config_file.as_ref(),
             caller,
@@ -698,14 +701,6 @@ pub(crate) fn with_binary_host_extension_bindings(
     // LLM resolution so lifecycle-only commands can expose the production
     // extension catalog without requiring run-time model config.
     let first_party_bundles = crate::first_party::bundled_first_party_bundles();
-    with_binary_host_extension_bindings_from_bundles(services_input, first_party_bundles)
-}
-
-fn with_binary_host_extension_bindings_from_bundles(
-    services_input: RebornHostBindings,
-    first_party_bundles: Vec<FirstPartyPackageBundle>,
-) -> anyhow::Result<RebornHostBindings> {
-    crate::first_party::assert_first_party_bundles_present(&first_party_bundles)?;
     let channel_extensions =
         native_extensions::bundled_channel_extensions(web_app_vapid_subject_from_env());
     let services_input = services_input
@@ -1603,7 +1598,7 @@ fn reject_unsupported_runtime_sections(
 /// Resolve a `[runner]` concurrency cap against the in-effect default.
 ///
 /// - `None` (field absent from the file) → keep `current_default` (the value
-///   `TurnRunnerSettings::default()` already placed in `settings`).
+///   [`default_runner_settings`] already placed in `settings`).
 /// - `Some(0)` → explicit "unlimited" sentinel → `None`.
 /// - `Some(n)` → that cap.
 fn resolve_concurrency_cap(
@@ -1707,10 +1702,42 @@ fn apply_worker_count_env_override(
     Ok(())
 }
 
+/// Per-user cap of the profiles that serve one person on their own computer:
+/// the size of the default worker pool.
+///
+/// The shared default (3) keeps one user from taking a pool that others need.
+/// Here nobody else needs it, and 3 made a person's fourth conversation wait,
+/// without a sign, until one of the first three ended. The pool still bounds
+/// what runs, and this cap bounds it when `worker_count` is raised or
+/// unlimited.
+const SINGLE_USER_MAX_CONCURRENT_RUNS: std::num::NonZeroU32 =
+    match std::num::NonZeroU32::new(DEFAULT_TURN_RUNNER_WORKER_COUNT.get() as u32) {
+        Some(v) => v,
+        // The worker count is a non-zero constant, so this is never reached.
+        None => std::num::NonZeroU32::MIN,
+    };
+
+/// Runner defaults for `profile`; `[runner]` and the environment override them.
+fn default_runner_settings(profile: RebornProfile) -> TurnRunnerSettings {
+    let settings = TurnRunnerSettings::default();
+    match profile {
+        RebornProfile::Standalone | RebornProfile::StandaloneUnrestricted => {
+            settings.set_max_concurrent_runs_per_user(SINGLE_USER_MAX_CONCURRENT_RUNS)
+        }
+        RebornProfile::HostedSingleTenant
+        | RebornProfile::HostedSingleTenantVolume
+        | RebornProfile::HostedSingleTenantVolumeSandboxed
+        | RebornProfile::HostedSingleTenantVolumeSandboxedRailway
+        | RebornProfile::Production
+        | RebornProfile::MigrationDryRun => settings,
+    }
+}
+
 fn runner_settings(
     config_file: Option<&ironclaw_config::RebornConfigFile>,
+    profile: RebornProfile,
 ) -> anyhow::Result<TurnRunnerSettings> {
-    let mut settings = TurnRunnerSettings::default();
+    let mut settings = default_runner_settings(profile);
     if let Some(runner) = config_file.and_then(|file| file.runner.as_ref()) {
         if let Some(secs) = runner.heartbeat_interval_secs {
             if secs == 0 {
@@ -1806,10 +1833,10 @@ mod tests {
 
     use ironclaw_composition::TriggerFireAccessPolicy;
     use ironclaw_composition::{
-        KeepaliveSweepSettings, RebornCompositionProfile, RebornHostBindings, TurnStatus,
+        KeepaliveSweepSettings, RebornCompositionProfile, TurnStatus,
         test_support::assistant_reply_without_text_for_test,
     };
-    use ironclaw_config::RebornBootConfig;
+    use ironclaw_config::{RebornBootConfig, RebornProfile};
     use secrecy::SecretString;
 
     use super::apply_run_trigger_fire_access_policy;
@@ -1821,8 +1848,7 @@ mod tests {
         local_runtime_workspace_root, no_assistant_text_message, protect_reborn_log_filter,
         resolve_google_oauth_config, resolve_google_oauth_config_state,
         resolve_google_oauth_config_state_merged,
-        resolve_google_oauth_config_state_with_store_loader, runner_settings,
-        with_binary_host_extension_bindings_from_bundles,
+        resolve_google_oauth_config_state_with_store_loader,
     };
     use ironclaw_config::GoogleSection;
     // Only the hosted-volume tests consume this.
@@ -1848,30 +1874,20 @@ mod tests {
         }
     }
 
+    /// The layering cases run on the default profile; the profile case below
+    /// names each one.
+    fn runner_settings(
+        config_file: Option<&ironclaw_config::RebornConfigFile>,
+    ) -> anyhow::Result<ironclaw_composition::TurnRunnerSettings> {
+        super::runner_settings(config_file, RebornProfile::default())
+    }
+
     fn parse_runner_section(toml: &str) -> ironclaw_config::RebornConfigFile {
         ironclaw_config::RebornConfigFile::parse_text(
             toml,
             &std::path::PathBuf::from("/test/config.toml"),
         )
         .expect("must parse")
-    }
-
-    #[test]
-    fn binary_extension_bindings_fail_when_first_party_inventory_is_empty() {
-        let error = match with_binary_host_extension_bindings_from_bundles(
-            RebornHostBindings::disabled("owner"),
-            Vec::new(),
-        ) {
-            Ok(_) => panic!("empty first-party bundle inventory must fail assembly"),
-            Err(error) => error,
-        };
-
-        assert!(
-            error
-                .to_string()
-                .contains("must inject the first-party package inventory"),
-            "unexpected error: {error}"
-        );
     }
 
     #[test]
@@ -1885,11 +1901,11 @@ mod tests {
             settings.worker_count.map(|v| v.get()),
             Some(DEFAULT_TURN_RUNNER_WORKER_COUNT.get())
         );
-        // Out-of-box: per-user + trigger caps protect live chat from a
-        // trigger storm; conversations stay uncapped.
+        // Out-of-box: the trigger cap protects live chat from a trigger storm;
+        // one person's conversations are bounded by the pool alone.
         assert_eq!(
             settings.max_concurrent_runs_per_user.map(|v| v.get()),
-            Some(3)
+            Some(16)
         );
         assert_eq!(
             settings.max_concurrent_trigger_runs.map(|v| v.get()),
@@ -1909,13 +1925,80 @@ mod tests {
         assert_eq!(settings.worker_count.map(|v| v.get()), Some(7));
         assert_eq!(
             settings.max_concurrent_runs_per_user.map(|v| v.get()),
-            Some(3)
+            Some(16)
         );
         assert_eq!(
             settings.max_concurrent_trigger_runs.map(|v| v.get()),
             Some(8)
         );
         assert!(settings.max_concurrent_conversation_runs.is_none());
+    }
+
+    #[test]
+    fn one_person_on_their_own_computer_may_fill_the_worker_pool() {
+        let _lock = lock_runtime_env();
+        let (_enabled, _interval) = clear_trigger_poller_env();
+        let _env = clear_runner_env();
+        let cap = |profile: Option<&str>, config_toml: &str| {
+            let temp = tempfile::tempdir().expect("tempdir");
+            std::fs::write(temp.path().join("config.toml"), config_toml).expect("write config");
+            let config = RebornBootConfig::resolve_from_env_parts(
+                Some(temp.path().as_os_str().to_owned()),
+                None,
+                None,
+                profile.map(Into::into),
+            )
+            .expect("boot config");
+            let options = RuntimeInputOptions {
+                confirm_host_access: true,
+            };
+            let runner =
+                build_runtime_input_with_options(&config, RuntimeInputCaller::Run, options)
+                    .expect("runtime input")
+                    .inner
+                    .runner;
+            runner.max_concurrent_runs_per_user.map(|cap| cap.get())
+        };
+
+        let pool = u32::try_from(DEFAULT_TURN_RUNNER_WORKER_COUNT.get()).ok();
+        assert_eq!(cap(None, ""), pool);
+        assert_eq!(cap(Some("local-dev-yolo"), ""), pool);
+        // Automations and extractions, each at its own cap, leave the person room.
+        let shared = ironclaw_composition::TurnRunnerSettings::default();
+        let background = [
+            shared.max_concurrent_trigger_runs,
+            shared.max_concurrent_unbound_runs,
+        ];
+        assert!(
+            background
+                .iter()
+                .flatten()
+                .map(|cap| cap.get())
+                .sum::<u32>()
+                < 16
+        );
+        // Profiles that may serve more than one person keep the shared default,
+        // also when only the file names the profile.
+        assert_eq!(cap(Some("hosted-single-tenant-volume"), ""), Some(3));
+        let hosted = "[boot]\nprofile = \"hosted-single-tenant-volume\"\n";
+        assert_eq!(cap(None, hosted), Some(3));
+        for profile in RebornProfile::all() {
+            let local = matches!(
+                profile,
+                RebornProfile::Standalone | RebornProfile::StandaloneUnrestricted
+            );
+            let settings = super::runner_settings(None, *profile).expect("defaults");
+            assert_eq!(
+                settings.max_concurrent_runs_per_user.map(|cap| cap.get()),
+                if local { pool } else { Some(3) },
+                "{profile}"
+            );
+        }
+        // The file overrides the local default, the environment overrides both.
+        let file = "[runner]\nmax_concurrent_runs_per_user = 5\n";
+        assert_eq!(cap(None, file), Some(5));
+        let _env = EnvGuard::set("IRONCLAW_REBORN_RUNNER_MAX_CONCURRENT_RUNS_PER_USER", "2");
+        assert_eq!(cap(None, file), Some(2));
     }
 
     #[test]
@@ -3449,14 +3532,14 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
     fn build_runtime_input_hosted_single_tenant_constructs_postgres_local_runtime_input() {
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
-        let (database_sslmode, allow_cleartext) = clear_reborn_postgres_tls_env();
-        let postgres_url = EnvGuard::set(
+        let (_database_sslmode, _allow_cleartext) = clear_reborn_postgres_tls_env();
+        let _postgres_url = EnvGuard::set(
             "IRONCLAW_REBORN_POSTGRES_URL",
             "postgres://event_user:RAW_PASSWORD_SENTINEL_3162@db.example.com/events?sslmode=require",
         );
-        let secret_master_key =
+        let _secret_master_key =
             EnvGuard::set("IRONCLAW_REBORN_SECRET_MASTER_KEY", "test-master-key");
-        let pool_max_size = EnvGuard::set("IRONCLAW_REBORN_POSTGRES_POOL_MAX_SIZE", "1");
+        let _pool_max_size = EnvGuard::set("IRONCLAW_REBORN_POSTGRES_POOL_MAX_SIZE", "1");
         let (_temp, config) = boot_config_with_config_toml(
             "hosted-single-tenant",
             r#"
@@ -3478,25 +3561,20 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
         );
         assert_eq!(policy.requested_profile.as_str(), "local_dev");
         assert!(!services.grants_trusted_laptop_access());
-        drop(pool_max_size);
-        drop(secret_master_key);
-        drop(postgres_url);
-        drop(database_sslmode);
-        drop(allow_cleartext);
     }
 
     #[test]
     fn build_runtime_input_rejects_invalid_postgres_pool_max_size_override() {
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
-        let (database_sslmode, allow_cleartext) = clear_reborn_postgres_tls_env();
-        let postgres_url = EnvGuard::set(
+        let (_database_sslmode, _allow_cleartext) = clear_reborn_postgres_tls_env();
+        let _postgres_url = EnvGuard::set(
             "IRONCLAW_REBORN_POSTGRES_URL",
             "postgres://event_user:RAW_PASSWORD_SENTINEL_3162@db.example.com/events?sslmode=require",
         );
-        let secret_master_key =
+        let _secret_master_key =
             EnvGuard::set("IRONCLAW_REBORN_SECRET_MASTER_KEY", "test-master-key");
-        let pool_max_size = EnvGuard::set("IRONCLAW_REBORN_POSTGRES_POOL_MAX_SIZE", "0");
+        let _pool_max_size = EnvGuard::set("IRONCLAW_REBORN_POSTGRES_POOL_MAX_SIZE", "0");
         let (_temp, config) = boot_config_with_config_toml(
             "hosted-single-tenant",
             r#"
@@ -3517,11 +3595,6 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
                 .contains("IRONCLAW_REBORN_POSTGRES_POOL_MAX_SIZE"),
             "error must identify pool override env var: {err:#}"
         );
-        drop(pool_max_size);
-        drop(secret_master_key);
-        drop(postgres_url);
-        drop(database_sslmode);
-        drop(allow_cleartext);
     }
 
     #[test]
@@ -3865,14 +3938,14 @@ default_profile = "secure_default"
 
     #[test]
     fn build_runtime_input_production_constructs_postgres_services_input() {
-        let lock = lock_runtime_env();
-        let (enabled, interval) = clear_trigger_poller_env();
-        let (database_sslmode, allow_cleartext) = clear_reborn_postgres_tls_env();
-        let postgres_url = EnvGuard::set(
+        let _lock = lock_runtime_env();
+        let (_enabled, _interval) = clear_trigger_poller_env();
+        let (_database_sslmode, _allow_cleartext) = clear_reborn_postgres_tls_env();
+        let _postgres_url = EnvGuard::set(
             "IRONCLAW_REBORN_POSTGRES_URL",
             "postgres://event_user:RAW_PASSWORD_SENTINEL_3162@db.example.com/events?sslmode=require",
         );
-        let secret_master_key =
+        let _secret_master_key =
             EnvGuard::set("IRONCLAW_REBORN_SECRET_MASTER_KEY", "test-master-key");
 
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3914,14 +3987,6 @@ default_profile = "secure_default"
             .expect("production CLI input wires runtime policy");
         assert_eq!(runtime_policy.deployment.as_str(), "hosted_multi_tenant");
         assert_eq!(runtime_policy.resolved_profile.as_str(), "secure_default");
-
-        drop(postgres_url);
-        drop(secret_master_key);
-        drop(interval);
-        drop(enabled);
-        drop(allow_cleartext);
-        drop(database_sslmode);
-        drop(lock);
     }
 
     // Regression for the review point that `serve` rejected legitimate
@@ -3956,42 +4021,6 @@ default_project = "project-alpha"
         let err = build_runtime_input(&config, RuntimeInputCaller::Run)
             .err()
             .expect("run must reject default_project");
-        assert!(
-            err.to_string().contains("default_project"),
-            "error must mention the rejected field, got: {err}",
-        );
-    }
-
-    #[test]
-    fn build_runtime_input_for_run_rejects_default_project_when_trigger_poller_enabled() {
-        let _lock = lock_runtime_env();
-        let (_enabled, _interval) = clear_trigger_poller_env();
-
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
-            r#"
-[identity]
-default_project = "project-alpha"
-
-[trigger_poller]
-enabled = true
-"#,
-        )
-        .expect("write config");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
-
-        let err = build_runtime_input(&config, RuntimeInputCaller::Run)
-            .err()
-            .expect("run must reject default_project even when trigger poller is enabled");
         assert!(
             err.to_string().contains("default_project"),
             "error must mention the rejected field, got: {err}",
@@ -4872,7 +4901,7 @@ poll_interval_secs = 15
                 .await
                 .expect("runtime builds");
             let surface = BoundProductSurface::new(
-                runtime.product_surface(None).expect("product surface"),
+                runtime.product_surface().expect("product surface"),
                 ProductSurfaceCaller::new(
                     ironclaw_composition::host_api::TenantId::new("hooks-env-tenant")
                         .expect("tenant"),

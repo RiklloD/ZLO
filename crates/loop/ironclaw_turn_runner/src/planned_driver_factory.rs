@@ -16,7 +16,7 @@ use ironclaw_turns::{RunProfileId, RunProfileVersion};
 
 use crate::{
     driver_registry::{
-        DriverKind, DriverRegistry, DriverRegistryError, DriverRequirements, LoopDriverRegistryKey,
+        DriverRegistry, DriverRegistryError, DriverRequirements, LoopDriverRegistryKey,
         RequirementLevel,
     },
     planned_driver::PlannedDriver,
@@ -240,13 +240,7 @@ pub fn unbound_structured_planned_driver(
 
 pub fn planned_driver_requirements() -> DriverRequirements {
     DriverRequirements {
-        model: RequirementLevel::Required,
-        prompt: RequirementLevel::Required,
-        transcript: RequirementLevel::Required,
-        checkpoint: RequirementLevel::Required,
-        input_polling: RequirementLevel::Required,
         capabilities: RequirementLevel::Required,
-        progress_events: RequirementLevel::Required,
     }
 }
 
@@ -256,11 +250,7 @@ pub fn register_default_planned_driver(
 ) -> Result<LoopDriverRegistryKey, DefaultPlannedDriverRegistrationError> {
     let build = default_planned_driver(family_registry)?;
     registry
-        .register_driver(
-            build.driver,
-            planned_driver_requirements(),
-            DriverKind::Production,
-        )
+        .register_driver(build.driver, planned_driver_requirements())
         .map_err(Into::into)
 }
 
@@ -270,11 +260,7 @@ pub fn register_subagent_planned_driver(
 ) -> Result<LoopDriverRegistryKey, DefaultPlannedDriverRegistrationError> {
     let build = subagent_planned_driver(family_registry)?;
     registry
-        .register_driver(
-            build.driver,
-            planned_driver_requirements(),
-            DriverKind::Production,
-        )
+        .register_driver(build.driver, planned_driver_requirements())
         .map_err(Into::into)
 }
 
@@ -284,11 +270,7 @@ pub fn register_unbound_planned_driver(
 ) -> Result<LoopDriverRegistryKey, DefaultPlannedDriverRegistrationError> {
     let build = unbound_planned_driver(family_registry)?;
     registry
-        .register_driver(
-            build.driver,
-            planned_driver_requirements(),
-            DriverKind::Production,
-        )
+        .register_driver(build.driver, planned_driver_requirements())
         .map_err(Into::into)
 }
 
@@ -298,11 +280,7 @@ pub fn register_unbound_structured_planned_driver(
 ) -> Result<LoopDriverRegistryKey, DefaultPlannedDriverRegistrationError> {
     let build = unbound_structured_planned_driver(family_registry)?;
     registry
-        .register_driver(
-            build.driver,
-            planned_driver_requirements(),
-            DriverKind::Production,
-        )
+        .register_driver(build.driver, planned_driver_requirements())
         .map_err(Into::into)
 }
 
@@ -313,7 +291,6 @@ pub fn register_default_text_only_driver(
     registry.register_driver(
         Arc::new(TextOnlyModelReplyDriver::new(config)),
         DriverRequirements::all_optional(),
-        DriverKind::Production,
     )
 }
 
@@ -604,20 +581,6 @@ mod tests {
         assert_eq!(planned_key.id.as_str(), PLANNED_DRIVER_DEFAULT_ID);
     }
 
-    #[test]
-    fn default_and_subagent_planned_driver_keys_do_not_collide() {
-        let mut registry = DriverRegistry::new();
-        let families = build_loop_family_registry().expect("family registry should build");
-        let default_key = register_default_planned_driver(&mut registry, Arc::clone(&families))
-            .expect("default planned driver should register");
-        let subagent_key = register_subagent_planned_driver(&mut registry, families)
-            .expect("subagent planned driver should register");
-
-        assert_ne!(default_key, subagent_key);
-        assert_eq!(default_key.id.as_str(), PLANNED_DRIVER_DEFAULT_ID);
-        assert_eq!(subagent_key.id.as_str(), SUBAGENT_PLANNED_DRIVER_ID);
-    }
-
     #[tokio::test]
     async fn profile_resolves_to_planned_driver() {
         let mut registry = InMemoryRunProfileRegistry::with_builtin_profiles();
@@ -645,28 +608,6 @@ mod tests {
                 .as_ref()
                 .map(|id| id.as_str()),
             Some(PLANNED_DRIVER_CHECKPOINT_SCHEMA_ID)
-        );
-    }
-
-    #[tokio::test]
-    async fn subagent_profile_resolves_to_subagent_planned_driver() {
-        let mut registry = InMemoryRunProfileRegistry::with_builtin_profiles();
-        register_subagent_planned_profile(&mut registry).expect("profile should register");
-        let resolver = InMemoryRunProfileResolver::new(registry);
-        let snapshot = resolver
-            .resolve_run_profile(
-                RunProfileResolutionRequest::interactive_default().with_requested_run_profile(
-                    RunProfileRequest::new(SUBAGENT_PLANNED_PROFILE_ID).unwrap(),
-                ),
-            )
-            .await
-            .expect("profile should resolve");
-
-        assert_eq!(snapshot.profile_id.as_str(), SUBAGENT_PLANNED_PROFILE_ID);
-        assert_eq!(snapshot.loop_driver.id.as_str(), SUBAGENT_PLANNED_DRIVER_ID);
-        assert_eq!(
-            snapshot.capability_surface_profile_id.as_str(),
-            SUBAGENT_CAPABILITY_SURFACE_PROFILE_ID
         );
     }
 

@@ -23,7 +23,7 @@ use crate::vector::{cosine_similarity, decode_embedding_blob};
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, Capability, CasExpectation, DirEntry, Entry, FileStat,
     FileType, FilesystemError, FilesystemOperation, Filter, IndexKey, IndexKind, IndexName,
-    IndexSpec, IndexValue, Page, RecordVersion, RootFilesystem, SeqNo, TxnCapability,
+    IndexSpec, IndexValue, Page, RecordKind, RecordVersion, RootFilesystem, SeqNo, TxnCapability,
     VersionedEntry, root::validate_atomic_subtree_entries,
 };
 /// libSQL-backed [`RootFilesystem`] storing file contents by virtual path.
@@ -36,6 +36,17 @@ pub struct LibSqlRootFilesystem {
     /// [`crate::index::OrderedSpecResolutionCache`].
     ordered_spec_resolution: crate::index::OrderedSpecResolutionCache,
 }
+/// Most words one ranked `MATCH` carries. For every occurrence of a query word
+/// in a record, `bm25()` walks all words of its `MATCH`, so a pasted text asked
+/// as one `MATCH` costs the product of the two: minutes for a 60 KB log that is
+/// already remembered. Longer queries are asked in parts of this many words.
+const RANKED_MATCH_WORDS: usize = 32;
+/// Scores of the parts are added up as whole numbers of 1/2^36. Whole numbers
+/// add up to the same total in any order, so records with equal text stay tied
+/// and fall back to path order, as they do in a single `MATCH`.
+/// A word adds at most a few dozen, so the total fits 64 bits for queries of
+/// millions of words.
+const RANKED_SCORE_UNITS: &str = "68719476736.0";
 const LIBSQL_CHILD_ENTRIES_SQL: &str = "SELECT path, length(contents), is_dir \
     FROM root_filesystem_entries \
     WHERE path >= ?1 AND path < ?2 \
@@ -58,6 +69,10 @@ const LIBSQL_HAS_CHILD_ENTRY_SQL: &str = "SELECT 1 \
 const RECORD_QUERY_PREFIX_SQL: &str = "SELECT path, contents, content_type, kind, indexed, version \
      FROM root_filesystem_entries \
      WHERE is_dir = 0 AND (path = ?1 OR (path >= ?2 AND path < ?3))";
+const RECORD_PATHS_SQL: &str = "SELECT path \
+     FROM root_filesystem_entries \
+     WHERE is_dir = 0 AND (path = ?1 OR (path >= ?2 AND path < ?3)) AND kind = ?4 \
+     ORDER BY path";
 const INDEXED_QUERY_PREFIX_SQL: &str = "SELECT path, indexed, version \
      FROM root_filesystem_entries \
      WHERE is_dir = 0 AND (path = ?1 OR (path >= ?2 AND path < ?3))";
@@ -888,6 +903,29 @@ impl RootFilesystem for LibSqlRootFilesystem {
             out.push(record_row_to_versioned_entry(path, &row)?);
         }
         Ok(out)
+    }
+
+    async fn record_paths(
+        &self,
+        path: &VirtualPath,
+        kind: &RecordKind,
+    ) -> Result<Vec<VirtualPath>, FilesystemError> {
+        let failed = |error| libsql_db_error(path.clone(), FilesystemOperation::Query, error);
+        let conn = self.read_connection().await?;
+        let (prefix_lower, prefix_upper) = descendant_path_range(path);
+        let mut rows = conn
+            .query(
+                RECORD_PATHS_SQL,
+                libsql::params![path.as_str(), prefix_lower, prefix_upper, kind.as_str()],
+            )
+            .await
+            .map_err(failed)?;
+        let mut paths = Vec::new();
+        while let Some(row) = rows.next().await.map_err(failed)? {
+            let found: String = row.get(0).map_err(failed)?;
+            paths.push(VirtualPath::new(found)?);
+        }
+        Ok(paths)
     }
 
     async fn query_ordered(
@@ -2628,6 +2666,10 @@ impl LibSqlRootFilesystem {
     /// reach the MATCH grammar as syntax; only the `OR` joiner this method
     /// writes is an operator. A query with no content terms matches nothing
     /// without touching the database.
+    ///
+    /// A long query is asked in parts (`ranked_match_parts`) whose scores are
+    /// added up per record, in this one statement. `bm25()` is a sum over the
+    /// query's words, so the ranking is that of the one big `OR`.
     async fn fts_ranked_query(
         &self,
         path: &VirtualPath,
@@ -2658,24 +2700,43 @@ impl LibSqlRootFilesystem {
                 operation: FilesystemOperation::Query,
             });
         };
-        let match_query = terms
-            .into_iter()
-            .map(|term| format!("\"{term}\""))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let parts = ranked_match_parts(terms);
+        let (match_param, ranked) = match parts.as_slice() {
+            // One part needs no adding up, and its weight cannot reorder it.
+            [(_, match_query)] => (
+                match_query.clone(),
+                format!(
+                    "SELECT path AS ranked_path, bm25({fts_table}) AS score \
+                     FROM {fts_table} WHERE {fts_table} MATCH ?4"
+                ),
+            ),
+            _ => (
+                serde_json::json!(parts).to_string(),
+                format!(
+                    "WITH scored AS MATERIALIZED ( \
+                       SELECT {fts_table}.rowid AS hit_id, \
+                              json_extract(part.value, '$[0]') * CAST(ROUND( \
+                                bm25({fts_table}) * {RANKED_SCORE_UNITS}) AS INTEGER) AS score \
+                       FROM json_each(?4) AS part CROSS JOIN {fts_table} \
+                       WHERE {fts_table} MATCH json_extract(part.value, '$[1]')) \
+                     SELECT hit.path AS ranked_path, total.score AS score \
+                     FROM (SELECT hit_id, SUM(score) AS score FROM scored GROUP BY hit_id) total \
+                     JOIN {fts_table} hit ON hit.rowid = total.hit_id"
+                ),
+            ),
+        };
         let (prefix_lower, prefix_upper) = descendant_path_range(path);
         let params: Vec<libsql::Value> = vec![
             libsql::Value::Text(path.as_str().to_string()),
             libsql::Value::Text(prefix_lower),
             libsql::Value::Text(prefix_upper),
-            libsql::Value::Text(match_query),
+            libsql::Value::Text(match_param),
             libsql::Value::Integer(i64::from(limit.min(crate::Page::MAX_LIMIT))),
         ];
         let sql = format!(
             "SELECT r.path, r.contents, r.content_type, r.kind, r.indexed, r.version \
              FROM root_filesystem_entries r \
-             JOIN (SELECT path AS ranked_path, bm25({fts_table}) AS score \
-                   FROM {fts_table} WHERE {fts_table} MATCH ?4) ranked \
+             JOIN ({ranked}) ranked \
                ON ranked.ranked_path = r.path \
              WHERE r.is_dir = 0 AND (r.path = ?1 OR (r.path >= ?2 AND r.path < ?3)) \
              ORDER BY ranked.score ASC, r.path ASC LIMIT ?5"
@@ -3391,6 +3452,43 @@ CREATE TABLE IF NOT EXISTS root_filesystem_sequences (
 );
 "#;
 
+/// Split the words of a ranked query into `(weight, MATCH expression)` parts of
+/// at most [`RANKED_MATCH_WORDS`] words.
+///
+/// A query that fits in one part is passed on as it is. In a longer one a word
+/// said several times is asked once and its weight is the number of times,
+/// which is how `bm25()` counts a repeated word; words of one weight share
+/// parts. Only ASCII case is folded: FTS5 folds more, but a variant left apart
+/// is merely scored on its own, with the same sum.
+fn ranked_match_parts(terms: Vec<String>) -> Vec<(usize, String)> {
+    let any_of = |words: &[String]| {
+        words
+            .iter()
+            .map(|word| format!("\"{word}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    };
+    if terms.len() <= RANKED_MATCH_WORDS {
+        return vec![(1, any_of(&terms))];
+    }
+    let mut times_said: BTreeMap<String, usize> = BTreeMap::new();
+    for term in terms {
+        *times_said.entry(term.to_ascii_lowercase()).or_default() += 1;
+    }
+    let mut words_by_weight: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (word, times) in times_said {
+        words_by_weight.entry(times).or_default().push(word);
+    }
+    words_by_weight
+        .iter()
+        .flat_map(|(weight, words)| {
+            words
+                .chunks(RANKED_MATCH_WORDS)
+                .map(|part| (*weight, any_of(part)))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     //! Deterministic regression tests for libSQL behaviours that aren't
@@ -3402,7 +3500,7 @@ mod tests {
     //! reach.
 
     use super::*;
-    use crate::{CasExpectation, Entry, IndexName, RecordKind};
+    use crate::{CasExpectation, Entry, IndexName};
     use ironclaw_host_api::path::VirtualPath;
 
     struct DeleteIfVersionCancellationGate {
@@ -3676,7 +3774,11 @@ mod tests {
         let parent = VirtualPath::new("/memory/extensions/.installations/v2/memberships").unwrap();
         let (prefix_lower, prefix_upper) = descendant_path_range(&parent);
         let conn = fs.read_connection().await.unwrap();
-        for sql in [RECORD_QUERY_PREFIX_SQL, INDEXED_QUERY_PREFIX_SQL] {
+        for sql in [
+            RECORD_QUERY_PREFIX_SQL,
+            INDEXED_QUERY_PREFIX_SQL,
+            RECORD_PATHS_SQL,
+        ] {
             let mut rows = conn
                 .query(
                     &format!("EXPLAIN QUERY PLAN {sql}"),
@@ -4494,5 +4596,144 @@ mod tests {
             fs.get(&next_path).await.unwrap().is_some(),
             "the writer lane must remain usable after cancellation cleanup"
         );
+    }
+
+    /// The cost of a ranked `MATCH` is (word occurrences in the records) x
+    /// (words in the `MATCH`), so what bounds it is the size of each part and
+    /// that no word is asked twice.
+    #[test]
+    fn ranked_match_parts_stay_small_however_long_the_query_is() {
+        let words = |parts: &[(usize, String)]| {
+            parts
+                .iter()
+                .map(|(_, m)| m.matches('"').count() / 2)
+                .sum::<usize>()
+        };
+
+        let sentence = "the Venue is confirmed and the poster went to print. ".repeat(1_200);
+        let repeated = ranked_match_parts(crate::index::plain_fts_terms(&sentence));
+        assert_eq!(
+            repeated.len(),
+            1,
+            "one sentence said 1,200 times is one part"
+        );
+        assert_eq!(words(&repeated), 5);
+
+        let log = (0..3_000)
+            .map(|line| format!("WARN worker{} request {line:06x} failed", line % 20))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parts = ranked_match_parts(crate::index::plain_fts_terms(&log));
+        assert_eq!(
+            words(&parts),
+            3_000 + 20 + 3,
+            "every distinct word is asked once"
+        );
+        assert!(
+            parts
+                .iter()
+                .all(|part| words(std::slice::from_ref(part)) <= RANKED_MATCH_WORDS)
+        );
+        assert_eq!(parts.iter().map(|(weight, _)| weight).max(), Some(&3_000));
+
+        // An ordinary message is asked exactly as it was written.
+        assert_eq!(
+            ranked_match_parts(crate::index::plain_fts_terms("Launch the launch page")),
+            [(1, "\"Launch\" OR \"launch\" OR \"page\"".to_string())]
+        );
+    }
+
+    /// Asked in parts, a long query must rank like the single `MATCH` over all
+    /// its words, repeats included. That statement is the reference here.
+    #[tokio::test]
+    async fn ranked_fts_in_parts_ranks_like_one_match_over_every_word() {
+        let (fs, _dir) = fresh_backend().await;
+        let root = VirtualPath::new("/memory/long-query").unwrap();
+        let content = IndexKey::new("content").unwrap();
+        let spec = IndexSpec::new(
+            IndexName::new("long_query").unwrap(),
+            vec![content.clone()],
+            IndexKind::Fts,
+        );
+        fs.ensure_index(&root, &spec).await.unwrap();
+
+        // A small fixed generator: skewed words, so that some are common.
+        let mut state = 7_u64;
+        let mut text = |words: usize| {
+            (0..words)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    let roll = (state >> 33) % 1_000;
+                    let word = roll * roll / 2_500;
+                    if roll.is_multiple_of(7) {
+                        format!("Word{word}")
+                    } else {
+                        format!("word{word}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut memories = (0..120).map(|i| text(5 + i)).collect::<Vec<_>>();
+        // The pasted text is remembered, twice, as after a second paste.
+        let pasted = text(900);
+        memories.extend([pasted.clone(), pasted.clone()]);
+        for (i, body) in memories.iter().enumerate() {
+            fs.put(
+                &VirtualPath::new(format!("/memory/long-query/{i:03}")).unwrap(),
+                Entry::record(RecordKind::new("chunk").unwrap(), &serde_json::json!({}))
+                    .unwrap()
+                    .with_indexed(content.clone(), IndexValue::Text(body.clone())),
+                CasExpectation::Absent,
+            )
+            .await
+            .unwrap();
+        }
+
+        let conn = fs.read_connection().await.unwrap();
+        let table = format!("{}_fts", sql_index_name(root.as_str(), "long_query"));
+        for query in [
+            text(20),
+            text(33),
+            text(150),
+            pasted,
+            text(2_000),
+            "word1 Word2 word90. ".repeat(60),
+        ] {
+            let one_match = crate::index::plain_fts_terms(&query)
+                .iter()
+                .map(|term| format!("\"{term}\""))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let mut rows = conn
+                .query(
+                    &format!(
+                        "SELECT path FROM (SELECT path, bm25({table}) AS score FROM {table} \
+                         WHERE {table} MATCH ?1) ORDER BY score, path LIMIT 50"
+                    ),
+                    [one_match],
+                )
+                .await
+                .unwrap();
+            let mut expected = Vec::new();
+            while let Some(row) = rows.next().await.unwrap() {
+                expected.push(row.get::<String>(0).unwrap());
+            }
+            assert!(
+                expected.len() > 20,
+                "the reference must have something to rank"
+            );
+
+            let filter = Filter::FtsRanked {
+                key: content.clone(),
+                query,
+                limit: 50,
+            };
+            let ranked = fs.query(&root, &filter, Page::default()).await.unwrap();
+            let ranked: Vec<&str> = ranked.iter().map(|entry| entry.path.as_str()).collect();
+            assert_eq!(ranked, expected);
+        }
     }
 }

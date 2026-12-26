@@ -33,7 +33,9 @@ pub use ironclaw_event_log::EventCursor;
 
 mod runtime_checkpoint_cache;
 mod runtime_projection;
-use runtime_checkpoint_cache::{RuntimeProjectionCheckpointCache, after_for_checkpoint};
+use runtime_checkpoint_cache::{
+    RuntimeProjectionCheckpoint, RuntimeProjectionCheckpointCache, after_for_checkpoint,
+};
 use runtime_projection::{RuntimeProjectionState, capability_activity_transition_for_entry};
 
 const STATE_REPLAY_PAGE_LIMIT: usize = 256;
@@ -646,6 +648,38 @@ pub trait EventProjectionService: Send + Sync {
         &self,
         request: ProjectionRequest,
     ) -> Result<ProjectionReplay, ProjectionError>;
+
+    /// The state of the scope at its stream head, for a consumer that goes on
+    /// from there (a live subscription) instead of paging through history.
+    ///
+    /// Unlike [`Self::snapshot`], whose cursor stands at the end of the first
+    /// timeline page, `next_cursor` stands at the head the state was folded
+    /// to, so the length of the stream never makes it `truncated`. It carries
+    /// no timeline entries; a consumer that wants them pages for them. Runs
+    /// and activities are the newest `limit`, runs still going first.
+    ///
+    /// The default is for a projection that cannot tell its head: the first
+    /// page, which says `truncated` when it does not reach that far.
+    async fn snapshot_at_head(
+        &self,
+        request: ProjectionRequest,
+    ) -> Result<ProjectionSnapshot, ProjectionError> {
+        self.snapshot(request).await
+    }
+
+    /// Everything after the request's cursor up to the stream head, or
+    /// [`ProjectionError::RebaseRequired`] when that is more than `limit`
+    /// events: such a consumer takes [`Self::snapshot_at_head`] instead of a
+    /// first page that would leave it behind.
+    ///
+    /// The default is for a projection that cannot tell: one page, which says
+    /// `truncated` when more follows.
+    async fn updates_to_head(
+        &self,
+        request: ProjectionRequest,
+    ) -> Result<ProjectionReplay, ProjectionError> {
+        self.updates(request).await
+    }
 }
 
 #[derive(Clone)]
@@ -690,7 +724,7 @@ impl ReplayEventProjectionService {
                 reason: "limit exceeds MAX_PROJECTION_PAGE_LIMIT",
             });
         }
-        let mut folded = self.fold_runtime_to_head(&scope, usize::MAX).await?;
+        let mut folded = self.fold_runtime_to_head(&scope).await?.into_state();
         folded.retain_capability_activities_for_run(run_id);
         let truncated = folded.capability_activity_count() > limit;
         let (_, activities) = folded.with_output_limit(limit).into_parts();
@@ -700,10 +734,7 @@ impl ReplayEventProjectionService {
         })
     }
 
-    async fn read_runtime(
-        &self,
-        request: ProjectionRequest,
-    ) -> Result<ProjectedRuntimePage, ProjectionError> {
+    fn validate_request(request: &ProjectionRequest) -> Result<(), ProjectionError> {
         if request.limit == 0 {
             return Err(ProjectionError::InvalidRequest {
                 reason: "limit must be greater than zero",
@@ -729,6 +760,14 @@ impl ReplayEventProjectionService {
                 earliest: Box::new(ProjectionCursor::origin_for_scope(request.scope.clone())),
             });
         }
+        Ok(())
+    }
+
+    async fn read_runtime(
+        &self,
+        request: ProjectionRequest,
+    ) -> Result<ProjectedRuntimePage, ProjectionError> {
+        Self::validate_request(&request)?;
         let fetch_limit = request
             .limit
             .checked_add(1)
@@ -783,17 +822,19 @@ impl ReplayEventProjectionService {
     /// incrementally, allocation is `O(scoped invocations)` regardless of
     /// stream length, and scanning more than [`STATE_REPLAY_MAX_EVENTS`]
     /// events surfaces [`ProjectionError::RebaseRequired`] instead of
-    /// silently returning a partial run-state view. The requested limit is
-    /// applied only to the emitted activity window after the fold, so late
-    /// terminal events cannot be lost while compacting the output.
+    /// silently returning a partial run-state view; what was folded until then
+    /// is kept, so the next call goes on from there. Callers apply their
+    /// output limit after the fold, so late terminal events cannot be lost
+    /// while compacting the output. The checkpoint's cursor is the head.
     async fn fold_runtime_to_head(
         &self,
         scope: &ProjectionScope,
-        capability_activity_output_limit: usize,
-    ) -> Result<RuntimeProjectionState, ProjectionError> {
+    ) -> Result<RuntimeProjectionCheckpoint, ProjectionError> {
         let mut checkpoint = self.runtime_checkpoints.latest(scope);
+        let cached = checkpoint.cursor;
         let mut scanned: usize = 0;
         loop {
+            let page_start_cursor = checkpoint.cursor;
             let replay = self
                 .runtime_log
                 .read_after_cursor(
@@ -814,7 +855,6 @@ impl ReplayEventProjectionService {
             if replay.entries.is_empty() {
                 if replay.next_cursor > checkpoint.cursor {
                     checkpoint.cursor = replay.next_cursor;
-                    self.runtime_checkpoints.store(scope, &checkpoint);
                     continue;
                 }
                 break;
@@ -822,6 +862,7 @@ impl ReplayEventProjectionService {
             for entry in &replay.entries {
                 scanned = scanned.saturating_add(1);
                 if scanned > STATE_REPLAY_MAX_EVENTS {
+                    self.runtime_checkpoints.store(scope, &checkpoint);
                     return Err(ProjectionError::RebaseRequired {
                         requested: Box::new(ProjectionCursor::origin_for_scope(scope.clone())),
                         earliest: Box::new(ProjectionCursor::for_scope(
@@ -831,17 +872,21 @@ impl ReplayEventProjectionService {
                     });
                 }
                 checkpoint.state_mut().apply(entry);
+                checkpoint.cursor = entry.cursor;
             }
-            if replay.next_cursor == checkpoint.cursor {
+            if replay.next_cursor <= page_start_cursor {
                 // The durable log made no progress — stream exhausted.
                 break;
             }
-            checkpoint.cursor = replay.next_cursor;
+            checkpoint.cursor = checkpoint.cursor.max(replay.next_cursor);
+        }
+        if checkpoint.cursor > cached {
+            // Once, at the end: a stored state is shared, and folding on from
+            // a shared state copies all of it, so storing every page made a
+            // first read of a long stream quadratic.
             self.runtime_checkpoints.store(scope, &checkpoint);
         }
-        Ok(checkpoint
-            .into_state()
-            .with_output_limit(capability_activity_output_limit))
+        Ok(checkpoint)
     }
 
     /// Fold the runtime-event prefix `(origin, until]` for `scope` into the
@@ -960,8 +1005,9 @@ impl EventProjectionService for ReplayEventProjectionService {
         // page (or a `limit=1` request) would otherwise surface a stale
         // `Running` status for a run whose terminal event lives on the
         // next page — see PR #3212 review feedback (discussion_r3195454963).
-        let folded = self.fold_runtime_to_head(&scope, limit).await?;
-        let (runs, capability_activities) = folded.into_parts();
+        let folded = self.fold_runtime_to_head(&scope).await?;
+        let (runs, capability_activities) =
+            folded.into_state().with_output_limit(limit).into_parts();
         Ok(ProjectionSnapshot {
             timeline,
             runs,
@@ -971,12 +1017,60 @@ impl EventProjectionService for ReplayEventProjectionService {
         })
     }
 
+    async fn snapshot_at_head(
+        &self,
+        request: ProjectionRequest,
+    ) -> Result<ProjectionSnapshot, ProjectionError> {
+        Self::validate_request(&request)?;
+        let head = self.fold_runtime_to_head(&request.scope).await?;
+        let (runs, capability_activities) = head.state.newest(request.limit);
+        Ok(ProjectionSnapshot {
+            timeline: ThreadTimeline {
+                entries: Vec::new(),
+            },
+            runs,
+            capability_activities,
+            next_cursor: ProjectionCursor::for_scope(request.scope, head.cursor),
+            truncated: false,
+        })
+    }
+
     async fn updates(
         &self,
         request: ProjectionRequest,
     ) -> Result<ProjectionReplay, ProjectionError> {
         let scope = request.scope.clone();
         let page = self.read_runtime(request).await?;
+        self.replay_of_page(&scope, page).await
+    }
+
+    async fn updates_to_head(
+        &self,
+        request: ProjectionRequest,
+    ) -> Result<ProjectionReplay, ProjectionError> {
+        let scope = request.scope.clone();
+        let after = request.after.clone();
+        let page = self.read_runtime(request).await?;
+        if page.truncated {
+            // Told before the page's run state is folded: that fold starts at
+            // the origin when no checkpoint is as old as the cursor.
+            return Err(ProjectionError::RebaseRequired {
+                requested: Box::new(
+                    after.unwrap_or_else(|| ProjectionCursor::origin_for_scope(scope)),
+                ),
+                earliest: Box::new(page.next_cursor),
+            });
+        }
+        self.replay_of_page(&scope, page).await
+    }
+}
+
+impl ReplayEventProjectionService {
+    async fn replay_of_page(
+        &self,
+        scope: &ProjectionScope,
+        page: ProjectedRuntimePage,
+    ) -> Result<ProjectionReplay, ProjectionError> {
         let capability_activity_transitions = page
             .entries
             .iter()
@@ -991,7 +1085,7 @@ impl EventProjectionService for ReplayEventProjectionService {
             (Vec::new(), Vec::new())
         } else {
             let folded = self
-                .fold_runtime_prefix(&scope, page.next_cursor.runtime, &touched_runs)
+                .fold_runtime_prefix(scope, page.next_cursor.runtime, &touched_runs)
                 .await?;
             folded.into_parts()
         };

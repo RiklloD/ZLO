@@ -84,6 +84,19 @@ worker and token match. Expiry policy preserves the prior turn guarantees:
 - reclaim-exhausted work becomes terminal `Failed` with sanitized
   `lease_expired` or `crash_retry_exhausted` evidence.
 
+Waiting for a lease (and the grace window) is how a worker is judged that can
+only be judged by its silence. On a journal in the embedded database the
+operating system can prove more: each worker holds an exclusive lock on a file
+named after its worker ID, in `process-workers` beside the database, until its
+process has ended. The file also carries a hash of the computer's ID, its own
+path and its inode, so that a copied or moved folder proves nothing. A worker
+whose file is intact and unlocked cannot renew or write any more, so a sweep treats its leases as expired and skips the grace
+window; every other rule above, the side-effect rule and the reclaim budget
+included, stays as it is. A worker without a file (an older build), a folder on
+a file system more than one kernel can mount (network shares, folders shared
+into a virtual machine), Windows, and every PostgreSQL journal are recovered by
+lease time alone.
+
 The checkpoint kind travels on the process snapshot beside `checkpoint_ref`,
 because a recovery sweep reads process rows without loading checkpoint rows. A
 snapshot written before the kind was recorded reads as unknown, and unknown
@@ -169,6 +182,7 @@ Changes must cover the smallest relevant contract tier, including:
 
 - transaction and idempotency replay behavior;
 - lease cancellation, checkpointed expiry, bounded reclaim, and exhaustion;
+- recovery from an ended worker, and none from a live or unproven one;
 - child lineage, dependency settlement, and retry checkpoint ownership;
 - paginated quota-blocked claims;
 - restartable migration with malformed and interrupted inputs;

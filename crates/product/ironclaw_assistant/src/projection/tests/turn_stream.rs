@@ -1181,6 +1181,110 @@ async fn product_event_stream_emits_keepalive_when_only_turn_cursor_advances() {
     );
 }
 
+/// Opening a thread tells how it stands, not every turn it ever took: that
+/// was three frames and a transcript read for each. Only a reader with a
+/// resume point is owed all that came after it.
+#[tokio::test]
+async fn product_event_stream_opens_with_how_the_thread_stands_and_resumes_with_all_missed() {
+    let tenant_id = TenantId::new("webui-events-tenant").unwrap();
+    let user_id = UserId::new("webui-events-user").unwrap();
+    let agent_id = AgentId::new("webui-events-agent").unwrap();
+    let thread_id = ThreadId::new("webui-events-thread").unwrap();
+    let scope = TurnScope::new(tenant_id, Some(agent_id), None, thread_id);
+    let mut events = Vec::new();
+    let mut take_turn = |ends: Option<(TurnStatus, TurnEventKind)>| {
+        let run_id = TurnRunId::new();
+        let lives = [
+            (TurnStatus::Queued, TurnEventKind::Submitted),
+            (TurnStatus::Running, TurnEventKind::RunnerClaimed),
+        ];
+        for (status, kind) in lives.into_iter().chain(ends) {
+            events.push(TurnLifecycleEvent {
+                cursor: TurnEventCursor(events.len() as u64 + 1),
+                scope: scope.clone(),
+                occurred_at: Some(chrono::Utc::now()),
+                owner_user_id: Some(user_id.clone()),
+                run_id,
+                status,
+                kind,
+                blocked_gate: None,
+                sanitized_reason: None,
+                detail: None,
+                retryable: None,
+            });
+        }
+        run_id
+    };
+    let well = || Some((TurnStatus::Completed, TurnEventKind::Completed));
+    for _ in 0..330 {
+        take_turn(well());
+    }
+    let failed = take_turn(Some((TurnStatus::Failed, TurnEventKind::Failed)));
+    let newest = (0..10).map(|_| take_turn(well())).collect::<Vec<_>>();
+    let going = take_turn(None);
+    let total = events.len() as u64;
+    let services = build_reborn_projection_services(
+        Arc::new(InMemoryDurableEventLog::new()),
+        ReplyTargetBindingRef::new("webui-events-reply").unwrap(),
+    )
+    .with_turn_events(
+        Arc::new(FakeTurnEventSource { events }),
+        Arc::new(FakeTurnCoordinator {
+            state: turn_run_state(&scope, &user_id, going, TurnEventCursor(total)),
+        }),
+    );
+    let stream = services.product_event_stream();
+    let request = |after_cursor| ProjectionSubscriptionRequest {
+        actor: TurnActor::new(user_id.clone()),
+        scope: scope.clone(),
+        after_cursor,
+    };
+    let turn_cursor = |event: &ProductOutboundEnvelope| {
+        parse_product_projection_cursor(event.projection_cursor().as_str())
+            .unwrap()
+            .turn
+            .unwrap()
+            .event
+    };
+    let told = |events: &[ProductOutboundEnvelope]| {
+        events
+            .iter()
+            .filter_map(|event| match event.payload() {
+                ProductOutboundPayload::ProjectionUpdate { state } => Some(state.items.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|item| match item {
+                ProductProjectionItem::RunStatus { run_id, status, .. } => Some((run_id, status)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let opened = stream.drain(request(None)).await.unwrap();
+    let mut expected = vec![(failed, "failed".to_string())];
+    expected.extend(
+        newest[6..]
+            .iter()
+            .map(|run| (*run, "completed".to_string())),
+    );
+    expected.push((going, "running".to_string()));
+    assert_eq!(told(&opened), expected);
+    assert_eq!(turn_cursor(opened.last().unwrap()), TurnEventCursor(total));
+
+    let behind = product_cursor_from_projection_cursor(&ProductSurfaceProjectionCursor {
+        turn: Some(TurnEventProjectionCursor::for_scope(
+            scope.clone(),
+            TurnEventCursor(100),
+        )),
+        ..Default::default()
+    })
+    .unwrap();
+    let missed = stream.drain(request(Some(behind))).await.unwrap();
+    assert_eq!(missed.len() as u64, total - 100);
+    assert_eq!(turn_cursor(&missed[0]), TurnEventCursor(101));
+}
+
 #[tokio::test]
 async fn product_event_stream_reads_past_filtered_turn_event_pages() {
     let tenant_id = TenantId::new("webui-events-tenant").unwrap();

@@ -1,6 +1,6 @@
 //! Mock model gateway and scripted-reply test support (budget/mock-gateway seam).
 //!
-//! [`BudgetTestGateway`], [`FailingTestGateway`], [`ScriptedReply`] — scripted
+//! [`BudgetTestGateway`], [`ScriptedReply`] — scripted
 //! model responses with configurable token counts for
 //! `RebornRuntimeInput::with_model_gateway_override` tests.
 
@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_loop_contracts::{LoopCapabilityPort, LoopModelUsage};
 use ironclaw_loop_host::{
-    HostManagedModelError, HostManagedModelErrorKind, HostManagedModelGateway,
-    HostManagedModelRequest, HostManagedModelResponse,
+    HostManagedModelError, HostManagedModelGateway, HostManagedModelRequest,
+    HostManagedModelResponse,
 };
 use ironclaw_turns::{TurnRunId, TurnStatus};
 
@@ -144,33 +144,5 @@ impl HostManagedModelGateway for BudgetTestGateway {
         // extend this with a separate scripted-tool-call queue.
         lock(&self.calls).push(request);
         Ok(self.next_reply().into_response())
-    }
-}
-
-/// Mock gateway that always fails with the given error kind. Useful for
-/// driving the cancellation / provider-error paths in budget tests
-/// without depending on tokio cancel semantics.
-#[derive(Debug)]
-pub struct FailingTestGateway {
-    pub kind: HostManagedModelErrorKind,
-    pub summary: String,
-}
-
-impl FailingTestGateway {
-    pub fn new(kind: HostManagedModelErrorKind, summary: impl Into<String>) -> Self {
-        Self {
-            kind,
-            summary: summary.into(),
-        }
-    }
-}
-
-#[async_trait]
-impl HostManagedModelGateway for FailingTestGateway {
-    async fn stream_model(
-        &self,
-        _request: HostManagedModelRequest,
-    ) -> Result<HostManagedModelResponse, HostManagedModelError> {
-        Err(HostManagedModelError::safe(self.kind, self.summary.clone()))
     }
 }

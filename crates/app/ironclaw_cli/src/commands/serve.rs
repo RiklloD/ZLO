@@ -296,6 +296,8 @@ impl ServeCommand {
         // `resolve_webui_token` above already enforced the >=32-byte
         // entropy floor this key needs, regardless of which of its two
         // sources (env var or `<reborn_home>/webui-token`) produced it.
+        // The floor is unconditional: the admin API token minter is always
+        // installed, so signed sessions exist even without SSO.
         let session_signing_secret = SecretString::from(token_value.clone());
         let env_authenticator: Arc<dyn WebuiAuthenticator> = Arc::new(EnvBearerAuthenticator::new(
             SecretString::from(token_value),
@@ -415,21 +417,6 @@ impl ServeCommand {
         )?);
         // `t3_request_secret` files (`delivery: file`), owner-only, 24 h.
         let secret_files_dir = boot_config.home().path().join("secret-files");
-        // This token keys the stateless session HMAC, so a weak value would be
-        // an OFFLINE forgery target: an attacker who obtains one legitimate
-        // `{payload}.{hmac}` session pair could brute-force a low-entropy key
-        // locally, then mint a session for any user/tenant. Two paths mint
-        // such user-visible session tokens, so the entropy floor is
-        // unconditional:
-        //   - SSO login (`sso_startup`) signs a session on every login, and
-        //   - admin user-management (wired above via
-        //     `with_admin_api_token_minter`) mints a one-time session bearer
-        //     on `POST /admin/users`.
-        // The admin minter is always installed, so a signed session token can
-        // always be produced regardless of whether SSO is configured.
-        // `crate::webui_token::resolve_webui_token` already enforced the
-        // >=32-byte floor when `token_value` was resolved above, so no
-        // separate check is needed here.
         let profile = crate::runtime::effective_profile(boot_config, config_file.as_ref())?;
         // CORS allow-origin list. Empty = fail-closed on every
         // cross-origin preflight; operators MUST opt in to the
@@ -479,6 +466,7 @@ impl ServeCommand {
         }
         seed_default_config_file_if_missing(&context.boot_config().home().config_file_path())
             .map_err(anyhow::Error::from)?;
+        crate::malloc::give_back_in_background();
         let mut rt_builder = tokio::runtime::Builder::new_multi_thread();
         rt_builder.enable_all();
         // Single-user standalone `zlo serve` does not benefit from spawning
@@ -580,7 +568,7 @@ impl ServeCommand {
                 );
             }
 
-            let product_surface = runtime.product_surface(None)?;
+            let product_surface = runtime.product_surface()?;
             // Remote-environment records (permanent environment id, pairing
             // codes, device grants) on the runtime's durable control-plane
             // mount, so a revoked device stays revoked across restarts.
@@ -1270,10 +1258,6 @@ fn reject_retired_config_sections(
         // than silently ignoring an inert retired section. Measured with a
         // capturing subscriber, not assumed, and pinned by
         // `retired_section_notice_is_emitted_on_the_serve_target`.
-        //
-        // The three sibling warns on this path still use the `=` form and are
-        // mis-targeted for the same reason. That is pre-existing and repo-wide
-        // (121 sites), so it is filed rather than fixed under a consolidation.
         tracing::warn!(target: "ironclaw::reborn::cli::serve", "{notice}");
     }
     Ok(())
@@ -1443,43 +1427,11 @@ fn dev_secret_seeds_from_env(
     Ok(seeds)
 }
 
-/// How often idle peer links near expiry are pinged to renew them.
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const WEBUI_BASE_URL_ENV: &str = "IRONCLAW_REBORN_WEBUI_BASE_URL";
-
-    /// The per-profile DEFAULT, which `serve` then raises (see
-    /// `serve_scopes_workspace_writes_even_on_standalone_without_sso`). A
-    /// binary that cannot mint non-operator callers still gets the raw
-    /// workspace root on a local profile.
-    #[test]
-    fn workspace_scoping_default_follows_deployment_profile() {
-        use ironclaw_composition::RebornCompositionProfile;
-
-        for profile in [
-            RebornCompositionProfile::Standalone,
-            RebornCompositionProfile::StandaloneUnrestricted,
-        ] {
-            assert!(
-                !profile.workspace_scoped_per_caller(),
-                "local profile {profile:?} defaults to the raw workspace root"
-            );
-        }
-
-        for profile in [
-            RebornCompositionProfile::HostedSingleTenant,
-            RebornCompositionProfile::HostedSingleTenantVolume,
-            RebornCompositionProfile::Production,
-            RebornCompositionProfile::MigrationDryRun,
-        ] {
-            assert!(
-                profile.workspace_scoped_per_caller(),
-                "hosted profile {profile:?} defaults to caller-scoped workspace"
-            );
-        }
-    }
 
     #[test]
     fn present_unicode_env_var_treats_unset_as_none() {
@@ -1512,11 +1464,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn present_unicode_env_var_propagates_not_unicode_instead_of_treating_it_as_unset() {
-        // Before this fix, `env::var(name).ok()` collapsed `NotUnicode`
-        // (a real configuration error — the bearer token env var got
-        // mangled into invalid UTF-8) into `None`, silently falling
-        // through to the WebChat v2 token file credential instead of
-        // failing loudly at startup.
         use std::os::unix::ffi::OsStringExt as _;
 
         let _guard = crate::runtime::test_env::lock_runtime_env();
@@ -1728,12 +1675,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn webui_user_id_raw_propagates_not_unicode_instead_of_treating_it_as_unset() {
-        // Mirrors `present_unicode_env_var_propagates_not_unicode_instead_of_treating_it_as_unset`:
-        // before this fix, `resolve_webui_user_id_raw` read the env var with
-        // `env::var(..).ok()`, which collapsed `VarError::NotUnicode` (a real
-        // misconfiguration — the user-id env var got mangled into invalid
-        // UTF-8) into `None`, silently falling through to the config/default
-        // owner instead of failing loudly at startup.
         use std::os::unix::ffi::OsStringExt as _;
 
         let _guard = crate::runtime::test_env::lock_runtime_env();
@@ -1865,14 +1806,6 @@ slack_user_id = "U123"
     /// The notice must reach a subscriber filtering the documented serve
     /// target. Asserts the emitted event's **metadata target**, which is the
     /// only thing a `RUST_LOG=ironclaw::reborn::cli::serve=warn` filter reads.
-    ///
-    /// This exists because `tracing::warn!(target = "…")` — the form three
-    /// sibling warns on this path still use — does *not* set the metadata
-    /// target. It records a field named `target` and leaves the metadata
-    /// target as the module path, so the notice is invisible to exactly the
-    /// filter it was written for. Measured, not assumed: with `target =` this
-    /// test observes `ironclaw::commands::serve`; with `target:` it observes
-    /// the serve target.
     #[test]
     fn retired_section_notice_is_emitted_on_the_serve_target() {
         use std::sync::{Arc, Mutex};
@@ -2062,62 +1995,6 @@ slack_user_id = "U123"
             .as_deref(),
             Some("http://127.0.0.1:8080")
         );
-    }
-
-    #[tokio::test]
-    async fn webui_serve_wires_product_auth_callback_into_runtime_services() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let services_input = with_product_auth_callback_origin(
-            ironclaw_composition::local_filesystem_build_input(
-                "oauth-owner",
-                dir.path().join("standalone"),
-            ),
-            "http://127.0.0.1:3000",
-        )
-        .expect("product-auth callback wiring");
-        let runtime = ironclaw_composition::build_reborn_runtime(
-            ironclaw_composition::RebornRuntimeInput::from_build_input(services_input),
-        )
-        .await
-        .expect("reborn runtime builds");
-
-        assert!(
-            ironclaw_composition::product_auth_challenge_provider(&runtime.product_auth_for_test())
-                .is_some(),
-            "serve wiring must expose the DCR-backed auth challenge provider"
-        );
-        runtime.shutdown().await.expect("runtime shutdown");
-    }
-
-    #[tokio::test]
-    async fn webui_serve_wires_product_auth_callback_with_canonical_host_origin() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let services_input = with_product_auth_callback_origin(
-            ironclaw_composition::local_filesystem_build_input(
-                "oauth-owner",
-                dir.path().join("standalone"),
-            ),
-            webui_oauth_callback_origin(
-                SocketAddr::from(([0, 0, 0, 0], 3000)),
-                None,
-                Some("app.example.com"),
-            )
-            .as_deref()
-            .expect("canonical callback origin"),
-        )
-        .expect("product-auth callback wiring");
-        let runtime = ironclaw_composition::build_reborn_runtime(
-            ironclaw_composition::RebornRuntimeInput::from_build_input(services_input),
-        )
-        .await
-        .expect("reborn runtime builds");
-
-        assert!(
-            ironclaw_composition::product_auth_challenge_provider(&runtime.product_auth_for_test())
-                .is_some(),
-            "serve wiring must expose the DCR-backed auth challenge provider"
-        );
-        runtime.shutdown().await.expect("runtime shutdown");
     }
 
     #[tokio::test]

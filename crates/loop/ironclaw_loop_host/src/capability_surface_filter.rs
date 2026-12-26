@@ -1680,29 +1680,6 @@ mod tests {
         assert!(batches[0].stop_on_first_suspension);
     }
 
-    #[tokio::test]
-    async fn surface_version_preserved() {
-        let inner = Arc::new(SpyPort::default());
-        *inner.surface.lock().expect("surface lock") = Some(VisibleCapabilitySurface {
-            callable_capability_ids: None,
-            version: surface_version(),
-            descriptors: vec![descriptor("demo.allowed"), descriptor("demo.denied")],
-        });
-        let filter = CapabilitySurfacePolicyFilter::new(
-            inner,
-            Arc::new(CapabilitySurfacePolicy::allow_only([capability_id(
-                "demo.allowed",
-            )])),
-        );
-
-        let surface = filter
-            .visible_capabilities(VisibleCapabilityRequest)
-            .await
-            .expect("surface");
-
-        assert_eq!(surface.version.as_str(), "surface-v1");
-    }
-
     #[test]
     fn visible_filter_delegates_provider_tool_call_resolution_to_inner() {
         // Regression: the model gateway pre-check calls

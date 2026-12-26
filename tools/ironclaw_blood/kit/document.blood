@@ -41,6 +41,8 @@ pub struct DocBlock {
     pub marker: Marker = .None
     /// The first block after a list or quote closed, or the first of one.
     pub leaves: bool = false
+    /// The lines of a `Code`, once they are read (`Doc.lex`). Whoever changes its text takes them out.
+    pub code: Option<Lexed> = .None
 }
 
 pub struct Doc {
@@ -227,6 +229,13 @@ priv fn Reading.batch(mut r: Reading, b: md.Batch, mut inl: md.Inlines) {
 /// Reads Markdown. Text still being written reads the same as finished text, so an
 /// open code fence is already a code block.
 pub fn Doc.read(text: str) -> Doc {
+    let d = gathered(text)
+    d.lex()
+    d
+}
+
+/// Its code is not read yet.
+priv fn gathered(text: str) -> Doc {
     let (d, _) = gather(text)
     d
 }
@@ -253,7 +262,7 @@ priv fn gather(text: str) -> (Doc, arriving.Tail) {
 
 /// The words of `text` by themselves, its links added to the document's own.
 priv fn Doc.take_words(mut d: Doc, text: str) -> Vec<Inline> {
-    let Doc { blocks, links } = Doc.read(text)
+    let Doc { blocks, links } = gathered(text)
     if blocks.len() != 1 { return if text.is_empty() { [] } else { [Inline { text: text.clone() }] } }
     let had = d.links.len().to_u32()
     for b in move blocks {
@@ -274,22 +283,22 @@ priv fn Doc.take_words(mut d: Doc, text: str) -> Vec<Inline> {
 priv fn Doc.columns(d: Doc) -> u64 { if d.blocks.is_empty() { 0 } else if d.blocks[d.blocks.len() - 1].kind is .Table { columns, .. } { columns.len() } else { 0 } }
 
 /// Reads Markdown that is still being written, its end as what it is about to become
-/// (`zlo.kit.arriving`).
+/// (`zlo.kit.arriving`). Its code is read by `Doc.lex`, which knows what was there before.
 pub fn Doc.read_open(text: str) -> Doc {
-    if !arriving.may_be_open(text) { return Doc.read(text) }
+    if !arriving.may_be_open(text) { return gathered(text) }
     let (raw, tail) = gather(text)
     let had = raw.columns()
     let end = arriving.held(text, tail, had > 0) ?? text.len()
     let patch: Option<arriving.Patch> = if tail is .Words { from, reach } && from < end { arriving.close(text[from..end], from, reach) } else { .None }
-    let .Some(arriving.Patch { cut, closers, address }) = patch else { return if end == text.len() { raw } else { Doc.read(text[..end]) } }
+    let .Some(arriving.Patch { cut, closers, address }) = patch else { return if end == text.len() { raw } else { gathered(text[..end]) } }
     if !closers.is_empty() {
-        let d = Doc.read("${text[..cut].trim_end_view()}${if address { "" } else { arriving.END }}$closers")
+        let d = gathered("${text[..cut].trim_end_view()}${if address { "" } else { arriving.END }}$closers")
         if if address { d.ends_in_link() } else { d.unmark() } { return d }
     }
-    let d = Doc.read(text[..cut])
+    let d = gathered(text[..cut])
     if d.columns() >= had { return d }
     // Leaving a marker out of a head's last cell (`| a | *`) left that cell out too: it stays, empty.
-    let piped = Doc.read("${text[..cut]}|")
+    let piped = gathered("${text[..cut]}|")
     if piped.columns() >= had { piped } else { raw }
 }
 

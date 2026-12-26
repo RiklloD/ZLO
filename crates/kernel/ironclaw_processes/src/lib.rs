@@ -19,6 +19,7 @@
 //! - [`services`] — composition root ([`ProcessServices`]) and the
 //!   production [`BackgroundProcessManager`]
 //! - `supervisor` — wake-assisted claim, lease recovery, and execution loop
+//! - `worker_lock` — operating-system proof that a worker's process has ended
 
 #![deny(clippy::let_underscore_must_use)]
 mod cancellation;
@@ -35,6 +36,7 @@ mod supervisor_pacing;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 mod types;
+mod worker_lock;
 
 pub use cancellation::{ProcessCancellationRegistry, ProcessCancellationToken};
 pub use capability_process::{

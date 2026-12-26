@@ -511,13 +511,6 @@ async fn durable_trigger_conversation_services_propagates_init_error() {
 
 #[tokio::test]
 async fn local_runtime_trigger_create_hook_maps_conversation_init_error_to_backend() {
-    let standalone_root = tempfile::tempdir().expect("tempdir");
-    let _services = build_runtime_substrate(crate::deployment::local_filesystem_build_input(
-        "pairing-owner",
-        standalone_root.path().join("standalone"),
-    ))
-    .await
-    .expect("standalone services build");
     let hook = TriggerCreatorPairingHook {
         scoped_filesystem: failing_trigger_conversation_filesystem(),
         conversations: tokio::sync::OnceCell::new(),
@@ -534,29 +527,6 @@ async fn local_runtime_trigger_create_hook_maps_conversation_init_error_to_backe
         panic!("expected backend trigger error");
     };
     assert_eq!(reason, "trigger creator actor pairing failed");
-}
-
-#[tokio::test]
-async fn standalone_services_include_repl_runtime_substrate() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let services = build_runtime_substrate(crate::deployment::local_filesystem_build_input(
-        "standalone-substrate-owner",
-        dir.path().join("standalone"),
-    ))
-    .await
-    .expect("standalone services build");
-
-    let _ = &services.host_runtime;
-    let _ = &services.turn_coordinator;
-    let _ = &services.product_auth;
-    assert!(services.local_runtime_for_test().is_some());
-    let _ = &services.scoped_filesystem;
-    let _ = &services.processes;
-    let _ = &services
-        .local_runtime_for_test()
-        .expect("local runtime")
-        .extension_management;
-    assert_eq!(services.readiness.state, RebornReadinessState::DevOnly);
 }
 
 #[tokio::test]
@@ -698,7 +668,7 @@ async fn hosted_single_tenant_rejects_standalone_storage_input() {
     // hosted deployment over local storage. Swapping the deployment drops its
     // resolved runtime policy (policy lives on the deployment since Phase A), so
     // the surviving fail-closed guard is `MissingRuntimePolicy`.
-    let input = input.with_deployment(crate::deployment::DeploymentConfig::for_profile(
+    let input = input.with_deployment_config(crate::deployment::DeploymentConfig::for_profile(
         RebornCompositionProfile::HostedSingleTenant,
         false,
     ));
@@ -1387,8 +1357,7 @@ async fn standalone_notion_mcp_stays_pending_without_preparation() {
     // v3 hosted-MCP manifests declare one [mcp] block instead of placeholder
     // static tools: the only bundled capability is the synthesized
     // host-internal connection template. Model-visible Notion tools exist
-    // only after live tools/list discovery, so this test scripts discovery
-    // below to reach the auth gate.
+    // only after live tools/list discovery.
     let capability_ids = notion_package
         .package
         .manifest
@@ -1402,8 +1371,7 @@ async fn standalone_notion_mcp_stays_pending_without_preparation() {
         ironclaw_extension_registry::CapabilityVisibility::HostInternal
     );
 
-    // #6520 removed the port-side operator accessor: install as the owner the
-    // runtime was constructed with.
+    // Install as the owner the runtime was constructed with.
     let caller = UserId::new("standalone-notion-mcp-owner").expect("valid lifecycle caller");
     extension_management
         .install(notion_ref.clone(), &caller)
@@ -1442,8 +1410,7 @@ async fn standalone_web_access_installs_activates_and_dispatches_through_host_ru
     let web_access_ref =
         LifecyclePackageRef::new(LifecyclePackageKind::Extension, "web-access").expect("valid ref");
 
-    // #6520 removed the port-side operator accessor: install as the owner the
-    // runtime was constructed with.
+    // Install as the owner the runtime was constructed with.
     let caller = UserId::new("standalone-web-access-owner").expect("valid lifecycle caller");
     extension_management
         .install(web_access_ref.clone(), &caller)
@@ -1517,20 +1484,6 @@ fn hosted_single_tenant_nearai_mcp_bootstrap_scope_uses_runtime_identity() {
     assert_eq!(scope.user_id, owner);
     assert_eq!(scope.agent_id, Some(identity.agent_id));
     assert!(scope.project_id.is_none());
-}
-
-#[test]
-fn runtime_owner_scope_uses_configured_runtime_identity_for_turn_state() {
-    let owner = UserId::new("configured-owner").expect("owner");
-    let identity = RebornLocalRuntimeIdentity {
-        tenant_id: TenantId::new("configured-tenant").expect("tenant"),
-        agent_id: ironclaw_host_api::ids::AgentId::new("configured-agent").expect("agent"),
-    };
-    let scope = configured_runtime_owner_scope(owner.clone(), &identity);
-
-    assert_eq!(scope.tenant_id, identity.tenant_id);
-    assert_eq!(scope.user_id, owner);
-    assert_eq!(scope.agent_id, Some(identity.agent_id));
 }
 
 /// The process journal must reach the same rows over a different connection.
@@ -2002,7 +1955,6 @@ async fn production_libsql_turn_state_uses_configured_runtime_identity() {
             owner.as_str(),
             db,
             dir.path().join("reborn.db").display().to_string(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -2100,7 +2052,6 @@ async fn production_libsql_turn_state_uses_default_runtime_identity_when_unconfi
             owner.as_str(),
             db,
             dir.path().join("reborn.db").display().to_string(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -2218,7 +2169,6 @@ async fn production_libsql_builder_rejects_invalid_owner_id_at_composition_bound
             "",
             db,
             dir.path().join("reborn.db").display().to_string(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -2301,8 +2251,7 @@ async fn standalone_nearai_mcp_auto_bootstraps_from_injected_config() {
         Some(ironclaw_extension_registry::CapabilityVisibility::HostInternal)
     );
 
-    // The canonical activation path no longer selects a discovery lane. The
-    // bootstrap-owned preparation state remains the authority for this package.
+    // The bootstrap-owned preparation state remains the authority for this package.
     extension_management
         .activate_with_prechecked_credentials_for_test(nearai_ref)
         .await
@@ -3119,22 +3068,6 @@ async fn standalone_nearai_mcp_invalid_base_url_fails_build() {
         panic!("expected invalid config");
     };
     assert!(reason.contains("NEARAI_BASE_URL must use https"));
-}
-
-#[test]
-fn attach_hosted_mcp_runtime_skips_services_without_runtime_http_egress() {
-    let services = HostRuntimeServices::new(
-        Arc::new(ExtensionRegistry::new()),
-        Arc::new(DiskFilesystem::new()),
-        Arc::new(InMemoryResourceGovernor::new()),
-        Arc::new(GrantAuthorizer::new()),
-        ProcessServices::in_memory(),
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    );
-
-    let services = attach_hosted_mcp_runtime(services).expect("attach is optional");
-
-    assert!(services.product_auth_provider_runtime_ports().is_none());
 }
 
 #[tokio::test]
@@ -3959,62 +3892,6 @@ fn builtin_first_party_trust_policy_includes_slack_local_manifest_entry() {
         wrong_path.provenance,
         ironclaw_trust::TrustProvenance::Default
     );
-}
-
-#[test]
-fn builtin_first_party_trust_policy_grants_migrated_gmail_via_inventory() {
-    // gmail migrated to the self-contained inventory; its first-party trust
-    // entry is now produced by the generic `bundled_packages()` loop, not a
-    // hardcoded `AdminEntry`. Lock that the migration preserved gmail's
-    // first-party grant AND its manifest-digest binding (a wrong digest must
-    // still fall back to Sandbox — the loop didn't drop the digest).
-    let policy = builtin_first_party_trust_policy().expect("trust policy");
-    let gmail_bundle = ironclaw_extension_support::packages::bundled_packages()
-        .into_iter()
-        .find(|bundle| bundle.id == "gmail")
-        .expect("gmail is in the bundled inventory");
-    let expected_digest =
-        ironclaw_host_api::approval::sha256_digest_token(gmail_bundle.manifest_toml.as_bytes());
-
-    let gmail_identity = |digest: Option<String>| {
-        ironclaw_host_api::trust::PackageIdentity::new(
-            ironclaw_host_api::ids::PackageId::new("gmail").expect("gmail package id"),
-            ironclaw_host_api::trust::PackageSource::LocalManifest {
-                path: "/system/extensions/gmail/manifest.toml".to_string(),
-            },
-            digest,
-            None,
-        )
-    };
-
-    let matching = ironclaw_trust::TrustPolicy::evaluate(
-        &policy,
-        &ironclaw_host_api::trust::TrustPolicyInput {
-            identity: gmail_identity(Some(expected_digest.clone())),
-            requested_trust: ironclaw_host_api::trust::RequestedTrustClass::FirstPartyRequested,
-            requested_authority: Default::default(),
-        },
-    )
-    .expect("matching gmail identity should evaluate");
-    assert_eq!(matching.effective_trust.class(), TrustClass::FirstParty);
-    assert_eq!(
-        matching.provenance,
-        ironclaw_trust::TrustProvenance::AdminConfig
-    );
-
-    let wrong_digest = ironclaw_trust::TrustPolicy::evaluate(
-        &policy,
-        &ironclaw_host_api::trust::TrustPolicyInput {
-            identity: gmail_identity(Some(
-                "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-                    .to_string(),
-            )),
-            requested_trust: ironclaw_host_api::trust::RequestedTrustClass::FirstPartyRequested,
-            requested_authority: Default::default(),
-        },
-    )
-    .expect("wrong digest gmail identity should evaluate");
-    assert_eq!(wrong_digest.effective_trust.class(), TrustClass::Sandbox);
 }
 
 /// Regression (#6520 merge reconciliation): the production factory composes

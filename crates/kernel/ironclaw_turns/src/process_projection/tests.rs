@@ -1514,6 +1514,15 @@ impl ProcessJournalSource for FakeProcessJournalSource {
         Ok(self.page.clone())
     }
 
+    async fn read_process_journal_tail(
+        &self,
+        _scope: &ResourceScope,
+        _owner_user_id: Option<&ironclaw_host_api::ids::UserId>,
+        _limit: usize,
+    ) -> Result<ProcessJournalPage, Self::Error> {
+        Ok(self.page.clone())
+    }
+
     async fn read_process_journal_log_after(
         &self,
         _after: Option<ProcessJournalCursor>,

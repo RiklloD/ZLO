@@ -671,15 +671,10 @@ impl ExtensionHost {
             }
         }
         let extension = Arc::new(
-            BoundExtension::new(
-                &resolved,
-                &record.installation_id,
-                bindings.tools.clone(),
-                bindings.channel.clone(),
-            )
-            .map_err(|error| BindError::Load {
-                reason: format!("extension runtime identity invalid: {error}"),
-            })?,
+            BoundExtension::new(&resolved, &record.installation_id, bindings.tools.clone())
+                .map_err(|error| BindError::Load {
+                    reason: format!("extension runtime identity invalid: {error}"),
+                })?,
         );
         Ok(ActiveExtension {
             extension_id: record.extension_id.clone(),

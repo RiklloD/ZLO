@@ -5,9 +5,10 @@ with only a spread does: the raised buttons of the Rune app's kit are 24 points 
 `pressed_border_w` is the width it has while pressed or focused, inside the edge again: a field's focus. Drawn by the shared encoder, so every host has it.
 
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index bbca3482..46ec633a 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
-@@ -907,7 +907,10 @@
+@@ -906,7 +906,10 @@ pub fn surface_reach(st: ui.Style, at: ui.Rect, alpha: f32, focus: FocusRing, bo
  @inline
  @budget(max_heap_allocs: 0)
  priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_btn: bool,
@@ -19,27 +20,28 @@ diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
      // Zero-area or NaN bounds paint nothing (prevents 1 px squircle AA hairlines and bogus band/glass bits).
      if !(at.w > 0.0 && at.h > 0.0) { return false }
      let focus = shown.focus_anchor.to_u64() == i
-@@ -917,7 +920,7 @@
+@@ -916,7 +919,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
      let frost: f32 = if overlay || std.os.target() is .Linux { shown.style[i].frost * alpha } else { 0.0 }
-     let is_glass = !(shown.style[i].glass is ui.Glass.Flat) || (shown.style[i].glass_rim is .Some(_))
+     let is_glass = is_glass_style(shown.style[i])
      let vibrancy = shown.style[i].vibrancy
 -    let border_w = ui.nonneg_f32(shown.style[i].border_w)
 +    let border_w = ui.nonneg_f32(if held { shown.style[i].pressed_border_w ?? shown.style[i].border_w } else { shown.style[i].border_w })
-     let shadow_alpha = shown.style[i].shadow_alpha
+     let shadow_alpha = ui.clamp01(ui.nonneg_f32(shown.style[i].shadow_alpha))
      let draw_focus = focus
      let has_body = true
-@@ -930,6 +933,7 @@
+@@ -929,6 +932,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
          }
      }
      let (eff_radii, eff_squircle) = resolve_corners(shown.style[i], at)
 +    if out > 0.0 { for k in 0u64..4u64 { eff_radii[k] += out } }
      let eff_radius: f32 = eff_radii[0u64]
      let asym = shown.style[i].radii is .Some(_)
-     let reach = if draw_focus { at.inset(-FOCUS_OUTSET) } else { at }
+     let reach = surface_reach(shown.style[i], at, alpha, if draw_focus { .On } else { .Off }, if has_body { .Present } else { .Absent })
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 60d2c84e..29b25b1a 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -354,6 +354,11 @@
+@@ -376,6 +376,11 @@ pub struct Style {
      /// `vibrancy`, opacity fades, or `Spacer`-backed `View.canvas` nodes) so clipping and scroll
      /// bounds never jump with paint state.
      border_w: f32 = 0.0

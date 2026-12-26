@@ -136,10 +136,7 @@ pub struct AwaitEdge {
     /// child's own commit invokes, deadlocks — the store's commit path holds
     /// a lock across observer dispatch, and a second `get_run_record` call
     /// for a *different* run_id re-enters it. Storing the already-resolved
-    /// context avoids the re-entrant call entirely. `resolver::reconstruct_edge`
-    /// closes the same deadlock class for the recovery path: it sources this
-    /// field from `SubagentThreadMetadata.parent_run_context` instead, with
-    /// zero live `agent_turn_runtime` lookup for the parent.
+    /// context avoids the re-entrant call entirely.
     pub parent_run_context: ironclaw_loop_contracts::LoopRunContext,
     pub tree_root_run_id: TurnRunId,
     pub gate_ref: TurnGateRef,

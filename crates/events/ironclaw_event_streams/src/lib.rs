@@ -27,7 +27,7 @@ pub use types::{
     ProductProjectionEnvelope, ProjectionFetchRequest, ProjectionFetchResponse,
     ProjectionStreamItem, ProjectionSubscribeRequest, ProjectionSubscription, ProjectionTarget,
     ProjectionViewClass, SubscriberCapabilities, ThreadLiveProjectionItem,
-    ThreadLiveProjectionUpdate, ThreadLiveWorkSummaryPhase, keep_alive_item,
+    ThreadLiveProjectionUpdate, ThreadLiveWorkSummaryPhase,
 };
 pub use update_source::{
     InMemoryProjectionUpdateSource, ProjectionLiveUpdateRequest, ProjectionReplayOutcome,

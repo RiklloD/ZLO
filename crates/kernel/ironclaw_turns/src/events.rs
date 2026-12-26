@@ -334,6 +334,43 @@ pub trait TurnEventProjectionSource: Send + Sync {
         limit: usize,
     ) -> Result<TurnEventPage, TurnError>;
 
+    /// The newest `limit` events of one scope, oldest of them first, for a
+    /// reader that wants how the scope stands and not how it came to that.
+    /// `next_cursor` stands at the head; `truncated` says older events exist.
+    ///
+    /// The default pages through the scope from its origin. A source whose
+    /// history grows without bound reads its tail instead.
+    async fn read_turn_events_tail(
+        &self,
+        scope: &TurnScope,
+        owner_user_id: Option<&UserId>,
+        limit: usize,
+    ) -> Result<TurnEventPage, TurnError> {
+        let mut after = None;
+        let mut newest = std::collections::VecDeque::new();
+        let mut older_exist = false;
+        loop {
+            let page = self
+                .read_turn_events_after(scope, owner_user_id, after, limit)
+                .await?;
+            newest.extend(page.entries);
+            while newest.len() > limit {
+                newest.pop_front();
+                older_exist = true;
+            }
+            let advanced = after != Some(page.next_cursor);
+            if page.rebase_required.is_some() || !page.truncated || !advanced {
+                return Ok(TurnEventPage {
+                    entries: newest.into(),
+                    next_cursor: page.next_cursor,
+                    truncated: older_exist,
+                    rebase_required: page.rebase_required,
+                });
+            }
+            after = Some(page.next_cursor);
+        }
+    }
+
     /// Read the authoritative lifecycle log in global cursor order for a
     /// host-owned durable projection consumer.
     ///
@@ -416,6 +453,30 @@ where
     ) -> Result<TurnEventReducerSnapshot, TurnEventProjectionError> {
         read_reducer(self.source.as_ref(), request).await
     }
+
+    /// Return the newest `request.limit` raw scoped lifecycle events, with a
+    /// cursor at the head. `request.after` is not used.
+    ///
+    /// See [`Self::snapshot`] for the boundary contract.
+    pub async fn tail(
+        &self,
+        request: TurnEventProjectionRequest,
+    ) -> Result<TurnEventReducerSnapshot, TurnEventProjectionError> {
+        validate_page_limit(request.limit)?;
+        let page = self
+            .source
+            .read_turn_events_tail(
+                &request.scope,
+                request.owner_user_id.as_ref(),
+                request.limit,
+            )
+            .await
+            .map_err(|reason| TurnEventProjectionError::Source {
+                operation: "read_turn_events_tail",
+                reason,
+            })?;
+        reducer_snapshot_from_page(request, page)
+    }
 }
 
 async fn read_public<S>(
@@ -444,11 +505,7 @@ async fn read_reducer<S>(
 where
     S: TurnEventProjectionSource + ?Sized,
 {
-    if request.limit == 0 || request.limit > MAX_TURN_EVENT_PROJECTION_LIMIT {
-        return Err(TurnEventProjectionError::InvalidRequest {
-            reason: "limit must be between 1 and MAX_TURN_EVENT_PROJECTION_LIMIT",
-        });
-    }
+    validate_page_limit(request.limit)?;
     if let Some(cursor) = request.after.as_ref()
         && cursor.scope != request.scope
     {
@@ -472,6 +529,22 @@ where
             operation: "read_turn_events_after",
             reason,
         })?;
+    reducer_snapshot_from_page(request, page)
+}
+
+fn validate_page_limit(limit: usize) -> Result<(), TurnEventProjectionError> {
+    if limit == 0 || limit > MAX_TURN_EVENT_PROJECTION_LIMIT {
+        return Err(TurnEventProjectionError::InvalidRequest {
+            reason: "limit must be between 1 and MAX_TURN_EVENT_PROJECTION_LIMIT",
+        });
+    }
+    Ok(())
+}
+
+fn reducer_snapshot_from_page(
+    request: TurnEventProjectionRequest,
+    page: TurnEventPage,
+) -> Result<TurnEventReducerSnapshot, TurnEventProjectionError> {
     if let Some(rebase_cursor) = page.rebase_required {
         return Err(TurnEventProjectionError::RebaseRequired {
             requested: Box::new(request.after.unwrap_or_else(|| {

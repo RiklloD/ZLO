@@ -38,7 +38,7 @@ async fn an_agent_runs_a_script_and_sets_one_up_that_tells_the_person() {
         requests: Arc::new(StdMutex::new(Vec::new())),
     }));
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let _surface = runtime.product_surface(None).expect("product surface");
+    let _surface = runtime.product_surface().expect("product surface");
     let engine = Arc::clone(runtime.orchestrator.as_ref().expect("an orchestrator"));
 
     let scope = OrchestratorScope {

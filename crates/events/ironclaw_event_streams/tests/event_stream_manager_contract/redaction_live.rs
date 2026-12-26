@@ -762,3 +762,94 @@ async fn truncated_resume_replay_emits_terminal_lag_before_live_tail() {
         other => panic!("expected truncated replay lag, got {other:?}"),
     }
 }
+
+/// A thread of `events` stored events over the real replay projection, and the
+/// source its live tail is published to.
+async fn long_thread(
+    events: u64,
+) -> (
+    EventStreamManager,
+    Arc<InMemoryProjectionUpdateSource>,
+    ProjectionScope,
+) {
+    let scope = projection_scope("thread-a");
+    let log = Arc::new(ironclaw_event_log::InMemoryDurableEventLog::new());
+    for _ in 0..events {
+        ironclaw_event_log::DurableEventLog::append(
+            log.as_ref(),
+            ironclaw_event_log::RuntimeEvent::model_started(
+                ironclaw_host_api::resource::ResourceScope {
+                    tenant_id: scope.stream.tenant_id.clone(),
+                    user_id: scope.stream.user_id.clone(),
+                    agent_id: scope.stream.agent_id.clone(),
+                    project_id: scope.read_scope.project_id.clone(),
+                    mission_id: scope.read_scope.mission_id.clone(),
+                    thread_id: scope.read_scope.thread_id.clone(),
+                    invocation_id: InvocationId::new(),
+                },
+                CapabilityId::new("loop.model").unwrap(),
+            ),
+        )
+        .await
+        .expect("append event");
+    }
+    let source = Arc::new(InMemoryProjectionUpdateSource::new(8));
+    let manager = EventStreamManager::new(
+        Arc::new(ironclaw_event_projections::ReplayEventProjectionService::new(log)),
+        Arc::new(AllowAllProjectionAccessPolicy),
+        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
+        Arc::clone(&source),
+        Arc::new(NoExposureProjectionRedactionValidator),
+    );
+    (manager, source, scope)
+}
+
+#[tokio::test]
+async fn a_thread_longer_than_a_page_tails_live_from_its_head() {
+    let (manager, source, scope) = long_thread(300).await;
+    let mut request = subscribe_request(scope.clone(), None);
+    request.limit = 256;
+
+    let mut subscription = manager.subscribe(request).await.expect("subscription");
+    match subscription.next().await.expect("baseline") {
+        ProjectionStreamItem::Snapshot(envelope) => {
+            assert_eq!(envelope.cursor().runtime, EventCursor::new(300));
+        }
+        other => panic!("expected a snapshot at the head, got {other:?}"),
+    }
+    source
+        .publish(ProductProjectionEnvelope::ThreadUpdates(replay(
+            &scope, 301, 301,
+        )))
+        .expect("the subscription still listens");
+    let live = expect_thread_update(subscription.next().await.expect("live tail"));
+    assert_eq!(live.next_cursor.runtime, EventCursor::new(301));
+}
+
+#[tokio::test]
+async fn a_cursor_more_than_a_page_behind_is_rebased_to_the_head_and_tails_live() {
+    let (manager, source, scope) = long_thread(300).await;
+    let behind = ProjectionCursor::for_scope(scope.clone(), EventCursor::new(1));
+    let mut request = subscribe_request(scope.clone(), Some(behind.clone()));
+    request.limit = 256;
+
+    let mut subscription = manager.subscribe(request).await.expect("subscription");
+    match subscription.next().await.expect("baseline") {
+        ProjectionStreamItem::RebaseRequired {
+            snapshot_cursor,
+            rebased_from,
+            ..
+        } => {
+            assert_eq!(snapshot_cursor.runtime, EventCursor::new(300));
+            assert_eq!(rebased_from, Some(behind));
+        }
+        other => panic!("expected an explicit rebase, got {other:?}"),
+    }
+    source
+        .publish(ProductProjectionEnvelope::ThreadUpdates(replay(
+            &scope, 301, 301,
+        )))
+        .expect("the subscription still listens");
+    let live = expect_thread_update(subscription.next().await.expect("live tail"));
+    assert_eq!(live.next_cursor.runtime, EventCursor::new(301));
+}

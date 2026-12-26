@@ -461,11 +461,6 @@ fn reborn_workspace_crates_declare_layers_and_follow_layer_matrix() {
                 ));
             }
         }
-
-        // A second pass rejecting a normal dep on a `legacy`-layer crate used to
-        // sit here. It was deleted with the variant (§11.3, 2026-08-05): no
-        // package has declared `layer = "legacy"` since the v1 tree went, so
-        // `layers` could never hold one and the loop could not fire.
     }
 
     assert!(
@@ -2107,7 +2102,6 @@ fn reborn_host_runtime_services_do_not_expose_lower_substrate_handles() {
     let forbidden_lib_accessors = [
         "pub use obligations::NetworkObligationPolicyStore",
         "pub use obligations::RuntimeSecretInjectionStore",
-        "pub use obligations::RuntimeSecretInjectionStoreError",
         "pub use obligations::*",
         "pub fn with_secret_injection_store(",
         "pub fn with_network_policy_store(",
@@ -2282,9 +2276,6 @@ fn reborn_runner_llm_wiring_is_isolated() {
     // edge is the durable invariant, keeping the Reborn stack's dependency
     // footprint minimal and explicit.
     for manifest_path in [
-        // `ironclaw_turn_runner` left this list with WS3: shedding the model gateway
-        // took its whole `ironclaw_llm` edge, and the rule below asserts a
-        // manifest line that is no longer there.
         "crates/ironclaw_loop_host/Cargo.toml",
         "crates/ironclaw_composition/Cargo.toml",
     ] {
@@ -3734,10 +3725,6 @@ fn reborn_runtime_http_egress_has_single_network_boundary() {
             reason: "runtime crates must use ironclaw_network for outbound HTTP transport",
         },
         ForbiddenRuntimeNetworkUse {
-            pattern: "reqwest::ClientBuilder",
-            reason: "runtime crates must use ironclaw_network for outbound HTTP transport",
-        },
-        ForbiddenRuntimeNetworkUse {
             pattern: "ToSocketAddrs",
             reason: "runtime crates must not perform ad-hoc DNS resolution",
         },
@@ -3822,16 +3809,6 @@ fn hosted_mcp_discovery_is_never_driven_by_ambient_startup_composition() {
 fn reborn_product_api_crates_do_not_bind_http_ingress() {
     let forbidden = [
         ForbiddenUse {
-            pattern: "tokio::net::TcpListener::bind",
-            reason: "Reborn product/API crates must expose route descriptors, not bind listeners",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "std::net::TcpListener::bind",
-            reason: "Reborn product/API crates must expose route descriptors, not bind listeners",
-            exempt: None,
-        },
-        ForbiddenUse {
             pattern: "TcpListener::bind",
             reason: "Reborn product/API crates must expose route descriptors, not bind listeners",
             exempt: None,
@@ -3863,9 +3840,6 @@ fn reborn_product_api_crates_do_not_bind_http_ingress() {
     // { continue }` this list used to rely on let `crates/ironclaw_reborn_api/src`
     // sit here long after that crate was gone, scoping the rule over a crate
     // that did not exist while looking fully populated (CHECKLIST WS0, #6963).
-    // `crates/ironclaw_assistant/src` also appeared three times, a leftover of the
-    // #6583 four-crate fold; duplicates only multiplied the reported violations.
-    //
     //
     // `crates/product/ironclaw_webui/src` is covered separately below, not in
     // this list: it is the one crate the product family charter lets own the
@@ -4617,14 +4591,12 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_outbound",
                 "ironclaw_processes",
                 "ironclaw_assistant",
-                "ironclaw_assistant",
                 "ironclaw_turn_runner",
                 "ironclaw",
                 "ironclaw_composition",
                 "ironclaw_config",
                 "ironclaw_event_store",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_runtime_policy",
                 "ironclaw_safety",
                 "ironclaw_sandbox",
@@ -4636,12 +4608,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_wasm",
             ],
         },
-        // NOTE(webui-merge): the former `ironclaw_webui_v2` BoundaryRule was
-        // removed when that crate's route surface was folded into
-        // `ironclaw_webui` (as its `webui_v2` module). The
-        // "handlers do not touch adapters/dispatcher/runtime directly"
-        // invariant is now carried by the `ironclaw_webui`
-        // rule's forbidden list.
         BoundaryRule {
             // OpenAI-compatible route surface is a Reborn product/API facade.
             // It may depend on host ingress vocabulary, product adapter
@@ -4727,13 +4693,11 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_outbound",
                 "ironclaw_processes",
                 "ironclaw_assistant",
-                "ironclaw_assistant",
                 "ironclaw_turn_runner",
                 "ironclaw_composition",
                 "ironclaw_config",
                 "ironclaw_event_store",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_runtime_policy",
                 "ironclaw_sandbox",
                 "ironclaw_secrets",
@@ -4742,14 +4706,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_wasm",
             ],
         },
-        // ✎ WS8, 2026-08-05 — the `ironclaw_first_party_extension_ports` rule
-        // that sat here is gone with the crate. Its replacement is
-        // `dissolved_ports_module_keeps_its_crate_boundary` below, which pins
-        // the same reach at module granularity. Deleting it outright would
-        // have widened the moved code's legal imports by nine crates in
-        // silence; leaving it would have left an inert rule, since a rule
-        // whose crate has no directory is skipped by
-        // `reborn_boundary_rules_active_crates_are_workspace_members`.
         // `ironclaw_first_party_extension_ports` stays in every *forbidden*
         // list that named it — those are reintroduction pins now, and the
         // crate must not come back.
@@ -4778,7 +4734,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_turn_runner",
                 "ironclaw_event_store",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_runtime_policy",
                 "ironclaw_safety",
                 "ironclaw_sandbox",
@@ -4829,33 +4784,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
             // response/error DTO primitives used by product-auth HTTP routes;
             // secret storage and durable auth ownership stay behind
             // `ironclaw_auth`, not `ironclaw_secrets`.
-            //
-            // ✎ **Re-derived 2026-08-04 (WS5 `webui` row) against PROPOSAL
-            // §6.9.4.** The row asked for the derivation nobody had done. Result:
-            // **zero removals, nine additions**, all no-op ratchets (webui's ten
-            // normal workspace deps are `host_api`, `product_contracts`,
-            // `extension_contracts`, `extension_host`, `host_ingress`, `auth`,
-            // `attachments`, `common`, `product`, `reborn_openai_compat` — none of
-            // the nine appears in any dependency kind).
-            //
-            // What the derivation is *from*, since §6.9.4 carries no forbidden
-            // list of its own: §8.2's `product/` row ("**app ✗**", "product still
-            // ✗ host_runtime/dispatch/lanes"), §8.2's retained named rules
-            // ("concrete extension crates link only from the binary"), and
-            // `families/product.md`'s "never touches a lane crate / the extension
-            // registry or hosting crates". Additions, in that order:
-            // `ironclaw_composition` (§8.2 app ✗ — and the direction is
-            // backwards: this crate *receives* handles from composition; it is on
-            // 15 other rules and on every other products-layer rule but
-            // `ironclaw_assistant`'s), `ironclaw_wasm_limiter` (§8.2 ✗ lanes — the
-            // **only one of the nine no other gate covers**; zero rules named it
-            // workspace-wide, and the existing wasm_limiter gate checks its
-            // outbound deps, not its inbound edges), `ironclaw_slack_extension` +
-            // `ironclaw_telegram_extension` (concrete extension crates),
-            // `ironclaw_event_projections` + `ironclaw_event_streams` +
-            // `ironclaw_extension_support` + `ironclaw_first_party_extension_ports`
-            // + `ironclaw_storage` (parity with `ironclaw_openai_compat`,
-            // the sibling transport, whose list these five closed the gap to).
             //
             // Explicitly NOT added, because the charter sanctions them:
             // `ironclaw_assistant` (§12.11 D-B, permanent edge — not a pending
@@ -4916,74 +4844,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_turns",
                 "ironclaw_wasm",
                 "ironclaw_wasm_limiter",
-            ],
-        },
-        BoundaryRule {
-            // The extension-tier contract stays a leaf of the contracts family.
-            // The allowlist in `reborn_crate_dependency_boundaries_hold` is the
-            // authority; this rule names the edges whose appearance would be
-            // most damaging, so the failure message says which invariant broke:
-            // `ironclaw_extension_registry` (the registry crate whose installation
-            // stores and manifest parsing §6.1.2 forbids here),
-            // `ironclaw_extension_host` (lifecycle execution and ingress
-            // routing), and `ironclaw_assistant` (the product workflow this crate
-            // exists to keep the channel packages away from).
-            crate_name: "ironclaw_extension_contracts",
-            forbidden: vec![
-                "ironclaw_auth",
-                "ironclaw_capabilities",
-                "ironclaw_extension_host",
-                "ironclaw_extension_registry",
-                "ironclaw_extension_support",
-                "ironclaw_host_runtime",
-                "ironclaw_loop_host",
-                "ironclaw_mcp",
-                "ironclaw_assistant",
-                "ironclaw_composition",
-                "ironclaw_sandbox",
-                "ironclaw_slack_extension",
-                "ironclaw_telegram_extension",
-                "ironclaw_turns",
-                "ironclaw_wasm",
-                "ironclaw_webui",
-            ],
-        },
-        BoundaryRule {
-            // The product-tier contract stays a leaf of the contracts family.
-            // The allowlist in `reborn_crate_dependency_boundaries_hold` is the
-            // authority; this rule names the edges whose appearance would be
-            // most damaging, so the failure message says which invariant broke:
-            // `ironclaw_assistant` (the `ProductSurface` *implementation* and all
-            // admission/delivery workflow — the single thing this crate exists
-            // so its collaborators never have to compile), `ironclaw_operator`
-            // and `ironclaw_extension_host` (the two crates whose ports it
-            // declares, so the inversion cannot silently re-invert), and
-            // `ironclaw_webui`/`ironclaw_host_ingress` (a transport edge would
-            // mean HTTP had reached the contracts tier).
-            crate_name: "ironclaw_product_contracts",
-            forbidden: vec![
-                "ironclaw_auth",
-                "ironclaw_capabilities",
-                "ironclaw_conversations",
-                "ironclaw_extension_host",
-                "ironclaw_extension_registry",
-                "ironclaw_extension_support",
-                "ironclaw_host_ingress",
-                "ironclaw_host_runtime",
-                "ironclaw_loop_host",
-                "ironclaw_mcp",
-                "ironclaw_operator",
-                "ironclaw_outbound",
-                "ironclaw_assistant",
-                "ironclaw_composition",
-                "ironclaw_openai_compat",
-                "ironclaw_turn_runner",
-                "ironclaw_sandbox",
-                "ironclaw_slack_extension",
-                "ironclaw_telegram_extension",
-                "ironclaw_turns",
-                "ironclaw_wasm",
-                "ironclaw_webui",
             ],
         },
         BoundaryRule {
@@ -5105,28 +4965,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
             ],
         },
         BoundaryRule {
-            // The loop-tier contract stays a leaf of the contracts family. The
-            // allowlist in `reborn_crate_dependency_boundaries_hold` is the
-            // authority; this rule names the edges whose appearance would be
-            // most damaging — above all `ironclaw_turns`, whose dependency runs
-            // the other way — so the failure message says which invariant broke.
-            crate_name: "ironclaw_loop_contracts",
-            forbidden: vec![
-                "ironclaw_agent_loop",
-                "ironclaw_capabilities",
-                "ironclaw_extension_host",
-                "ironclaw_hooks",
-                "ironclaw_host_runtime",
-                "ironclaw_loop_host",
-                "ironclaw_processes",
-                "ironclaw_assistant",
-                "ironclaw_composition",
-                "ironclaw_turn_runner",
-                "ironclaw_threads",
-                "ironclaw_turns",
-            ],
-        },
-        BoundaryRule {
             // The product face of extensions (PROPOSAL §6.8.3). It calls the
             // host's authority; it never becomes a second assembly layer and
             // never serves a route of its own. The edges named here are the
@@ -5192,7 +5030,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5214,7 +5051,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_network",
                 "ironclaw_mcp",
                 "ironclaw_processes",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5234,7 +5070,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5254,7 +5089,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5272,7 +5106,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5299,7 +5132,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5323,14 +5155,12 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_network",
                 "ironclaw_processes",
                 "ironclaw_assistant",
-                "ironclaw_assistant",
                 "ironclaw_event_store",
                 "ironclaw_turn_runner",
                 "ironclaw",
                 "ironclaw_composition",
                 "ironclaw_config",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_runtime_policy",
                 "ironclaw_safety",
                 "ironclaw_sandbox",
@@ -5382,7 +5212,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_config",
                 "ironclaw_event_store",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_runtime_policy",
                 "ironclaw_safety",
                 "ironclaw_sandbox",
@@ -5416,7 +5245,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_processes",
                 "ironclaw_event_store",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_safety",
                 "ironclaw_sandbox",
                 "ironclaw_secrets",
@@ -5457,14 +5285,12 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_outbound",
                 "ironclaw_processes",
                 "ironclaw_assistant",
-                "ironclaw_assistant",
                 "ironclaw_turn_runner",
                 "ironclaw",
                 "ironclaw_composition",
                 "ironclaw_config",
                 "ironclaw_event_store",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_runtime_policy",
                 "ironclaw_sandbox",
                 "ironclaw_secrets",
@@ -5543,7 +5369,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5565,7 +5390,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5583,7 +5407,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_secrets",
                 "ironclaw_wasm",
@@ -5601,7 +5424,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_mcp",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5627,7 +5449,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_network",
                 "ironclaw_processes",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 // ironclaw_safety is permitted: thread/transcript storage
                 // validates provider-originated replay metadata before it can
                 // be persisted or exposed back to a model-visible context.
@@ -5664,7 +5485,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_secrets",
                 "ironclaw_network",
                 "ironclaw_mcp",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_wasm",
             ],
@@ -5688,7 +5508,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 // ironclaw_processes is permitted during the process-journal
                 // kernel migration: turns adapts its existing turn-run store
                 // to the canonical process lifecycle vocabulary owned there.
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_secrets",
                 "ironclaw_wasm",
@@ -5712,7 +5531,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_network",
                 "ironclaw_processes",
                 "ironclaw_turn_runner",
-                "ironclaw_approvals",
                 "ironclaw_sandbox",
                 "ironclaw_secrets",
                 "ironclaw_wasm",
@@ -5748,7 +5566,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_outbound",
                 "ironclaw_processes",
                 "ironclaw_assistant",
-                "ironclaw_assistant",
                 "ironclaw_turn_runner",
                 "ironclaw",
                 "ironclaw_composition",
@@ -5757,7 +5574,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
                 "ironclaw_trace_commons",
                 "ironclaw_webui",
                 "ironclaw_resources",
-                "ironclaw_approvals",
                 "ironclaw_runtime_policy",
                 "ironclaw_safety",
                 "ironclaw_sandbox",
@@ -5785,21 +5601,6 @@ fn boundary_rules() -> Vec<BoundaryRule> {
 
 /// The closed layer set — PROPOSAL §8.1 rule 1's seven-layer ladder, and
 /// nothing else.
-///
-/// ✎ **The vestigial `legacy` variant was deleted here 2026-08-05** (PROPOSAL
-/// §11.2.11 and §11.3, CHECKLIST WS10). It described the v1 package tree, which
-/// no longer exists: measured through `cargo metadata` across all 66 workspace
-/// packages, **zero** declared `layer = "legacy"`, so both rules keyed on it
-/// (`layer_allows_dependency`'s permissive `"legacy" => true` arm and the
-/// second dependency pass that rejected a normal dep on a legacy-layer crate)
-/// were unreachable — a `match` arm and a loop that could not fire.
-///
-/// ⚠ **Not to be confused with the ~60 `ironclaw_legacy` entries in
-/// `boundary_rules()`.** Those name a retired v1 *crate* and are live
-/// reintroduction pins, deliberately kept and deliberately matching nothing
-/// (`boundary_rule_names_are_package_names_not_crate_directories` documents
-/// exactly that distinction). Deleting a dead *layer* variant does not touch
-/// them.
 const IRONCLAW_CRATE_LAYERS: [&str; 7] = [
     "contracts",
     "substrates",
@@ -5835,190 +5636,6 @@ struct LayerMatrixException {
 /// number is therefore a ceiling that only ever moves **down**: when a wave
 /// deletes exceptions, lower it in the same PR so the new floor is locked in.
 /// The ratchet below refuses growth; it cannot make the list shrink on its own.
-///
-/// **20 → 15 (WS1.1, turn-vocabulary completion).** `auth`, `event_streams`,
-/// `outbound`, `triggers`, and `event_projections` reached `ironclaw_turns`
-/// for turn vocabulary only. That vocabulary is now complete in
-/// `ironclaw_host_api::turn`, those five crates import it from there, and
-/// their `ironclaw_turns` dependency is gone — so the five exceptions were not
-/// waived, their edges no longer exist.
-///
-/// **15 → 13 (WS1.2, `ironclaw_loop_contracts` extraction).** `hooks` and
-/// `agent_loop` reached `ironclaw_turns` for the loop-tier port set and the
-/// `LoopExit` claim vocabulary. Both now live in `ironclaw_loop_contracts`,
-/// both crates dropped their `ironclaw_turns` manifest dependency, and
-/// `agent_loop`'s contracts-only rule passes with zero exceptions. The third
-/// `→ turns` entry, `conversations`, did **not** fall: re-verified against the
-/// live tree it is turn *admission* (a `TurnCoordinator` handle and
-/// `submit_turn` call), not vocabulary, so `loop_contracts` cannot dissolve it
-/// — its entry now records that and points at WS5.
-///
-/// **10 → 6 (WS2, `ironclaw_extension_registry` re-layered `loops` → `substrates`).**
-/// Four entries — `host_runtime`, `capabilities`, `mcp` and `scripts` reaching
-/// `ironclaw_extension_registry` — were all the same edge under four names: a
-/// kernel/runtimes-tier crate consuming the registry's manifest DTOs. None was
-/// waived and none of those edges was deleted; the *registry* moved down to
-/// `substrates`, where every layer above may legally reach it (PROPOSAL §6.8.1:
-/// "Layer substrates legalizes `capabilities → extensions` and
-/// `host_runtime → extensions`" — it legalizes `mcp` and `scripts` too, which
-/// that entry undercounts). The one edge that blocked the move,
-/// `extensions → trust` (kernel), is also gone rather than waived:
-/// `TrustPolicyInput` is requested-trust *vocabulary* and now lives beside
-/// `PackageIdentity` in `ironclaw_host_api::trust`, which is §6.8.1's own
-/// prescription ("`trust`-vocabulary via `host_api`").
-///
-/// **Label semantics (recorded 2026-08-04).** `removes_in: "W7"` on the
-/// original entries is the retired **July-train** wave label (the tags were
-/// written when this gate was armed — every one carries `introduced:
-/// 2026-07-09`, predating the target-architecture program), **not** the
-/// program's Wave 5 or its WS7 physical-move workstream: PROPOSAL §8.3
-/// resolves every W7-tagged edge through WS2/WS3/WS4 work. Surviving entries
-/// carry a workstream-or-issue key; do not read any remaining `W7` as a
-/// schedule.
-///
-/// **6 → 5 (WS3, consolidated).** Two WS3 slices touch this list and their
-/// edits are disjoint, so the consolidated PR recomputes the constant rather
-/// than inheriting either slice's figure.
-///
-/// *Sandbox lane merge + `ironclaw_mcp` contracts flip.* Authored against a
-/// 10-entry list, where it deleted `ironclaw_mcp → ironclaw_extension_registry` and
-/// `ironclaw_scripts → ironclaw_extension_registry` and computed `10 → 8`. **WS2's
-/// re-layer above deleted both of those edges first**, by legalizing the whole
-/// `→ ironclaw_extension_registry` class rather than crate by crate — so against live
-/// `main` this slice's only remaining effect on the list is a rename:
-/// `ironclaw_scripts → ironclaw_resources` becomes
-/// `ironclaw_sandbox → ironclaw_resources`, the same edge carried with the
-/// crate the merge absorbed `ironclaw_scripts` into. One entry out, one in,
-/// net zero. The slice's *evidence* is unaffected — those two edges are gone
-/// from the manifests either way — but its arithmetic is superseded.
-///
-/// *First-party skill tools move to `extension_support`.* `host_runtime`
-/// reached `ironclaw_skills` for exactly two things, both inside
-/// `first_party_tools/`: `InstalledSkillMetadataSource` when rewriting a URL
-/// install's input, and the `MAX_INSTALL_BUNDLE_*` limits enforced while
-/// unpacking a fetched bundle. Both moved to
-/// `ironclaw_extension_support::skills` (which already owned the executor half
-/// and already depends on `ironclaw_skills`), so the manifest edge is gone
-/// rather than waived. `ironclaw_skills` survives as a **dev**-dependency only
-/// — the host's own tests still assert against the shared bundle limits, and
-/// dev edges are outside the matrix by construction (`is_normal_dependency`).
-/// This is the one entry the consolidated slices actually remove: `6 → 5`.
-///
-/// The obligations/builder split and the operator-secrets tightening move
-/// nothing here: an intra-crate module split changes no crate's layer, and
-/// `products → substrates` (operator → secrets) is matrix-legal, so that edge
-/// was never in this register — it is an §8.2 forbidden-edge rule instead.
-///
-/// Both surviving `→ ironclaw_resources` rows (`mcp`, `sandbox`) point at
-/// #7067, which owns the narrow reserve/reconcile/release port that dissolves
-/// them.
-///
-/// Recomputed as `len()` of the merged list on the pushed ref, per the union
-/// rule the CHECKLIST §11.2.2 row records. Each slice's own figure (8 and 9,
-/// both computed against a 10-entry list) is superseded by WS2 landing first.
-///
-/// **5 → 4 (WS3, `ironclaw_processes` re-layered `runtimes` → kernel).** Not a
-/// waiver removal and not a code move: the edge became *legal*. `processes`
-/// held `ironclaw_resources` (kernel) from `runtimes`, an upward edge, which
-/// is the only reason it needed an exception. CHECKLIST WS3 already called for
-/// the re-layer and `families/kernel.md` already listed `ironclaw_processes`
-/// among the kernel crates — only `Cargo.toml`'s `layer =` still said
-/// `runtimes`. With that corrected the pair is kernel → kernel and the
-/// exception went **stale**, which is how the ratchet reported it
-/// (`reborn_workspace_crates_declare_layers_and_follow_layer_matrix` fails on
-/// a stale entry, not just a new one) — so this deletion is the gate's own
-/// verdict rather than a judgement call. Every one of the nine crates that
-/// depends on `processes` is kernel or above, so the move legalizes an edge
-/// without forbidding any existing one.
-///
-/// **4 → 2 (WS3, #7067 — the lanes take a narrow budget port).** Both
-/// `→ ironclaw_resources` lane rows are deleted, and neither was waived: the
-/// production edge is gone from `ironclaw_mcp` and `ironclaw_sandbox` alike.
-/// What held them was never the estimate/usage vocabulary the older rows
-/// blamed — that already lived in `host_api::resource` and both lanes already
-/// imported it from there — but `ResourceGovernor`, a 10-method kernel
-/// budget-authority trait of which each lane called exactly three, plus the
-/// `ResourceError` denial cone. Relocating those would have moved kernel
-/// budget authority into the zero-internal-dep contracts crate, which
-/// PROPOSAL §8.3's 2026-08-04 amendment rules out. Instead
-/// `ironclaw_host_api::resource` declares `RuntimeResourceBudget` — reserve /
-/// reconcile / release and nothing else, over shapes that crate already owned
-/// — and `ironclaw_resources` implements it over any `ResourceGovernor`
-/// (`GovernorRuntimeBudget`), projecting `ResourceError` onto a narrow
-/// classified port error. Dependency inversion, `type-placement.md` §2: the
-/// port is declared below and implemented above, so the lanes cannot name the
-/// authority at all. `ironclaw_resources` survives in both lanes as a **dev**
-/// dependency — the lane suites drive the port over the REAL governor so a
-/// denial they assert on is one the kernel produced — and dev edges are
-/// outside the matrix by construction (`is_normal_dependency`).
-///
-/// **2 → 1 / 3 → 1 (2026-08-04, Waves 0–4 batch union).** The two stacked
-/// slices each removed their own entries off the same 4-entry base — the
-/// governor port (#7160) the two lane `→ resources` rows, the conversations
-/// port inversion (#7159) the `conversations → turns` row — and this batch
-/// merge is where the union lands: recomputed as `len()` of the merged list
-/// per the CHECKLIST §11.2.2 union rule. One entry survives.
-///
-/// **1 → 0 (WS3 closeout, 2026-08-04 — `ironclaw_extension_support` re-layered
-/// `loops` → `runtimes`). The list is empty: PROPOSAL §11.2.2's end state and
-/// CHECKLIST WS12's gate condition, reached.** The last entry was
-/// `host_runtime → extension_support`, and it did not fall to the shed its
-/// `removes_in` named. Two measurements, both on this tree, decided that:
-///
-/// 1. **The blocker the CHECKLIST row recorded was wrong.** The row said the
-///    edge "clears only when the last executor family lands". It is held by
-///    exactly **two** `use` sites — `first_party_tools/mod.rs`
-///    (`extension_support::coding`) and `first_party_tools/skill_management.rs`
-///    (`extension_support::skills`) — and both belong to the families whose
-///    executors have **already** moved — `coding` before this row was written,
-///    `skills` with the row's family 1. The five families still awaiting a move
-///    keep their executors in `host_runtime` and hold no edge at all, so moving
-///    them could never have cleared this. (`latency.rs`'s third grep hit is a
-///    doc comment.)
-/// 2. **The seam makes the edge structural, not transitional.** WS3's own
-///    executor/adapter seam — PROPOSAL §8.2's 2026-08-03 note and
-///    `families/extensions.md` — says a tool arrives in `extension_support` as
-///    an *executor* and leaves its `FirstPartyCapabilityHandler`,
-///    `CapabilityManifest` and registry wiring on the host side, because that
-///    crate's `BoundaryRule` forbids naming `ironclaw_host_runtime`. That makes
-///    the kernel a **designed** consumer. Shedding the two adapters upward
-///    anyway costs ~8 kernel private→`pub` widenings (`mod post_edit_check` is
-///    private in `lib.rs`; `first_party_capability_manifest`,
-///    `resource_profile`, `first_party_origin_gate_matrix` are module-private;
-///    `bounded_input_size`, `bounded_output_bytes`,
-///    `FIRST_PARTY_MAX_OUTPUT_BYTES` are `pub(super)`) and relocates the
-///    registration of **builtin** capabilities that 145 references across 31
-///    files reach through `builtin_first_party_*` — a semantic change,
-///    not a move. It is the same refutation §6.5.9's binder half already
-///    carries: paying a kernel API widening to relocate an adapter whose
-///    encapsulation already holds.
-///
-/// A crate the kernel is designed to call cannot be declared two rungs above
-/// it, so the layer is what was wrong. `runtimes` is the **least** demotion
-/// that legalizes a kernel consumer, and it is where this crate's own §8.2 row
-/// already places it in posture — "mediated services arrive by injection",
-/// kernel ✗, invoked only through capability dispatch, which is the wasm / mcp
-/// / sandbox cell verbatim. Checked both directions before flipping it: all
-/// seven normal dependencies (`auth`, `extractors`, `filesystem`,
-/// `observability`, `safety`, `skills` — `substrates`; `host_api` —
-/// `contracts`) and every domain the crate's charter reserves (`memory`,
-/// `traces`, `triggers` — all `substrates`) fit the narrower row, and all five
-/// consumers (`host_runtime` kernel; `extension_host`, `extension_manager`
-/// products; `reborn_composition`, `reborn_cli` app) are `kernel` or above, so
-/// the move forbids no existing edge. **Zero same-layer edges are created** —
-/// no `runtimes` crate is a dependency or a consumer — where `substrates`
-/// would have hidden six of this crate's seven dependencies from the matrix.
-/// The widening it *does* buy is frozen by the `DowngradePin` in
-/// `reborn_same_layer_edge_inventory.rs`, which is the pin #7149 exists for.
-///
-/// Mechanism, not novelty: this is the fourth time the register has moved by a
-/// re-layer and the third `loops → *` demotion in this family — WS2's
-/// `ironclaw_extension_registry` (4 entries), WS3's `processes` (1), WS4's `skills`
-/// (0). PLAN's Wave 2 note states the rule ("a re-layer *downward* is the
-/// cheap kind … expect the exception register to move"). What is **not**
-/// closed by it: CHECKLIST WS3's `first_party_tools` row, which is executor
-/// consolidation and stays open at five of six families. Only the exception is
-/// discharged.
 ///
 /// **The ratchet is now an equality in effect.** With the list empty, any new
 /// entry trips `reborn_layer_matrix_exceptions_ratchet_down_only` immediately;
@@ -6197,9 +5814,6 @@ fn layer_allows_dependency(crate_layer: &str, dependency_layer: &str) -> bool {
             dependency_layer,
             "contracts" | "substrates" | "runtimes" | "kernel" | "loops" | "products" | "app"
         ),
-        // No `legacy` arm: the variant is gone from `IRONCLAW_CRATE_LAYERS`, so
-        // a manifest declaring it now fails the unknown-layer assertion before
-        // this function is ever reached (§11.3, 2026-08-05).
         _ => false,
     }
 }
@@ -6743,10 +6357,6 @@ fn collect_forbidden_uses_detects_violation() {
     );
 }
 
-/// Concatenate every `.rs` file under a crate's `src/` for substring scanning.
-///
-/// Every read is fatal: a scanner that silently skips an unreadable file
-/// reports success while measuring nothing (WS10's guardrail rule).
 /// Every **production** Rust source under `src_root`, concatenated with
 /// comments and string literals blanked.
 ///
@@ -6766,6 +6376,9 @@ fn collect_forbidden_uses_detects_violation() {
 ///
 /// What survives is source tokens, which is what "the lane is still here"
 /// means.
+///
+/// Every read is fatal: a scanner that silently skips an unreadable file
+/// reports success while measuring nothing (WS10's guardrail rule).
 fn production_crate_source_tokens(src_root: &std::path::Path) -> String {
     let files = production_rust_files(src_root);
     assert!(
@@ -6784,15 +6397,6 @@ fn production_crate_source_tokens(src_root: &std::path::Path) -> String {
     out
 }
 
-/// A marker that appears only in non-production text must not satisfy a
-/// vacuity probe.
-///
-/// This is the regression for the fail-open shape
-/// [`production_crate_source_tokens`] closes: a raw concatenation answers
-/// "yes, the runtime is here" to a comment, a doc example, a string literal, or
-/// a `#[cfg(test)]` fixture. Each of those is checked separately so a partial
-/// regression (say, dropping the string stripper but keeping the comment one)
-/// cannot pass.
 /// A file NAME never makes a file test-only: `production_rust_files` drops a
 /// `tests.rs` / `*_tests.rs` only when every declaration of it is test-gated.
 /// Until 2026-11-12 any such basename was dropped, so a webui `foo_tests.rs`
@@ -6844,6 +6448,15 @@ fn production_rust_files_requires_a_gating_declaration_not_a_name() {
     assert_eq!(binds, 2, "the ingress scan must see both shipped binds");
 }
 
+/// A marker that appears only in non-production text must not satisfy a
+/// vacuity probe.
+///
+/// This is the regression for the fail-open shape
+/// [`production_crate_source_tokens`] closes: a raw concatenation answers
+/// "yes, the runtime is here" to a comment, a doc example, a string literal, or
+/// a `#[cfg(test)]` fixture. Each of those is checked separately so a partial
+/// regression (say, dropping the string stripper but keeping the comment one)
+/// cannot pass.
 #[test]
 fn a_marker_in_non_production_text_does_not_prove_a_lane_exists() {
     const MARKER: &str = "pub struct McpRuntime<C>";

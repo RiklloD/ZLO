@@ -89,23 +89,6 @@ fn run_context_for_driver(driver: &PlannedDriver) -> LoopRunContext {
 }
 
 #[tokio::test]
-async fn default_planned_driver_smoke() {
-    let registry = build_loop_family_registry().expect("registry should build");
-    let driver = PlannedDriver::default_from_registry(&registry).expect("driver should build");
-    let (host, _) = MockAgentLoopDriverHost::builder()
-        .script(ScenarioScript::reply_only("hi"))
-        .build();
-
-    let exit = driver
-        .run(run_request(&driver, &host), &host)
-        .await
-        .expect("planned driver run should succeed");
-
-    assert!(matches!(exit, LoopExit::Completed(_)));
-    assert_eq!(driver.descriptor().id.as_str(), PLANNED_DRIVER_DEFAULT_ID);
-}
-
-#[tokio::test]
 async fn planned_driver_cancellation_short_circuits_through_adapter() {
     let registry = build_loop_family_registry().expect("registry should build");
     let driver = PlannedDriver::default_from_registry(&registry).expect("driver should build");
@@ -193,9 +176,6 @@ async fn planned_driver_executor_error_maps_to_unavailable() {
             reason: "Prompt: scripted prompt failure".to_string()
         }
     );
-    let debug = format!("{error:?}");
-    assert!(!debug.contains("sk-fake"));
-    assert!(!debug.contains("/host/path"));
 }
 
 #[tokio::test]

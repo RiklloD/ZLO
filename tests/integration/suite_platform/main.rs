@@ -29,6 +29,8 @@ mod environment_access;
 mod hooks;
 #[path = "../identity_resolution_smoke.rs"]
 mod identity_resolution_smoke;
+#[path = "../one_product_surface.rs"]
+mod one_product_surface;
 #[path = "../openai_compat_embeddings.rs"]
 mod openai_compat_embeddings;
 #[path = "../operator_metrics.rs"]

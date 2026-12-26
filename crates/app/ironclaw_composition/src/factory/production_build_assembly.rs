@@ -9,8 +9,6 @@ pub(super) async fn build_production_shaped(
         storage,
         ironhub_manifest_url,
         production_trust_policy,
-        // Compatibility input; the build mints one shared scheduler channel.
-        turn_run_wake_notifier: _,
         runtime_process_binding,
         product_auth_ports,
         native_extension_factories,
@@ -434,6 +432,12 @@ async fn build_local_storage_production_shaped(
         },
     )
     .await?;
+    if matches!(
+        filesystem_bundle.durable_backend,
+        DurableBackend::LibSql { .. }
+    ) {
+        runtime_stores.process_worker_lock_dir = Some(root.join("process-workers"));
+    }
     if let Some((engine, bridge)) = orchestrator {
         // Filled once per build; a second set cannot happen on this path.
         #[expect(

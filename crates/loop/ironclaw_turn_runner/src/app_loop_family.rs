@@ -77,25 +77,5 @@ mod tests {
                 .digest,
             SUBAGENT_FAMILY_DIGEST
         );
-
-        // The retired rollout flag no longer creates a second family shape.
-        let bounded = build_loop_family_registry_with_overrides(None, None)
-            .expect("valid production registry");
-        assert_eq!(
-            bounded
-                .get(&LoopFamilyId::DEFAULT)
-                .expect("default")
-                .version()
-                .digest,
-            DEFAULT_FAMILY_DIGEST
-        );
-        assert_eq!(
-            bounded
-                .get(&LoopFamilyId::SUBAGENT)
-                .expect("subagent")
-                .version()
-                .digest,
-            SUBAGENT_FAMILY_DIGEST
-        );
     }
 }

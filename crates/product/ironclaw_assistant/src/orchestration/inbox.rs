@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use ironclaw_host_api::ids::{ActivityId, ThreadId};
 use ironclaw_orchestrator::engine::{Engine, TurnCompletedListener};
 use ironclaw_orchestrator::error::OrchestratorError;
@@ -803,6 +804,11 @@ pub(super) struct ThreadTitler {
 /// Replies this recent are checked at startup: the journal replays turns
 /// that ended during a crash before the titler is wired.
 const STARTUP_SCAN_MS: Millis = 24 * 60 * 60 * 1000;
+/// How long after a start that check waits: the person's first screen and
+/// first message have the computer to themselves.
+pub(super) const STARTUP_SCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+/// How many threads it checks at a time.
+const STARTUP_SCAN_AT_ONCE: usize = 2;
 
 impl ThreadTitler {
     fn new(
@@ -825,52 +831,75 @@ impl ThreadTitler {
     /// Run the title check for `thread`, or mark it for one more pass when
     /// a check is already running.
     fn schedule(self: &Arc<Self>, thread: ThreadRecord) {
-        {
-            let mut running = self.running();
-            if let Some(again) = running.get_mut(&thread.thread_id) {
-                *again = true;
-                return;
-            }
-            running.insert(thread.thread_id.clone(), false);
+        if self.claim(&thread.thread_id) {
+            let titler = Arc::clone(self);
+            tokio::spawn(async move { titler.check(&thread).await });
         }
-        let titler = Arc::clone(self);
-        tokio::spawn(async move {
-            loop {
-                let titled = titler.title_if_due(&thread).await;
-                if let (Ok(Some(_)), Some(hints)) = (&titled, &titler.hints) {
-                    let (scope, id) = (&thread.scope, thread.thread_id.as_str());
-                    let user = Some(scope.user_id.clone());
-                    hints.notify(scope.tenant_id.clone(), user, Some(id.to_string()));
-                } else if let Err(error) = titled {
-                    tracing::debug!(?error, "thread title skipped");
-                }
-                let mut running = titler.running();
-                match running.get_mut(&thread.thread_id) {
-                    Some(again) if *again => *again = false,
-                    _ => {
-                        running.remove(&thread.thread_id);
-                        break;
-                    }
-                }
-            }
-        });
     }
 
-    /// Check every thread with a recent reply once.
+    /// Whether the caller is to [`Self::check`] the thread; if not, the check
+    /// already running does it once more.
+    fn claim(&self, thread: &ThreadId) -> bool {
+        let mut running = self.running();
+        if let Some(again) = running.get_mut(thread) {
+            *again = true;
+            return false;
+        }
+        running.insert(thread.clone(), false);
+        true
+    }
+
+    /// Title a claimed thread, again for as long as turns completed meanwhile.
+    async fn check(&self, thread: &ThreadRecord) {
+        loop {
+            let titled = self.title_if_due(thread).await;
+            if let (Ok(Some(_)), Some(hints)) = (&titled, &self.hints) {
+                let (scope, id) = (&thread.scope, thread.thread_id.as_str());
+                let user = Some(scope.user_id.clone());
+                hints.notify(scope.tenant_id.clone(), user, Some(id.to_string()));
+            } else if let Err(error) = titled {
+                tracing::debug!(?error, "thread title skipped");
+            }
+            let mut running = self.running();
+            match running.get_mut(&thread.thread_id) {
+                Some(again) if *again => *again = false,
+                _ => {
+                    running.remove(&thread.thread_id);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Check the threads whose latest reply no title was made for, a few at a
+    /// time. The engine is held for one thread at a time, so a shutdown ends it.
     async fn scan_recent(self: Arc<Self>) -> Result<(), OrchestratorError> {
         let Some(engine) = self.engine.upgrade() else {
             return Ok(()); // silent-ok: the backend is shutting down
         };
-        let store = engine.store();
-        for id in store
-            .threads_replied_since(now_ms() - STARTUP_SCAN_MS)
-            .await?
-        {
-            if let Some(thread) = store.thread(&id).await? {
-                self.schedule(thread);
+        let since = now_ms() - STARTUP_SCAN_MS;
+        let due = engine
+            .store()
+            .threads_due_a_title(since, RETITLE_EVERY_REPLIES as i64)
+            .await?;
+        drop(engine);
+        futures::stream::iter(due)
+            .for_each_concurrent(STARTUP_SCAN_AT_ONCE, |id| self.check_by_id(id))
+            .await;
+        Ok(())
+    }
+
+    async fn check_by_id(&self, id: ThreadId) {
+        let Some(engine) = self.engine.upgrade() else {
+            return; // silent-ok: the backend is shutting down
+        };
+        match engine.store().thread(&id).await {
+            Ok(Some(thread)) if self.claim(&id) => self.check(&thread).await,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(%error, thread_id = %id, "thread not read for its title");
             }
         }
-        Ok(())
     }
 
     /// Title the thread now if it is due: by the task model, or from the
@@ -926,48 +955,46 @@ impl ThreadTitler {
             return Ok(None);
         }
         let current = saved.as_ref().map(|s| s.title.as_str());
-        let generated = match generate_title(surface.as_ref(), caller, &recent, current).await {
-            Ok(title) => title,
-            Err(error) if saved.is_none() => {
-                tracing::debug!(?error, "title model failed; naming from the first message");
-                None
-            }
-            Err(error) => return Err(error),
-        };
-        let next = match (generated, &saved) {
-            (Some(title), _) => SavedTitle {
-                title,
-                replies: Some(replies),
-            },
-            // No title model is set (CLI threads have no other title), or
-            // it gave nothing: name the thread from the person's words. No
-            // count, so the next reply asks the model again.
+        let generated = generate_title(surface.as_ref(), caller, &recent, current)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(?error, "title model failed");
+                None // silent-ok: the thread keeps its name until the next reply
+            });
+        // No title model is set, or it gave nothing: the thread keeps its
+        // title, or gets the person's words for one (a CLI thread has no
+        // other). The count says that this reply was asked about: the next
+        // one asks again, a restart does not.
+        let asked = replies - RETITLE_EVERY_REPLIES as i64 + 1;
+        let (title, counted, new) = match (generated, &saved) {
+            (Some(title), _) => (title, replies, true),
+            (None, Some(saved)) => (saved.title.clone(), asked, false),
             (None, None) => match first_message_title(&recent) {
-                Some(title) => SavedTitle {
-                    title,
-                    replies: None,
-                },
+                Some(title) => (title, asked, true),
                 None => return Ok(None),
             },
-            // Keep what is saved; the next reply tries again.
-            (None, Some(_)) => return Ok(None),
+        };
+        let next = SavedTitle {
+            title,
+            replies: Some(counted),
         };
         let read = saved.and_then(|s| s.replies);
         let written = store
             .inbox_set_title(&owner, id, &next, read, now_ms())
             .await
             .map_err(ProductSurfaceError::internal_from)?;
-        Ok(written.then_some(next.title))
+        Ok((written && new).then_some(next.title))
     }
 }
 
 /// Title `engine`'s threads as their turns complete, reading through the
 /// orchestrating `surface`. Weak handles: the engine keeps the listener for
-/// the life of the process.
+/// the life of the process. What no titler saw is looked for `scan_after`.
 pub(super) fn title_on_completion(
     engine: &Arc<Engine>,
     surface: &Arc<dyn ProductSurface>,
     hints: Option<Arc<crate::inbox_hints::InboxHintBus>>,
+    scan_after: std::time::Duration,
 ) -> Arc<ThreadTitler> {
     let titler = Arc::new(ThreadTitler::new(
         Arc::downgrade(engine),
@@ -978,6 +1005,7 @@ pub(super) fn title_on_completion(
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         let scan = Arc::clone(&titler);
         runtime.spawn(async move {
+            tokio::time::sleep(scan_after).await;
             if let Err(error) = scan.scan_recent().await {
                 tracing::warn!(%error, "startup title scan failed");
             }

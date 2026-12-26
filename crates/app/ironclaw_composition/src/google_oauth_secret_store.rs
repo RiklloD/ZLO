@@ -49,16 +49,6 @@ impl GoogleOauthSecretStore {
         self.put(SecretMaterial::from(value)).await
     }
 
-    /// Whether a client secret is currently stored (without revealing it).
-    pub async fn exists(&self) -> Result<bool, GoogleOauthSecretStoreError> {
-        Ok(self
-            .store
-            .metadata(&scope(), &handle()?)
-            .await
-            .map_err(GoogleOauthSecretStoreError::Store)?
-            .is_some())
-    }
-
     /// Read back the stored client secret, if any. Uses a one-shot lease +
     /// consume; the underlying secret persists, so this is repeatable
     /// across reloads (mirrors [`ironclaw_operator::LlmKeyStore::read`]).
@@ -75,14 +65,6 @@ impl GoogleOauthSecretStore {
             .await
             .map_err(GoogleOauthSecretStoreError::Store)?;
         Ok(Some(material))
-    }
-
-    /// Delete the stored client secret. Returns whether one existed.
-    pub async fn delete(&self) -> Result<bool, GoogleOauthSecretStoreError> {
-        self.store
-            .delete(&scope(), &handle()?)
-            .await
-            .map_err(GoogleOauthSecretStoreError::Store)
     }
 }
 
@@ -117,7 +99,6 @@ mod tests {
     #[tokio::test]
     async fn put_then_read_round_trips() {
         let secret = store();
-        assert!(!secret.exists().await.expect("exists"));
         assert!(secret.read().await.expect("read").is_none());
 
         secret
@@ -125,7 +106,6 @@ mod tests {
             .await
             .expect("put");
 
-        assert!(secret.exists().await.expect("exists"));
         let value = secret.read().await.expect("read").expect("some");
         assert_eq!(
             secrecy::ExposeSecret::expose_secret(&value),
@@ -142,14 +122,5 @@ mod tests {
             .expect("put");
         assert!(secret.read().await.expect("read 1").is_some());
         assert!(secret.read().await.expect("read 2").is_some());
-    }
-
-    #[tokio::test]
-    async fn delete_removes_secret() {
-        let secret = store();
-        secret.put(SecretMaterial::from("v")).await.expect("put");
-        assert!(secret.delete().await.expect("delete"));
-        assert!(!secret.exists().await.expect("exists"));
-        assert!(!secret.delete().await.expect("delete again"));
     }
 }

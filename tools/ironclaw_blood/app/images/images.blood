@@ -131,10 +131,10 @@ priv fn read_drawing(bytes: [u8], most: u64) -> Option<Picture> needs { zlo.host
 }
 
 priv fn drawn_here(bytes: [u8], most: u64) -> Option<Picture> {
-    let own = svg.probe_svg_viewport(bytes, 0, 0) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension => return .None }
+    let own = svg.probe_svg_viewport(bytes, 0, 0) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return .None }
     let long = std.num.max<u64>(std.num.max<u64>(own.width, own.height), 1)
     let (w, h) = if long <= most { (own.width, own.height) } else { (std.num.max<u64>(own.width * most / long, 1), std.num.max<u64>(own.height * most / long, 1)) }
-    let made = svg.render(bytes, w, h) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension => return .None }
+    let made = svg.render(bytes, w, h) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return .None }
     .Some(Picture { w: made.width, h: made.height, rgba: move made.pixels })
 }
 
@@ -166,6 +166,6 @@ priv fn fitted(move img: image.Image, most: u64) -> Option<Picture> {
 }
 
 pub fn draw_svg(text: str, w: u64, h: u64) -> Option<Picture> {
-    let made = svg.render(text, w, h) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension => return .None }
+    let made = svg.render(text, w, h) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return .None }
     .Some(Picture { w: made.width, h: made.height, rgba: move made.pixels })
 }

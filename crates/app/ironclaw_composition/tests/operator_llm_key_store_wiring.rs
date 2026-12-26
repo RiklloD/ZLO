@@ -2,17 +2,6 @@
 //! it — the dynamic `invocation_mount_view` scoped filesystem behind a real
 //! `SecretStore`, behind the `OperatorSecretValueStore` adapter this crate
 //! implements.
-//!
-//! ✎ **Relocated here by WS3** from
-//! `ironclaw_operator::llm_admin::llm_config_service`'s test module. The test
-//! below is the #4673 reproduction, and its entire value is that it builds the
-//! *production* store rather than the in-memory one the operator's other tests
-//! use. After WS3 removed `ironclaw_operator`'s direct `ironclaw_secrets` edge
-//! (PROPOSAL §8.2's product row, §12.1b), "the production store" is a real
-//! `SecretStore` **plus** `RuntimeOperatorSecretValueStore` — a combination only
-//! the assembly layer can name. Keeping the test in `ironclaw_operator` would
-//! have meant pointing it at a fake, which is exactly the fidelity it exists to
-//! have. It travelled whole; no assertion was weakened.
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;

@@ -103,6 +103,7 @@ pub(super) async fn assemble_loop(
         heartbeat_interval: runner.heartbeat_interval,
         poll_interval: runner.poll_interval,
         lease_recovery_interval: runtime_config.lease_recovery_interval,
+        worker_lock_dir: sub.services.process_worker_lock_dir.clone(),
         worker_count: runner.worker_count,
         disabled_capability_ids: runtime_config.disabled_capability_ids,
         unattended_denied_capability_ids: unattended_denied_capability_ids()?,

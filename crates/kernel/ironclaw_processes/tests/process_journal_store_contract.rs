@@ -633,6 +633,7 @@ where
         .expect("load edge after restart");
     assert_eq!(loaded.status, ProcessLifecycleStatus::Completed);
     assert_eq!(loaded.metadata, request.submission.metadata);
+    let request_after_restart = request.clone();
     restarted
         .submit_process_at_edge(request)
         .await
@@ -643,6 +644,38 @@ where
         .expect("read edge journal after restart");
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].kind, ProcessJournalKind::Completed);
+
+    // The same rows read from the end: the newest ones, oldest of them first.
+    for _ in 0..4 {
+        let mut next = request_after_restart.clone();
+        next.submission.process_id = ProcessId::new();
+        next.submission.operation_id = None;
+        restarted
+            .submit_process_at_edge(next)
+            .await
+            .expect("submit another terminal edge");
+    }
+    let owner = Some(&request_scope.user_id);
+    for owner in [None, owner] {
+        let all = restarted
+            .read_process_journal_after(&request_scope, owner, None, 16)
+            .await
+            .expect("read whole journal");
+        assert_eq!(all.entries.len(), 5);
+        let tail = restarted
+            .read_process_journal_tail(&request_scope, owner, 3)
+            .await
+            .expect("read journal tail");
+        assert_eq!(tail.entries, all.entries[2..]);
+        assert_eq!(tail.next_cursor, all.next_cursor);
+        assert!(tail.truncated, "older entries exist");
+        let whole = restarted
+            .read_process_journal_tail(&request_scope, owner, 5)
+            .await
+            .expect("read journal tail of its exact length");
+        assert_eq!(whole.entries, all.entries);
+        assert!(!whole.truncated);
+    }
 }
 
 fn postgres_test_url() -> Option<String> {
@@ -5158,6 +5191,7 @@ async fn expired_leases_cancel_requested_work_and_requeue_safe_crashes() {
     let recovered = store
         .recover_expired_process_leases(ironclaw_processes::RecoverExpiredProcessLeasesRequest {
             now: Utc::now(),
+            ended_workers: Vec::new(),
             scope_filter: Some(scope.clone()),
             process_kind_filter: Some(ProcessKind::Internal),
         })
@@ -5182,6 +5216,89 @@ async fn expired_leases_cancel_requested_work_and_requeue_safe_crashes() {
     assert_eq!(cancelled.status, ProcessLifecycleStatus::Cancelled);
     assert!(requeued.lease.is_none());
     assert!(cancelled.lease.is_none());
+}
+
+/// The sweep reads leases in the order they run out. An ended worker's lease is
+/// found behind one that a live worker holds, on every backend.
+async fn an_ended_workers_lease_is_found_behind_a_live_one<F>(backend: F)
+where
+    F: RootFilesystem + 'static,
+{
+    let fixture = uuid::Uuid::new_v4();
+    let store = ProcessJournalStore::new(Arc::new(ScopedFilesystem::with_fixed_view(
+        Arc::new(backend),
+        MountView::new(vec![MountGrant::new(
+            MountAlias::new("/processes").expect("mount alias"),
+            VirtualPath::new(format!("/engine/process-ended/{fixture}")).expect("virtual path"),
+            MountPermissions::read_write_list_delete(),
+        )])
+        .expect("mount view"),
+    )));
+    let scope = scope();
+    let ended = ProcessWorkerId::from_trusted("ended-worker");
+    let live = ProcessWorkerId::from_trusted("live-worker");
+    let mut claimed = Vec::new();
+    for worker_id in [&live, &ended, &live] {
+        let process_id = ProcessId::new();
+        submit_internal_process(&store, &scope, process_id).await;
+        let claims = store
+            .claim_next_processes(ClaimProcessesRequest {
+                worker_id: worker_id.clone(),
+                scope_filter: Some(scope.clone()),
+                process_id_filter: Some(process_id),
+                process_kind_filter: Some(ProcessKind::Internal),
+                max_processes: 1,
+            })
+            .await
+            .expect("claim process");
+        assert_eq!(claims.len(), 1);
+        claimed.push(process_id);
+    }
+
+    let recovered = store
+        .recover_expired_process_leases(ironclaw_processes::RecoverExpiredProcessLeasesRequest {
+            now: Utc::now(),
+            ended_workers: vec![ended],
+            scope_filter: None,
+            process_kind_filter: Some(ProcessKind::Internal),
+        })
+        .await
+        .expect("recover the ended worker's lease")
+        .recovered;
+
+    let recovered: Vec<_> = recovered
+        .iter()
+        .map(|process| (process.process_id, process.status))
+        .collect();
+    assert_eq!(
+        recovered,
+        vec![(claimed[1], ProcessLifecycleStatus::Queued)]
+    );
+}
+
+#[tokio::test]
+async fn an_ended_workers_lease_is_found_behind_a_live_one_on_libsql() {
+    let storage = tempfile::tempdir().expect("storage tempdir");
+    let database = Arc::new(
+        libsql::Builder::new_local(storage.path().join("ended-worker.db"))
+            .build()
+            .await
+            .expect("build libsql database"),
+    );
+    let backend = LibSqlRootFilesystem::new(database).expect("libsql filesystem");
+    backend
+        .run_migrations()
+        .await
+        .expect("migrate libsql filesystem");
+    an_ended_workers_lease_is_found_behind_a_live_one(backend).await;
+}
+
+#[tokio::test]
+async fn an_ended_workers_lease_is_found_behind_a_live_one_on_postgres() {
+    let Some(backend) = postgres_backend().await else {
+        return;
+    };
+    an_ended_workers_lease_is_found_behind_a_live_one(backend).await;
 }
 
 /// A run parked at a checkpoint that replays no side effect is recoverable
@@ -5254,6 +5371,7 @@ async fn expired_before_model_checkpoint_is_requeued_after_the_grace_window() {
     let held = store
         .recover_expired_process_leases(ironclaw_processes::RecoverExpiredProcessLeasesRequest {
             now: expires_at + chrono::Duration::seconds(1),
+            ended_workers: Vec::new(),
             scope_filter: Some(scope.clone()),
             process_kind_filter: Some(ProcessKind::Internal),
         })
@@ -5278,6 +5396,7 @@ async fn expired_before_model_checkpoint_is_requeued_after_the_grace_window() {
     let recovered = store
         .recover_expired_process_leases(ironclaw_processes::RecoverExpiredProcessLeasesRequest {
             now: expires_at + chrono::Duration::from_std(LEASE_TTL).expect("grace window"),
+            ended_workers: Vec::new(),
             scope_filter: Some(scope.clone()),
             process_kind_filter: Some(ProcessKind::Internal),
         })
@@ -5342,6 +5461,7 @@ async fn expired_checkpointed_and_reclaim_exhausted_work_fails_boundedly() {
     store
         .recover_expired_process_leases(ironclaw_processes::RecoverExpiredProcessLeasesRequest {
             now: Utc::now(),
+            ended_workers: Vec::new(),
             scope_filter: Some(scope.clone()),
             process_kind_filter: None,
         })
@@ -5381,6 +5501,7 @@ async fn expired_checkpointed_and_reclaim_exhausted_work_fails_boundedly() {
             .recover_expired_process_leases(
                 ironclaw_processes::RecoverExpiredProcessLeasesRequest {
                     now: Utc::now(),
+                    ended_workers: Vec::new(),
                     scope_filter: Some(scope.clone()),
                     process_kind_filter: None,
                 },

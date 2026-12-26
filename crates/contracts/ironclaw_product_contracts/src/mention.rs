@@ -214,29 +214,6 @@ impl MentionUri {
         }
     }
 
-    /// The short name a chip shows when a link carries no label.
-    pub fn default_label(&self) -> String {
-        let base = |path: &str| {
-            path.trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(path)
-                .to_string()
-        };
-        match self {
-            Self::File {
-                path,
-                line_range: Some(range),
-            }
-            | Self::Selection { path, range } => format!("{}:{}", base(path), range.fragment()),
-            Self::File { path, .. } | Self::Directory { path } => base(path),
-            Self::Thread { id } | Self::Profile { id } => id.clone(),
-            Self::GitDiff { .. } => "diff".into(),
-            Self::Skill { name } | Self::Extension { name } => name.clone(),
-        }
-    }
-
     /// The mention as a Markdown link: `[@label](uri)`.
     pub fn to_link(&self, label: &str) -> String {
         format!("[@{}]({})", escape_label(label), self.to_uri())
@@ -650,12 +627,5 @@ mod tests {
         // A pasted opener with no closer after it cuts nothing.
         let pasted = format!("see{MENTION_CONTEXT_OPEN}then /review");
         assert_eq!(selection_text(&pasted), pasted);
-    }
-
-    #[test]
-    fn default_labels_name_the_target() {
-        assert_eq!(all()[1].default_label(), "a.rs:L10-20");
-        assert_eq!(all()[3].default_label(), "src");
-        assert_eq!(all()[5].default_label(), "diff");
     }
 }

@@ -10,7 +10,6 @@
 /// is `Some`, profile reads flow through the native memory service over that
 /// raw standalone memory filesystem; `None` (non-HostRuntime backends) falls back
 /// to `EmptyUserProfileSource`.
-#[cfg(feature = "test-support")]
 pub fn build_user_profile_source_for_test(
     filesystem: Option<std::sync::Arc<dyn ironclaw_filesystem::RootFilesystem>>,
 ) -> std::sync::Arc<dyn ironclaw_loop_host::HostUserProfileSource> {
