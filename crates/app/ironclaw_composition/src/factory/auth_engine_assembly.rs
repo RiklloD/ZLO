@@ -3,8 +3,8 @@ use crate::factory::ComposedNotificationInbox;
 use ironclaw_extension_host::ProviderInstanceReadiness;
 use ironclaw_host_api::dispatch::CredentialSetupGap;
 
-/// Display name sent with RFC 7591 dynamic client registration.
-const DCR_CLIENT_NAME: &str = "Ironclaw";
+/// Display name sent with RFC 7591 dynamic client registration: the name a person reads on a vendor's consent screen.
+const DCR_CLIENT_NAME: &str = "ZLO";
 
 /// The static vendor-callback base path (`{base}/{vendor}/callback`); the
 /// serve layer mounts the matching `{provider}` route.

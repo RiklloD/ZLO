@@ -10,7 +10,7 @@
 #   ./check.sh app kit      only these parts: lint client app (garden, pages) kit speech tls shim pictures reader
 #   ./check.sh --changed    only the parts that what differs from origin/main can break (`dev/parts-for` decides)
 #
-# The lint goes first and alone: what it refuses costs no test run.
+# The lint is first in line and the rest runs beside it; when it refuses something, the rest is stopped.
 set -uo pipefail
 cd "$(dirname "$0")"
 # `~/.local/blood` may be a wrapper that lets only so many runs at once; the pinned folder is for a
@@ -40,21 +40,38 @@ blood check || exit 1
 wanted=" ${*:-lint client app kit speech tls shim pictures reader} "
 # The app's tests: Mission Control's (garden) and all the others (pages).
 wanted=${wanted/ app / garden pages }
+lint_pid=
 part() { # name, command...
   local name=$1; shift
   case "$wanted" in *" $name "*) ;; *) return ;; esac
   ( t=$SECONDS; "$@" >"$out/$name" 2>&1; echo $? >"$out/$name.code"; echo $((SECONDS - t)) >"$out/$name.took" ) &
+  # A moment's start, so that the lint is first in the compiler's queue too.
+  [ "$name" != lint ] || { lint_pid=$!; sleep 0.5; }
   [ "$(uname)" != Darwin ] || wait
-  [ "$name" != lint ] || { wait; [ "$(cat "$out/lint.code")" = 0 ] || { echo "FAILED lint (nothing else was run)"; tail -40 "$out/lint"; exit 1; }; }
+  [ "$(uname)" != Darwin ] || [ "$name" != lint ] || lint_or_stop
+}
+below() { # every process under this one, itself too
+  local p
+  for p in $(pgrep -P "$1"); do below "$p"; done
+  echo "$1"
+}
+lint_or_stop() {
+  local p
+  wait "$lint_pid"
+  [ "$(cat "$out/lint.code")" != 0 ] || return 0
+  # shellcheck disable=SC2046  # a list of numbers
+  for p in $(jobs -pr); do kill $(below "$p") 2>/dev/null; done
+  wait 2>/dev/null
+  echo "FAILED lint (the other parts were stopped)"; tail -40 "$out/lint"; exit 1
 }
 [ "$(uname)" != Darwin ] || renice -n 10 $$ >/dev/null
 stores=.blood/check
 mkdir -p "$stores"
 # Advice is not held against a change; warnings are.
 lint() {
-  dev/metal-shader --check || return 1
   blood lint app kit client tls host speech probe gallery --db "$stores/lint" >"$out/lint.all" 2>&1 || { grep -v 'advice lint' "$out/lint.all" | tail -20; return 1; }
-  ! grep -E 'warning lint|^error|rejected' "$out/lint.all" | cut -c1-260
+  ! grep -E 'warning lint|^error|rejected' "$out/lint.all" | cut -c1-260 || return 1
+  dev/metal-shader --check
 }
 tls() {
   blood build zlo.probe.main -o build/zlo-probe --db "$stores/probe" && dev/tls-check || return 1
@@ -93,6 +110,7 @@ part tls tls
 part shim dev/tls-check --stress
 part pictures dev/picture-check
 part reader dev/reader-check
+[ -z "$lint_pid" ] || lint_or_stop
 wait
 
 bad=0

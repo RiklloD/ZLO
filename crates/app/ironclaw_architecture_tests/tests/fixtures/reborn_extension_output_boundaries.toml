@@ -77,6 +77,16 @@ evidence_test = "host_runtime_services_extracts_google_drive_download_binary_int
 rationale = "The producer contract names the exact host-consumed field; generic durable storage never sees it."
 
 [[boundary]]
+path = "crates/extensions/packages/onedrive/wasm-src/src/tools.rs"
+indicator = "content_base64"
+classification = "host_mediated_decode"
+exposure = "transitional guest-to-host handoff"
+owner = "onedrive.download_file producer"
+evidence_path = "crates/kernel/ironclaw_host_runtime/src/document_output.rs"
+evidence_test = "every_listed_capability_hands_its_bytes_to_the_extractor"
+rationale = "The WASM guest cannot run host document extractors, so the host consumes and removes this field before completion."
+
+[[boundary]]
 path = "crates/extensions/packages/gmail/schemas/gmail/get_message.output.v2.json"
 indicator = "encrypted_marker"
 classification = "semantic_unsupported_marker"

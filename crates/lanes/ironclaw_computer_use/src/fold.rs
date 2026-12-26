@@ -1,7 +1,7 @@
 //! Repeated nested rows in a generic-dialect accessibility tree, folded.
 //!
 //! Some apps expose one control as a chain of identical elements, each the
-//! only child of the last: Outlook's search field is 25 nested
+//! only child of the last: a mail app's search field is 25 nested
 //! `- [N] AXTextField = "Search" (Search) [id=Search Bar actions=[confirm]]`
 //! rows, each indented one step deeper. They spend the engine's element
 //! budget and the model's context on one field. A chain of three or more
@@ -135,8 +135,8 @@ mod tests {
 
     const SEARCH: &str = "AXTextField = \"Search\" (Search) [id=Search Bar actions=[confirm]]";
 
-    /// Outlook's search field: 25 nested identical rows.
-    fn outlook() -> String {
+    /// A mail app's search field: 25 nested identical rows.
+    fn mail_search() -> String {
         let mut lines = vec!["- [0] AXWindow \"Inbox\"".to_string()];
         for depth in 0..25 {
             lines.push(format!(
@@ -150,8 +150,8 @@ mod tests {
     }
 
     #[test]
-    fn outlooks_25_nested_search_rows_fold_to_the_outermost_and_innermost() {
-        let folded = fold_nested_rows(&outlook());
+    fn a_mail_apps_25_nested_search_rows_fold_to_the_outermost_and_innermost() {
+        let folded = fold_nested_rows(&mail_search());
         let lines: Vec<&str> = folded.lines().collect();
         assert_eq!(
             lines,

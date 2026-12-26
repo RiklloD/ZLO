@@ -1,0 +1,6 @@
+/// What a script can do. Every effect is a call that `zlo.Host` answers: this
+/// package reaches nothing by itself.
+Package {
+    name: "zlo"
+    caps: []
+}

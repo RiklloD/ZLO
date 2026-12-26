@@ -460,6 +460,7 @@ impl RunDeliveryServices {
         };
         let severity = match kind {
             NotificationKind::RunCompleted => NotificationSeverity::Success,
+            NotificationKind::AutomationNote => NotificationSeverity::Info,
             NotificationKind::RunFailed | NotificationKind::DeliveryFailed => {
                 NotificationSeverity::Error
             }
@@ -470,7 +471,8 @@ impl RunDeliveryServices {
         let initial_state = match kind {
             NotificationKind::RunCompleted
             | NotificationKind::RunFailed
-            | NotificationKind::DeliveryFailed => NotificationInitialState::Resolved,
+            | NotificationKind::DeliveryFailed
+            | NotificationKind::AutomationNote => NotificationInitialState::Resolved,
             NotificationKind::ApprovalRequired
             | NotificationKind::AuthenticationRequired
             | NotificationKind::RunBlocked => NotificationInitialState::Open,
@@ -493,6 +495,7 @@ impl RunDeliveryServices {
                 action: NotificationAction::OpenThread {
                     thread_id: scope.thread_id.clone(),
                 },
+                note: None,
                 initial_state,
                 occurred_at: chrono::Utc::now(),
             })

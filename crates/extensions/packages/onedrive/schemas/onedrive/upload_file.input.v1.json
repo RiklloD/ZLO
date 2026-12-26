@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OneDrive upload_file",
+  "description": "Save text as a file.",
+  "type": "object",
+  "required": [
+    "name",
+    "content"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "The file's name with its extension.",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "content": {
+      "type": "string",
+      "description": "The text.",
+      "maxLength": 3000000
+    },
+    "folder_id": {
+      "type": "string",
+      "description": "The folder to put it in. Default: the top folder.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "overwrite": {
+      "type": "boolean",
+      "description": "Replace a file of the same name. Default: the new file gets another name."
+    }
+  },
+  "additionalProperties": false
+}

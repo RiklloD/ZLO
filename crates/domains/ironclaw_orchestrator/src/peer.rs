@@ -585,7 +585,7 @@ impl Engine {
         raw: &str,
     ) -> Result<Value> {
         match name {
-            "t3_request_secret" | "t3_environment_link" => {
+            "t3_request_secret" | "t3_environment_link" | "zlo_script" => {
                 return Err(OrchestratorError::invalid(format!(
                     "{name} acts as this thread and cannot run on another environment; omit environment."
                 )));
@@ -1432,8 +1432,14 @@ impl PeerToolHandler for PeerReceiver {
     fn tool_catalog(&self) -> Vec<ironclaw_product_contracts::peer::PeerToolSpec> {
         crate::tools::TOOLS
             .iter()
-            // These act as a calling thread, which a link has none of.
-            .filter(|t| !matches!(t.name, "t3_request_secret" | "t3_environment_link"))
+            // These act as a calling thread, which a link has none of (a
+            // script runs in its folder).
+            .filter(|t| {
+                !matches!(
+                    t.name,
+                    "t3_request_secret" | "t3_environment_link" | "zlo_script"
+                )
+            })
             .map(|t| {
                 let mut schema = (t.schema)();
                 if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {

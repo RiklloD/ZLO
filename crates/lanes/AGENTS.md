@@ -1,6 +1,6 @@
 # `crates/lanes/` — execution mechanisms: the kernel decides, the lane executes
 
-**Layer(s):** `runtimes` · **Crates:** 4 · **May depend on:** contracts
+**Layer(s):** `runtimes` · **Crates:** 6 · **May depend on:** contracts
 (`ironclaw_host_api`, `ironclaw_extension_contracts`) plus the sibling
 `ironclaw_wasm_limiter` · **Depended on by:** the kernel's
 `ironclaw_host_runtime` (the closed lane executor; the relationship inverts —
@@ -24,7 +24,8 @@ an unconfigured lane fails closed, never open.
 | --- | --- | --- |
 | [`ironclaw_mcp`](./ironclaw_mcp) | The MCP lane: JSON-RPC over host-mediated HTTP only — no HTTP client dependency in the crate at all | An MCP server's tools must execute behind the egress port |
 | [`ironclaw_computer_use`](./ironclaw_computer_use) | A computer-use engine package (`ENGINE_PACKAGE.md`; Open Computer Use, Cua Driver) run as a stdio MCP server, one process per thread, plus sessions, Stop, take over and the live view; installs, switches and removes engines as Computer Use plugins without a restart; implements the `McpClient` seam and product's `ComputerUseSessions` port | An approved computer-use action must run on the backend's machine |
-| [`ironclaw_sandbox`](./ironclaw_sandbox) | The sandboxed-process lane: typed `SandboxProcessPlan` contract + Docker/broker/managed-egress/CA machinery + the script backend; sole owner of the `bollard`/`rcgen`/`libc` cone | An OS process must run inside a validated, containerized plan |
+| [`ironclaw_sandbox`](./ironclaw_sandbox) | The sandboxed-process lane: typed `SandboxProcessPlan` contract + Docker/broker/managed-egress/CA machinery + the script backend; sole owner of the `bollard`/`rcgen` cone | An OS process must run inside a validated, containerized plan |
+| [`ironclaw_script`](./ironclaw_script) | Blood scripts: compiles a short program against the embedded `zlo` SDK, keeps finished programs, runs them in `bwrap`/`sandbox-exec` and resource limits, and hands every effect to the injected `ScriptHost`; implements `host_api::script::ScriptRunner` and the `http` operation (`HttpScriptOps`, over `ironclaw_network`) | An agent's or an automation's script must be compiled or run |
 | [`ironclaw_wasm`](./ironclaw_wasm) | The WASM component lane: deny-by-default host imports, fresh store per call, fuel/epoch/memory limits; owns the tool/channel ABI in its crate-local [`wit/`](./ironclaw_wasm/wit) | A WASM component must be loaded, metered, and executed |
 | [`ironclaw_wasm_limiter`](./ironclaw_wasm_limiter) | The shared wasmtime `ResourceLimiter`, so the tool lane and the hook engine cannot silently diverge on limits | Any wasmtime host in the workspace needs resource ceilings |
 
@@ -69,6 +70,9 @@ source):
   never adds a secrets, network, or filesystem crate as a dependency of its
   own" is the *target*; these edges are live and mechanically legal
   (runtimes > substrates in the layer ladder), and no gate forbids them today.
+- `ironclaw_script` holds a normal dep on `ironclaw_network` for
+  `HttpScriptOps`: the crate has no HTTP client of its own, and each request
+  goes through the policy egress with a policy for its one host.
 - `ironclaw_sandbox/src/script.rs` still shells out directly
   (`Command::new("docker")`) instead of routing through
   `SandboxCommandTransport` — carried as **Known debt** in

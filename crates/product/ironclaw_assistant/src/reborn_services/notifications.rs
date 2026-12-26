@@ -70,6 +70,7 @@ pub(super) fn product_notification_kind(kind: NotificationKind) -> ProductNotifi
         NotificationKind::RunFailed => ProductNotificationKind::RunFailed,
         NotificationKind::RunCompleted => ProductNotificationKind::RunCompleted,
         NotificationKind::DeliveryFailed => ProductNotificationKind::DeliveryFailed,
+        NotificationKind::AutomationNote => ProductNotificationKind::AutomationNote,
     }
 }
 
@@ -139,6 +140,10 @@ where
                     },
                     thread_id: record.source.thread_id.map(|id| id.to_string()),
                     turn_run_id: record.source.turn_run_id.map(|id| id.to_string()),
+                    note: record.note.map(|note| ProductNotificationNote {
+                        title: note.title().to_string(),
+                        body: note.body().to_string(),
+                    }),
                     created_at: record.created_at,
                     updated_at: record.updated_at,
                     read_at: record.read_at,

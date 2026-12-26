@@ -204,8 +204,20 @@ impl PeerReceiver {
                     // Listing only: webhook URLs (which fire a run) stay masked.
                     return engine.schedule_list_for(&self.scope).await;
                 }
+                // A program is approved on the computer it runs on.
+                if ["script", "uses", "input"]
+                    .iter()
+                    .any(|field| input.get(field).is_some_and(|given| !given.is_null()))
+                {
+                    return Err(OrchestratorError::invalid(
+                        "A script automation is made on the computer it runs on: hand that to an \
+                         agent there (t3_delegate with environment).",
+                    ));
+                }
                 engine.call_tool_checked(tool, &ctx, &input).await
             }
+            // `zlo_script` too, at any access: a script acts as a thread and in
+            // its folder, and a link has neither here.
             other => Err(OrchestratorError::invalid(format!(
                 "{other} cannot run through a link."
             ))),

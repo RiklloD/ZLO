@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "typeform"
+name = "Typeform"
+version = "0.1.0"
+description = "Create forms and read their responses and insights in Typeform."
+category = "marketing"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://api.typeform.com/mcp"
+namespace = "typeform"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_typeform_access_token"
+vendor = "typeform"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.typeform]
+method = "oauth2_code"
+display_name = "Typeform account"
+authorization_endpoint = "https://api.typeform.com/oauth/authorize"
+token_endpoint = "https://api.typeform.com/oauth/token"
+scopes = ["accounts:read", "automations:read", "automations:write", "brandkit:read", "brandkit:write", "contacts:read", "contacts:write", "forms:read", "forms:write", "pages:read", "pages:write", "responses:read", "responses:write", "insights:read", "packages:read", "subscriptions:read", "webhooks:read", "webhooks:write", "workspaces:read", "workspaces:write", "studies:read", "sessions:read", "offline_access"]
+
+[auth.typeform.refresh]
+rotates_refresh_token = true
+
+[auth.typeform.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

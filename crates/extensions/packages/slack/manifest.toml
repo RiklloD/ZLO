@@ -3,6 +3,7 @@ id = "slack"
 name = "Slack"
 version = "0.1.0"
 description = "Talk to ZLO in Slack, and let agents search, read, write, edit, delete and react in your workspace as you, once you connect your account."
+category = "communication"
 trust = "first_party_requested"
 
 [runtime]

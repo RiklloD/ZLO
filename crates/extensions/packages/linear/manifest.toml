@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "linear"
+name = "Linear"
+version = "0.1.0"
+description = "Find, create and update issues, projects, cycles and comments in Linear."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.linear.app/mcp"
+namespace = "linear"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_linear_access_token"
+vendor = "linear"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.linear]
+method = "oauth2_code"
+display_name = "Linear account"
+authorization_endpoint = "https://mcp.linear.app/authorize"
+token_endpoint = "https://mcp.linear.app/token"
+scopes = ["read", "write"]
+
+[auth.linear.refresh]
+rotates_refresh_token = true
+
+[auth.linear.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

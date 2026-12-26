@@ -434,6 +434,7 @@ mod tests {
     ) -> LifecycleInstalledExtensionSummary {
         LifecycleInstalledExtensionSummary {
             summary: LifecycleExtensionSummary {
+                category: None,
                 package_ref: LifecyclePackageRef::new(LifecyclePackageKind::Extension, id)
                     .expect("ref"),
                 name: id.to_uppercase(),

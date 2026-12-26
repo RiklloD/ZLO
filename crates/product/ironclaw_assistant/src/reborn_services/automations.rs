@@ -709,6 +709,7 @@ where
                             action: NotificationAction::OpenThread {
                                 thread_id: approval.scope.thread_id,
                             },
+                            note: None,
                             initial_state: NotificationInitialState::Open,
                             occurred_at,
                         })

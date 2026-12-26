@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Scripts.** Agents can write a short program in Blood that calls tools,
+  commands and web pages, and hands back only the answer (`zlo_script`), in
+  place of one tool call after another. An automation can run such a script in
+  place of a prompt: on a clock (from every 5 seconds), a webhook, the end of a
+  turn, or by hand. It uses no model unless it wakes an agent, keeps values
+  between runs, can move snoozes and notify you, and pauses after three
+  failures in a row. The approval shows the whole program. Needs the Blood
+  compiler the desktop app is built with. Every agent is told when a script
+  beats calls or a scheduled prompt, and Nova has a project set one up when you
+  ask her to watch something.
+- **Automations by hand and by event.** Two new kinds of schedule, `manual` and
+  `event`, for prompts and scripts.
+
+### Changed
+
+- The orchestrator's database is at schema version 10; an older ZLO does not
+  open it.
+
 ## [1.3.0] - 2026-08-19
 
 Stable promotion of `1.3.0-rc.2`, including the upgrade and container fixes

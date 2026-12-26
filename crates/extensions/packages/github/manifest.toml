@@ -3,6 +3,7 @@ id = "github"
 name = "GitHub"
 version = "0.3.0"
 description = "Work with GitHub: repositories, issues, pull requests, branches, files, releases, workflows, forks and webhooks."
+category = "development"
 trust = "first_party_requested"
 
 [runtime]

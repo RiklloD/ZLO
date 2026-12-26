@@ -389,10 +389,17 @@ pub(super) async fn build_backend_production(
     // credential chain (administrator configuration first, then deployment
     // config), never decided here — an operator can configure a vendor in the
     // Web UI minutes after this line runs.
-    let provider_instance_remediation = BTreeMap::from([(
+    let mut provider_instance_remediation =
+        ironclaw_extension_host::AvailableExtensionCatalog::vendor_client_remediation(
+            &first_party_bundles,
+        )
+        .map_err(|error| RebornBuildError::InvalidConfig {
+            reason: format!("provider instance readiness could not be built: {error}"),
+        })?;
+    provider_instance_remediation.insert(
         google_provider,
         "configure Google OAuth credentials".to_string(),
-    )]);
+    );
     let owner_user_id = UserId::new(owner_id).map_err(|error| RebornBuildError::InvalidConfig {
         reason: error.to_string(),
     })?;
@@ -1508,6 +1515,9 @@ pub(super) async fn build_backend_production(
         Arc::new(services.host_runtime_for_production(&wiring_config)?)
     };
 
+    let nova_surface = Arc::new(
+        ironclaw_assistant::orchestration::NovaSurfaceHandle::owned_by(owner_user_id.clone()),
+    );
     Ok(RebornRuntimeStores {
         delivery_registrations,
         delivery_client_bootstrap,
@@ -1574,7 +1584,7 @@ pub(super) async fn build_backend_production(
         thread_service,
         trigger_repository: Arc::clone(&trigger_repository),
         orchestrator: None,
-        nova_surface: Arc::new(ironclaw_assistant::orchestration::NovaSurfaceHandle::new()),
+        nova_surface,
         cli_bridge: None,
         workspace_host_root: None,
         profile_approval_engine,

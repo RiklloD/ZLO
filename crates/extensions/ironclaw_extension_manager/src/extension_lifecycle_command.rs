@@ -516,6 +516,7 @@ mod tests {
                 count: 1,
                 extensions: vec![LifecycleSearchExtensionSummary {
                     summary: LifecycleExtensionSummary {
+                        category: None,
                         package_ref: LifecyclePackageRef::new(
                             LifecyclePackageKind::Extension,
                             "evil",

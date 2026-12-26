@@ -512,6 +512,7 @@ pub(crate) fn extension_summary(
     onboarding: Option<LifecycleExtensionOnboarding>,
 ) -> LifecycleExtensionSummary {
     LifecycleExtensionSummary {
+        category: None,
         package_ref: lifecycle_package_ref(package_id),
         name: package_id.to_string(),
         version: "1.0.0".to_string(),

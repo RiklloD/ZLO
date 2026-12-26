@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Microsoft Teams send_chat_message",
+  "description": "Send a chat message as the person.",
+  "type": "object",
+  "required": [
+    "chat_id",
+    "text"
+  ],
+  "properties": {
+    "chat_id": {
+      "type": "string",
+      "description": "The chat's id.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "text": {
+      "type": "string",
+      "description": "What to say, as plain text.",
+      "minLength": 1,
+      "maxLength": 25000
+    }
+  },
+  "additionalProperties": false
+}

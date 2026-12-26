@@ -362,6 +362,7 @@ async fn mission_events_stream_delivers_typed_mission_hint_and_checks_auth() {
         live_verb: None,
         also: Vec::new(),
         present: None,
+        app_settings: None,
     };
     tx.send(Ok(ProductSurfaceStreamResponse {
         events: vec![serde_json::to_value(&event).expect("json")],

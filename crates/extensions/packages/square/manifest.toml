@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "square"
+name = "Square"
+version = "0.1.0"
+description = "Work with payments, orders, customers and catalog items in Square."
+category = "finance"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.squareup.com/mcp"
+namespace = "square"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_square_access_token"
+vendor = "square"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.square]
+method = "oauth2_code"
+display_name = "Square account"
+authorization_endpoint = "https://mcp.squareup.com/authorize"
+token_endpoint = "https://mcp.squareup.com/token"
+scopes = []
+
+[auth.square.refresh]
+rotates_refresh_token = true
+
+[auth.square.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

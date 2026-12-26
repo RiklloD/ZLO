@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "netlify"
+name = "Netlify"
+version = "0.1.0"
+description = "Create, deploy and manage sites on Netlify."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.netlify.com/mcp"
+namespace = "netlify"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_netlify_access_token"
+vendor = "netlify"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.netlify]
+method = "oauth2_code"
+display_name = "Netlify account"
+authorization_endpoint = "https://mcp.netlify.com/oauth-server/auth"
+token_endpoint = "https://mcp.netlify.com/oauth-server/token"
+scopes = ["offline_access", "read", "write"]
+
+[auth.netlify.refresh]
+rotates_refresh_token = true
+
+[auth.netlify.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

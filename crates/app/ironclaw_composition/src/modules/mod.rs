@@ -28,6 +28,7 @@ mod hooks;
 mod host_management;
 mod image_gen;
 mod memory;
+mod scripts;
 mod skills;
 #[cfg(test)]
 mod tests;
@@ -45,6 +46,7 @@ pub(crate) use context::{RuntimeModuleContext, SubstrateObserverStage, SurfaceDe
 pub(crate) fn runtime_modules() -> Vec<Box<dyn RuntimeModule>> {
     vec![
         Box::new(history_and_plugins::HistoryAndPluginsModule),
+        Box::new(scripts::ScriptsModule::default()),
         Box::new(host_management::HostManagementModule),
         Box::new(config_sync::ConfigSyncModule),
         Box::new(computer_use::ComputerUseModule),

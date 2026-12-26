@@ -93,6 +93,7 @@ async fn mcp_route_serves_tools_to_a_live_token_on_loopback_only() {
             "t3_files",
             "t3_request_secret",
             "t3_environment_link",
+            "zlo_script",
         ],
         "an ordinary thread gets these, and none of Nova's mission_* tools"
     );

@@ -7,6 +7,8 @@ namespace zlo.scenes.plugins
 pub fn set(mut s: zlo.State, name: str) -> bool {
     match name {
         "extensions" => extensions(mut s)
+        "plugin-catalog" | "plugin-catalog-light" => catalog(mut s, name.ends_with("-light"))
+        "plugin-search" => { catalog(mut s, false); s.plugins.search = "meeting" }
         "plugin-list" => list(mut s, false)
         "plugin-consent" | "plugin-consent-light" => { list(mut s, name.ends_with("-light")); zlo.plugins.detail.ask(mut s, "linear") }
         "plugin-settings" | "plugin-settings-light" => settings(mut s, name.ends_with("-light"))
@@ -48,6 +50,48 @@ priv fn extensions(mut s: zlo.State) {
     s.plugins.pairing = .Some(zlo.plugins.Pairing { id: "telegram", busy: false
         status: read<zlo.client.extension.PairingStatus>(r#"{"connected":false,"pending":{"code":"QX7-42B","deep_link":"https://t.me/ironclaw_bot?start=QX7-42B","expires_at":"2026-11-07T12:30:00Z"}}"#) })
     s.plugins.mcp = .Some(zlo.plugins.McpForm { name: "Sentry", endpoint: "https://mcp.sentry.dev/mcp", auth: 3 })
+}
+
+/// The catalog with a sign-in open, one that failed and a service that wants an app of the person's.
+priv fn catalog(mut s: zlo.State, light: bool) {
+    s.prefs.scheme = if light { "light" } else { "dark" }
+    s.l = s.prefs.look(!light, false)
+    installed(mut s, r#"{"extensions":[
+        {"package_ref":{"kind":"extension","id":"todoist"},"display_name":"Todoist","runtime":"mcp","description":"Add, find, complete and organize tasks and projects in Todoist.","tools":["todoist.add_tasks","todoist.find_tasks","todoist.complete_tasks"],"installation_state":"active","version":"0.1.0","surfaces":[{"kind":"tool"},{"kind":"auth"}]}
+    ]}"#)
+    if read<zlo.client.extension.RebornExtensionRegistryResponse>(r#"{"entries":[
+        {"package_ref": {"kind": "extension", "id": "gmail"}, "display_name": "Gmail", "runtime": "first_party", "description": "Read, send, draft, answer and trash mail in Gmail.", "installed": false, "category": "communication", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "google-calendar"}, "display_name": "Google Calendar", "runtime": "first_party", "description": "See, make and change events in Google Calendar, and find free time.", "installed": false, "category": "productivity", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "google-drive"}, "display_name": "Google Drive", "runtime": "wasm", "description": "Find, read, upload, share and organize files and folders in Google Drive, and find Google Sheets spreadsheets, Docs and Slides by name.", "installed": false, "category": "files", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "outlook"}, "display_name": "Outlook", "runtime": "wasm", "description": "Read, search, draft, send and answer mail in Outlook, and manage your calendar. Works with Outlook.com, Hotmail and Microsoft 365.", "installed": false, "category": "communication", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "slack"}, "display_name": "Slack", "runtime": "wasm", "description": "Talk to ZLO in Slack, and let agents search, read, write, edit, delete and react in your workspace as you, once you connect your account.", "installed": false, "category": "communication", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "notion"}, "display_name": "Notion", "runtime": "mcp", "description": "Search, read, write and query pages and databases in Notion.", "installed": false, "category": "productivity", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "github"}, "display_name": "GitHub", "runtime": "wasm", "description": "Work with GitHub: repositories, issues, pull requests, branches, files, releases, workflows, forks and webhooks.", "installed": false, "category": "development", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "linear"}, "display_name": "Linear", "runtime": "mcp", "description": "Find, create and update issues, projects, cycles and comments in Linear.", "installed": false, "category": "development", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "atlassian"}, "display_name": "Jira and Confluence", "runtime": "mcp", "description": "Search, read and write Jira issues and Confluence pages in your Atlassian site.", "installed": false, "category": "development", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "granola"}, "display_name": "Granola", "runtime": "mcp", "description": "Search your Granola meeting notes and transcripts, and ask what was said and decided.", "installed": false, "category": "meetings", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "hubspot"}, "display_name": "HubSpot", "runtime": "mcp", "description": "Search and update contacts, companies, deals and tickets in HubSpot.", "installed": false, "category": "sales", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "stripe"}, "display_name": "Stripe", "runtime": "mcp", "description": "Look up customers, payments, invoices and subscriptions in Stripe, and create new ones.", "installed": false, "category": "finance", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "sentry"}, "display_name": "Sentry", "runtime": "mcp", "description": "Look into errors, issues, traces and releases in Sentry.", "installed": false, "category": "development", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "zapier"}, "display_name": "Zapier", "runtime": "mcp", "description": "Reach thousands of other apps through the actions you choose in Zapier.", "installed": false, "category": "productivity", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "airtable"}, "display_name": "Airtable", "runtime": "mcp", "description": "Search, read and write records, tables and bases in Airtable.", "installed": false, "category": "productivity", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "attio"}, "display_name": "Attio", "runtime": "mcp", "description": "Search and update people, companies, deals and notes in Attio.", "installed": false, "category": "sales", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "calendly"}, "display_name": "Calendly", "runtime": "mcp", "description": "Check availability, and create and manage event types and bookings in Calendly.", "installed": false, "category": "productivity", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "canva"}, "display_name": "Canva", "runtime": "mcp", "description": "Search, create, edit and export Canva designs.", "installed": false, "category": "design", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "hex"}, "display_name": "Hex", "runtime": "mcp", "description": "Ask questions of your data, and search and run projects in Hex.", "installed": false, "category": "data", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "miro"}, "display_name": "Miro", "runtime": "mcp", "description": "Read Miro boards and add diagrams, notes and documents to them.", "installed": false, "category": "design", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "supabase"}, "display_name": "Supabase", "runtime": "mcp", "description": "Query databases, apply migrations, read logs and manage projects in Supabase.", "installed": false, "category": "development", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]},
+        {"package_ref": {"kind": "extension", "id": "vercel"}, "display_name": "Vercel", "runtime": "mcp", "description": "Look at projects, deployments and build logs in Vercel, and search its documentation.", "installed": false, "category": "development", "surfaces": [{"kind": "tool"}, {"kind": "auth"}]}
+    ]}"#) is .Some(x) { s.plugins.catalog = x.entries.clone() }
+    if read<zlo.client.operator.AdminConfigGroups>(r#"{"groups":[{"group_id":"vendor.hubspot","display_name":"HubSpot OAuth client","description":"Create an MCP connector in HubSpot, add the redirect address to it, and copy its client ID and secret here.","revision":0,"complete":false,"fields":[{"handle":"hubspot_oauth_client_id","label":"Client ID","secret":false,"required":true,"provided":false},{"handle":"hubspot_oauth_client_secret","label":"Client secret","secret":true,"required":true,"provided":false}],"used_by":[{"display_name":"HubSpot","installed":false}]}]}"#) is .Some(x) {
+        s.operator.extensions.groups = [zlo.operator.extensions.Group.of(g) for g in x.groups]
+    }
+    s.plugins.client = "hubspot"
+    s.plugins.signing = [
+        zlo.plugins.connect.Signing { id: "linear", name: "Linear", fresh: true, turn: 1, phase: .Waiting { url: "https://mcp.linear.app/authorize", flow_id: "f", invocation_id: "i" } }
+        zlo.plugins.connect.Signing { id: "atlassian", name: "Jira and Confluence", turn: 2, phase: .Failed { why: "The sign-in to Jira and Confluence took too long. Try again." } }
+        zlo.plugins.connect.Signing { id: "granola", name: "Granola", turn: 3 }
+    ]
 }
 
 /// A plugin in each held state: Linear waits for consent, Sentry changed after it was allowed,

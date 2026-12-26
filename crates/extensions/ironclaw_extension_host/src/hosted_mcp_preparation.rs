@@ -841,14 +841,24 @@ impl HostedMcpPreparationService {
                 resource_fetch, &resource_metadata
             )
             .map_err(crate::hosted_mcp_manifest::oauth_admission_error)?;
+            let mut found = None;
+            for url in authorization_server_fetch
+                .metadata_urls()
+                .map_err(crate::hosted_mcp_manifest::oauth_admission_error)?
+            {
+                found = self
+                    .fetch_optional_oauth_metadata(ports, scope, capability_id, &url)
+                    .await?;
+                if found.is_some() {
+                    break;
+                }
+            }
             let authorization_server_metadata: ironclaw_auth::AuthorizationServerAdmissionMetadata =
-                self.fetch_oauth_metadata(
-                    ports,
-                    scope,
-                    capability_id,
-                    authorization_server_fetch.metadata_url(),
-                )
-                .await?;
+                found.ok_or_else(invalid_oauth_metadata_response)?;
+            let scopes = ironclaw_auth::hosted_mcp_requested_scopes(
+                &resource_metadata,
+                &authorization_server_metadata,
+            );
             if matches!(selection, HostedMcpAuthSelection::Auto)
                 && authorization_server_metadata
                     .registration_endpoint
@@ -873,7 +883,7 @@ impl HostedMcpPreparationService {
                     vendor: vendor.as_str().to_string(),
                     authorization_server_fetch,
                     authorization_server_metadata,
-                    scopes: Vec::new(),
+                    scopes,
                     client_profile_id,
                 })
                 .await
@@ -884,18 +894,6 @@ impl HostedMcpPreparationService {
             .map(Some);
         }
         Ok(None)
-    }
-
-    async fn fetch_oauth_metadata<T: serde::de::DeserializeOwned>(
-        &self,
-        ports: &ironclaw_host_runtime::ProductAuthProviderRuntimePorts,
-        scope: &ResourceScope,
-        capability_id: &CapabilityId,
-        url: &str,
-    ) -> Result<T, ProductOperationFailure> {
-        self.fetch_optional_oauth_metadata(ports, scope, capability_id, url)
-            .await?
-            .ok_or_else(invalid_oauth_metadata_response)
     }
 
     async fn fetch_optional_oauth_metadata<T: serde::de::DeserializeOwned>(

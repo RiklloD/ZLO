@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "paypal"
+name = "PayPal"
+version = "0.1.0"
+description = "Create invoices, look up transactions and handle disputes in PayPal."
+category = "finance"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.paypal.com/mcp"
+namespace = "paypal"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_paypal_access_token"
+vendor = "paypal"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.paypal]
+method = "oauth2_code"
+display_name = "PayPal account"
+authorization_endpoint = "https://mcp.paypal.com/authorize"
+token_endpoint = "https://mcp.paypal.com/token"
+scopes = ["openid", "email", "https://uri.paypal.com/services/invoicing", "https://uri.paypal.com/services/reporting/search/read", "https://uri.paypal.com/services/paypalattributes", "https://uri.paypal.com/services/checkout/payment-resources/readwrite", "https://uri.paypal.com/services/disputes/read"]
+
+[auth.paypal.refresh]
+rotates_refresh_token = true
+
+[auth.paypal.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

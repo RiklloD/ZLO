@@ -34,6 +34,7 @@ be read by Blood's reader; the app reads the timeline instead.
 <!-- routes: dev/routes --write -->
 | Module | Addresses |
 |---|---|
+| `app_settings` | `/api/webchat/v2/app/settings/answer` |
 | `auth` | `/api/reborn/product-auth/manual-token/submit`<br>`/api/webchat/v2/threads/{thread_id}/runs/{run_id}/gates/{gate_ref}/resolve` |
 | `cli_update` | `/api/webchat/v2/cli-updates` |
 | `computer_use` | `/api/webchat/v2/computer-use/plugin`<br>`/api/webchat/v2/computer-use/readiness`<br>`/api/webchat/v2/computer-use?viewer={viewer}`<br>`/api/webchat/v2/threads/{thread_id}/computer-use` |

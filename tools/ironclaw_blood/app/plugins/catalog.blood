@@ -1,0 +1,110 @@
+/// The plugins one could add: searched by what they do, narrowed to a shelf, the best known first.
+/// One press connects; what a service wants beyond that unfolds under its row.
+namespace zlo.plugins.catalog
+
+const SHELVES: [str; 13] = ["All", "Communication", "Productivity", "Files", "Meetings", "Development", "Design", "Data", "Sales", "Marketing", "Support", "Finance", "Research"]
+
+/// What most people look for, in this order; the engine's list has no opinion.
+const POPULAR: [str; 14] = ["gmail", "google-calendar", "google-drive", "outlook", "slack", "notion", "github", "linear", "atlassian", "granola", "hubspot", "stripe", "sentry", "zapier"]
+
+fn shelf_of(e: zlo.client.extension.RebornExtensionRegistryEntry) -> u64 {
+    let .Some(x) = e.category else { return 0 }
+    match x.known() {
+        .Some(.Communication) => 1
+        .Some(.Productivity) => 2
+        .Some(.Files) => 3
+        .Some(.Meetings) => 4
+        .Some(.Development) => 5
+        .Some(.Design) => 6
+        .Some(.Data) => 7
+        .Some(.Sales) => 8
+        .Some(.Marketing) => 9
+        .Some(.Support) => 10
+        .Some(.Finance) => 11
+        .Some(.Research) => 12
+        .None => 0
+    }
+}
+
+/// Every word typed is in the name, the description or the shelf's name.
+fn fits(e: zlo.client.extension.RebornExtensionRegistryEntry, search: str) -> bool {
+    let all = std.text.ascii_lower_str("${e.display_name} ${e.package_ref.id} ${e.description} ${SHELVES[shelf_of(e)]}")
+    for word in std.text.ascii_lower_str(search.trim()).split(" ") { if !word.is_empty() && !all.contains(word) { return false } }
+    true
+}
+
+/// How well the name alone answers the search: a name that starts with it comes first.
+fn rank(e: zlo.client.extension.RebornExtensionRegistryEntry, search: str) -> u64 {
+    let (name, q) = (std.text.ascii_lower_str(e.display_name), std.text.ascii_lower_str(search.trim()))
+    if q.is_empty() { return 0 }
+    if name.starts_with(q) { 0 } else if name.contains(q) { 1 } else { 2 }
+}
+
+/// The entries to show, as positions in `all`: the popular ones, then the others by name. A search
+/// or a shelf is one list, the best answers first.
+pub fn shown(all: [zlo.client.extension.RebornExtensionRegistryEntry], search: str, shelf: u64) -> (Vec<u64>, Vec<u64>) {
+    let (first, rest): (Vec<u64>, Vec<u64>) = ([], [])
+    let whole = search.trim().is_empty() && shelf == 0
+    if whole { for id in POPULAR { for i in 0..all.len() { if !all[i].installed && all[i].package_ref.id == id { first.push(i) } } } }
+    for i in 0..all.len() {
+        if all[i].installed || first.contains(i) || !fits(all[i], search) { continue }
+        if shelf == 0 || shelf_of(all[i]) == shelf { rest.push(i) }
+    }
+    rest.sort_by { a, b => rank(all[a], search).cmp(rank(all[b], search)).then(std.text.ascii_lower_str(all[a].display_name).cmp(std.text.ascii_lower_str(all[b].display_name))) }
+    (first, rest)
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let k = s.plugins
+    zlo.kit.plain.section(mut v, l, "Connect your apps", 24.0)
+    let look = zlo.kit.plain.Input { hint: "Search ${k.catalog.len()} plugins", name: "Search plugins", icon: zlo.kit.glyphs.SEARCH.clone(), on: .Some(l.p.bg) }
+    zlo.kit.plain.input(mut v, l, "search", look, k.search, .None, { move text => .Plugins(.Search { text }) }, .Some(.Plugins(.Search { text: "" })))
+    let shelves: Vec<zlo.pages.Press> = [zlo.pages.press.choice(SHELVES[i], i == k.shelf, l.p.bg) for i in 0..SHELVES.len()]
+    v.col("shelves", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 8.0, bottom: 4.0 } }) { mut v => zlo.pages.press.line(mut v, l, "line", shelves, w, 4.0, { i => .Plugins(.Shelf { ix: i }) }) }
+    let (first, rest) = shown(k.catalog, k.search, k.shelf)
+    if !k.loaded && k.catalog.is_empty() { zlo.pages.spinner_line(mut v, l, "loading", "Loading plugins"); return }
+    if first.is_empty() && rest.is_empty() {
+        zlo.pages.empty(mut v, l, if k.search.trim().is_empty() { "Nothing left to add here." } else { "No plugin for \"${k.search.trim()}\". A service with an MCP server can be added by its address, with MCP server above." })
+    }
+    if !first.is_empty() { zlo.kit.plain.section(mut v, l, "Popular", 12.0); rows(s, mut v, "popular", first) }
+    if !rest.is_empty() {
+        if !first.is_empty() { zlo.kit.plain.section(mut v, l, "More", 24.0) }
+        rows(s, mut v, "more", rest)
+    }
+}
+
+priv fn rows(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, all: [u64]) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v => for i in all { row(s, mut v, s.plugins.catalog[i]) } }
+}
+
+priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.RebornExtensionRegistryEntry) {
+    let l = s.l
+    let k = s.plugins
+    let id = e.package_ref.id.clone()
+    let on = l.p.bg
+    let wanted = zlo.plugins.client.wanted(s, e.display_name)
+    v.col("entry-$id", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+            zlo.plugins.brands.tile(mut v, l, id, e.display_name, 32.0, on)
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", e.display_name, l.sm().medium())
+                zlo.pages.muted(mut v, l, "d", e.description)
+            }
+            if wanted is .Some(_) {
+                let open = k.client == id
+                zlo.pages.button(mut v, l, "client", zlo.pages.Press { label: if open { "Close" } else { "Set up" }, look: .Outline, tip: "${e.display_name} needs an app of yours first", on: .Some(on) }, .Plugins(.Connect(.ToggleClient { id: id.clone() })))
+            } else if e.has_account() {
+                if !(zlo.plugins.connect.at(k.signing, id) is .Some(i) && k.signing[i].phase is .Waiting { .. }) {
+                    zlo.pages.button(mut v, l, "connect", zlo.pages.Press { label: "Connect", look: .Outline, loading: zlo.plugins.connect.busy(k.signing, id), on: .Some(on) }, .Plugins(.Connect(.Start { id: id.clone() })))
+                }
+            } else {
+                zlo.pages.button(mut v, l, "install", zlo.pages.Press { label: "Install", look: .Outline, loading: k.busy == id, on: .Some(on) }, .Plugins(.Install { id: id.clone() }))
+            }
+        }
+        // Under the words, past the logo.
+        v.col("under", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 44.0 } }) { mut v => zlo.plugins.connect.strip(s, mut v, id, on) }
+        if wanted is .Some(ix) && k.client == id { zlo.plugins.client.draw(s, mut v, ix) }
+        zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+    }
+}

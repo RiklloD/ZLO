@@ -113,7 +113,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     }
 }
 
-fn group(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, ix: u64, g: Group) {
+/// The form of one group; the plugin that needs it shows it too.
+pub fn group(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, ix: u64, g: Group) {
     let on = zlo.operator.plate(l)
     zlo.pages.card(mut v, l, "group-${g.group.group_id}", l.p.bg) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>

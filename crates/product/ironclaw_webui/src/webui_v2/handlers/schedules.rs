@@ -1,13 +1,13 @@
 //! Schedule routes (`t3_schedule` rows): list the caller's schedules,
 //! preview a spec, create/update/delete/run one, rotate a webhook's signing
-//! secret and reveal it. Each handler forwards to one
+//! secret and reveal it, and the runs a script schedule kept. Each handler forwards to one
 //! `ironclaw_product_contracts::orchestration` descriptor; the product
 //! surface checks the caller owns the schedule and its thread. The reveal
 //! answer carries a secret: it is returned to the caller and nothing here
 //! logs a body.
 
 use axum::Json;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde::Deserialize;
@@ -28,6 +28,15 @@ pub struct ScheduleBody {
     pub title: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// A program in place of `prompt`.
+    #[serde(default)]
+    pub script: Option<String>,
+    /// What the script may reach; absent: read from the script.
+    #[serde(default)]
+    pub uses: Option<Vec<String>>,
+    /// What every run of the script is given.
+    #[serde(default)]
+    pub input: Option<Value>,
     #[serde(default)]
     pub schedule: Option<Value>,
     #[serde(default)]
@@ -58,6 +67,9 @@ async fn mutate(
         thread_id: body.thread_id,
         title: body.title,
         prompt: body.prompt,
+        script: body.script,
+        uses: body.uses,
+        input: body.input,
         schedule: body.schedule,
         bind_to_current_thread: body.bind_to_current_thread,
         enabled: body.enabled,
@@ -97,6 +109,12 @@ pub async fn schedule_preview(
     let mut params = serde_json::json!({ "schedule": body.schedule });
     if let Some(prompt) = body.prompt {
         params["prompt"] = Value::String(prompt);
+    }
+    if let Some(script) = body.script {
+        params["script"] = Value::String(script);
+    }
+    if let Some(uses) = body.uses {
+        params["uses"] = Value::from(uses);
     }
     let view = ORCHESTRATOR_SCHEDULE_PREVIEW_VIEW.descriptor();
     Ok(Json(
@@ -191,6 +209,31 @@ pub async fn schedule_secret(
 ) -> Result<Json<Value>, WebUiV2HttpError> {
     let params = serde_json::json!({ "schedule_id": schedule_id });
     let view = ORCHESTRATOR_SCHEDULE_SECRET_VIEW.descriptor();
+    Ok(Json(
+        query_product_view(state.services(), caller, view, params, None).await?,
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ScheduleRunsQuery {
+    /// Default 50, at most 200; the surface holds it to that.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// `GET /api/webchat/v2/schedules/{schedule_id}/runs?limit=50` — the runs a
+/// script schedule kept, newest first.
+pub async fn schedule_runs(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Path(schedule_id): Path<String>,
+    Query(query): Query<ScheduleRunsQuery>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    let mut params = serde_json::json!({ "schedule_id": schedule_id });
+    if let Some(limit) = query.limit {
+        params["limit"] = Value::from(limit);
+    }
+    let view = ORCHESTRATOR_SCHEDULE_RUNS_VIEW.descriptor();
     Ok(Json(
         query_product_view(state.services(), caller, view, params, None).await?,
     ))

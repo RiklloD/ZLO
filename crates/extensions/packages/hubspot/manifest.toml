@@ -1,0 +1,51 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "hubspot"
+name = "HubSpot"
+version = "0.1.0"
+description = "Search and update contacts, companies, deals and tickets in HubSpot."
+category = "sales"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.hubspot.com"
+namespace = "hubspot"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_hubspot_access_token"
+vendor = "hubspot"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[admin_configuration]
+group_id = "vendor.hubspot"
+display_name = "HubSpot OAuth client"
+description = "Create an MCP connector in HubSpot, add the redirect address to it, and copy its client ID and secret here."
+fields = [
+  { handle = "hubspot_oauth_client_id", label = "Client ID", secret = false, required = true },
+  { handle = "hubspot_oauth_client_secret", label = "Client secret", secret = true, required = true },
+]
+
+# The server registers no clients: an operator adds the one the vendor issued.
+[auth.hubspot]
+method = "oauth2_code"
+display_name = "HubSpot account"
+authorization_endpoint = "https://mcp.hubspot.com/oauth/authorize/user"
+token_endpoint = "https://mcp.hubspot.com/oauth/v3/token"
+scopes = []
+client_credentials = { client_id_handle = "hubspot_oauth_client_id", client_secret_handle = "hubspot_oauth_client_secret" }
+instructions = "Create an MCP connector in HubSpot, add the redirect address to it, and copy its client ID and secret here."
+setup_url = "https://developers.hubspot.com/docs/build-with-ai/remote-mcp-server"
+localhost_callback = true
+
+[auth.hubspot.refresh]
+rotates_refresh_token = true
+
+[auth.hubspot.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

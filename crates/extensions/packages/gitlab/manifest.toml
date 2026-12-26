@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "gitlab"
+name = "GitLab"
+version = "0.1.0"
+description = "Work with issues, merge requests, pipelines and code on GitLab.com."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://gitlab.com/api/v4/mcp"
+namespace = "gitlab"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_gitlab_access_token"
+vendor = "gitlab"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.gitlab]
+method = "oauth2_code"
+display_name = "GitLab account"
+authorization_endpoint = "https://gitlab.com/oauth/authorize"
+token_endpoint = "https://gitlab.com/oauth/token"
+scopes = ["mcp"]
+
+[auth.gitlab.refresh]
+rotates_refresh_token = true
+
+[auth.gitlab.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

@@ -73,6 +73,7 @@ pub mod runtime;
 pub mod runtime_policy;
 pub mod safe_summary;
 pub mod scope;
+pub mod script;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod trust;

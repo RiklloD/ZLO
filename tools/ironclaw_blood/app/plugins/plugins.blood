@@ -1,6 +1,7 @@
 /// Plugins: what is installed, the catalog, installing and removing, setting up with keys and
 /// fields, pairing a chat channel, a person's own MCP servers and tool bundles. The code keeps the
-/// engine's word, "extension"; people see "Plugins". A plugin's own page and consent are in
+/// engine's word, "extension"; people see "Plugins". Signing in is in `connect.blood`, the catalog in
+/// `catalog.blood`, the logos in `brands.blood`, a service's own app in `client.blood`. A plugin's own page and consent are in
 /// `detail.blood`, Computer Use in `computer.blood`, a plugin's views in `slots.blood` and
 /// `tree.blood`. Sign-ins that report to a browser go on in the web app.
 namespace zlo.plugins
@@ -36,6 +37,14 @@ pub struct Part {
     pub pairing: Option<Pairing> = .None
     pub mcp: Option<McpForm> = .None
     pub importing: bool = false
+    /// The sign-ins under way, and how many there were.
+    pub signing: Vec<zlo.plugins.connect.Signing> = []
+    pub signed_in: u64 = 0
+    /// The plugin whose service's app is being entered.
+    pub client: str = ""
+    /// What the catalog is narrowed to.
+    pub search: str = ""
+    pub shelf: u64 = 0
     /// The plugin a request is running for.
     pub busy: str = ""
     pub confirm_remove: str = ""
@@ -97,6 +106,9 @@ pub enum Msg {
     Copy { text: str }
     /// Selecting, copying or a link in the document `id` of a plugin's own page.
     Read { id: str, source: str, say: zlo.pages.passage.Say }
+    Search { text: str }
+    Shelf { ix: u64 }
+    Connect(zlo.plugins.connect.Msg)
     Computer(zlo.plugins.computer.Msg)
     Slots(zlo.plugins.slots.Msg)
     Detail(zlo.plugins.detail.Msg)
@@ -115,6 +127,7 @@ pub enum Job {
     AddMcp { slug: str, name: str, endpoint: str, auth: zlo.client.extension.HostedMcpAuthSelection }
     ChooseBundle { at: str }
     Import { path: str }
+    Connect(zlo.plugins.connect.Job)
     Computer(zlo.plugins.computer.Job)
     Slots(zlo.plugins.slots.Job)
     Detail(zlo.plugins.detail.Job)
@@ -325,6 +338,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if s.plugins.reading.id != id { s.plugins.reading.held.picked = .None; s.plugins.reading.id = id }
             zlo.pages.passage.apply(mut s.plugins.reading.held, zlo.kit.Doc.read(source), mut s.acts, move say)
         }
+        .Search { text } => s.plugins.search = text
+        .Shelf { ix } => s.plugins.shelf = ix
+        .Connect(m) => zlo.plugins.connect.on(mut s, move m)
         .Computer(m) => zlo.plugins.computer.on(mut s, move m)
         .Slots(m) => zlo.plugins.slots.on(mut s, move m)
         .Detail(m) => zlo.plugins.detail.on(mut s, move m)
@@ -335,6 +351,8 @@ fn refresh(mut s: zlo.State) {
     zlo.plugins.computer.refresh(mut s)
     s.run("engine-host", .Plugins(.Locate))
     s.run("plugins", .Plugins(.List))
+    // Which services still wait for an app of their own. Only who runs ZLO may read it.
+    if s.operator.extensions.groups.is_empty() { s.run("operator-extensions", .Operator(.Extensions(.Read))) }
 }
 
 /// A plugin came, went or was allowed: the lists and the plugins' own places are read again.
@@ -440,6 +458,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .AddMcp { slug, name, endpoint, auth } => .McpAdded(try { .Ok(zlo.client.settings.register_hosted_mcp(client, slug, name, endpoint, auth)?) } catch { f => .Err(f) })
         .ChooseBundle { at } => .BundleChosen(zlo.picker.file("Import", at, "", []))
         .Import { path } => .Imported(try { .Ok(zlo.client.settings.import_extension(client, zlo.plugins.bundle.read(path)?)?) } catch { f => .Err(f) })
+        .Connect(j) => .Connect(zlo.plugins.connect.run(move j, client))
         .Computer(j) => { zlo.plugins.computer.run(move j, client, msgs, wake); return }
         .Slots(j) => { zlo.plugins.slots.run(move j, client, msgs, wake); return }
         .Detail(j) => { zlo.plugins.detail.run(move j, client, msgs, wake); return }

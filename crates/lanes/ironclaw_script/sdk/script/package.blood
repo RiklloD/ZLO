@@ -1,0 +1,7 @@
+/// The agent's program. No access to the machine and no C code: the compiler
+/// refuses both, and what it may do goes through `zlo`.
+Package {
+    name: "script"
+    caps: []
+    deps: [Dep { name: "zlo", caps: [] }]
+}

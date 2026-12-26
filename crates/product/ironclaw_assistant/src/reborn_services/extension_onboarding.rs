@@ -492,6 +492,7 @@ mod tests {
     ) -> LifecycleInstalledExtensionSummary {
         LifecycleInstalledExtensionSummary {
             summary: LifecycleExtensionSummary {
+                category: None,
                 package_ref: LifecyclePackageRef::new(LifecyclePackageKind::Extension, package_id)
                     .expect("valid package ref"),
                 name: name.to_string(),

@@ -91,6 +91,8 @@ pub fn ago(ms: i64, now: i64) -> str {
 /// How a schedule's last run went; nothing when it never ran. `status` is what the thread of its
 /// last run is doing now.
 pub fn last_run(x: zlo.client.schedules.ScheduleInfo, status: Option<zlo.client.inbox.InboxStatus>, now: i64) -> Option<str> {
+    // A script's run is no turn: its thread says nothing about it.
+    if x.is_script() { if x.latest() is .Some(r) { return .Some(script_run(r, now)) } }
     match x.last_outcome() {
         .Never => .None
         .Failed { .. } => .Some(if x.last_run_at is .Some(at) { "Could not start ${ago(at.ms, now)}" } else { "Could not start" })
@@ -101,6 +103,24 @@ pub fn last_run(x: zlo.client.schedules.ScheduleInfo, status: Option<zlo.client.
             _ => "Ran ${ago(at.ms, now)}"
         })
     }
+}
+
+/// How a script's run went: "Ran 2 min ago", "Failed 1 h ago".
+pub fn script_run(r: zlo.client.schedules.ScheduleRun, now: i64) -> str {
+    let ended = r.ended_at ?? r.started_at
+    let when = ago(ended.ms, now)
+    match r.status {
+        .Known(.Running) => "Running now"
+        .Known(.Failed) => "Failed $when"
+        .Known(.TimedOut) => "Took too long $when"
+        .Known(.Cut) => "Was cut off $when"
+        .Known(.Completed) | .Unknown { .. } => "Ran $when"
+    }
+}
+
+/// How long something took: "80 ms", "1.2 s", "3 min".
+pub fn took(ms: i64) -> str {
+    if ms < 1_000 { "${std.num.max<i64>(ms, 0)} ms" } else if ms < 60_000 { "${ms / 1_000}.${(ms % 1_000) / 100} s" } else { span(0, ms) }
 }
 
 /// "Mon 3 Nov, 09:00".

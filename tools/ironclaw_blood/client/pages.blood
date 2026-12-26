@@ -16,6 +16,8 @@ pub enum ProductNotificationKind {
     RunFailed
     RunCompleted
     DeliveryFailed
+    /// What an automation's script wrote for the person (`note`).
+    AutomationNote
 }
 
 @std.Json(rename_all: "snake_case")
@@ -30,6 +32,10 @@ pub enum ProductNotificationAction {
     OpenThread { thread_id: str }
 }
 
+/// A script's own words.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProductNotificationNote { pub title: str = "", pub body: str = "" }
+
 @derive(std.Json, std.Eq)
 pub struct ProductNotification {
     pub id: str
@@ -42,6 +48,7 @@ pub struct ProductNotification {
     pub updated_at: zlo.client.Stamp
     pub read_at: Option<zlo.client.Stamp> = .None
     pub resolved_at: Option<zlo.client.Stamp> = .None
+    pub note: Option<ProductNotificationNote> = .None
 }
 
 @derive(std.Json, std.Eq)

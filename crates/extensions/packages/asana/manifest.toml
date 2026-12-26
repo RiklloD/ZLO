@@ -1,0 +1,52 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "asana"
+name = "Asana"
+version = "0.1.0"
+description = "Find, create and update tasks, projects and goals in Asana."
+category = "productivity"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.asana.com/v2/mcp"
+oauth_resource_metadata = "https://mcp.asana.com/.well-known/oauth-protected-resource/v2"
+namespace = "asana"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_asana_access_token"
+vendor = "asana"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[admin_configuration]
+group_id = "vendor.asana"
+display_name = "Asana OAuth client"
+description = "Create an MCP app in the Asana developer console, add the redirect address to it, and copy its client ID and secret here."
+fields = [
+  { handle = "asana_oauth_client_id", label = "Client ID", secret = false, required = true },
+  { handle = "asana_oauth_client_secret", label = "Client secret", secret = true, required = true },
+]
+
+# The server registers no clients: an operator adds the one the vendor issued.
+[auth.asana]
+method = "oauth2_code"
+display_name = "Asana account"
+authorization_endpoint = "https://app.asana.com/-/oauth_authorize"
+token_endpoint = "https://app.asana.com/-/oauth_token"
+scopes = ["default"]
+client_credentials = { client_id_handle = "asana_oauth_client_id", client_secret_handle = "asana_oauth_client_secret" }
+instructions = "Create an MCP app in the Asana developer console, add the redirect address to it, and copy its client ID and secret here."
+setup_url = "https://developers.asana.com/docs/using-asanas-mcp-server"
+localhost_callback = true
+
+[auth.asana.refresh]
+rotates_refresh_token = true
+
+[auth.asana.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

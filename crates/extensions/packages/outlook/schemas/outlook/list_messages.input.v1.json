@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Outlook list_messages",
+  "description": "List or search messages, newest first.",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "Words to search for in all mail, as in Outlook's own search box: from:ana subject:invoice.",
+      "maxLength": 1000
+    },
+    "folder": {
+      "type": "string",
+      "description": "A folder's id, or inbox, sentitems, drafts, archive, junkemail, deleteditems. Default: every folder.",
+      "maxLength": 1024
+    },
+    "unread_only": {
+      "type": "boolean",
+      "description": "Only unread messages. Not together with query."
+    },
+    "max_results": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "description": "How many. Default: 20."
+    },
+    "page_token": {
+      "type": "string",
+      "description": "next_page_token of the previous answer, to read on.",
+      "minLength": 1,
+      "maxLength": 8192
+    }
+  },
+  "additionalProperties": false
+}

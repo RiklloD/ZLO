@@ -1,0 +1,86 @@
+/// The logos of the services plugins connect to, by plugin id. The outlines are Simple Icons' (CC0); a
+/// logo too dark or too light to tell from its ground is drawn in the text's ink, and a service without one gets its letter.
+namespace zlo.plugins.brands
+
+fn find(id: str) -> Option<zlo.brands.Logo> {
+    let (name, tint): (str, u32) = match id {
+        "airtable" => ("brand-airtable", 0x18BFFF)
+        "asana" => ("brand-asana", 0xF06A6A)
+        "atlassian" => ("brand-atlassian", 0x2684FF)
+        "bitly" => ("brand-bitly", 0xEE6123)
+        "box" => ("brand-box", 0x0061D5)
+        "buildkite" => ("brand-buildkite", 0x14CC80)
+        "cal-com" => ("brand-cal-com", 0)
+        "calendly" => ("brand-calendly", 0x006BFF)
+        "canva" => ("brand-canva", 0x00C4CC)
+        "clerk" => ("brand-clerk", 0x6C47FF)
+        "clickup" => ("brand-clickup", 0x7B68EE)
+        "cloudflare" => ("cloudflare", 0xF38020)
+        "cloudinary" => ("brand-cloudinary", 0x3448C5)
+        "coda" => ("brand-coda", 0xF46A54)
+        "contentful" => ("brand-contentful", 0x2478CC)
+        "datadog" => ("brand-datadog", 0)
+        "evernote" => ("brand-evernote", 0x00A82D)
+        "github" => ("brand-github", 0)
+        "gitlab" => ("brand-gitlab", 0xFC6D26)
+        "gmail" => ("brand-gmail", 0xEA4335)
+        "google-calendar" => ("brand-google-calendar", 0x4285F4)
+        "google-docs" => ("brand-google-docs", 0x4285F4)
+        "google-drive" => ("brand-google-drive", 0x4285F4)
+        "google-sheets" => ("brand-google-sheets", 0x34A853)
+        "google-slides" => ("brand-google-slides", 0xFBBC04)
+        "grafana" => ("brand-grafana", 0xF46800)
+        "hubspot" => ("brand-hubspot", 0xFF7A59)
+        "huggingface" => ("huggingface", 0xFFD21E)
+        "intercom" => ("brand-intercom", 0)
+        "linear" => ("brand-linear", 0x5E6AD2)
+        "lucid" => ("brand-lucid", 0)
+        "make-com" => ("brand-make-com", 0)
+        "microsoft-teams" => ("brand-microsoft-teams", 0x6264A7)
+        "miro" => ("brand-miro", 0)
+        "mixpanel" => ("brand-mixpanel", 0x7856FF)
+        "netlify" => ("brand-netlify", 0x00C7B7)
+        "notion" => ("brand-notion", 0)
+        "onedrive" => ("brand-onedrive", 0x0078D4)
+        "outlook" => ("brand-outlook", 0x0078D4)
+        "paypal" => ("brand-paypal", 0)
+        "posthog" => ("brand-posthog", 0)
+        "prisma" => ("brand-prisma", 0)
+        "railway" => ("brand-railway", 0)
+        "resend" => ("brand-resend", 0)
+        "sanity" => ("brand-sanity", 0xF03E2F)
+        "semrush" => ("brand-semrush", 0xFF642D)
+        "sentry" => ("brand-sentry", 0)
+        "shortcut-app" => ("brand-shortcut-app", 0x58B1E4)
+        "slack" => ("brand-slack", 0)
+        "square" => ("brand-square", 0)
+        "stripe" => ("brand-stripe", 0x635BFF)
+        "supabase" => ("brand-supabase", 0x3FCF8E)
+        "telegram" => ("brand-telegram", 0x26A5E4)
+        "todoist" => ("brand-todoist", 0xE44332)
+        "typeform" => ("brand-typeform", 0)
+        "vercel" => ("vercel", 0)
+        "webflow" => ("brand-webflow", 0x146EF5)
+        "wix" => ("brand-wix", 0x0C6EFC)
+        "wordpress" => ("brand-wordpress", 0x21759B)
+        "zapier" => ("brand-zapier", 0xFF4F00)
+        _ => return .None
+    }
+    .Some(zlo.brands.Logo { name, tint: if tint == 0 { .None } else { .Some(tint) } })
+}
+
+/// The tile before a plugin's name: `size` square, on `on`.
+pub fn tile(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, id: str, name: str, size: f32, on: ui.Color) {
+    let p = l.p
+    let fill = zlo.kit.tint(on, p.text, 0.07)
+    v.row("logo", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: std.f32.round(size * 0.26), corners: .Squircle }), w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
+        if find(id) is .Some(x) {
+            zlo.kit.icon(mut v, "i", zlo.kit.glyphs.logo(x.name), std.f32.round(size * 0.56), if x.tint is .Some(t) { zlo.kit.rgb(t) } else { p.text })
+        } else {
+            let first = if name.is_empty() { "" } else { name[0..std.text.next_grapheme(name, 0)].clone() }
+            let letter = std.text.ascii_upper_str(first)
+            zlo.kit.line(mut v, l, "t", letter, zlo.kit.Type { pt: std.f32.round(size * 0.47), face: zlo.kit.SANS_SEMIBOLD, ink: p.muted, line: size, scales: false })
+        }
+    }
+    v.decorative()
+}

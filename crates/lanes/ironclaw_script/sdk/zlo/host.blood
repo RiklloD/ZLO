@@ -1,0 +1,32 @@
+/// What ZLO answers for a script. A script calls the functions in `api.blood`;
+/// this is what they are made of.
+namespace zlo
+
+/// Why a call did not work. `code` is a fixed word (`not_declared`,
+/// `unavailable`, `http_404`), `message` says it in a sentence.
+@derive(std.Eq)
+pub struct Failed {
+    pub code: str
+    pub message: str
+}
+
+impl std.Show for Failed {
+    fn show(x: Self, mut s: str) {
+        s.push(x.code)
+        s.push(": ")
+        s.push(x.message)
+    }
+}
+
+pub service Host {
+    /// What the run was started with.
+    fn input() -> Json;
+    /// One operation and its answer.
+    fn call(op: str, args: Json) -> Json fails { Failed };
+    /// The run's answer; the last one counts.
+    fn out(value: Json);
+    /// One more line of an answer in words.
+    fn say(text: str);
+    /// A line for the run's log.
+    fn log(text: str);
+}

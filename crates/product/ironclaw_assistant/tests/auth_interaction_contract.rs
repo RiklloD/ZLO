@@ -675,6 +675,7 @@ async fn credential_provided_resumes_completed_auth_gate() {
             action: NotificationAction::OpenThread {
                 thread_id: scope.thread_id.clone(),
             },
+            note: None,
             initial_state: NotificationInitialState::Open,
             occurred_at: Utc::now(),
         })
@@ -991,6 +992,7 @@ async fn denied_auth_on_parked_gate_cancels_flow_and_resumes_with_denial_disposi
             action: NotificationAction::OpenThread {
                 thread_id: scope.thread_id.clone(),
             },
+            note: None,
             initial_state: NotificationInitialState::Open,
             occurred_at: Utc::now(),
         })

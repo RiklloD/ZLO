@@ -1,0 +1,40 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "vercel"
+name = "Vercel"
+version = "0.1.0"
+description = "Look at projects, deployments and build logs in Vercel, and search its documentation."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.vercel.com"
+oauth_resource = "https://mcp.vercel.com/"
+namespace = "vercel"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_vercel_access_token"
+vendor = "vercel"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.vercel]
+method = "oauth2_code"
+display_name = "Vercel account"
+authorization_endpoint = "https://vercel.com/oauth/authorize"
+token_endpoint = "https://api.vercel.com/login/oauth/token"
+scopes = ["openid", "offline_access"]
+
+[auth.vercel.refresh]
+rotates_refresh_token = true
+
+[auth.vercel.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

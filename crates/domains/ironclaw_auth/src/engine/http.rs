@@ -93,9 +93,14 @@ impl AuthEngine {
         scope: &ResourceScope,
         method: NetworkMethod,
         url: &str,
-        headers: Vec<(String, String)>,
+        mut headers: Vec<(String, String)>,
         body: Vec<u8>,
     ) -> Result<RuntimeHttpEgressRequest, AuthProductError> {
+        // Some vendors' edges refuse a request without a `name/version` here.
+        headers.push((
+            "user-agent".to_string(),
+            format!("{}/1.0", self.dcr_client_name),
+        ));
         let host = https_endpoint_host(url)?;
         let capability_id = CapabilityId::new(ENGINE_CAPABILITY_ID)
             .map_err(|_| AuthProductError::BackendUnavailable)?;

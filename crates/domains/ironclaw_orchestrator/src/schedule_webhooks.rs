@@ -19,7 +19,9 @@ use subtle::ConstantTimeEq;
 use crate::engine::{Engine, Result};
 use crate::error::OrchestratorError;
 use crate::model::{ScheduleId, now_ms};
-use crate::schedules::{ScheduleRecord, is_webhook};
+use crate::schedule_kinds::is_webhook;
+use crate::schedules::ScheduleRecord;
+use crate::scripts::Fire;
 use crate::store::s;
 
 /// Path prefix of the webhook route; the last segment is `<id>.<token>`.
@@ -54,6 +56,8 @@ pub enum WebhookRefusal {
     Unauthorized,
     /// The schedule is paused.
     Paused,
+    /// The last run of its script still works; the sender may try again.
+    Busy,
     /// The rendered prompt is too large or the safety scan refused it.
     Rejected,
     Internal,
@@ -66,6 +70,7 @@ impl WebhookRefusal {
             Self::Unauthorized => 401,
             Self::Paused => 409,
             Self::Rejected => 422,
+            Self::Busy => 503,
             Self::Internal => 500,
         }
     }
@@ -153,11 +158,30 @@ fn header<'a>(request: &'a WebhookRequest, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// The request as a document, without its credentials: `{{request}}` in a
+/// prompt, `webhook` in a script's input. The body is JSON when it parses.
+fn request_document(request: &WebhookRequest) -> Value {
+    let body: Value = serde_json::from_slice(&request.body)
+        .unwrap_or_else(|_| json!(String::from_utf8_lossy(&request.body))); // silent-ok: a body that is not JSON is handed over as text
+    json!({
+        "method": request.method,
+        "path": request.path,
+        "headers": request.headers.iter().filter(|(k, _)| visible_header(k))
+            .map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>(),
+        "query": request.query.iter()
+            .map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>(),
+        "body": body,
+    })
+}
+
+fn visible_header(name: &str) -> bool {
+    !HIDDEN_HEADERS.contains(&name.to_ascii_lowercase().as_str())
+}
+
 /// Fill the prompt's placeholders from the request. Unknown ones stay.
 fn render(prompt: &str, request: &WebhookRequest) -> String {
     let body_text = String::from_utf8_lossy(&request.body);
     let body_json: Option<Value> = serde_json::from_slice(&request.body).ok(); // silent-ok: a non-JSON body only has {{body}}
-    let visible = |name: &str| !HIDDEN_HEADERS.contains(&name.to_ascii_lowercase().as_str());
     let mut out = String::with_capacity(prompt.len());
     let mut rest = prompt;
     while let Some(start) = rest.find("{{") {
@@ -170,18 +194,7 @@ fn render(prompt: &str, request: &WebhookRequest) -> String {
         let key = after[..end].trim();
         let value = match key.split_once('.') {
             None if key == "body" => Some(body_text.to_string()),
-            None if key == "request" => Some(
-                json!({
-                    "method": request.method,
-                    "path": request.path,
-                    "headers": request.headers.iter().filter(|(k, _)| visible(k))
-                        .map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>(),
-                    "query": request.query.iter()
-                        .map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>(),
-                    "body": body_json.clone().unwrap_or_else(|| json!(body_text)),
-                })
-                .to_string(),
-            ),
+            None if key == "request" => Some(request_document(request).to_string()),
             Some(("body", path)) => Some(
                 body_json
                     .as_ref()
@@ -192,7 +205,7 @@ fn render(prompt: &str, request: &WebhookRequest) -> String {
                     })
                     .unwrap_or_default(),
             ),
-            Some(("headers", name)) if visible(name) => {
+            Some(("headers", name)) if visible_header(name) => {
                 Some(header(request, name).unwrap_or_default().to_string())
             }
             Some(("headers", _)) => Some(String::new()),
@@ -287,6 +300,9 @@ impl Engine {
             self.note_delivery(&record, "paused").await;
             return Err(WebhookRefusal::Paused);
         }
+        if record.script.is_some() {
+            return self.fire_script_webhook(&record, request).await;
+        }
         let prompt = render(&record.prompt, request);
         let scanned = if prompt.len() > MAX_RENDERED_BYTES {
             Err(OrchestratorError::invalid("rendered prompt is over 32 KiB"))
@@ -316,6 +332,44 @@ impl Engine {
             .await;
         let (queued, thread) = posted.map_err(|error| internal("webhook post", &error))?;
         Ok(json!({"ok": true, "queuedId": queued.as_str(), "threadId": thread.as_str()}))
+    }
+}
+
+impl Engine {
+    /// A request to a script automation: the program reads it as data, so
+    /// nothing of it is scanned as a prompt here (what it wakes an agent with
+    /// is).
+    async fn fire_script_webhook(
+        &self,
+        record: &ScheduleRecord,
+        request: &WebhookRequest,
+    ) -> std::result::Result<Value, WebhookRefusal> {
+        let started = self
+            .start_script(record, Fire::webhook(request_document(request)))
+            .await;
+        let status = match &started {
+            Ok(Some(_)) => "accepted",
+            Ok(None) => "busy",
+            Err(_) => "failed",
+        };
+        self.note_delivery(record, status).await;
+        match started {
+            Ok(Some(run)) => Ok(json!({"ok": true, "runId": run.to_string()})),
+            Ok(None) => Err(WebhookRefusal::Busy),
+            Err(error) => {
+                if let Err(store_error) = self
+                    .store
+                    .set_schedule_error(
+                        &record.id,
+                        Some(crate::model::clip(&error.to_string(), 500)),
+                    )
+                    .await
+                {
+                    tracing::debug!(error = %store_error, schedule = %record.id, "recording the webhook failure failed");
+                }
+                Err(internal("webhook script", &error))
+            }
+        }
     }
 }
 

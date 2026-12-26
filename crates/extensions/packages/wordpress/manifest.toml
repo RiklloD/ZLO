@@ -1,0 +1,40 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "wordpress"
+name = "WordPress.com"
+version = "0.1.0"
+description = "Read and manage posts, pages, comments and stats of your WordPress.com sites."
+category = "marketing"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://public-api.wordpress.com/wpcom/v2/mcp/v1"
+oauth_resource_metadata = "https://public-api.wordpress.com/.well-known/oauth-protected-resource?resource=wpcom/v2/mcp/v1"
+namespace = "wordpress"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_wordpress_access_token"
+vendor = "wordpress"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.wordpress]
+method = "oauth2_code"
+display_name = "WordPress.com account"
+authorization_endpoint = "https://public-api.wordpress.com/oauth2-1/authorize"
+token_endpoint = "https://public-api.wordpress.com/oauth2-1/token"
+scopes = ["global", "auth", "openid", "profile", "email", "users", "sites", "posts", "comments", "taxonomy", "follow", "sharing", "freshly-pressed", "notifications", "insights", "read", "stats", "media", "menus", "batch", "videos"]
+
+[auth.wordpress.refresh]
+rotates_refresh_token = true
+
+[auth.wordpress.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

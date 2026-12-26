@@ -1,0 +1,36 @@
+/// Signing in to a plugin's service in the browser: the engine makes the address, the service
+/// answers the engine, and the app asks how it went.
+namespace zlo.client.connect
+
+/// How long a sign-in may take. The engine allows at most ten minutes.
+pub const PATIENCE_MS: i64 = 540_000
+
+@derive(std.Json)
+priv struct StartBody { requirement: str, expires_at: zlo.client.Stamp, invocation_id: str }
+
+@derive(std.Json, std.Eq)
+pub struct CallbackScope { pub invocation_id: str }
+
+/// A sign-in that began: open `authorization_url`, then ask for `flow_id`.
+@derive(std.Json, std.Eq)
+pub struct Started { pub flow_id: str, pub authorization_url: str, pub callback_scope: CallbackScope }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum FlowStatus { Pending, AwaitingUser, AwaitingVendor, CallbackReceived, Completing, Completed, Failed, Expired, Canceled }
+
+@derive(std.Json, std.Eq)
+pub struct Flow { pub flow_id: str, pub status: zlo.client.Maybe<FlowStatus> }
+
+/// Begins the sign-in `requirement` of plugin `id` asks for, good until `until`.
+pub fn start(c: zlo.client.Client, id: str, requirement: str, invocation_id: str, until: i64) -> Started
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = StartBody { requirement: requirement.clone(), expires_at: zlo.client.Stamp { ms: until }, invocation_id: invocation_id.clone() }
+    c.post("${zlo.client.V2}/extensions/${zlo.client.seg(id)}/setup/oauth/start", body)?
+}
+
+/// How far a sign-in is. The engine also finishes what it had left to do for one that came through.
+pub fn look(c: zlo.client.Client, flow_id: str, invocation_id: str) -> Flow
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("/api/reborn/product-auth/oauth/flow/${zlo.client.seg(flow_id)}/reconcile?invocation_id=${zlo.client.seg(invocation_id)}", zlo.client.NoInput {})?
+}

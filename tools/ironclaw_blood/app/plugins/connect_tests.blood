@@ -1,0 +1,165 @@
+/// Signing in from the catalog, and what the catalog shows.
+namespace zlo.plugins.connect.tests
+
+fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
+    s.wall_ms = 1_000_000
+    s.plugins.catalog = [entry("linear", "Linear", .Development), entry("granola", "Granola", .Meetings), entry("outlook", "Outlook", .Communication), entry("airtable", "Airtable", .Productivity)]
+    s
+}
+
+fn entry(id: str, name: str, category: zlo.client.extension.Category) -> zlo.client.extension.RebornExtensionRegistryEntry {
+    zlo.client.extension.RebornExtensionRegistryEntry { package_ref: zlo.client.extension.LifecyclePackageRef { kind: .Known(.Extension), id: id.clone() }, display_name: name.clone(), runtime: "mcp", description: "Things from $name.", installed: false, category: .Some(.Known(category)) }
+}
+
+fn say(mut s: zlo.State, move m: zlo.plugins.connect.Msg) { zlo.on(mut s, .Plugins(.Connect(move m))) }
+
+fn page() -> zlo.client.connect.Started {
+    zlo.client.connect.Started { flow_id: "flow", authorization_url: "https://linear.example/authorize", callback_scope: zlo.client.connect.CallbackScope { invocation_id: "inv" } }
+}
+
+fn asked(s: zlo.State, what: str) -> bool {
+    s.jobs.any({ t => match t.job {
+        .Plugins(.Connect(.Begin { install, .. })) => what == "begin" || (what == "install" && install is .Some(_))
+        .Plugins(.Connect(.Look { flow_id, invocation_id, .. })) => what == "look" && flow_id == "flow" && invocation_id == "inv"
+        .Plugins(.Connect(.Undo { .. })) => what == "undo"
+        _ => false
+    } })
+}
+
+fn opened(s: zlo.State) -> u64 {
+    let n: u64 = 0
+    for a in s.acts { if a is .OpenUrl { url } && url == "https://linear.example/authorize" { n += 1 } }
+    n
+}
+
+test "one press installs, opens the browser and waits for the person" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        say(mut s, .Start { id: "linear" })
+        assert asked(s, "install")
+        assert zlo.plugins.connect.busy(s.plugins.signing, "linear")
+        let turn = s.plugins.signing[0].turn
+        say(mut s, .Began { id: "linear", turn, got: .Ok(.Browser(page())) })
+        assert opened(s) == 1
+        assert s.plugins.signing[0].phase is .Waiting { .. }
+        say(mut s, .Look { id: "linear", turn })
+        assert asked(s, "look")
+        // Still in the browser: it goes on waiting.
+        say(mut s, .Looked { id: "linear", turn, got: .Ok(zlo.client.connect.Flow { flow_id: "flow", status: .Known(.AwaitingUser) }) })
+        assert zlo.plugins.connect.busy(s.plugins.signing, "linear")
+        say(mut s, .Again { id: "linear" })
+        assert opened(s) == 2
+        say(mut s, .Looked { id: "linear", turn, got: .Ok(zlo.client.connect.Flow { flow_id: "flow", status: .Known(.Completed) }) })
+        assert s.plugins.signing.is_empty()
+        assert s.plugins.notice == "Linear is connected."
+    }
+}
+
+test "a second press while one is under way does nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        say(mut s, .Start { id: "linear" })
+        say(mut s, .Start { id: "linear" })
+        assert s.plugins.signing.len() == 1 && s.plugins.signed_in == 1
+        // Another plugin is its own matter.
+        say(mut s, .Start { id: "granola" })
+        assert s.plugins.signing.len() == 2
+    }
+}
+
+test "giving up takes away what was installed for it, and only that" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        say(mut s, .Start { id: "linear" })
+        say(mut s, .Cancel { id: "linear" })
+        assert s.plugins.signing.is_empty() && asked(s, "undo")
+
+        let t = state()
+        t.plugins.installed = [zlo.client.extension.InstalledExtension { package_ref: zlo.client.extension.LifecyclePackageRef { kind: .Known(.Extension), id: "linear" }, display_name: "Linear", installation_state: .Known(.SetupNeeded) }]
+        say(mut t, .Start { id: "linear" })
+        assert !asked(t, "install")
+        say(mut t, .Cancel { id: "linear" })
+        assert !asked(t, "undo")
+    }
+}
+
+test "an answer to an attempt that was given up changes nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        say(mut s, .Start { id: "linear" })
+        let old = s.plugins.signing[0].turn
+        say(mut s, .Cancel { id: "linear" })
+        say(mut s, .Start { id: "linear" })
+        say(mut s, .Began { id: "linear", turn: old, got: .Ok(.Browser(page())) })
+        assert opened(s) == 0
+        assert s.plugins.signing[0].phase is .Preparing
+    }
+}
+
+test "a refusal says what to do, and a lost question is asked again" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        say(mut s, .Start { id: "linear" })
+        let turn = s.plugins.signing[0].turn
+        say(mut s, .Began { id: "linear", turn, got: .Ok(.Browser(page())) })
+        say(mut s, .Looked { id: "linear", turn, got: .Err(zlo.client.Failure { kind: .Api, message: "down", status: 502u16 }) })
+        assert s.plugins.signing[0].phase is .Waiting { .. }
+        s.wall_ms = s.plugins.signing[0].until + 1
+        say(mut s, .Look { id: "linear", turn })
+        assert s.plugins.signing[0].phase is .Failed { why } && why == "The sign-in to Linear took too long. Try again."
+        // Trying again keeps in mind that it was not here before.
+        say(mut s, .Start { id: "linear" })
+        assert s.plugins.signing.len() == 1 && s.plugins.signing[0].fresh
+        let next = s.plugins.signing[0].turn
+        say(mut s, .Began { id: "linear", turn: next, got: .Err(zlo.client.Failure { kind: .Api, message: "x", status: 503u16 }) })
+        assert s.plugins.signing[0].phase is .Failed { why } && why.starts_with("Linear's sign-in could not be reached.")
+    }
+}
+
+test "the catalog puts what most people look for first, and finds by any word" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let (first, rest) = zlo.plugins.catalog.shown(s.plugins.catalog, "", 0)
+        assert first == [2, 0, 1]
+        assert rest == [3]
+        let (none, found) = zlo.plugins.catalog.shown(s.plugins.catalog, "  meet GRAN ", 0)
+        assert none.is_empty() && found == [1]
+        let (_, shelf) = zlo.plugins.catalog.shown(s.plugins.catalog, "", 2)
+        assert shelf == [3]
+        s.plugins.catalog[0].installed = true
+        let (left, _) = zlo.plugins.catalog.shown(s.plugins.catalog, "", 0)
+        assert !left.contains(0)
+    }
+}
+
+test "a service that knows no app yet opens its form, and no sign-in begins" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let g = zlo.client.operator.AdminConfigGroup { group_id: "vendor.microsoft", display_name: "Microsoft", revision: 0, complete: false, fields: [], used_by: [zlo.client.operator.AdminConfigUse { display_name: "Outlook", installed: true }] }
+        s.operator.extensions.groups = [zlo.operator.extensions.Group.of(g)]
+        say(mut s, .Start { id: "outlook" })
+        assert s.plugins.client == "outlook"
+        assert s.plugins.signing.is_empty() && !asked(s, "begin")
+        s.operator.extensions.groups[0].group.complete = true
+        say(mut s, .Start { id: "outlook" })
+        assert asked(s, "begin")
+    }
+}
+
+test "a service's redirect address is the one the engine answers at" {
+    let g = zlo.client.operator.AdminConfigGroup { group_id: "vendor.hubspot", display_name: "H", description: "add the redirect address to it", revision: 0, complete: false, fields: [] }
+    assert zlo.plugins.client.address(g, "http://127.0.0.1:3000") == "http://localhost:3000/api/reborn/product-auth/oauth/hubspot/callback"
+    assert zlo.plugins.client.address(g, "https://zlo.example") == "https://zlo.example/api/reborn/product-auth/oauth/hubspot/callback"
+    let google = zlo.client.operator.AdminConfigGroup { group_id: "vendor.google", display_name: "G", revision: 0, complete: false, fields: [] }
+    assert zlo.plugins.client.address(google, "http://127.0.0.1:3000") == "http://127.0.0.1:3000/api/reborn/product-auth/oauth/google/callback"
+    let slack = zlo.client.operator.AdminConfigGroup { group_id: "extension.slack", display_name: "S", revision: 0, complete: false, fields: [] }
+    assert zlo.plugins.client.address(slack, "http://127.0.0.1:3000") == ""
+}
+
+test "the engine's words of a sign-in are read" {
+    let flow: Option<zlo.client.connect.Flow> = try { .Some(std.json.decode<zlo.client.connect.Flow>(r#"{"status":"callback_received","flow_id":"a"}"#)?) } catch { std.json.Bad { .. } => .None }
+    assert flow is .Some(x) && x.status is .Known(.CallbackReceived)
+    let listed: Option<zlo.client.extension.RebornExtensionRegistryEntry> = try { .Some(std.json.decode<zlo.client.extension.RebornExtensionRegistryEntry>(r#"{"package_ref":{"kind":"extension","id":"hex"},"display_name":"Hex","runtime":"mcp","description":"","installed":false,"category":"shelf_of_tomorrow"}"#)?) } catch { std.json.Bad { .. } => .None }
+    assert listed is .Some(e) && zlo.plugins.catalog.shelf_of(e) == 0
+}
