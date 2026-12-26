@@ -48,7 +48,7 @@ use ironclaw_host_ingress::ProtectedRouteMount;
 use ironclaw_product_contracts::self_update::{
     OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH, OPERATOR_UPDATE_DOWNLOAD_PATH,
     OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH, OPERATOR_UPDATE_PATH, UpdateCommit,
-    UpdateErrorCode, UpdateStatus,
+    UpdateErrorCode, UpdateMethod, UpdateStatus,
 };
 use serde::Serialize;
 
@@ -117,9 +117,10 @@ pub trait SelfUpdateService: Send + Sync {
     /// [`Self::start`]; [`SelfUpdateError::NothingStaged`] when nothing is
     /// downloaded.
     async fn install(&self, expect: Option<UpdateCommit>) -> Result<UpdateStatus, SelfUpdateError>;
-    /// Turn self-update on from the checkout this backend was built from
-    /// (already on: a no-op) and answer the status.
-    async fn enable(&self) -> Result<UpdateStatus, SelfUpdateError>;
+    /// Turn self-update on (or switch between `source` and `release`) and
+    /// answer the status. `None` keeps the default behavior (source checkout,
+    /// no-op if already on).
+    async fn enable(&self, method: Option<UpdateMethod>) -> Result<UpdateStatus, SelfUpdateError>;
     /// Turn self-update off (already off: a no-op) and answer the status.
     /// A job that is already running finishes.
     async fn disable(&self) -> Result<UpdateStatus, SelfUpdateError>;
@@ -293,14 +294,33 @@ async fn install_update(
     }
 }
 
+/// Optional query parameter for `POST /api/operator/update/enable`.
+#[derive(serde::Deserialize)]
+struct EnableQuery {
+    method: Option<String>,
+}
+
 async fn enable_update(
     State(service): State<Arc<dyn SelfUpdateService>>,
     capabilities: Option<Extension<WebUiV2Capabilities>>,
+    Query(query): Query<EnableQuery>,
 ) -> Response {
     if !is_operator(capabilities) {
         return operator_required();
     }
-    match service.enable().await {
+    let method = match query.method.as_deref() {
+        None => None,
+        Some("release") => Some(UpdateMethod::Release),
+        Some("source") => Some(UpdateMethod::Source),
+        Some(other) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_method",
+                format!("Unsupported update method {other:?}; expected \"release\" or \"source\"."),
+            );
+        }
+    };
+    match service.enable(method).await {
         Ok(status) => Json(status).into_response(),
         Err(error) => service_error(error),
     }

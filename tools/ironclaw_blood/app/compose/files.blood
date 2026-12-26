@@ -17,11 +17,12 @@ pub enum Msg {
     DroppedOne { thread: str, path: str }
     /// All the files let go together have been told.
     DroppedAll
-    Staged { thread: str, all: Vec<Staged> }
+    Staged { thread: str, sheet: Option<str>, all: Vec<Staged> }
+    Picked { thread: str, all: Vec<Staged> }
     /// Files of a draft that are no longer on the disk.
     Gone { thread: str, keys: Vec<str> }
     /// The clipboard held no files and no picture: its text goes in as it is.
-    Text { thread: str, text: str }
+    Text { thread: str, sheet: Option<str>, text: str }
     /// A thumbnail's cross.
     Remove { thread: str, key: str }
     /// A thumbnail was pressed: the picture is looked at over the window.
@@ -29,24 +30,30 @@ pub enum Msg {
 }
 
 pub enum Job {
-    Dropped { thread: str, list: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
+    Dropped { thread: str, sheet: Option<str>, list: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Pick { thread: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
-    Stage { thread: str, paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
+    Stage { thread: str, sheet: Option<str>, paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Check { thread: str, files: Vec<(str, str)> }
-    Clipboard { thread: str, text: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
+    Clipboard { thread: str, sheet: Option<str>, text: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
 }
 
 /// What the engine takes, from its session.
-fn limits(s: zlo.State) -> zlo.client.attachments.AttachmentLimits {
-    if s.link.session is .Some(i) {
+fn limits(s: zlo.State, on: str = "") -> zlo.client.attachments.AttachmentLimits {
+    if on.is_empty() { return session_limits(s.link.session) }
+    for p in s.computers.peers { if p.key == on { return session_limits(p.session) } }
+    zlo.client.attachments.AttachmentLimits {}
+}
+
+priv fn session_limits(session: Option<zlo.client.wire.SessionInfo>) -> zlo.client.attachments.AttachmentLimits {
+    if session is .Some(i) {
         let a = i.attachments
-        return zlo.client.attachments.AttachmentLimits { accept: a.accept.clone(), max_count: a.max_count, max_file_bytes: a.max_file_bytes, max_total_bytes: a.max_total_bytes }
+        return zlo.client.attachments.AttachmentLimits { accept: a.accept.clone(), chunk_bytes: i.attachment_chunk_bytes, max_count: a.max_count, max_file_bytes: a.max_file_bytes, max_total_bytes: a.max_total_bytes }
     }
     zlo.client.attachments.AttachmentLimits {}
 }
 
 /// Whether the engine in use is on another computer, which cannot see this disk.
-fn backend(s: zlo.State) -> zlo.client.attachments.Backend { if zlo.compose.scope(s) == zlo.client.environments.THIS_MAC { .Local } else { .Remote } }
+fn backend(s: zlo.State, on: str = "") -> zlo.client.attachments.Backend { if on.is_empty() && zlo.compose.scope(s) == zlo.client.environments.THIS_MAC { .Local } else { .Remote } }
 
 // ── the thread's folder ──────────────────────────────────────────────────
 
@@ -94,31 +101,38 @@ fn roots(mut s: zlo.State, thread: str, text: str) -> Vec<str> {
 /// Files made here (a thread as text) go through the same limits.
 pub fn stage(mut s: zlo.State, thread: str, move all: Vec<Staged>) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
-    let most = limits(s)
-    let fresh: Vec<zlo.client.attachments.StagedFile> = []
-    let problems: Vec<str> = []
-    for one in move all {
-        match move one {
-            .No { why } => problems.push(why)
-            .File(f) => {
-                let beside = s.compose.boxes[i].files.clone()
-                for x in fresh { beside.push(x.clone()) }
-                let ok = try zlo.client.attachments.check(f, beside, most)
-                match ok { .Ok(_) => fresh.push(move f), .Err(e) => problems.push(e.message.clone()) }
-            }
-        }
-    }
-    s.compose.boxes[i].error = std.text.join(problems, " ")
+    let (fresh, why) = accepted(move all, s.compose.boxes[i].files, limits(s), backend(s))
+    s.compose.boxes[i].error = why
     if fresh.is_empty() { return }
     zlo.compose.inline.place(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, fresh)
     zlo.compose.changed(mut s, thread)
     zlo.compose.focus(mut s, thread)
 }
 
+fn accepted(move all: Vec<Staged>, files: Vec<zlo.client.attachments.StagedFile>, most: zlo.client.attachments.AttachmentLimits, where_to: zlo.client.attachments.Backend) -> (Vec<zlo.client.attachments.StagedFile>, str) {
+    let used = zlo.client.attachments.usage(files)
+    let fresh: Vec<zlo.client.attachments.StagedFile> = []
+    let problems: Vec<str> = []
+    for one in move all {
+        match move one {
+            .No { why } => problems.push(why)
+            .File(f) => {
+                if where_to is .Remote && !f.is_upload() { problems.push("Attach ${f.filename} again for the other computer."); continue }
+                let checked = try used.check(f, most)
+                match checked {
+                    .Ok(_) => { used.add(f); fresh.push(move f) }
+                    .Err(e) => problems.push(e.message.clone())
+                }
+            }
+        }
+    }
+    (fresh, std.text.join(problems, " "))
+}
+
 /// Files of a draft that comes back: the ones that left the disk are taken out again.
 fn check(mut s: zlo.State, thread: str, files: Vec<zlo.client.attachments.StagedFile>) {
     let paths: Vec<(str, str)> = []
-    for f in files { if f.body is .Path { path } { paths.push((f.key.clone(), path.clone())) } }
+    for f in files { if f.body is .Path { path } { paths.push((f.key.clone(), path.clone())) } else if f.body is .Transfer(src) { paths.push((f.key.clone(), src.path.clone())) } }
     if !paths.is_empty() { s.run("", .Compose(.Files(.Check { thread: thread.clone(), files: paths }))) }
 }
 
@@ -127,7 +141,7 @@ fn thumbs(mut s: zlo.State, thread: str) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
     for f in s.compose.boxes[i].files.clone() {
         if !zlo.compose.inline.is_picture(f) { continue }
-        let from: zlo.images.Source = match f.body { .Path { path } => .File { path: path.clone() }, .Bytes { data } => .Bytes { data: data.clone() } }
+        let from: zlo.images.Source = match f.body { .Path { path } => .File { path: path.clone() }, .Transfer(source) => .File { path: source.path.clone(), up_to: 32 * 1024 * 1024 }, .Bytes { data } => .Bytes { data: data.clone() } }
         zlo.images.want(mut s, thumb_key(f.key), move from, 160)
     }
 }
@@ -136,12 +150,18 @@ fn thumb_key(key: str) -> str { "staged-$key" }
 
 /// What the clipboard gave as text. Files copied in a file manager and pictures have no text, or
 /// only their paths: then the system's own program is asked what else is there.
-fn pasted(mut s: zlo.State, thread: str, text: str) {
-    if text.is_empty() || only_paths(text) || garbled(text) {
-        s.run("", .Compose(.Files(.Clipboard { thread: thread.clone(), text: text.clone(), limits: limits(s), backend: backend(s) })))
+fn pasted(mut s: zlo.State, thread: str, text: str, sheet: Option<str> = .None) {
+    if text.is_empty() || only_paths(text) || garbled(text) || (std.os.macos() && !s.fixture) {
+        s.compose.reading.push((thread.clone(), sheet.clone()))
+        let on = sheet ?? ""
+        s.run("", .Compose(.Files(.Clipboard { thread: thread.clone(), sheet: sheet.clone(), text: text.clone(), limits: limits(s, on), backend: backend(s, on) })))
         return
     }
-    insert(mut s, thread, text)
+    paste_text(mut s, thread, sheet, text)
+}
+
+priv fn paste_text(mut s: zlo.State, thread: str, sheet: Option<str>, text: str) {
+    if sheet is .Some(on) { zlo.mission.sheet.received(mut s, thread, on, [], text) } else { insert(mut s, thread, text) }
 }
 
 /// `text` where the caret of `thread`'s composer stands.
@@ -162,7 +182,8 @@ fn garbled(text: str) -> bool {
 /// Every line is an absolute path or a file address, as a file manager puts them.
 fn only_paths(text: str) -> bool {
     let any = false
-    for line in text.split("\n") {
+    let lines = text.strip_prefix("copy\n") ?? text.strip_prefix("cut\n") ?? text
+    for line in lines.split("\n") {
         let l = line.trim()
         if l.is_empty() { continue }
         if !l.starts_with("/") && !l.starts_with("file://") { return false }
@@ -177,8 +198,8 @@ fn uri_paths(list: str) -> Vec<str> {
     for line in list.split("\n") {
         let l = line.trim()
         let rest = l.strip_prefix("file://") ?? continue
-        // `file://host/path`: the host is this computer.
         let at = rest.find("/") ?? continue
+        if at != 0 && rest[..at] != "localhost" { continue }
         out.push(unescaped(rest[at..].clone()))
     }
     out
@@ -190,10 +211,25 @@ priv fn unescaped(text: str) -> str {
     out
 }
 
+pub fn pending(s: zlo.State, thread: str) -> bool {
+    s.compose.dropped_on == thread || s.compose.reading.any({ r => r.0 == thread })
+}
+
+priv fn finished(mut s: zlo.State, thread: str, sheet: Option<str>) {
+    if s.compose.reading.find_index({ r => r.0 == thread && r.1 == sheet }) is .Some(i) {
+        let _ = s.compose.reading.remove(i) catch { std.NotFound { .. } => return }
+    }
+}
+
 fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         // One dialog at a time: the button again closes the last one and opens a new one.
-        .Dropped { thread, list } => s.run("", .Compose(.Files(.Dropped { thread, list, limits: limits(s), backend: backend(s) })))
+        .Dropped { thread, list } => {
+            let sheet = zlo.mission.sheet.destination(s, thread)
+            let on = sheet ?? ""
+            s.compose.reading.push((thread.clone(), sheet.clone()))
+            s.run("", .Compose(.Files(.Dropped { thread, sheet: sheet.clone(), list, limits: limits(s, on), backend: backend(s, on) })))
+        }
         .Pick { thread } => s.run("pick-files", .Compose(.Files(.Pick { thread, limits: limits(s), backend: backend(s) })))
         .DroppedOne { thread, path } => {
             // One message a file: they are staged together, in their order, once the last is here.
@@ -204,15 +240,24 @@ fn on(mut s: zlo.State, move msg: Msg) {
         .DroppedAll => {
             let thread = std.mem.replace(mut s.compose.dropped_on, "")
             let paths = std.mem.replace(mut s.compose.dropped, [])
-            if !paths.is_empty() { s.run("", .Compose(.Files(.Stage { thread, paths, limits: limits(s), backend: backend(s) }))) }
+            let sheet = zlo.mission.sheet.destination(s, thread)
+            let on = sheet ?? ""
+            if !paths.is_empty() {
+                s.compose.reading.push((thread.clone(), sheet.clone()))
+                s.run("", .Compose(.Files(.Stage { thread, sheet: sheet.clone(), paths, limits: limits(s, on), backend: backend(s, on) })))
+            }
         }
-        .Staged { thread, all } => stage(mut s, thread, move all)
+        .Picked { thread, all } => stage(mut s, thread, move all)
+        .Staged { thread, sheet, all } => {
+            finished(mut s, thread, sheet)
+            if sheet is .Some(on) { zlo.mission.sheet.received(mut s, thread, on, move all, "") } else { stage(mut s, thread, move all) }
+        }
         .Gone { thread, keys } => {
             let .Some(i) = zlo.compose.at(s, thread) else { return }
             for k in keys { s.compose.boxes[i].edit.drop_pill(k) }
             zlo.compose.changed(mut s, thread)
         }
-        .Text { thread, text } => insert(mut s, thread, text)
+        .Text { thread, sheet, text } => { finished(mut s, thread, sheet); paste_text(mut s, thread, sheet, text) }
         .Remove { thread, key } => {
             let .Some(i) = zlo.compose.at(s, thread) else { return }
             s.compose.boxes[i].edit.drop_pill(key)
@@ -223,7 +268,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
             let .Some(i) = zlo.compose.at(s, thread) else { return }
             let at = s.compose.boxes[i].files.find_index({ f => f.key == key }) ?? return
             let f = s.compose.boxes[i].files[at].clone()
-            if zlo.mission.pictures.shows(f.filename) { zlo.mission.pictures.show(mut s, f.filename, match f.body { .Path { path } => .File { path: path.clone() }, .Bytes { data } => .Bytes { data: data.clone() } }) }
+            if zlo.mission.pictures.shows(f.filename) { zlo.mission.pictures.show(mut s, f.filename, match f.body { .Path { path } => .File { path: path.clone() }, .Transfer(source) => .File { path: source.path.clone(), up_to: 32 * 1024 * 1024 }, .Bytes { data } => .Bytes { data: data.clone() } }) }
             else if f.body is .Path { path } { s.acts.push(.OpenFile { path: path.clone() }) }
         }
     }
@@ -233,48 +278,78 @@ fn on(mut s: zlo.State, move msg: Msg) {
 
 fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     match move job {
-        .Dropped { thread, list, limits, backend } => {
-            let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(uri_paths(list), limits, backend) })))
+        .Dropped { thread, sheet, list, limits, backend } => {
+            let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, sheet, all: each(uri_paths(list), limits, backend) })))
         }
         .Pick { thread, limits, backend } => {
             let picked = dialog(cancel)
             let all: Vec<Staged> = match picked { .Ok(paths) => each(paths, limits, backend), .Err(why) => [Staged.No { why: why.clone() }] }
-            if !all.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all }))) }
+            if !all.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Picked { thread, all }))) }
         }
-        .Stage { thread, paths, limits, backend } => { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(paths, limits, backend) }))) }
+        .Stage { thread, sheet, paths, limits, backend } => { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, sheet, all: each(paths, limits, backend) }))) }
         .Check { thread, files } => {
             let keys: Vec<str> = []
             for f in files { if !(std.sys.Fs.exists(f.1) ?? true) { keys.push(f.0.clone()) } }
             if !keys.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Gone { thread, keys }))) }
         }
-        .Clipboard { thread, text, limits, backend } => {
+        .Clipboard { thread, sheet, text, limits, backend } => {
             // What is offered decides, not what the text looks like: some programs answer with a
             // picture's bytes when asked for words.
             let kinds = shell(CLIP_KINDS)
-            let files = if kinds.contains("text/uri-list") { uri_paths(shell(CLIP_FILES)) } else { [] }
-            if !files.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(files, limits, backend) }))); return }
-            if kinds.contains("image/png") && !words(kinds) {
-                let path = shell(CLIP_PICTURE).trim()
+            let files = if kinds.contains("text/uri-list") { uri_paths(shell(CLIP_FILES)) }
+                else if kinds.contains("x-special/gnome-copied-files") { uri_paths(shell(CLIP_GNOME)) } else { [] }
+            if !files.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, sheet, all: each(files, limits, backend) }))); return }
+            let format = picture_format(kinds)
+            if !format.is_empty() {
+                let path = shell(CLIP_PICTURE, format).trim()
+                let all: Vec<Staged> = []
                 if !path.is_empty() {
-                    let all: Vec<Staged> = []
-                    for one in move each([path], limits, backend) { match move one { .File(f) => all.push(.File(zlo.client.attachments.StagedFile { filename: "Pasted image.png", ..move f })), other => all.push(move other) } }
-                    let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all })))
-                }
+                    for one in move each([path.clone()], limits, backend) { match move one { .File(f) => all.push(.File(zlo.client.attachments.StagedFile { filename: "Pasted image.$format", ..move f })), other => all.push(move other) } }
+                    if !all.any({ item => item is .File(f) && !(f.body is .Bytes { .. }) }) {
+                        std.sys.Fs.remove(path) catch { e => if !(e.kind is .NotFound) { all.push(.No { why: "Could not remove the temporary clipboard image." }) } }
+                    }
+                } else { all.push(.No { why: "Could not read the clipboard image. Paste it again." }) }
+                let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, sheet, all })))
                 return
             }
-            let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Text { thread, text })))
+            let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Text { thread, sheet, text })))
         }
     }
 }
 
-priv fn each(paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend) -> Vec<Staged> needs { std.sys.Fs, std.sys.Random } {
+fn each(paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend) -> Vec<Staged> needs { std.sys.Fs, std.sys.Random } {
     let out: Vec<Staged> = []
-    for p in paths { out.push(try { .File(zlo.client.attachments.stage(p, limits, backend)?) } catch { zlo.client.attachments.AttachError { message } => .No { why: message } }) }
+    let left = limits.max_total_bytes
+    let count: u64 = 0
+    for p in paths {
+        if backend is .Remote && count >= limits.max_count {
+            out.push(.No { why: "At most ${limits.max_count} uploaded files per message." })
+            break
+        }
+        let staged = try zlo.client.attachments.stage(p, limits, backend, .Some(left))
+        match move staged {
+            .Ok(f) => {
+                if f.is_upload() { count += 1 }
+                if f.body is .Bytes { .. } { left -= f.size }
+                out.push(.File(move f))
+            }
+            .Err(e) => out.push(.No { why: e.message.clone() })
+        }
+    }
     out
 }
 
 /// Whether the clipboard offers text.
 fn words(kinds: str) -> bool { kinds.contains("UTF8_STRING") || kinds.contains("text/plain") || kinds.lines().any({ k => k.trim() == "STRING" || k.trim() == "TEXT" }) }
+
+/// Pick only a file format we know, even if the clipboard advertises other types.
+fn picture_format(kinds: str) -> str {
+    if words(kinds) { return "" }
+    for format in ["png", "jpeg", "webp", "gif"] {
+        if kinds.lines().any({ k => k.trim() == "image/$format" }) { return format.clone() }
+    }
+    ""
+}
 
 /// The types the clipboard offers, one a line, by the names Linux has for them.
 priv const CLIP_KINDS: str = if std.os.macos() {
@@ -290,21 +365,32 @@ elif command -v xclip >/dev/null; then xclip -selection clipboard -t TARGETS -o 
 /// A picture copied to the clipboard is written beside other temporary files, only for this
 /// person, and named on the output.
 priv const CLIP_PICTURE: str = if std.os.macos() {
-    r#"umask 077; d="${TMPDIR:-/tmp}/zlo-pasted"; mkdir -p "$d" || exit 1; f="$d/$$-$(date +%s).png"; osascript -e "set p to the clipboard as «class PNGf»" -e "set f to open for access POSIX file \"$f\" with write permission" -e "write p to f" -e "close access f" >/dev/null 2>&1 && printf %s "$f""#
+    r#"umask 077; d="$(mktemp -d "${TMPDIR:-/tmp}/zlo-pasted.XXXXXXXX")" || exit 1
+f="$d/image.png"
+if osascript -e 'on run argv' -e 'set p to the clipboard as «class PNGf»' -e 'set f to open for access POSIX file (item 1 of argv) with write permission' -e 'write p to f' -e 'close access f' -e 'end run' "$f" >/dev/null 2>&1 && [ -s "$f" ]; then printf %s "$f"; else rm -f "$f"; rmdir "$d"; fi"#
 } else {
-    r#"umask 077; d="${TMPDIR:-/tmp}/zlo-pasted"; mkdir -p "$d" || exit 1; f="$d/$$-$(date +%s%N).png"
-if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then wl-paste --type image/png >"$f" 2>/dev/null
-elif command -v xclip >/dev/null; then xclip -selection clipboard -t image/png -o >"$f" 2>/dev/null; fi
-if [ -s "$f" ]; then printf %s "$f"; else rm -f "$f"; fi"#
+    r#"umask 077; f="$(mktemp --suffix=".$1" "${TMPDIR:-/tmp}/zlo-pasted.XXXXXXXX")" || exit 1
+if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then wl-paste --no-newline --type "image/$1" >"$f" 2>/dev/null
+elif command -v xclip >/dev/null; then xclip -selection clipboard -t "image/$1" -o >"$f" 2>/dev/null; fi
+if [ "$?" = 0 ] && [ -s "$f" ]; then printf %s "$f"; else rm -f "$f"; fi"#
 }
 
 /// The files copied in a file manager, one address a line.
 priv const CLIP_FILES: str = if std.os.macos() {
-    r#"p="$(osascript -e 'POSIX path of (the clipboard as «class furl»)' 2>/dev/null)" && [ -n "$p" ] && printf 'file://%s' "$p""#
+    r#"osascript -l JavaScript -e 'ObjC.import("AppKit");
+var items = $.NSPasteboard.generalPasteboard.pasteboardItems, files = [];
+for (var i = 0; i < items.count; i++) {
+    var url = ObjC.unwrap(items.objectAtIndex(i).stringForType("public.file-url"));
+    if (url) files.push(url);
+}
+files.join("\n")' 2>/dev/null"#
 } else {
     r#"if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then wl-paste --type text/uri-list 2>/dev/null
 elif command -v xclip >/dev/null; then xclip -selection clipboard -t text/uri-list -o 2>/dev/null; fi"#
 }
+
+priv const CLIP_GNOME: str = r#"if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then wl-paste --type x-special/gnome-copied-files 2>/dev/null
+elif command -v xclip >/dev/null; then xclip -selection clipboard -t x-special/gnome-copied-files -o 2>/dev/null; fi"#
 
 /// The system's own file dialog; it answers one path a line.
 priv const DIALOG: str = if std.os.macos() {
@@ -319,10 +405,12 @@ else exec kdialog --title Attach --getopenfilename . --multiple --separate-outpu
 }
 
 /// What a short shell script prints; nothing when it fails.
-priv fn shell(script: str) -> str needs { std.sys.Process } {
+priv fn shell(script: str, format: str = "") -> str needs { std.sys.Process } {
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, script)
+    std.sys.arg(mut cmd, "zlo-clipboard")
+    std.sys.arg(mut cmd, format)
     cmd.timeout_ns = 10_000_000_000
     let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return "" }
     out.stdout.clone()

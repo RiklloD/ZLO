@@ -126,6 +126,39 @@ pub fn known_clis() -> Vec<KnownCli> {
             runtime: "codex", name: "Codex CLI", blurb: "OpenAI's agent on your ChatGPT plan, in its own harness.", binary: "codex"
             install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", login: "codex login"
         },
+        // One driver in the engine runs all of these, over the Agent Client Protocol.
+        KnownCli {
+            runtime: "opencode-cli", name: "OpenCode", blurb: "The open source agent, on any provider you signed it in to.", binary: "opencode"
+            install: "curl -fsSL https://opencode.ai/install | bash", login: "opencode auth login"
+        },
+        KnownCli {
+            runtime: "cursor-cli", name: "Cursor", blurb: "Cursor's agent on your Cursor plan.", binary: "cursor-agent"
+            install: "curl -fsS https://cursor.com/install | bash", login: "cursor-agent login"
+        },
+        KnownCli {
+            runtime: "copilot-cli", name: "Copilot CLI", blurb: "GitHub's agent on your Copilot plan.", binary: "copilot"
+            install: "npm install -g @github/copilot", login: "copilot login"
+        },
+        KnownCli {
+            runtime: "gemini-cli", name: "Gemini CLI", blurb: "Google's open source agent.", binary: "gemini"
+            install: "npm install -g @google/gemini-cli", login: "gemini"
+        },
+        KnownCli {
+            runtime: "grok-cli", name: "Grok Build", blurb: "xAI's coding agent.", binary: "grok"
+            install: "npm install -g @xai-official/grok", login: "grok login"
+        },
+        KnownCli {
+            runtime: "kimi-cli", name: "Kimi Code", blurb: "Moonshot's coding agent.", binary: "kimi"
+            install: "npm install -g @moonshot-ai/kimi-code", login: "kimi login"
+        },
+        KnownCli {
+            runtime: "qwen-cli", name: "Qwen Code", blurb: "Alibaba's open source agent.", binary: "qwen"
+            install: "npm install -g @qwen-code/qwen-code", login: "qwen"
+        },
+        KnownCli {
+            runtime: "kiro-cli", name: "Kiro", blurb: "AWS's coding agent.", binary: "kiro-cli"
+            install: "curl -fsSL https://cli.kiro.dev/install | bash", login: "kiro-cli login"
+        },
     ]
 }
 

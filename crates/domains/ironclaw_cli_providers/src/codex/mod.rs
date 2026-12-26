@@ -174,6 +174,7 @@ type Claim = crate::slot::Claim<Holder>;
 struct Catalog {
     at: Option<Instant>,
     models: Vec<String>,
+    model_efforts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -520,20 +521,26 @@ impl CodexRuntime {
     /// `model/list` from a short-lived app-server, cached for [`CATALOG_TTL`].
     async fn models(&self) -> Catalog {
         let mut cached = self.catalog.lock().await;
-        if cached.at.is_some_and(|at| at.elapsed() < CATALOG_TTL) {
+        if cached.at.is_some_and(|at| at.elapsed() < CATALOG_TTL) && !cached.models.is_empty() {
             return cached.clone();
         }
         match self.probe().await {
-            Ok(models) => {
-                cached.at = Some(Instant::now());
-                cached.models = models;
+            Ok((models, model_efforts)) if !models.is_empty() => {
+                *cached = Catalog {
+                    at: Some(Instant::now()),
+                    models,
+                    model_efforts,
+                };
             }
+            Ok(_) => tracing::debug!("codex: model list returned empty"),
             Err(error) => tracing::debug!(%error, "codex: model list unavailable"),
         }
         cached.clone()
     }
 
-    async fn probe(&self) -> Result<Vec<String>, String> {
+    async fn probe(
+        &self,
+    ) -> Result<(Vec<String>, std::collections::BTreeMap<String, Vec<String>>), String> {
         tokio::fs::create_dir_all(&self.config.work_dir)
             .await
             .map_err(|e| format!("work dir: {}", e.kind()))?;
@@ -541,13 +548,38 @@ impl CodexRuntime {
             .spawn_server(&self.config.work_dir)
             .map_err(|e| e.to_string())?;
         let rows = async {
+            const MAX_MODEL_PAGES: usize = 20;
             let (client, _inbound) = connect(&mut child, pgid).map_err(|e| e.to_string())?;
             handshake(&client).await.map_err(|e| e.label())?;
-            let list = client
-                .request("model/list", json!({}), Duration::from_secs(15))
-                .await
-                .map_err(|e| e.label())?;
-            Ok::<_, String>(fold::model_rows(&list).0)
+            let mut pages = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..MAX_MODEL_PAGES {
+                let params = match &cursor {
+                    Some(c) => json!({ "cursor": c }),
+                    None => json!({}),
+                };
+                let list = client
+                    .request("model/list", params, Duration::from_secs(15))
+                    .await
+                    .map_err(|e| e.label())?;
+                let next = list
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                pages.push(list);
+                match next {
+                    Some(next_cursor) if cursor.as_deref() != Some(next_cursor.as_str()) => {
+                        cursor = Some(next_cursor);
+                    }
+                    _ => break,
+                }
+            }
+            Ok::<_, String>((
+                fold::model_rows_pages(&pages).0,
+                fold::model_efforts(&pages),
+            ))
         }
         .await;
         rpc::end_group(&mut child, pgid, rpc::KILL_GRACE).await;
@@ -1442,21 +1474,21 @@ impl TurnRuntime for CodexRuntime {
 
     async fn catalog(&self, _scope: &ThreadScope) -> Result<Vec<CatalogProvider>, RuntimeError> {
         let signed_in = self.config.login_file.is_file();
-        let models = if signed_in {
-            self.models().await.models
+        let listed = if signed_in {
+            self.models().await
         } else {
-            Vec::new()
+            Catalog::default()
         };
         Ok(vec![CatalogProvider {
             provider: self.config.runtime_id.clone(),
             name: self.config.display_name.clone(),
             authenticated: signed_in,
             current: false,
-            models,
+            models: listed.models,
             efforts: ["low", "medium", "high", "xhigh"]
                 .map(str::to_string)
                 .to_vec(),
-            model_efforts: Default::default(),
+            model_efforts: listed.model_efforts,
             brand: None,
             launch: None,
         }])

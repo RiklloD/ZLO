@@ -267,6 +267,8 @@ pub struct WebUiV2SessionResponse {
     /// format registry so the picker can never drift from the server's
     /// allowed set; the send-message decode remains authoritative.
     pub attachments: AttachmentCapabilities,
+    /// Raw part size for thread-bound uploads.
+    pub attachment_chunk_bytes: usize,
     /// The deployment's authenticated-session channel — the extension id the
     /// browser plugs into the generic session-inbound route. Absent when the
     /// deployment has no session channel (sends fail closed client-side).
@@ -337,6 +339,7 @@ pub async fn get_session(
             global_auto_approve,
         },
         attachments: attachment_capabilities(),
+        attachment_chunk_bytes: ironclaw_attachments::transfer::ATTACHMENT_CHUNK_BYTES,
         session_channel_extension_id: state.session_channel_extension_id().map(str::to_string),
     })
 }
@@ -651,6 +654,39 @@ pub async fn admin_delete_user_secret(
     )
     .await?;
     Ok(Json(response))
+}
+
+/// Upload one raw part without charging base64 overhead on the link. The
+/// product surface checks thread ownership, offsets and the final length.
+pub async fn attachment_chunk(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Path((thread_id, upload_id, offset, total)): Path<(String, String, u64, u64)>,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> Result<Json<ironclaw_attachments::transfer::AttachmentChunkAck>, WebUiV2HttpError> {
+    use ironclaw_attachments::transfer::{ATTACHMENT_CHUNK_COMMAND, AttachmentChunk};
+    let sha256 = headers
+        .get("x-zlo-sha256")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            ProductSurfaceError::validation("sha256", ProductSurfaceValidationCode::InvalidValue)
+        })?
+        .to_owned();
+    let request = AttachmentChunk {
+        thread_id,
+        upload_id,
+        offset,
+        total,
+        sha256,
+        data_base64: STANDARD.encode(bytes),
+    };
+    Ok(Json(
+        ATTACHMENT_CHUNK_COMMAND
+            .invoke_on(&state.bind_services(caller), request, ActivityId::new())
+            .await?,
+    ))
 }
 
 /// `POST /api/webchat/v2/channels/{extension_id}/messages`

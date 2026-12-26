@@ -1,9 +1,5 @@
-/// Staging files for a message. A file picked from disk goes by its path when
-/// the engine runs on this computer and copies it itself, so there is no upload
-/// and no size limit; for an engine on another computer it is read here and
-/// uploads like a generated file. Generated files have no path and upload as
-/// base64 within the gateway's limits, which these checks only apply early, so a
-/// doomed message is stopped with a clear reason.
+/// Local engines copy by path. A paired engine receives a bounded inline
+/// attachment or a thread-scoped handle after a resumable transfer.
 namespace zlo.client.attachments
 
 /// `session.attachments`: what the composer may attach. The defaults are for an
@@ -12,6 +8,7 @@ namespace zlo.client.attachments
 pub struct AttachmentLimits {
     /// MIME types and `.ext` suffixes, each MIME followed by its extensions.
     pub accept: Vec<str> = []
+    pub chunk_bytes: u64 = 0
     pub max_count: u64 = 10
     pub max_file_bytes: u64 = 10_485_760
     pub max_total_bytes: u64 = 10_485_760
@@ -27,11 +24,12 @@ pub struct ProductInboundAttachment {
     @std.Json(omit_empty: true) pub path: Option<str> = .None
 }
 
-/// What a staged file sends: its bytes, or its path on this computer.
+/// Only a local engine may receive a Path. A Transfer keeps the path here.
 @derive(std.Eq)
 pub enum Body {
     Bytes { data: Vec<u8> }
     Path { path: str }
+    Transfer(Source)
 }
 
 /// A file ready to send.
@@ -57,20 +55,21 @@ pub fn StagedFile.from_bytes(filename: str, mime_type: str, move data: Vec<u8>) 
 }
 
 /// Whether its bytes are sent, not its path.
-pub fn StagedFile.is_upload(f: StagedFile) -> bool { f.body is .Bytes { .. } }
+pub fn StagedFile.is_upload(f: StagedFile) -> bool { f.body is .Bytes { .. } | .Transfer(_) }
 
 /// The card's second line: the folder it came from, else its size. `home` is the
 /// person's home folder.
 pub fn StagedFile.subtitle(f: StagedFile, home: Option<str>) -> str {
     match f.body {
         .Path { path } => location(path, home)
-        .Bytes { .. } => format_bytes(f.size)
+        .Bytes { .. } | .Transfer(_) => format_bytes(f.size)
     }
 }
 
 pub fn StagedFile.to_wire(f: StagedFile) -> ProductInboundAttachment {
     match f.body {
         .Bytes { data } => ProductInboundAttachment { mime_type: f.mime_type.clone(), filename: .Some(f.filename.clone()), data_base64: std.enc.base64_str(data, .Standard) }
+        .Transfer(source) => ProductInboundAttachment { mime_type: f.mime_type.clone(), filename: .Some(f.filename.clone()), path: .Some("zlo-upload:${source.id}:${f.size}") }
         .Path { path } => ProductInboundAttachment { mime_type: f.mime_type.clone(), filename: .Some(f.filename.clone()), path: .Some(path.clone()) }
     }
 }
@@ -107,25 +106,36 @@ pub fn mime_for(filename: str, limits: AttachmentLimits) -> Option<str> {
     .None
 }
 
-/// Checks one more file against the limits, given what is staged already. Only
-/// uploads count; a file sent by its path has no limit.
-pub fn check(file: StagedFile, staged: Vec<StagedFile>, limits: AttachmentLimits) fails { AttachError } {
+/// Track only sizes while validating a selection. Copying the earlier files for
+/// each new one makes pasting many files quadratic in their combined size.
+pub struct Usage { pub count: u64 = 0, pub total: u64 = 0 }
+
+pub fn Usage.add(mut used: Usage, f: StagedFile) {
+    if f.is_upload() { used.count += 1 }
+    if f.body is .Bytes { .. } { used.total += f.size }
+}
+
+pub fn usage(files: Vec<StagedFile>) -> Usage {
+    let used = Usage {}
+    for f in files { used.add(f) }
+    used
+}
+
+pub fn Usage.check(used: Usage, file: StagedFile, limits: AttachmentLimits) fails { AttachError } {
     if !file.is_upload() { return }
-    let count: u64 = 0
-    let total = file.size
-    for f in staged {
-        if f.is_upload() {
-            count += 1
-            total += f.size
-        }
-    }
-    if count >= limits.max_count { fail no("At most ${limits.max_count} uploaded files per message.") }
+    if used.count >= limits.max_count { fail no("At most ${limits.max_count} uploaded files per message.") }
+    if file.body is .Transfer(_) { return }
     if file.size > limits.max_file_bytes {
         fail no("${file.filename} is ${format_bytes(file.size)}; the limit is ${format_bytes(limits.max_file_bytes)} per file.")
     }
+    let total = used.total + file.size
     if total > limits.max_total_bytes {
         fail no("Attachments would total ${format_bytes(total)}; the limit is ${format_bytes(limits.max_total_bytes)} per message.")
     }
+}
+
+pub fn check(file: StagedFile, staged: Vec<StagedFile>, limits: AttachmentLimits) fails { AttachError } {
+    usage(staged).check(file, limits)?
 }
 
 /// Where a file picked from disk goes: this computer's engine copies it by its
@@ -134,13 +144,15 @@ pub fn check(file: StagedFile, staged: Vec<StagedFile>, limits: AttachmentLimits
 @derive(Copy, Eq, Show)
 pub enum Backend { Local, Remote }
 
-/// Stages a file from disk for `backend`. Local: nothing is read, the engine
-/// copies the file when the message is sent. Remote: the file is read now, up to
-/// the gateway's limit for one file (`check` applies the others), and this
-/// computer's path is never sent.
-pub fn stage(path: str, limits: AttachmentLimits, backend: Backend) -> StagedFile needs { std.sys.Fs, std.sys.Random } fails { AttachError } {
+/// Defer disk reads until Send for larger remote files. Keep tiny known
+/// formats inline to avoid an extra request. Even ten of these fit alongside
+/// ordinary text in the queue endpoint's 64 KiB request budget.
+priv const INLINE_BYTES: u64 = 2048
+
+pub fn stage(path: str, limits: AttachmentLimits, backend: Backend, remaining: Option<u64> = .None) -> StagedFile needs { std.sys.Fs, std.sys.Random } fails { AttachError } {
     let filename = std.path.file_name_in(std.path.host_flavor(), path) ?? "attachment"
-    let meta = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)? } catch { e => fail no("$filename: ${e.kind.message()}") }
+    let resolved = std.sys.Fs.resolve(path) catch { e => fail no("$filename: ${e.kind.message()}") }
+    let meta = try { std.sys.Fs.stat(resolved)? } catch { e => fail no("$filename: ${e.kind.message()}") }
     if meta.kind is .Dir {
         // The agent reads a folder where it is, so only this computer's engine
         // can take one.
@@ -151,7 +163,18 @@ pub fn stage(path: str, limits: AttachmentLimits, backend: Backend) -> StagedFil
     // Any type goes: the agent reads the file with its own tools.
     let mime_type = mime_for(filename, limits) ?? "application/octet-stream"
     if backend is .Remote {
-        return StagedFile.from_bytes(filename, mime_type, read_bounded(path, filename, meta.len, limits.max_file_bytes)?)
+        let left = remaining ?? limits.max_file_bytes
+        let max = std.num.min<u64>(limits.max_file_bytes, left)
+        if limits.chunk_bytes == CHUNK && (meta.len == 0 || meta.len > std.num.min<u64>(max, INLINE_BYTES) || mime_type == "application/octet-stream") {
+            let key = zlo.client.action_id()
+            if key == "00000000-0000-0000-0000-000000000000" { fail no("Could not start the file transfer. Try again.") }
+            let source = Source { id: key.clone(), path: resolved.clone(), modified: meta.modified.ns, inode: meta.inode, device: meta.dev }
+            return StagedFile { key, filename, mime_type, size: meta.len, body: .Transfer(source) }
+        }
+        if meta.len > left && left < limits.max_file_bytes {
+            fail no("Attachments can total at most ${format_bytes(limits.max_total_bytes)} per message.")
+        }
+        return StagedFile.from_bytes(filename, mime_type, read_bounded(path, filename, meta.len, max)?)
     }
     StagedFile { key: zlo.client.action_id(), filename, mime_type, size: meta.len, body: .Path { path: path.clone() } }
 }

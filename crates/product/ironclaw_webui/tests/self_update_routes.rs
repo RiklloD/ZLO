@@ -125,6 +125,8 @@ impl FakeUpdates {
         let on = (self.configured || *self.enabled.lock().expect("lock"))
             && !*self.disabled.lock().expect("lock");
         UpdateStatus {
+            release_state: None,
+            check_error: None,
             can_enable: !on && self.has_checkout,
             local_changes: 0,
             method: if on {
@@ -184,8 +186,17 @@ impl SelfUpdateService for FakeUpdates {
         self.run(UpdateJob::Install)
     }
 
-    async fn enable(&self) -> Result<UpdateStatus, SelfUpdateError> {
+    async fn enable(&self, method: Option<UpdateMethod>) -> Result<UpdateStatus, SelfUpdateError> {
         self.calls.lock().expect("lock").push("enable");
+        if method == Some(UpdateMethod::Release) {
+            *self.enabled.lock().expect("lock") = true;
+            *self.disabled.lock().expect("lock") = false;
+            let mut snap = self.snapshot();
+            snap.method = UpdateMethod::Release;
+            snap.release_state =
+                Some(ironclaw_product_contracts::self_update::ReleaseState::Unchecked);
+            return Ok(snap);
+        }
         if !self.configured && !self.has_checkout {
             return Err(SelfUpdateError::NoCheckout(
                 "Run `zlo update enable --repo /path/to/checkout` on this machine.".into(),
@@ -526,6 +537,35 @@ async fn enable_without_a_checkout_is_a_409_that_says_what_to_run() {
     .await;
     assert_eq!(status["method"], "none");
     assert_eq!(status["can_enable"], false);
+
+    // Prebuilt release mode works even without a local checkout.
+    let (status, body) = send(
+        &app,
+        request(
+            Method::POST,
+            &format!("{OPERATOR_UPDATE_ENABLE_PATH}?method=release"),
+            Some(OPERATOR),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["method"], "release");
+    assert_eq!(body["release_state"], "unchecked");
+
+    // Unknown method query param is rejected.
+    let (status, body) = send(
+        &app,
+        request(
+            Method::POST,
+            &format!("{OPERATOR_UPDATE_ENABLE_PATH}?method=magic"),
+            Some(OPERATOR),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_method");
 }
 
 #[tokio::test]

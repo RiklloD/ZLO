@@ -158,6 +158,8 @@ pub struct Globe {
     hit: Glide = Glide {}
     /// The pointer is on it: it rises off the sand.
     held: Glide = Glide {}
+    /// Where the raised planet would stand without the lift, through this frame's lens.
+    resting: Option<Seen> = .None
 }
 
 pub struct Satellite {

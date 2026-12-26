@@ -52,6 +52,8 @@ pub struct Part {
     pub wants_search: bool = false
     /// The thread whose composer asked for the clipboard.
     pub pasting: str = ""
+    /// A send waits until the files from every outstanding paste or drop are visible.
+    reading: Vec<(str, Option<str>)> = []
     /// Files let go on a conversation, whose, and which so far.
     dropped_on: str = ""
     dropped: Vec<str> = []
@@ -140,6 +142,9 @@ pub fn forget_computer(mut s: zlo.State) {
     s.compose.actions.clear()
     s.compose.actions_read = false
     s.compose.pasting = ""
+    s.compose.reading.clear()
+    s.compose.dropped_on = ""
+    s.compose.dropped.clear()
     s.compose.hung = ""
     s.compose.wants_search = false
 }
@@ -409,8 +414,8 @@ priv fn recall(mut s: zlo.State, thread: str) -> bool {
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken, pickers: std.sync.Mutex<()>) needs { zlo.crew.Hands, std.sys.Fs } {
     match move job {
-        .Send(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Send(zlo.compose.send.run(move j, client)))) }
-        .Queue(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Queue(zlo.compose.queue.run(move j, client)))) }
+        .Send(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Send(zlo.compose.send.run(move j, client, cancel)))) }
+        .Queue(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Queue(zlo.compose.queue.run(move j, client, cancel)))) }
         .Menu(j) => zlo.compose.menu.run(move j, c, msgs, wake)
         .Files(j) => zlo.compose.files.run(move j, msgs, wake, cancel)
         .Model(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Model(zlo.compose.model.run(move j, client, pickers)))) }

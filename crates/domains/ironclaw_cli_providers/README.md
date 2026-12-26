@@ -13,6 +13,15 @@ the `untrusted` approval policy behind the bridge (read-only and never
 asking without one); each approval is answered `accept` or `decline`, never
 for the session.
 
+Agents that speak ACP share one driver, `acp/`: OpenCode, Cursor, GitHub
+Copilot, Gemini CLI, Grok Build, Kimi Code, Qwen Code and Kiro. Each is a row
+of `acp::agents::AGENTS` (program, arguments, how it is made to ask first), so
+another one is a row there and one in the app's `providers/catalog.blood`.
+Only agents that ask their client before they act belong in it: that request
+is the IronClaw approval. Messages sent mid-turn are queued. Checked live
+against OpenCode `2.6.7`; the others follow the ACP registry's launch commands
+and were not run (`live_smoke.rs`, `acp_agents_live`, runs what is installed).
+
 Codex (checked against codex-cli `0.166.0`, `codex::EXPECTED_CLI_VERSION`)
 also streams what its app-server reports while a turn runs: reply and
 reasoning-summary deltas (the thinking row), tool rows with a bounded,

@@ -366,26 +366,28 @@ impl TurnFold {
     }
 }
 
-/// `model/list` rows: visible models, the default first.
-pub(crate) fn model_rows(list: &Value) -> (Vec<String>, Option<String>) {
+/// `model/list` rows: visible models across one or more pages, the default first.
+pub(crate) fn model_rows_pages(pages: &[Value]) -> (Vec<String>, Option<String>) {
     let mut models = Vec::new();
     let mut default = None;
-    for m in list["data"].as_array().into_iter().flatten() {
-        if m.get("hidden").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let Some(id) = m
-            .get("model")
-            .or_else(|| m.get("id"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        if m.get("isDefault").and_then(Value::as_bool) == Some(true) {
-            default = Some(id.to_string());
-        }
-        if !models.iter().any(|x| x == id) {
-            models.push(id.to_string());
+    for list in pages {
+        for m in list["data"].as_array().into_iter().flatten() {
+            if m.get("hidden").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(id) = m
+                .get("model")
+                .or_else(|| m.get("id"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if m.get("isDefault").and_then(Value::as_bool) == Some(true) {
+                default = Some(id.to_string());
+            }
+            if !models.iter().any(|x| x == id) {
+                models.push(id.to_string());
+            }
         }
     }
     if let Some(d) = &default {
@@ -393,6 +395,30 @@ pub(crate) fn model_rows(list: &Value) -> (Vec<String>, Option<String>) {
         models.insert(0, d.clone());
     }
     (models, default)
+}
+
+/// Each listed model's own reasoning efforts, as Codex names them.
+pub(crate) fn model_efforts(pages: &[Value]) -> std::collections::BTreeMap<String, Vec<String>> {
+    pages
+        .iter()
+        .flat_map(|list| list["data"].as_array().into_iter().flatten())
+        .filter_map(|m| {
+            let id = m.get("model").or_else(|| m.get("id"))?.as_str()?;
+            let efforts: Vec<String> = m["supportedReasoningEfforts"]
+                .as_array()?
+                .iter()
+                .filter_map(|e| e["reasoningEffort"].as_str().or_else(|| e.as_str()))
+                .map(str::to_string)
+                .collect();
+            (!efforts.is_empty()).then(|| (id.to_string(), efforts))
+        })
+        .collect()
+}
+
+/// `model/list` rows: visible models, the default first.
+#[cfg(test)]
+pub(crate) fn model_rows(list: &Value) -> (Vec<String>, Option<String>) {
+    model_rows_pages(std::slice::from_ref(list))
 }
 
 #[cfg(test)]
@@ -692,5 +718,15 @@ mod tests {
         ]}));
         assert_eq!(models, vec!["gpt-b", "gpt-a"]);
         assert_eq!(default.as_deref(), Some("gpt-b"));
+    }
+
+    #[test]
+    fn each_model_keeps_the_efforts_codex_lists_for_it() {
+        let efforts = model_efforts(&[json!({"data": [
+            {"model": "a", "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}]},
+            {"model": "b"},
+        ]})]);
+        assert_eq!(efforts.len(), 1);
+        assert_eq!(efforts["a"], ["low", "ultra"]);
     }
 }

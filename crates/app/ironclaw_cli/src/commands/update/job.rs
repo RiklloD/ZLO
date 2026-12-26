@@ -37,13 +37,14 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use ironclaw_config::{REBORN_HOME_ENV, REBORN_PROFILE_ENV, SourceUpdateSettings};
+use ironclaw_config::{REBORN_HOME_ENV, REBORN_PROFILE_ENV, SourceUpdateSettings, UpdateSettings};
 use ironclaw_product_contracts::self_update::{
     StagedUpdate, UpdateCommit, UpdateJob, UpdateRunState,
 };
 
 use super::git::{Checkout, Scope};
 use super::records::{self, CheckRecord, RunRecord, StagedRecord, UpdatePaths};
+use super::release;
 
 /// Where `cargo build --release -p ironclaw --bin zlo` leaves the binary.
 const BUILT_BINARY: &str = "target/release/zlo";
@@ -226,6 +227,11 @@ pub(crate) trait UpdateHost {
         backend_pid: Option<u32>,
     ) -> anyhow::Result<Restarted>;
 
+    fn apply(&self, input: &JobInput<'_>, log: &std::fs::File) -> anyhow::Result<Restarted> {
+        self.install_staged(&input.install, &input.paths.staged_dir(), log)?;
+        self.restart(&input.install, input.paths, input.backend_pid)
+    }
+
     /// After a job that succeeded: a Linux window still running the
     /// window binary the install replaced gets [`STALE_WINDOW_GRACE`] to
     /// reopen itself; one that does not (it predates `relaunch.blood`, or
@@ -238,10 +244,10 @@ pub(crate) struct JobInput<'a> {
     pub job: UpdateJob,
     /// Run id reserved by the caller, if any; `None` mints a fresh id.
     pub run_id: Option<String>,
-    /// An install's confirmed staged commit: any other is refused.
+    /// Confirmed install commit, or the prebuilt-only target on a background download.
     pub expect: Option<UpdateCommit>,
     pub paths: &'a UpdatePaths,
-    pub settings: &'a SourceUpdateSettings,
+    pub settings: &'a UpdateSettings,
     /// The commit of the backend that is serving now, when known. Not
     /// this process's own build: the job runs a copy of the installed
     /// binary, which is newer than a backend that outlived an install.
@@ -282,9 +288,14 @@ pub(crate) fn run_locked(
     progress: &mut dyn FnMut(&str),
 ) -> anyhow::Result<RunRecord> {
     let mut log = records::fresh_log(input.paths)?;
-    let first = match input.job {
-        UpdateJob::Install => "Installing the downloaded update",
-        UpdateJob::Update | UpdateJob::Download => "Fetching the source",
+    let first = match (input.job, input.settings) {
+        (UpdateJob::Install, _) => "Installing the downloaded update",
+        (UpdateJob::Update | UpdateJob::Download, UpdateSettings::Release(_)) => {
+            "Checking the latest release"
+        }
+        (UpdateJob::Update | UpdateJob::Download, UpdateSettings::Source(_)) => {
+            "Fetching the source"
+        }
     };
     let mut record = RunRecord::running(first).for_job(input.job);
     // The reservation's id carries on, so a client follows this job.
@@ -326,146 +337,12 @@ pub(crate) fn run_locked(
 
 type Step<'s> = dyn FnMut(&mut RunRecord, &str, &mut std::fs::File) -> anyhow::Result<()> + 's;
 
-fn steps(
-    input: &JobInput<'_>,
-    host: &dyn UpdateHost,
-    record: &mut RunRecord,
-    log: &mut std::fs::File,
-    step: &mut Step<'_>,
-) -> anyhow::Result<(String, bool)> {
-    match input.job {
-        UpdateJob::Install => return install(input, host, record, log, step).map(|m| (m, true)),
-        UpdateJob::Update | UpdateJob::Download => {}
-    }
-    let head = match fetch(input)? {
-        Fetched::Nothing(message) => {
-            // The running build is as new as the source: a staged build
-            // has nothing left to give.
-            records::clear_staged(input.paths)?;
-            return Ok((message, false));
-        }
-        // Installed already, by an install the serving backend outlived:
-        // nothing to build or swap, only that backend to replace.
-        Fetched::Installed(head) => {
-            let short = short(&head);
-            records::clear_staged(input.paths)?;
-            if input.job == UpdateJob::Download {
-                let staging = input.paths.staged_dir();
-                std::fs::create_dir_all(&staging)
-                    .with_context(|| format!("create {}", staging.display()))?;
-                records::write_staged(
-                    input.paths,
-                    &StagedRecord {
-                        commit: head.clone(),
-                        staged_at: chrono::Utc::now(),
-                        base: input.running_commit.map(str::to_string),
-                        installed: true,
-                    },
-                )?;
-                return Ok((
-                    format!("{short} is already installed here. Restart to run it."),
-                    false,
-                ));
-            }
-            return restart_into(input, host, record, log, step, short).map(|m| (m, true));
-        }
-        Fetched::Build(head) => head,
-    };
-    let short = short(&head);
-    if input.job == UpdateJob::Download
-        && records::read_staged(input.paths)?
-            .and_then(|staged| staged.offer(input.running_commit))
-            .is_some_and(|staged| staged.commit == head)
-    {
-        return Ok((
-            format!("{short} is downloaded. Restart to install it."),
-            false,
-        ));
-    }
-    step(
-        record,
-        &format!("Building {short} (this takes a few minutes)"),
-        log,
-    )?;
-    stage(input, host, &head, log)
-        .map_err(|e| anyhow::anyhow!("The build failed: {e:#}. See the log."))?;
-    if input.job == UpdateJob::Download {
-        return Ok((format!("Downloaded {short}. Restart to install it."), false));
-    }
-    install(input, host, record, log, step).map(|m| (m, true))
-}
+#[path = "job_rollback.rs"]
+mod rollback;
 
-/// What the fetch found.
-enum Fetched {
-    /// Nothing to build; the outcome line.
-    Nothing(String),
-    /// The fast-forwarded head, which this computer needs built.
-    Build(String),
-    /// The upstream head is what is installed here, but an older backend
-    /// still serves: restart it.
-    Installed(String),
-}
-
-fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
-    let checkout = Checkout::open(&input.settings.repo).map_err(anyhow::Error::new)?;
-    let tracking = checkout
-        .tracking(input.settings.branch.as_deref())
-        .map_err(anyhow::Error::new)?;
-    // The update is the fetched upstream commit, built in a tree of its
-    // own: what the checkout itself holds (edits, other commits) is never
-    // built and never in the way.
-    let head = checkout.fetch(&tracking).map_err(anyhow::Error::new)?;
-    let short = short(&head);
-    if input.running_commit == Some(head.as_str()) {
-        record_nothing_new(input, &head, 0)?;
-        return Ok(Fetched::Nothing(format!("Already up to date ({short}).")));
-    }
-    // A build of local work: the upstream would take that work away.
-    let local = checkout
-        .unpublished(input.running_commit, &head)
-        .map_err(anyhow::Error::new)?;
-    if local > 0 {
-        record_nothing_new(input, &head, local)?;
-        return Ok(Fetched::Nothing(local_build_line(local)));
-    }
-    // Keep a clean checkout in step. One with edits or commits of its own
-    // is left exactly as it is.
-    if let Err(refusal) = checkout.fast_forward(&tracking) {
-        tracing::debug!(target: "ironclaw::reborn::cli::update", %refusal, "update: the checkout stays where it is");
-    }
-    if input.running_commit.is_some() && input.installed_commit == Some(head.as_str()) {
-        return Ok(Fetched::Installed(head));
-    }
-    // New commits that change nothing this computer runs (the app's sources
-    // on a plain backend, docs anywhere): no rebuild, no restart.
-    if let Some(running) = input.running_commit
-        && !checkout
-            .changes_install(input.install.scope(), running, &head)
-            .map_err(anyhow::Error::new)?
-    {
-        record_nothing_new(input, &head, 0)?;
-        return Ok(Fetched::Nothing(format!(
-            "Up to date: nothing new for this computer (source is at {short})."
-        )));
-    }
-    Ok(Fetched::Build(head))
-}
-
-/// A job that found nothing to build answers the check too: the status
-/// stops offering the update this job was started for.
-fn record_nothing_new(input: &JobInput<'_>, head: &str, local: u32) -> anyhow::Result<()> {
-    records::write_check(
-        input.paths,
-        &CheckRecord {
-            upstream: head.to_string(),
-            behind: 0,
-            subjects: Vec::new(),
-            checked_at: chrono::Utc::now(),
-            local_changes: local,
-            checked_commit: input.running_commit.map(str::to_string),
-        },
-    )
-}
+#[path = "job_stage.rs"]
+mod stage;
+use stage::steps;
 
 /// The outcome line for a build that carries `local` commits the update
 /// source does not have.
@@ -480,39 +357,6 @@ pub(crate) fn local_build_line(local: u32) -> String {
     )
 }
 
-/// Build `head` into a fresh staging folder and record it there. The old
-/// staged build (if any) is forgotten first, so a failed build never leaves
-/// a record naming a half-built folder. The build runs in the build
-/// worktree (`UpdatePaths::build_dir`), so the record's commit is exactly
-/// what was built.
-fn stage(
-    input: &JobInput<'_>,
-    host: &dyn UpdateHost,
-    head: &str,
-    log: &std::fs::File,
-) -> anyhow::Result<()> {
-    records::clear_staged(input.paths)?;
-    let staging = input.paths.staged_dir();
-    std::fs::create_dir_all(&staging).with_context(|| format!("create {}", staging.display()))?;
-    // Built from a worktree of its own pinned to `head`, never from the
-    // checkout: edits there (during the build or not) cannot reach it.
-    let tree = Checkout::open(&input.settings.repo)
-        .and_then(|c| c.build_tree(&input.paths.build_dir(), head))
-        .map_err(anyhow::Error::new)?;
-    host.build_staged(&input.install, tree.path(), &staging, log)?;
-    // Still exactly `head` after the build, or it is not that build.
-    tree.at_clean(head).map_err(anyhow::Error::new)?;
-    records::write_staged(
-        input.paths,
-        &StagedRecord {
-            commit: head.to_string(),
-            staged_at: chrono::Utc::now(),
-            base: input.running_commit.map(str::to_string),
-            installed: false,
-        },
-    )
-}
-
 /// Install the staged build and restart.
 fn install(
     input: &JobInput<'_>,
@@ -524,6 +368,17 @@ fn install(
     let Some(downloaded) = records::read_staged(input.paths)? else {
         anyhow::bail!("Nothing is downloaded to install. Download the update first.");
     };
+    anyhow::ensure!(
+        downloaded.origin == Some(records::origin(input.settings)),
+        "Update method changed. Download the update again."
+    );
+    if !downloaded.installed
+        && matches!(input.settings, UpdateSettings::Release(_))
+        && input.installed_commit.is_some()
+        && input.installed_commit != input.running_commit
+    {
+        anyhow::bail!("The installed build changed. Restart ZLO before installing.");
+    }
     // Downloaded over another build (something else got installed since):
     // installing it could go backwards. It is spent either way. A one-go
     // update installs what it built a moment ago under this same lock
@@ -566,13 +421,10 @@ fn install(
         return restart_into(input, host, record, log, step, &short);
     }
     step(record, &format!("Installing {short}; restarting"), log)?;
-    host.install_staged(&input.install, &input.paths.staged_dir(), log)
-        .map_err(|e| anyhow::anyhow!("Installing {short} failed: {e:#}. See the log."))?;
-    // Installed: the staged copy is spent (the install copied it).
-    records::clear_staged(input.paths)?;
     let restarted = host
-        .restart(&input.install, input.paths, input.backend_pid)
-        .map_err(|e| anyhow::anyhow!("Installed {short}, but the restart failed: {e:#}"))?;
+        .apply(input, log)
+        .map_err(|e| anyhow::anyhow!("Installing {short} failed: {e:#}. See the log."))?;
+    records::clear_staged(input.paths)?;
     Ok(match restarted {
         Restarted::ByZlo => format!("Updated to {short}; ZLO reopened."),
         Restarted::Service => format!("Updated to {short}; ZLO restarted."),
@@ -1377,6 +1229,23 @@ impl UpdateHost for SystemUpdateHost {
                 )
             }
         }
+    }
+
+    fn apply(&self, input: &JobInput<'_>, log: &std::fs::File) -> anyhow::Result<Restarted> {
+        let stage = input.paths.staged_dir();
+        let mut attempted_service = false;
+        let result = rollback::replace(&input.install, &stage, || {
+            self.install_staged(&input.install, &stage, log)?;
+            let restarted = self.restart(&input.install, input.paths, input.backend_pid)?;
+            attempted_service = restarted == Restarted::Service;
+            rollback::verify(&input.install, input.paths, restarted)?;
+            Ok(restarted)
+        });
+        if result.is_err() && attempted_service {
+            crate::commands::service::restart_if_installed()
+                .context("Could not restart the previous service after rollback")?;
+        }
+        result
     }
 
     fn reopen_stale_windows(&self, kind: &InstallKind) {

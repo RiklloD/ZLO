@@ -32,7 +32,7 @@ priv struct Saved { key: str, text: str, tokens: Vec<SavedToken> = [], files: Ve
 priv struct SavedToken { start: u64, end: u64, id: str, text: str = "", label: str = "" }
 
 @derive(std.Json)
-priv struct SavedFile { key: u64, filename: str, mime_type: str, size: u64, path: Option<str> = .None, data: Option<str> = .None }
+priv struct SavedFile { key: u64, filename: str, mime_type: str, size: u64, path: Option<str> = .None, data: Option<str> = .None, @std.Json(omit_empty: true) transfer: Option<zlo.client.attachments.Source> = .None }
 
 /// The name of a draft's file: the key, with anything unusual as `_`.
 pub fn file_name(key: str) -> str {
@@ -58,9 +58,10 @@ pub fn encode(key: str, h: zlo.compose.inline.Held) -> str {
         let f = h.files[i]
         let (path, data): (Option<str>, Option<str>) = match f.body {
             .Path { path } => (.Some(path.clone()), .None)
+            .Transfer(_) => (.None, .None)
             .Bytes { data } => (.None, .Some(std.enc.base64_str(data, .Standard)))
         }
-        files.push(SavedFile { key: i + 1, filename: f.filename.clone(), mime_type: f.mime_type.clone(), size: f.size, path, data })
+        files.push(SavedFile { key: i + 1, filename: f.filename.clone(), mime_type: f.mime_type.clone(), size: f.size, path, data, transfer: if f.body is .Transfer(src) { .Some(src.clone()) } else { .None } })
     }
     std.json.encode(Saved { key: key.clone(), text: h.text.clone(), tokens, files })
 }
@@ -71,7 +72,7 @@ pub fn decode(text: str) -> Option<(str, zlo.compose.inline.Held)> {
     let saved = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return .None }
     let files: Vec<zlo.client.attachments.StagedFile> = []
     for f in saved.files {
-        let body: zlo.client.attachments.Body = if f.path is .Some(path) { .Path { path: path.clone() } }
+        let body: zlo.client.attachments.Body = if f.transfer is .Some(src) { .Transfer(src.clone()) } else if f.path is .Some(path) { .Path { path: path.clone() } }
             else if f.data is .Some(b64) { .Bytes { data: std.enc.base64_decode_vec(b64, .Standard) catch { std.Malformed { .. } => continue } } }
             else { continue }
         files.push(zlo.client.attachments.StagedFile { key: "${f.key}", filename: f.filename.clone(), mime_type: f.mime_type.clone(), size: f.size, body })

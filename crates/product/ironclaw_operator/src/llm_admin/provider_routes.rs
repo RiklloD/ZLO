@@ -90,21 +90,27 @@ impl RebornProviderRoutes {
             Ok(client) => tokio::time::timeout(LIST_MODELS_TIMEOUT, client.list_models()).await,
             Err(error) => Ok(Err(error)),
         };
-        let mut models = match listed {
-            Ok(Ok(models)) => models,
+        let (mut models, cacheable) = match listed {
+            Ok(Ok(models)) if !models.is_empty() => (models, true),
+            Ok(Ok(_)) => {
+                tracing::debug!(provider_id = %def.id, "model list returned empty; using the default model");
+                (Vec::new(), false)
+            }
             Ok(Err(error)) => {
                 tracing::debug!(provider_id = %def.id, %error, "model list unavailable; using the default model");
-                Vec::new()
+                (Vec::new(), false)
             }
             Err(_) => {
                 tracing::debug!(provider_id = %def.id, "model list timed out; using the default model");
-                Vec::new()
+                (Vec::new(), false)
             }
         };
         if !models.contains(&def.default_model) {
             models.insert(0, def.default_model.clone());
         }
-        store(&self.models, &def.id, models.clone());
+        if cacheable {
+            store(&self.models, &def.id, models.clone());
+        }
         models
     }
 }

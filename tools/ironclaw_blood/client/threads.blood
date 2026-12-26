@@ -148,9 +148,9 @@ pub fn send_message_with_roots(
 
 /// Sends words under an id of the caller's: words whose answer never came can be
 /// sent again without arriving twice.
-pub fn send_words(c: zlo.client.Client, channel: str, thread_id: str, out: Outgoing) -> zlo.client.wire.SubmitAck
+pub fn send_words(c: zlo.client.Client, channel: str, thread_id: str, out: Outgoing, move attachments: Vec<InboundAttachment> = []) -> zlo.client.wire.SubmitAck
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    submit(c, channel, submit_body(thread_id, out.words, [], [], out.id))?
+    submit(c, channel, submit_body(thread_id, out.words, move attachments, [], out.id))?
 }
 
 priv fn submit(c: zlo.client.Client, channel: str, body: SubmitBody) -> zlo.client.wire.SubmitAck

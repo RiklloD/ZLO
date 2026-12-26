@@ -54,11 +54,9 @@ function createHarness({ qrResults = [] } = {}) {
       return id;
     },
     clearTimeout: (id) => timers.active.delete(id),
-    QRCode: {
-      toDataURL: async (text) => {
-        qrCalls.push(text);
-        return takeScripted(qrResults, "QRCode.toDataURL");
-      },
+    encodeLinkQr: async (text) => {
+      qrCalls.push(text);
+      return takeScripted(qrResults, "encodeLinkQr");
     },
     React: {
       useState: (initial) => {

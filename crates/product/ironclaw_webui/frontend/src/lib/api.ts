@@ -221,6 +221,7 @@ export interface SessionResponse extends ApiRecord {
   capabilities: ApiRecord;
   features: ApiRecord;
   attachments: ApiRecord;
+  attachment_chunk_bytes?: number;
   session_channel_extension_id?: string | null;
 }
 
@@ -648,19 +649,27 @@ export function queryOperatorLogs({
 
 // --- Messages ---
 
-// `attachments` is an array of `ProductInboundAttachment`
-// (`{ mime_type, filename, data_base64 }`). Omitted from the body when
-// empty so a text-only send keeps the original wire shape.
+// The message includes only inline data or completed thread upload handles.
+// File objects stay in the draft. Text-only sends omit attachments.
 export interface ProductInboundAttachment {
   mime_type: string;
   filename?: string | null;
   data_base64: string;
+  path?: string;
 }
+
+export interface PendingFile {
+  mime_type: string;
+  filename: string;
+  transfer: { file: File; id: string };
+}
+
+export const ATTACHMENT_CHUNK_BYTES = 4 * 1024 * 1024;
 
 export interface SendMessageOptions {
   threadId: string;
   content: string;
-  attachments?: ProductInboundAttachment[];
+  attachments?: (ProductInboundAttachment | PendingFile)[];
 }
 
 export interface SendMessageResponse extends ApiRecord {
@@ -672,15 +681,13 @@ export interface SendMessageResponse extends ApiRecord {
   notice?: string | null;
 }
 
-export function sendMessage({
+export async function sendMessage({
   threadId,
   content,
   attachments = [],
 }: SendMessageOptions): Promise<SendMessageResponse> {
   if (!sessionChannelExtensionId) {
-    return Promise.reject(
-      new Error("no session channel is configured for this deployment"),
-    );
+    throw new Error("no session channel is configured for this deployment");
   }
   const body: {
     client_action_id: string;
@@ -693,7 +700,24 @@ export function sendMessage({
     content,
   };
   if (attachments.length > 0) {
-    body.attachments = attachments;
+    const token = readStoredToken();
+    const channel = sessionChannelExtensionId;
+    const checkSession = () => {
+      if (token !== readStoredToken() || channel !== sessionChannelExtensionId) {
+        throw new Error("Session changed during file upload");
+      }
+    };
+    body.attachments = [];
+    for (const attachment of attachments) {
+      if ("transfer" in attachment) {
+        const { uploadFile } = await import("./attachment-upload");
+        const route = `${V2_BASE}/threads/${requiredPath(threadId)}/uploads`;
+        body.attachments.push(await uploadFile(route, attachment, checkSession));
+      } else {
+        body.attachments.push(attachment);
+      }
+    }
+    checkSession();
   }
   return apiFetch<SendMessageResponse>(
     `${V2_BASE}/channels/${encodeURIComponent(sessionChannelExtensionId)}/messages`,

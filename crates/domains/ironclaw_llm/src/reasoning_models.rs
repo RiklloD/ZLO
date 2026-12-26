@@ -52,19 +52,15 @@ pub fn supports_openai_reasoning(model: &str) -> bool {
         || crate::reasoning_effort::openai_reasoning(&lower)
 }
 
-/// Anthropic models that use the `adaptive` thinking mode (4.6+/4.7+).
-///
-/// These models accept `{type: "adaptive"}` and do not require a
-/// fixed `budget_tokens` cap.
-const ANTHROPIC_ADAPTIVE_THINKING_PATTERNS: &[&str] =
-    &["claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-7"];
-
-/// Returns `true` if *model* qualifies for Anthropic's adaptive thinking mode.
+/// Returns `true` if *model* qualifies for Anthropic's adaptive thinking mode
+/// (Claude 4.6+ and 5.x+, including Opus, Sonnet, and Fable).
 pub fn supports_anthropic_adaptive_thinking(model: &str) -> bool {
-    let lower = model.to_ascii_lowercase();
-    ANTHROPIC_ADAPTIVE_THINKING_PATTERNS
-        .iter()
-        .any(|p| lower.contains(p))
+    !crate::reasoning_effort::efforts_for(
+        crate::registry::ProviderProtocol::Anthropic,
+        "anthropic",
+        model,
+    )
+    .is_empty()
 }
 
 /// Anthropic models that use the `enabled` thinking mode (3.7, 4.0–4.4 families).

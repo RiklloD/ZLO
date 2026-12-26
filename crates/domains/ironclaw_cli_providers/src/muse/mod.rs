@@ -498,10 +498,11 @@ impl MuseRuntime {
             return cached.clone();
         }
         match self.probe().await {
-            Ok(rows) => {
+            Ok(rows) if !rows.is_empty() => {
                 cached.at = Some(Instant::now());
                 cached.rows = rows;
             }
+            Ok(_) => tracing::debug!("muse: model list returned empty"),
             Err(error) => tracing::debug!(%error, "muse: model list unavailable"),
         }
         cached.clone()

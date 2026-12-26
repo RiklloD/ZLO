@@ -115,7 +115,12 @@ fn Rig.follow(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap: b
     if go(mut r.heading, snap, dt, TURN, 0.0004) { moving = true }
     if go(mut r.ring, snap, dt, TURN, 0.0005) { moving = true }
     if go(mut r.tilt, snap, dt, SETTLE, 0.0004) { moving = true }
-    for i in 0u64..2 { if go(mut r.sway[i], snap, dt, 0.9, 0.0003) { moving = true } }
+    // A fast move can land on a small, distant body while the camera is still following
+    // the pointer. Stop just that sway at the current view so the target cannot slide away.
+    for i in 0u64..2 {
+        if look.hover is .Some(_) { r.sway[i] = Glide.at(r.sway[i].x) }
+        else if go(mut r.sway[i], snap, dt, 0.9, 0.0003) { moving = true }
+    }
     for i in 0u64..4 { if go(mut r.stage[i], snap, dt, 0.42, 0.2) { moving = true } }
     for i in 0u64..4 { if go(mut r.anchor[i], snap, dt, FLIGHT, 0.05) { moving = true } }
     for i in 0u64..3 { if go(mut r.aim[i], snap, dt, FLIGHT, 0.05) { moving = true } }

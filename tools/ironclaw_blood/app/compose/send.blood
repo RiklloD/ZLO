@@ -100,6 +100,7 @@ priv fn blocked(s: zlo.State, i: u64) -> Option<str> {
 /// turn. Editing a queued message, it saves the edit instead. `other` is Ctrl+Enter.
 fn send(mut s: zlo.State, thread: str, other: bool) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if zlo.compose.files.pending(s, thread) { zlo.compose.set_error(mut s, thread, "Still reading files. Send once they appear."); return }
     if s.compose.boxes[i].queue.editing.is_some() { zlo.compose.queue.submit_edit(mut s, thread, other); return }
     // Talk mode's claim on this send, if it pressed this Enter.
     let claim = zlo.voice.take_submission(mut s, .Chat { thread: thread.clone() })
@@ -279,24 +280,18 @@ priv fn rescue(mut s: zlo.State, out: Outbound, why: str) {
     outbox_done(mut s, thread, out.sub)
 }
 
-fn wire(files: Vec<zlo.client.attachments.StagedFile>) -> Vec<zlo.client.threads.InboundAttachment> {
-    let out: Vec<zlo.client.threads.InboundAttachment> = []
-    for f in files {
-        let a = f.to_wire()
-        out.push(zlo.client.threads.InboundAttachment { mime_type: a.mime_type.clone(), filename: a.filename.clone(), data_base64: a.data_base64.clone(), path: a.path.clone() })
-    }
-    out
-}
-
-fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+fn run(move job: Job, c: zlo.client.Client, cancel: std.tasks.CancelToken) -> Msg needs { zlo.client.Wire, std.sys.Fs } {
     match move job {
         .Send { sub, thread, channel, text, files, roots } => {
-            let answer: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try { .Ok(zlo.client.threads.send_message_with_roots(c, channel, thread, text, wire(files), move roots)?) } catch { f => .Err(f) }
+            let answer: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try { .Ok(zlo.client.threads.send_message_with_roots(c, channel, thread, text, zlo.client.attachments.prepare(c, thread, files, cancel)?, move roots)?) } catch { f => .Err(f) }
             .Landed { sub, answer }
         }
         .Queue { sub, thread, text, files, roots } => {
-            let attachments = [zlo.client.Json { text: std.json.encode(f.to_wire()) } for f in files]
-            let answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.mutate_queue(c, thread, .Add { text, attachments, mention_roots: roots })?) } catch { f => .Err(f) }
+            let answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try {
+                let ready = zlo.client.attachments.prepare(c, thread, files, cancel)?
+                let attachments = [zlo.client.Json { text: std.json.encode(f) } for f in ready]
+                .Ok(zlo.client.orchestration.mutate_queue(c, thread, .Add { text, attachments, mention_roots: roots })?)
+            } catch { f => .Err(f) }
             .Queued { sub, answer }
         }
         .Run { thread, line } => {

@@ -45,7 +45,7 @@ export function ChatInput({
   const isHero = variant === "hero";
   const limits = useAttachmentConfig();
   const acceptAttr =
-    limits.accept.length > 0 ? limits.accept.join(",") : undefined;
+    !limits.chunkBytes && limits.accept.length > 0 ? limits.accept.join(",") : undefined;
   const [text, setText] = React.useState(() => getDraft(draftKey));
   const [attachments, setAttachments] = React.useState(() =>
     getStagedAttachments(draftKey)
@@ -302,6 +302,14 @@ export function ChatInput({
   }, [draftKey]);
 
   const handleSend = React.useCallback(async () => {
+    // A paste can still be staging when Enter arrives. Never send its text
+    // ahead of the file, or to a different draft after navigation.
+    await stagingQueueRef.current;
+    if (
+      activeDraftContextRef.current.draftKey !== draftKey ||
+      activeDraftContextRef.current.storageScope !== storageScope ||
+      authScope() !== storageScope
+    ) return;
     // Read the live refs instead of the values captured by the last render.
     // A keydown can follow an input or async attachment update before React
     // commits another render; using captured state in that window silently

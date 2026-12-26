@@ -159,6 +159,9 @@ fn submit_edit(mut s: zlo.State, thread: str, other: bool) {
     let item = if s.compose.boxes[i].queue.editing is .Some(e) && !e.saving && !busy(s, thread) { e.item.clone() } else { return }
     let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
     if out.text.trim().is_empty() && out.files.is_empty() { return }
+    if zlo.computers.focus.remote(s) {
+        if (try zlo.client.attachments.local_paths_for_remote(out.files)) is .Err(e) { zlo.compose.set_error(mut s, thread, e.message); return }
+    }
     let q = doc(s, thread)
     if !can_take(q, item) { edit_gone(mut s, thread); return }
     // Whatever Settings, Follow-ups says: this Enter always saves, this Ctrl+Enter always steers.
@@ -266,11 +269,12 @@ priv fn change(c: zlo.client.Client, thread: str, action: zlo.client.orchestrati
     try { .Ok(zlo.client.orchestration.mutate_queue(c, thread, action)?) } catch { f => .Err(f) }
 }
 
-fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+fn run(move job: Job, c: zlo.client.Client, cancel: std.tasks.CancelToken) -> Msg needs { zlo.client.Wire, std.sys.Fs } {
     match move job {
         .Act { thread, words, action } => { let answer = change(c, thread, action); .Acted { thread, words, answer } }
         .Save { thread, turn, item, text, files, roots, then_send } => {
-            let attachments = [zlo.client.Json { text: std.json.encode(f.to_wire()) } for f in files]
+            let ready = zlo.client.attachments.prepare(c, thread, files, cancel) catch { f => return .Saved { thread, turn, saved: .Err(f), sent: .None } }
+            let attachments = [zlo.client.Json { text: std.json.encode(f) } for f in ready]
             let first = change(c, thread, .Edit { item_id: item.clone(), text, attachments, mention_roots: roots })
             let sent: Option<Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>> = if then_send && first is .Ok(_) { .Some(change(c, thread, .SendNow(item))) } else { .None }
             .Saved { thread, turn, saved: first, sent }

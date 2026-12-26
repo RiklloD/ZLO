@@ -47,6 +47,8 @@ fn turn_of(sign: zlo.mission.sky.Sign) -> f32 {
 
 /// Less of a body than this and it takes no press: another stands there.
 const IN_REACH: f32 = 0.3
+/// A planet takes a press a little past its rim.
+const PLANET_REACH: f32 = 1.08
 /// Over or under its moon a name begins this far before it.
 const OVER: f32 = 12.0
 
@@ -343,7 +345,12 @@ fn Rig.set_planet(mut r: Rig, mut set: Set, look: Look, lens: Lens, i: u64, at: 
     let rect = if tag.spot < SHORTER { whole[tag.spot] } else { short[tag.spot - SHORTER] }
     tag.name = [(rect.x0 + rect.x1 - NAME_W) / 2.0, rect.y0]
     tag.k = k
-    if show > IN_REACH { tag.place(seen.at, rs * 1.08) } else { tag.no_disc() }
+    if show > IN_REACH { tag.place(seen.at, rs * PLANET_REACH) } else { tag.no_disc() }
+    // The lift must not take the lower rim away from the pointer that raised it.
+    // Project it anew so turning or zooming the garden still moves the hit area.
+    r.globes[i].resting = if tag.r > 0.0 && r.globes[i].held.to > 0.0 {
+        lens.see([at[0], lift(r.globes[i].r.x), at[2]])
+    } else { .None }
     r.globes[i].tag = tag
     set.names.push(Named {
         whose: .Globe(i), rect, moves: open <= 0.02, whole, short
@@ -352,6 +359,11 @@ fn Rig.set_planet(mut r: Rig, mut set: Set, look: Look, lens: Lens, i: u64, at: 
         depth: seen.depth
         pointed: is_profile(look.hover, r.globes[i].id)
     })
+}
+
+pub fn Globe.over_resting_disc(g: Globe, x: f32, y: f32) -> bool {
+    let .Some(base) = g.resting else { return false }
+    g.tag.r > 0.0 && std.f32.hypot(x - base.at[0], y - base.at[1]) <= g.r.x * base.scale * PLANET_REACH
 }
 
 /// One moon, the light that goes round it at work, its pebbles and its name.

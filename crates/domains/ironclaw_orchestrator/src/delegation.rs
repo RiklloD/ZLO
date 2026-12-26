@@ -179,9 +179,15 @@ fn trimmed(v: &Option<String>) -> Option<String> {
 impl Engine {
     /// The live catalog for `scope`, merged across registered runtimes.
     pub(crate) async fn catalog(&self, scope: &ThreadScope) -> Vec<(RuntimeId, CatalogProvider)> {
+        // Side by side: a cold list starts that agent's program, and one slow
+        // CLI must not hold up the others.
+        let read = self.all_runtimes().into_iter().map(|runtime| async move {
+            let list = runtime.catalog(scope).await;
+            (runtime, list)
+        });
         let mut out = Vec::new();
-        for runtime in self.all_runtimes() {
-            match runtime.catalog(scope).await {
+        for (runtime, list) in futures::future::join_all(read).await {
+            match list {
                 Ok(list) => out.extend(list.into_iter().map(|p| (runtime.id(), p))),
                 Err(error) => tracing::debug!(%error, "orchestrator catalog read failed"),
             }

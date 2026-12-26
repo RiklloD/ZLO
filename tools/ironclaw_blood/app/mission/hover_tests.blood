@@ -1,0 +1,58 @@
+/// Pointer motion with the camera sway of a live window. Still pictures skip it.
+namespace zlo.mission.stage
+
+fn ring() -> zlo.State {
+    let map = zlo.scenes.data.map([zlo.scenes.data.profile("p$i", "Planet $i", 0, []) for i in 0u64..13], [])
+    let s = garden_of(move map, 1352.0, 849.0)
+    s.fixture = false
+    s.window.active = true
+    s
+}
+
+/// Check every frame: losing the hover and gaining it back makes the cursor flicker.
+fn stays_lit(mut s: zlo.State, id: str) {
+    for _ in 0u64..120 {
+        let _ = frames(mut s, 1)
+        assert s.mission.hover == .Some(.Profile(id.clone()))
+        assert cursor(s, viewport()) == .Some(1)
+    }
+    assert zlo.mission.nova.attends(s) == .Some(id.clone())
+    assert s.mission.rig.scene.block[38] > 1.0 // the shader's beam strength
+    assert frames(mut s, 2) == 0
+}
+
+test "a fast move onto a back planet keeps the hand and the light" {
+    let s = ring()
+    hover(mut s, 30.0, 795.0)
+    land(mut s)
+    let at = at_planet(s, "p7")
+    assert at[0] > 800.0 && at[1] < 180.0 && at[2] > 0.0
+    hover(mut s, at[0] + at[2] * 0.4, at[1])
+    stays_lit(mut s, "p7")
+    // Turning the garden still takes the planet away from a stationary pointer.
+    s.mission.rig.circle(0.25, false)
+    land(mut s)
+    assert s.mission.hover is .None && cursor(s, viewport()) == .Some(0)
+}
+
+test "a planet rising under the pointer keeps the lower part of its disc pressable" {
+    let s = ring()
+    let w = ui.Scene.new<zlo.Msg>(s.window.w, s.window.h)
+    defer w.close()
+    zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns }])
+    let back = at_planet(s, "p7")
+    let front = at_planet(s, "p0")
+    // Cross the title bar, then re-enter from outside the window without intermediate moves.
+    zlo.hand.act(mut s, mut w, [.Move { x: front[0], y: front[1] }])
+    assert s.mission.hover == .Some(.Profile("p0")) && cursor(s, w.hovered()) == .Some(1)
+    zlo.hand.act(mut s, mut w, [.Move { x: 700.0, y: 14.0 }, .Move { x: -1.0, y: -1.0 }])
+    assert s.mission.hover is .None && w.hovered().is_none()
+    let (x, y) = (back[0], back[1] + back[2] * 0.8)
+    zlo.hand.act(mut s, mut w, [.Move { x, y }])
+    assert w.hovered() == viewport()
+    stays_lit(mut s, "p7")
+    let raised = at_planet(s, "p7")
+    assert y > raised[1] + raised[2]
+    zlo.hand.act(mut s, mut w, [.Down { x, y }, .Up { x, y }])
+    assert focus(s) == "p7"
+}

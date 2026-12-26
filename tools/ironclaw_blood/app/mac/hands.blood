@@ -11,15 +11,23 @@ pub struct Part {
 
 /// Tells macOS whether a drop has somewhere to go, when that changed; without a draft the pointer says no.
 pub fn reach(mut s: zlo.State, host: u64) needs { zlo.host.Mac } {
-    let takes = zlo.mac.snaps.landing(s) is .Some(_)
+    let takes = landing(s) is .Some(_)
     if s.mac.hands.takes == .Some(takes) || zlo.host.Mac.hands(host, if takes { 1 } else { 0 }) == 0 { return }
     s.mac.hands.takes = .Some(takes)
+}
+
+fn landing(s: zlo.State) -> Option<str> {
+    if s.chat.stage.is_empty() && zlo.mission.sheet.shown(s) && !zlo.mission.sheet.full(s) {
+        if zlo.mission.sheet.hears(s) && zlo.mission.ask.takes_words(s) is .None { return zlo.mission.sheet.thread(s) }
+        return .None
+    }
+    zlo.mac.snaps.landing(s)
 }
 
 /// `list`: the files' addresses, a line each.
 pub fn dropped(mut s: zlo.State, list: str) {
     s.mac.hands.over = false
-    if zlo.mac.snaps.landing(s) is .Some(thread) { zlo.on(mut s, .Compose(.Files(.Dropped { thread, list: list.clone() }))) }
+    if landing(s) is .Some(thread) { zlo.on(mut s, .Compose(.Files(.Dropped { thread, list: list.clone() }))) }
 }
 
 /// How much wider the fingers went since the last word, or `end`.

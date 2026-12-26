@@ -194,7 +194,7 @@
       "secret_name": "llm_openrouter_api_key",
       "key_url": "https://openrouter.ai/settings/keys",
       "display_name": "OpenRouter",
-      "can_list_models": false
+      "can_list_models": true
     }
   },
   {
@@ -319,7 +319,7 @@
       "secret_name": "llm_deepseek_api_key",
       "key_url": "https://platform.deepseek.com/api_keys",
       "display_name": "DeepSeek",
-      "can_list_models": false
+      "can_list_models": true
     }
   },
   {
