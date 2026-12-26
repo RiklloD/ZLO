@@ -422,6 +422,9 @@ mod tests {
 
         // Decoded once: an escaped reference is text, not another reference.
         assert_eq!(strip_xml_tags("<t>&amp;lt; &amp;#39;</t>"), "&lt; &#39;");
+
+        // A bare `>` is legal text.
+        assert_eq!(strip_xml_tags("<t>a>b > c</t>"), "a>b > c");
     }
 
     /// The decompression caps bound the XML, so they bound the extracted text
@@ -487,13 +490,13 @@ mod tests {
             r#"<sst><si/><si><t/></si>"#,
             r#"<si><r><rPr><b/></rPr><t>AT&amp;</t></r><r><t xml:space="preserve">T &gt; it&#39;s</t></r>"#,
             r#"<rPh sb="0" eb="1"><t>kana</t></rPh><phoneticPr fontId="1"/></si>"#,
-            r#"<si><t>&#x20AC;5</t></si></sst>"#,
+            r#"<si><t>&#x20AC;>5</t></si></sst>"#,
         );
         let sheet = concat!(
             r#"<worksheet><sheetData><row r="1">"#,
             r#"<c r="A1" t="s"><v>2</v></c><c r="B1" t="s"><v>0</v></c>"#,
             r#"<c r="C1" t="s"><v>1</v></c><c r="D1" t="s"><v>3</v></c>"#,
-            r#"<c r="E1" t="str"><f>A1&amp;"x"</f><v>R&amp;D &gt; it&#39;s &#x20AC;</v></c>"#,
+            r#"<c r="E1" t="str"><f>A1&amp;"x"</f><v>R&amp;D > it&#39;s &#x20AC;</v></c>"#,
             r#"</row></sheetData></worksheet>"#,
         );
         let workbook = zip_with_entries(&[
@@ -506,7 +509,9 @@ mod tests {
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 Some("a.xlsx"),
             ),
-            DocumentExtraction::Text("AT&T > it's\t\t\t\u{20AC}5\tR&D > it's \u{20AC}".to_string())
+            DocumentExtraction::Text(
+                "AT&T > it's\t\t\t\u{20AC}>5\tR&D > it's \u{20AC}".to_string()
+            )
         );
     }
 
@@ -517,7 +522,11 @@ mod tests {
         let bomb = "x".repeat(MAX_DECOMPRESSED_ENTRY as usize + 1);
         let workbook = zip_with_entries(&[
             ("xl/sharedStrings.xml", "<sst><si/><si><t/></si></sst>"),
-            ("xl/worksheets/sheet1.xml", &bomb),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>"#,
+            ),
+            ("xl/worksheets/sheet2.xml", &bomb),
         ]);
         assert!(matches!(
             extract_document(

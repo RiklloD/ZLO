@@ -208,7 +208,8 @@ pub(crate) fn extract_xlsx(data: &[u8]) -> Result<String, String> {
             }
         };
         let text = parse_xlsx_sheet(&xml, &shared_strings);
-        if !text.is_empty() {
+        // Cells that point at empty strings leave only tabs and newlines.
+        if !text.trim().is_empty() {
             all_text.push(text);
         }
     }
@@ -219,7 +220,7 @@ pub(crate) fn extract_xlsx(data: &[u8]) -> Result<String, String> {
         let texts: Vec<&str> = shared_strings
             .iter()
             .map(String::as_str)
-            .filter(|text| !text.is_empty())
+            .filter(|text| !text.trim().is_empty())
             .collect();
         if !texts.is_empty() {
             return Ok(texts.join("\n"));
@@ -321,7 +322,8 @@ pub(crate) fn strip_xml_tags(xml: &str) -> String {
             '<' => {
                 in_tag = true;
             }
-            '>' => {
+            // Outside a tag a bare `>` is legal text, not markup.
+            '>' if in_tag => {
                 in_tag = false;
                 // Add space between tag-delimited text runs
                 if !last_was_space && !result.is_empty() {
@@ -367,7 +369,8 @@ pub(crate) fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
                 in_tag = true;
                 tag_name.clear();
             }
-            '>' => {
+            // Outside a tag a bare `>` is legal text, not markup.
+            '>' if in_tag => {
                 in_tag = false;
                 let self_closing = tag_name.ends_with('/');
                 let name = tag_name
@@ -421,7 +424,8 @@ pub(crate) fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> String {
                 in_tag = true;
                 tag_buf.clear();
             }
-            '>' => {
+            // Outside a tag a bare `>` is legal text, not markup.
+            '>' if in_tag => {
                 in_tag = false;
                 let tag = tag_buf.trim().to_string();
                 if tag == "row" || tag.starts_with("row ") {
