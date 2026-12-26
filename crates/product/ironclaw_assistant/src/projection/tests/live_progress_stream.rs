@@ -5,7 +5,10 @@ use ironclaw_loop_contracts::{
     LoopHostMilestoneKind, LoopHostMilestoneSink, LoopSafeSummary,
 };
 use ironclaw_turns::{CapabilityActivityId, LoopExitId, TurnId};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 struct LiveProjectionFixture {
     user_id: UserId,
@@ -469,6 +472,101 @@ async fn next_live_text(subscription: &mut ProjectionStreamSubscription) -> Stri
             return body.clone();
         }
     }
+}
+
+struct CountingTurnEventSource {
+    source: FakeTurnEventSource,
+    reads: AtomicUsize,
+}
+
+#[async_trait]
+impl TurnEventProjectionSource for CountingTurnEventSource {
+    async fn read_turn_events_after(
+        &self,
+        scope: &TurnScope,
+        owner_user_id: Option<&UserId>,
+        after: Option<TurnEventCursor>,
+        limit: usize,
+    ) -> Result<TurnEventPage, TurnError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.source
+            .read_turn_events_after(scope, owner_user_id, after, limit)
+            .await
+    }
+
+    async fn read_turn_event_log_after(
+        &self,
+        after: Option<TurnEventCursor>,
+        limit: usize,
+    ) -> Result<TurnEventPage, TurnError> {
+        self.source.read_turn_event_log_after(after, limit).await
+    }
+}
+
+/// Words come some thirty times a second and say nothing about the run: they
+/// must not read the turn journal each time. A change of a run still does.
+#[tokio::test(start_paused = true)]
+async fn streamed_words_do_not_read_the_turn_journal_each_time() {
+    let mut fixture = live_projection_fixture("webui-text-journal");
+    let run_id = TurnRunId::new();
+    let state = turn_run_state(&fixture.scope, &fixture.user_id, run_id, TurnEventCursor(1));
+    let source = Arc::new(CountingTurnEventSource {
+        source: FakeTurnEventSource { events: Vec::new() },
+        reads: AtomicUsize::new(0),
+    });
+    let event =
+        TurnLifecycleEvent::from_run_state(&state, ironclaw_turns::TurnEventKind::Submitted, None);
+    fixture.services = fixture
+        .services
+        .with_turn_events(source.clone(), Arc::new(FakeTurnCoordinator { state }));
+    let mut subscription = fixture
+        .services
+        .product_event_stream()
+        .subscribe(ProjectionSubscriptionRequest {
+            actor: TurnActor::new(fixture.user_id.clone()),
+            scope: fixture.scope.clone(),
+            after_cursor: None,
+        })
+        .await
+        .unwrap();
+    let publish = async |text: String| {
+        fixture
+            .sink
+            .publish_loop_milestone(LoopHostMilestone {
+                scope: fixture.scope.clone(),
+                actor: None,
+                turn_id: TurnId::new(),
+                run_id,
+                loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
+                kind: LoopHostMilestoneKind::ModelTextDelta { safe_text: text },
+            })
+            .await
+            .unwrap();
+    };
+    publish("words 0".to_string()).await;
+    next_live_text(&mut subscription).await;
+    let opened = source.reads.load(Ordering::Relaxed);
+
+    for n in 1..=20 {
+        publish(format!("words {n}")).await;
+        assert_eq!(
+            next_live_text(&mut subscription).await,
+            format!("words {n}")
+        );
+    }
+    assert_eq!(source.reads.load(Ordering::Relaxed), opened);
+
+    let wakes = fixture.services.turn_event_wake_sink();
+    wakes.publish(event).await.unwrap();
+    publish("after the wake".to_string()).await;
+    next_live_text(&mut subscription).await;
+    let woken = source.reads.load(Ordering::Relaxed);
+    assert!(woken > opened, "a wake reads the journal");
+
+    tokio::time::advance(TURN_EVENT_RECHECK_INTERVAL).await;
+    publish("a second later".to_string()).await;
+    next_live_text(&mut subscription).await;
+    assert!(source.reads.load(Ordering::Relaxed) > woken);
 }
 
 #[tokio::test]
