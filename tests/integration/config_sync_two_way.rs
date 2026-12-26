@@ -722,14 +722,34 @@ async fn automations_cross_both_ways_paused_and_the_original_never_runs_twice() 
     assert!(other.routine(box_routine).await.is_none());
     assert!(settled(&mac, &other).await);
 
-    // A cron schedule whose year has passed is not taken as a change: the
-    // running original keeps its own schedule and next run.
-    let before = mac.routine(mac_routine).await.expect("original");
-    let mut used_up = other.routine(mac_routine).await.expect("copy");
-    used_up.schedule = ironclaw_triggers::TriggerSchedule::Cron {
+    // A finished routine whose cron year has passed still reaches a computer
+    // that lacks it: paused, never due, and the two settle.
+    let past_year = ironclaw_triggers::TriggerSchedule::Cron {
         expression: "0 0 8 1 1 * 2020".to_string(),
         timezone: "UTC".to_string(),
     };
+    let mut finished = mac.routine(mac_routine).await.expect("original");
+    finished.trigger_id = ironclaw_triggers::TriggerId::new();
+    finished.schedule = past_year.clone();
+    finished.state = ironclaw_triggers::TriggerState::Completed;
+    let finished_id = finished.trigger_id;
+    mac.runtime
+        .trigger_repository()
+        .upsert_trigger(finished)
+        .await
+        .expect("finished routine");
+    pass(&mac, &other).await;
+    let copy = other.routine(finished_id).await.expect("finished copy");
+    assert_eq!(copy.state, ironclaw_triggers::TriggerState::Paused);
+    assert_eq!(copy.schedule, past_year);
+    assert!(other.due_routines().await.is_empty());
+    assert!(settled(&mac, &other).await);
+
+    // Such a schedule is not taken as a change: the running original keeps its
+    // own schedule and next run.
+    let before = mac.routine(mac_routine).await.expect("original");
+    let mut used_up = other.routine(mac_routine).await.expect("copy");
+    used_up.schedule = past_year;
     other
         .runtime
         .trigger_repository()

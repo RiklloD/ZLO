@@ -254,11 +254,13 @@ impl AutomationsDomainHandler {
                     .get_trigger(tenant.clone(), id)
                     .await
                     .map_err(store_error)?;
-                // A new or changed schedule must still have a slot ahead:
-                // without one the `unwrap_or(now)` below would fire it at once.
+                // A schedule changed on a routine here must still have a slot
+                // ahead: without one the `unwrap_or(now)` below would fire it
+                // at once. A new copy arrives paused and cannot be resumed
+                // without a slot, so a used-up one is taken as it is.
                 if existing
                     .as_ref()
-                    .is_none_or(|record| record.schedule != definition.schedule)
+                    .is_some_and(|record| record.schedule != definition.schedule)
                 {
                     definition.schedule.validate_new().map_err(store_error)?;
                 }

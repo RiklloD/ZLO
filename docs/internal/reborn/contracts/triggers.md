@@ -69,8 +69,10 @@ V1 schedule shape is cron-backed schedule intake only.
 - The create path must reject invalid schedules before persistence, not at poll time.
 - A cron schedule with no future slot (a seven-field expression whose year has
   passed) is rejected only when a schedule is created or changed, including a
-  changed schedule taken by settings sync. A stored schedule runs out as time
-  passes, so reading a record never applies this check: the row stays listable,
+  changed schedule taken by settings sync. A routine sync brings to a computer
+  that does not have it is a copy, not a creation: it arrives `Paused` even when
+  its schedule has run out. A stored schedule runs out as time passes, so
+  reading a record never applies this check: the row stays listable,
   `next_slot_after` returns no slot, and the trigger becomes `Completed` when
   the run of its last slot is cleared. Resuming a paused trigger whose schedule
   has run out is refused and leaves it `Paused`.
