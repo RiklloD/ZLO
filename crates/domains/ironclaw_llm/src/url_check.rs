@@ -1,25 +1,4 @@
 //! Base-URL SSRF validation for provider model-discovery requests.
-//!
-//! This is the operator base-URL policy applied at the model-listing **egress
-//! point** in [`crate::rig_adapter`] — which both the Reborn provider
-//! probe/list/test path and the v1 `/v1/models` proxy reach through
-//! `LlmProvider::list_models`. It mirrors the binary's `validate_operator_base_url`
-//! (`src/config/helpers.rs`, `AllowPrivateNetwork` posture) so the same policy
-//! runs even though this crate cannot depend on the binary.
-//!
-//! What this enforces:
-//! - URL parses; scheme is `http` or `https`.
-//! - The host — a literal IP **or a hostname resolved via DNS** — is not in the
-//!   `AlwaysBlocked` class: cloud-metadata (`169.254.169.254`), link-local,
-//!   multicast, the unspecified `0.0.0.0`/`::`. This is what stops a hostname
-//!   that *resolves* to a blocked address from reaching it.
-//! - Non-TLS `http` is allowed only for localhost or private/loopback endpoints
-//!   (so self-hosted Ollama keeps working) and rejected for public hosts.
-//!
-//! Private/loopback IPs are intentionally allowed (self-hosted Ollama, vLLM).
-//! When DNS is globally unavailable (egress-proxy / offline environments that
-//! resolve on the caller's behalf), IP validation is skipped — the syntactic
-//! checks still apply and the proxy resolves at request time.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -40,10 +19,9 @@ pub(crate) struct ValidatedModelsUrl {
 
 /// Validate a base/endpoint URL before issuing an outbound model-discovery
 /// request. This is the operator base-URL SSRF policy applied at the egress
-/// point (mirrors the binary's `validate_operator_base_url` with the
-/// `AllowPrivateNetwork` posture), so the Reborn provider probe/list/test path
-/// and the v1 `/v1/models` proxy — which both reach `LlmProvider::list_models`
-/// — are covered in one place.
+/// point (the `AllowPrivateNetwork` posture), so the Reborn provider
+/// probe/list/test path and the v1 `/v1/models` proxy — which both reach
+/// `LlmProvider::list_models` — are covered in one place.
 ///
 /// Enforced: parses; scheme is http/https; the host, whether a literal IP **or
 /// a hostname resolved via DNS**, is not in the `AlwaysBlocked` class

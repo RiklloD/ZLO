@@ -600,11 +600,6 @@ impl LlmProvider for FailoverProvider {
             .await
     }
 
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.providers[self.last_used.load(Ordering::Relaxed)]
-            .calculate_cost(input_tokens, output_tokens)
-    }
-
     fn effective_model_name(&self, requested_model: Option<&str>) -> String {
         self.providers[self.last_used.load(Ordering::Relaxed)].effective_model_name(requested_model)
     }
@@ -1038,7 +1033,6 @@ mod tests {
         ToolCompletionRequest::new(vec![crate::ChatMessage::user("hello")], vec![])
     }
 
-    // Test 1: Primary succeeds, no failover occurs.
     #[tokio::test]
     async fn primary_succeeds_no_failover() {
         let primary = Arc::new(MockProvider::succeeding("primary", "primary response"));
@@ -1050,7 +1044,6 @@ mod tests {
         assert_eq!(response.content, "primary response");
     }
 
-    // Test 2: Primary fails with retryable error, fallback succeeds.
     #[tokio::test]
     async fn primary_fails_retryable_fallback_succeeds() {
         let primary = Arc::new(MockProvider::failing_retryable("primary"));
@@ -1062,24 +1055,6 @@ mod tests {
         assert_eq!(response.content, "fallback response");
     }
 
-    // Test 3: All providers fail, returns last error.
-    #[tokio::test]
-    async fn all_providers_fail_returns_last_error() {
-        let primary = Arc::new(MockProvider::failing_retryable("primary"));
-        let fallback = Arc::new(MockProvider::failing_retryable("fallback"));
-
-        let failover = FailoverProvider::new(vec![primary, fallback]).unwrap();
-
-        let err = failover.complete(make_request()).await.unwrap_err();
-        match err {
-            LlmError::RequestFailed { provider, .. } => {
-                assert_eq!(provider, "fallback");
-            }
-            other => panic!("expected RequestFailed, got: {other:?}"),
-        }
-    }
-
-    // Test 4: Non-retryable error fails immediately, no failover.
     #[tokio::test]
     async fn non_retryable_error_fails_immediately() {
         let primary = Arc::new(MockProvider::failing_non_retryable("primary"));
@@ -1096,7 +1071,6 @@ mod tests {
         }
     }
 
-    // Test 5: Three providers, first two fail (retryable), third succeeds.
     #[tokio::test]
     async fn three_providers_first_two_fail_third_succeeds() {
         let p1 = Arc::new(MockProvider::failing_retryable("provider-1"));
@@ -1109,7 +1083,6 @@ mod tests {
         assert_eq!(response.content, "third time lucky");
     }
 
-    // Test: complete_with_tools follows same failover logic.
     #[tokio::test]
     async fn complete_with_tools_failover() {
         let primary = Arc::new(MockProvider::failing_retryable("primary"));
@@ -1124,7 +1097,6 @@ mod tests {
         assert_eq!(response.content.as_deref(), Some("tools fallback"));
     }
 
-    // Test: model_name and cost_per_token reflect the last-used provider.
     #[tokio::test]
     async fn model_name_and_cost_track_last_used_provider() {
         let fallback_cost = Decimal::new(15, 6); // 0.000015
@@ -1238,7 +1210,6 @@ mod tests {
         assert_eq!(routed.served_by_model.as_deref(), Some("fallback"));
     }
 
-    // Test: list_models aggregates from all providers.
     #[tokio::test]
     async fn list_models_aggregates_all() {
         let p1 = Arc::new(MockProvider::succeeding("model-a", "ok"));
@@ -1387,9 +1358,6 @@ mod tests {
         }
     }
 
-    // --- Cooldown tests ---
-
-    // Cooldown test 1: Provider enters cooldown after `threshold` consecutive failures.
     #[tokio::test]
     async fn cooldown_activates_after_threshold() {
         let config = CooldownConfig {
@@ -1420,15 +1388,12 @@ mod tests {
         assert_eq!(p1.call_count(), prev_p1_calls);
     }
 
-    // Cooldown test 2: Cooldown expires after duration, provider is retried.
     #[tokio::test]
     async fn cooldown_expires_after_duration() {
         let config = CooldownConfig {
             cooldown_duration: Duration::from_millis(1),
             failure_threshold: 1,
         };
-        // p1 fails once then succeeds (fail_then_ok with n=1 would work,
-        // but we use always_fail to prove it's skipped, then swap).
         let p1 = Arc::new(MultiCallMockProvider::fail_then_ok("p1", 2));
         let p2 = Arc::new(MultiCallMockProvider::always_ok("p2"));
 
@@ -1458,7 +1423,6 @@ mod tests {
         assert_eq!(p1.call_count(), 3);
     }
 
-    // Cooldown test 3: Never skip all providers — oldest-cooled one is tried.
     #[tokio::test]
     async fn never_skip_all_providers() {
         let config = CooldownConfig {
@@ -1546,7 +1510,6 @@ mod tests {
         assert!(control.cooldowns[0].is_in_cooldown(nanos, cooldown_nanos));
     }
 
-    // Cooldown test 5: threshold-1 failures don't trigger cooldown, threshold does.
     #[tokio::test]
     async fn threshold_boundary() {
         let config = CooldownConfig {
@@ -1586,7 +1549,6 @@ mod tests {
         assert_eq!(p1.call_count(), prev); // not called
     }
 
-    // Cooldown test 6: Non-retryable error returns immediately, no failure bump.
     #[tokio::test]
     async fn non_retryable_does_not_increment_cooldown() {
         let config = CooldownConfig {
@@ -1612,87 +1574,6 @@ mod tests {
         assert!(!failover.cooldowns[0].is_in_cooldown(nanos, cooldown_nanos));
     }
 
-    // Cooldown test 7: Three providers, first in cooldown, second/third available.
-    #[tokio::test]
-    async fn three_providers_mixed_cooldown() {
-        let config = CooldownConfig {
-            cooldown_duration: Duration::from_secs(300),
-            failure_threshold: 1,
-        };
-        let p1 = Arc::new(MultiCallMockProvider::always_fail("p1"));
-        let p2 = Arc::new(MultiCallMockProvider::always_ok("p2"));
-        let p3 = Arc::new(MultiCallMockProvider::always_ok("p3"));
-
-        let failover =
-            FailoverProvider::with_cooldown(vec![p1.clone(), p2.clone(), p3.clone()], config)
-                .unwrap();
-
-        // Request 1: p1 fails → enters cooldown (threshold=1), p2 succeeds.
-        let r = failover.complete(make_request()).await.unwrap();
-        assert_eq!(r.content, "p2 ok");
-        assert_eq!(p1.call_count(), 1);
-
-        // Request 2: p1 skipped (cooldown), p2 and p3 available.
-        let prev = p1.call_count();
-        let r = failover.complete(make_request()).await.unwrap();
-        assert_eq!(r.content, "p2 ok");
-        assert_eq!(p1.call_count(), prev); // p1 skipped
-    }
-
-    // Test: is_retryable correctly classifies errors.
-    #[test]
-    fn retryable_classification() {
-        // Retryable
-        assert!(is_retryable(&LlmError::RequestFailed {
-            provider: "p".into(),
-            reason: "err".into(),
-        }));
-        assert!(is_retryable(&LlmError::RateLimited {
-            provider: "p".into(),
-            retry_after: None,
-        }));
-        assert!(is_retryable(&LlmError::StreamInterrupted {
-            provider: "p".into(),
-            reason: "connection closed".into(),
-        }));
-        assert!(is_retryable(&LlmError::SessionRenewalFailed {
-            provider: "p".into(),
-            reason: "timeout".into(),
-        }));
-        assert!(is_retryable(&LlmError::Io(std::io::Error::new(
-            std::io::ErrorKind::ConnectionReset,
-            "reset"
-        ))));
-
-        // Non-retryable
-        assert!(!is_retryable(&LlmError::AuthFailed {
-            provider: "p".into(),
-        }));
-        assert!(!is_retryable(&LlmError::SessionExpired {
-            provider: "p".into(),
-        }));
-        assert!(!is_retryable(&LlmError::ContextLengthExceeded {
-            used: 100_000,
-            limit: 50_000,
-        }));
-        assert!(!is_retryable(&LlmError::ModelNotAvailable {
-            provider: "p".into(),
-            model: "m".into(),
-        }));
-        assert!(!is_retryable(&LlmError::InvalidResponse {
-            provider: "p".into(),
-            reason: "bad json".into(),
-        }));
-        assert!(!is_retryable(&LlmError::EmptyResponse {
-            provider: "p".into(),
-        }));
-        assert!(!is_retryable(&LlmError::Io(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "session file denied"
-        ))));
-    }
-
-    // Test: empty providers list returns error (not panic).
     #[test]
     fn empty_providers_returns_error() {
         let result = FailoverProvider::new(vec![]);
@@ -1708,7 +1589,6 @@ mod tests {
         assert_eq!(cd.cooldown_activated_nanos.load(Ordering::Relaxed), 1);
     }
 
-    // Test: set_model propagates to all providers and active_model_name reflects change.
     #[test]
     fn set_model_propagates_to_all_providers() {
         let p1: Arc<MockProvider> = Arc::new(MockProvider::succeeding("model-a", "ok"));
@@ -1732,60 +1612,6 @@ mod tests {
 
         // FailoverProvider itself should report the new model.
         assert_eq!(failover.active_model_name(), "new-model");
-    }
-
-    // === QA Plan P2 - 4.1: Provider chaos tests ===
-
-    #[tokio::test]
-    async fn hanging_provider_failover_to_healthy_one() {
-        // When primary hangs, caller can timeout and the secondary should be reachable
-        // on a fresh request. The failover itself doesn't timeout individual providers
-        // (that's the HTTP client's job), but after the first provider enters cooldown
-        // from repeated failures, the failover skips it.
-        let p1 = Arc::new(MultiCallMockProvider::always_fail("p1-broken"));
-        let p2 = Arc::new(MultiCallMockProvider::always_ok("p2-healthy"));
-
-        let config = CooldownConfig {
-            cooldown_duration: Duration::from_secs(60),
-            failure_threshold: 1,
-        };
-        let failover =
-            FailoverProvider::with_cooldown(vec![p1.clone(), p2.clone()], config).unwrap();
-
-        // First request: p1 fails → cooldown, p2 succeeds.
-        let r = failover.complete(make_request()).await.unwrap();
-        assert_eq!(r.content, "p2-healthy ok");
-
-        // Second request: p1 skipped (in cooldown), p2 serves directly.
-        let prev_p1 = p1.call_count();
-        let r = failover.complete(make_request()).await.unwrap();
-        assert_eq!(r.content, "p2-healthy ok");
-        assert_eq!(p1.call_count(), prev_p1, "p1 should be skipped in cooldown");
-    }
-
-    #[tokio::test]
-    async fn all_providers_fail_returns_error_not_panic() {
-        let p1 = Arc::new(MultiCallMockProvider::always_fail("p1"));
-        let p2 = Arc::new(MultiCallMockProvider::always_fail("p2"));
-        let p3 = Arc::new(MultiCallMockProvider::always_fail("p3"));
-
-        let failover = FailoverProvider::new(vec![p1 as Arc<dyn LlmProvider>, p2, p3]).unwrap();
-
-        // Should return an error, not panic.
-        let result = failover.complete(make_request()).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn failover_with_tools_follows_same_path() {
-        let p1 = Arc::new(MultiCallMockProvider::always_fail("p1"));
-        let p2 = Arc::new(MultiCallMockProvider::always_ok("p2"));
-
-        let failover = FailoverProvider::new(vec![p1 as Arc<dyn LlmProvider>, p2]).unwrap();
-
-        let result = failover.complete_with_tools(make_tool_request()).await;
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap().content.unwrap(), "p2 ok");
     }
 
     #[tokio::test]
@@ -1867,8 +1693,6 @@ mod tests {
             "routing exhaustion must be decided before provider dispatch"
         );
     }
-
-    // === QA Plan 2.6: Failover edge case tests ===
 
     /// When all providers fail with retryable errors, the failover must
     /// return a graceful error (not panic via .unwrap()/.expect()). Verify

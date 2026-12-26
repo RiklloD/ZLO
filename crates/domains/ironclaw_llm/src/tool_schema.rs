@@ -53,23 +53,12 @@ fn normalize_schema(
                 normalize_schema_recursive(prop_schema, strict_objects);
             }
         }
-        if strict_objects {
-            strip_strict_unsupported_keywords(&mut schema);
-            return schema;
-        }
     } else {
         normalize_schema_recursive(&mut schema, strict_objects);
     }
     if strict_objects {
         strip_strict_unsupported_keywords(&mut schema);
     }
-
-    // Diagnostic strict-mode validation lives in the main crate's
-    // `tools::schema_validator` and is exercised in CI tests there. The
-    // run-time `normalize_schema_strict` itself does not need it — invalid
-    // schemas remain usable (the LLM provider may reject them at request
-    // time) so the previous debug-log call has been intentionally dropped
-    // during the LLM-crate extraction.
     schema
 }
 

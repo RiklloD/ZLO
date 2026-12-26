@@ -110,7 +110,7 @@ const FROZEN_CONTRACT_NAMES: &[&str] = &[
 /// Names that are governed but whose *definition* the one-home half must not
 /// police, because an identically-named type legitimately exists elsewhere.
 ///
-/// Two entries. Four arrived with WS1.4, when `channel_adapter`, `external`,
+/// One entry. Four arrived with WS1.4, when `channel_adapter`, `external`,
 /// and `tool_adapter` came over from `ironclaw_host_api` — where this scan
 /// could not see them, because it governs only the owner crate's own
 /// definitions. **WS5's `conversations`/`threads` naming-trap row discharged
@@ -120,14 +120,14 @@ const FROZEN_CONTRACT_NAMES: &[&str] = &[
 /// deleted rather than repointed. What remains is recorded rather than silently
 /// passed, and names the colliding definition:
 ///
-/// - `ToolCall` / `ToolResult` — `ironclaw_llm::provider` (`src/provider.rs`).
-///   **Not the same concept.** The LLM pair is wire vocabulary: a tool call a
-///   *model* emitted and the result sent back to it, both `Serialize`. The
-///   extension pair is the in-process host→adapter invocation envelope, whose
-///   own module doc says "call vocabulary, not wire vocabulary: nothing here
-///   serializes". Two genuinely different types that happen to share the
-///   obvious English name; renaming either is a §5.1 type-name decision (WS10),
-///   not a contracts extraction.
+/// - `ToolCall` — `ironclaw_llm::provider` (`src/provider.rs`).
+///   **Not the same concept.** The LLM type is wire vocabulary: a tool call a
+///   *model* emitted, `Serialize`. The extension type is the in-process
+///   host→adapter invocation envelope, whose own module doc says "call
+///   vocabulary, not wire vocabulary: nothing here serializes". Two genuinely
+///   different types that happen to share the obvious English name;
+///   renaming either is a §5.1 type-name decision (WS10), not a contracts
+///   extraction.
 ///
 /// `ironclaw_conversations` still declares `AdapterInstallationId` and
 /// `ExternalEventId` beside the canonical pair, and this walk cannot see either:
@@ -136,7 +136,7 @@ const FROZEN_CONTRACT_NAMES: &[&str] = &[
 /// bounded strings the binding domain owns, not channel refs, so they are a
 /// naming overlap rather than a shadow contract — but they are invisible here,
 /// which is why the fact is written down instead of assumed.
-const COLLISION_EXEMPT: &[&str] = &["ToolCall", "ToolResult"];
+const COLLISION_EXEMPT: &[&str] = &["ToolCall"];
 
 /// The crate directory owning `path`, resolved through the crate inventory;
 /// `None` for a file that no crate of THIS workspace owns.

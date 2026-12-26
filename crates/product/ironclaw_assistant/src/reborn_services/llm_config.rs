@@ -290,9 +290,9 @@ pub(super) const LLM_BASE_URL_MAX_BYTES: usize = 2048;
 /// probed.
 ///
 /// Mirrors the `AllowPrivateNetwork` posture used at the model-discovery egress
-/// point (`ironclaw_llm`'s `check_models_url`) and the binary's
-/// `validate_operator_base_url`: a self-hosted provider on a loopback or private
-/// address (Ollama, vLLM) is the primary local use case and must be allowed.
+/// point (`ironclaw_llm`'s `check_models_url`): a self-hosted provider
+/// on a loopback or private address (Ollama, vLLM) is the primary local use case
+/// and must be allowed.
 /// Only the never-legitimate classes — cloud metadata / link-local, multicast,
 /// and the unspecified address — are rejected here. DNS-name hosts are resolved,
 /// re-validated, and pinned by the egress guard; this syntactic check only

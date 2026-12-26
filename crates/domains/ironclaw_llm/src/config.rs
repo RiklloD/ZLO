@@ -558,24 +558,10 @@ pub struct NearAiConfig {
     pub api_key: Option<SecretString>,
     /// Optional fallback model for failover.
     pub fallback_model: Option<String>,
-    /// Maximum number of retries for transient errors (default: 3).
-    pub max_retries: u32,
-    /// Consecutive failures before circuit breaker opens. None = disabled.
-    pub circuit_breaker_threshold: Option<u32>,
-    /// Seconds the circuit stays open before probing (default: 30).
-    pub circuit_breaker_recovery_secs: u64,
-    /// Enable in-memory response caching. Default: false.
-    pub response_cache_enabled: bool,
-    /// TTL in seconds for cached responses (default: 3600).
-    pub response_cache_ttl_secs: u64,
-    /// Max cached responses before LRU eviction (default: 1000).
-    pub response_cache_max_entries: usize,
     /// Cooldown duration in seconds for failover (default: 300).
     pub failover_cooldown_secs: u64,
     /// Consecutive failures before failover cooldown (default: 3).
     pub failover_cooldown_threshold: u32,
-    /// Enable cascade mode for smart routing. Default: true.
-    pub smart_routing_cascade: bool,
     /// Parameter names that NEAR AI does not support (currently only
     /// `"prompt_cache_key"` is honored here — see `nearai_chat.rs`).
     /// Listed parameters are stripped from requests before sending.
@@ -759,15 +745,8 @@ mod tests {
                 base_url: "https://cloud-api.near.ai".to_string(),
                 api_key: None,
                 fallback_model: None,
-                max_retries: 0,
-                circuit_breaker_threshold: None,
-                circuit_breaker_recovery_secs: 30,
-                response_cache_enabled: false,
-                response_cache_ttl_secs: 3600,
-                response_cache_max_entries: 1000,
                 failover_cooldown_secs: 300,
                 failover_cooldown_threshold: 3,
-                smart_routing_cascade: true,
                 unsupported_params: Vec::new(),
             },
             provider: None,

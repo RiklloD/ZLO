@@ -109,12 +109,12 @@ pub(crate) async fn exchange_copilot_token(
         let body = response.text().await.unwrap_or_default();
         tracing::warn!(
             status = %status,
-            body = %truncate_for_error(&body),
+            body = %ironclaw_common::truncate_preview(&body, 200),
             "Copilot: token exchange endpoint returned error"
         );
         return Err(GithubCopilotAuthError::Validation(format!(
             "Copilot token exchange failed: HTTP {status}: {}",
-            truncate_for_error(&body)
+            ironclaw_common::truncate_preview(&body, 200)
         )));
     }
 
@@ -220,20 +220,6 @@ impl CopilotTokenManager {
     }
 }
 
-fn truncate_for_error(body: &str) -> String {
-    const LIMIT: usize = 200;
-    if body.len() <= LIMIT {
-        return body.to_string();
-    }
-    // Walk back to a UTF-8 char boundary. Equivalent to the (still-unstable)
-    // `str::floor_char_boundary` used by the main crate's `crate::util`.
-    let mut end = LIMIT;
-    while end > 0 && !body.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &body[..end])
-}
-
 /// Format a reqwest error with its full causal chain for debugging.
 ///
 /// `reqwest::Error::to_string()` often just says "error sending request"
@@ -286,24 +272,6 @@ pub(crate) mod tests {
                 .any(|(key, value)| key == "User-Agent" && value == GITHUB_COPILOT_USER_AGENT)
         );
     }
-
-    #[test]
-    fn truncate_for_error_preserves_utf8_boundaries() {
-        let long = "日本語".repeat(100);
-        let truncated = truncate_for_error(&long);
-        assert!(truncated.ends_with("..."));
-        assert!(truncated.is_char_boundary(truncated.len() - 3));
-    }
-
-    #[test]
-    fn truncate_for_error_short_strings_unchanged() {
-        let short = "hello";
-        assert_eq!(truncate_for_error(short), "hello");
-    }
-
-    // --- poll_for_access_token response parsing ---
-
-    // --- CopilotTokenManager ---
 
     fn loopback_failure_client() -> reqwest::Client {
         let proxy = reqwest::Proxy::all("http://127.0.0.1:1").expect("valid loopback proxy");
@@ -401,8 +369,6 @@ pub(crate) mod tests {
             "token within buffer should trigger exchange"
         );
     }
-
-    // --- CopilotTokenResponse parsing ---
 
     #[test]
     fn parse_copilot_token_response() {
