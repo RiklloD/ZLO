@@ -68,6 +68,10 @@ pub trait InboundAttachmentLander: Send + Sync {
     /// owned reference proves the snapshot usable. Implementations keep a
     /// reconciliation window and bounded filesystem scan so recent in-flight
     /// work and unrelated workspace paths are never removed.
+    ///
+    /// Several thread scopes can share one workspace, so implementations delete
+    /// a batch only when it carries a record that this exact scope alone landed
+    /// it. A batch without a record, or with a different one, stays.
     async fn cleanup_stale(
         &self,
         thread_scope: &ThreadScope,

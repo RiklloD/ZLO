@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The orchestrator's database is at schema version 10; an older ZLO does not
   open it.
 
+### Fixed
+
+- Clean-up of old, unused attachments no longer deletes files that
+  conversations under another agent or project of the same user still use.
+  Attachments saved by earlier versions are always kept.
+
 ## [1.3.0] - 2026-08-19
 
 Stable promotion of `1.3.0-rc.2`, including the upgrade and container fixes

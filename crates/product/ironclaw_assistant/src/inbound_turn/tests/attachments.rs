@@ -11,7 +11,7 @@ use ironclaw_filesystem::{
 use ironclaw_host_api::product_adapter::auth::{AuthRequirement, ProtocolAuthEvidence};
 use ironclaw_host_api::{
     mount::{MountGrant, MountPermissions, MountView},
-    path::{MountAlias, VirtualPath},
+    path::{MountAlias, ScopedPath, VirtualPath},
 };
 use ironclaw_product_contracts::inbound::{
     ParsedProductInbound, ProductInboundEnvelope, ProductInboundPayload, TrustedInboundContext,
@@ -861,6 +861,98 @@ async fn native_attachment_path_rolls_back_landed_batch_when_message_acceptance_
             batch.as_str()
         );
     }
+}
+
+/// The sweep after a landed message lists threads of one scope over a workspace
+/// that other agents of the same user share: it reclaims that scope's own old
+/// orphan and leaves another agent's batch alone.
+#[tokio::test]
+async fn attachment_cleanup_after_a_message_keeps_batches_of_another_agent() {
+    let mounts = MountView::new(vec![MountGrant::new(
+        MountAlias::new("/workspace").unwrap(),
+        VirtualPath::new("/projects/workspace").unwrap(),
+        MountPermissions::read_write_list_delete(),
+    )])
+    .unwrap();
+    let filesystem = Arc::new(ScopedFilesystem::with_fixed_view(
+        Arc::new(InMemoryBackend::new()),
+        mounts,
+    ));
+    let scope = ThreadScope {
+        tenant_id: tenant_id(),
+        agent_id: AgentId::new("agent:alpha").unwrap(),
+        project_id: None,
+        owner_user_id: Some(user_id()),
+        mission_id: None,
+    };
+    let other_agent = ThreadScope {
+        agent_id: AgentId::new("agent:beta").unwrap(),
+        ..scope.clone()
+    };
+    let old_date = (chrono::Utc::now() - chrono::Duration::days(3))
+        .format("%Y-%m-%d")
+        .to_string();
+    let mut old_files = Vec::new();
+    for (owner, message_id) in [(&scope, "own-orphan"), (&other_agent, "other-agent")] {
+        let refs = ironclaw_attachments::land_inbound_attachments(
+            filesystem.as_ref(),
+            &owner.to_resource_scope(),
+            "/workspace",
+            &old_date,
+            message_id,
+            vec![InboundAttachment {
+                id: message_id.to_string(),
+                mime_type: "image/png".to_string(),
+                filename: Some("old.png".to_string()),
+                bytes: vec![1, 2, 3, 4],
+            }],
+            ironclaw_attachments::DEFAULT_MAX_ATTACHMENT_BYTES,
+        )
+        .await
+        .expect("old batch lands");
+        old_files.push(ScopedPath::new(refs[0].storage_key.clone().unwrap()).unwrap());
+    }
+    let service = DefaultInboundTurnService::new(
+        LandingBindingStub,
+        Arc::new(InMemorySessionThreadService::default()),
+        CapturingTurnCoordinator::default(),
+        Arc::new(RejectingInputEnqueue),
+    )
+    .with_inbound_attachments(Arc::new(ProjectScopedAttachmentLander::new(Arc::clone(
+        &filesystem,
+    ))));
+
+    let descriptor = attachment_descriptor("new-image", Some(4));
+    let envelope = user_message_envelope_with_descriptors("evt:cleanup", vec![descriptor.clone()]);
+    service
+        .accept_user_message_with_before_policy_and_attachments(
+            &envelope,
+            &NoopBeforeInboundPolicy,
+            vec![InboundAttachment {
+                id: descriptor.external_file_id,
+                mime_type: "image/png".to_string(),
+                filename: descriptor.filename,
+                bytes: vec![1, 2, 3, 4],
+            }],
+        )
+        .await
+        .expect("message with an attachment is accepted");
+
+    let resource_scope = scope.to_resource_scope();
+    assert!(
+        matches!(
+            filesystem.stat(&resource_scope, &old_files[0]).await,
+            Err(FilesystemError::NotFound { .. })
+        ),
+        "the scanned scope's own old orphan is reclaimed"
+    );
+    assert!(
+        filesystem
+            .stat(&resource_scope, &old_files[1])
+            .await
+            .is_ok(),
+        "another agent's batch must survive this scope's sweep"
+    );
 }
 
 /// Without a lander wired, a user message carrying inline bytes must fail

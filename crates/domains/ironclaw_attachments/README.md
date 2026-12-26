@@ -59,6 +59,13 @@ used to reimplement across three crates.
 - Writes go through the project-scoped filesystem authority — the same one the
   agent's file tools resolve through — so landing still requires an explicit
   mount grant even though this crate makes no authorization decision.
+- Stale cleanup never deletes a batch it cannot prove unreferenced. Agents and
+  projects of one user share a workspace, but the reference snapshot covers one
+  `ThreadScope`, so each batch carries an owner record
+  (`.ironclaw-attachment-owner-v1`, published in the same atomic subtree) and
+  cleanup deletes only old, unreferenced batches recorded for the scanned
+  scope. Batches without a record (landed by older versions) and batches that a
+  second scope replayed (record rewritten to `shared`) stay.
 - All three in-family edges (`→ extractors`, `→ threads`, and inbound
   `outbound → attachments`) are inventoried in
   `reborn_same_layer_edge_inventory.rs`; a new same-layer edge fails the gate.
