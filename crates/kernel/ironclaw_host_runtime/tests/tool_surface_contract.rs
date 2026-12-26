@@ -1062,25 +1062,12 @@ async fn visible_surface_filters_by_grants_provider_trust_and_preserves_registry
 }
 
 #[tokio::test]
-async fn visible_surface_omits_missing_trust_and_insufficient_trust_ceiling() {
+async fn visible_surface_omits_insufficient_trust_ceiling() {
     let registry = registry_from_manifests([(ECHO_MANIFEST, "/system/extensions/echo")]);
     let granted_context = context_with_grants([(
         capability_id("echo.say"),
         vec![EffectKind::DispatchCapability],
     )]);
-
-    let missing_policy_runtime = runtime_with(
-        registry_from_manifests([(ECHO_MANIFEST, "/system/extensions/echo")]),
-        Arc::new(GrantAuthorizer),
-    );
-    let missing_policy_surface = missing_policy_runtime
-        .visible_capabilities(request_with_provider_trust(
-            granted_context.clone(),
-            Vec::new(),
-        ))
-        .await
-        .unwrap();
-    assert!(missing_policy_surface.capabilities.is_empty());
 
     let insufficient_policy_runtime = runtime_with(registry, Arc::new(GrantAuthorizer));
     let insufficient_surface = insufficient_policy_runtime

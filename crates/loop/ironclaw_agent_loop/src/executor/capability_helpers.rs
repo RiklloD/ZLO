@@ -563,9 +563,6 @@ fn generic_failure_recovery(error_kind: FailureKind) -> ToolRecoveryObservation 
     };
     ToolRecoveryObservation::new(
         same_call_retry,
-        // Was a hardcoded `RespectFailureConstraint` for every kind — the model
-        // was told to obey a retry rule and nothing else. The hint now comes
-        // from the kind itself (#6284 item 4).
         CapabilityRecoveryHint::for_failure_kind(error_kind),
     )
 }
@@ -715,15 +712,6 @@ mod tests {
     use super::*;
 
     /// A severed diagnostic must say it was severed.
-    ///
-    /// Both cutters sliced to a UTF-8 boundary and returned, with no marker of
-    /// any kind — so a stack trace or compiler error cut mid-frame reached the
-    /// model looking complete. That is worse than no detail: the model fixes
-    /// the wrong line with confidence. (#6284 item 3. Contrary to the epic's
-    /// note, the sibling summary path did NOT append `"..."` either — no
-    /// truncation marker existed anywhere in the product. The structured
-    /// `next_offset`/`total_bytes` on the *preview* path is a different
-    /// mechanism and does not cover free-text diagnostics.)
     #[test]
     fn a_severed_diagnostic_says_it_was_severed() {
         let long = "E0308: mismatched types at src/main.rs:42 ".repeat(500);

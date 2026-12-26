@@ -104,7 +104,8 @@ pub const DEFAULT_MAX_CONCURRENT_UNBOUND_RUNS: std::num::NonZeroU32 =
     };
 
 /// Default per-`(tenant, owner user)` concurrency cap so a single user (or a
-/// thread-storm) cannot monopolise the shared scheduler pool.
+/// thread-storm) cannot monopolise the shared scheduler pool. The binary raises
+/// it for the local single-person profiles, where nobody shares the pool.
 pub const DEFAULT_MAX_CONCURRENT_RUNS_PER_USER: std::num::NonZeroU32 =
     match std::num::NonZeroU32::new(3) {
         Some(v) => v,
@@ -121,6 +122,10 @@ pub struct DefaultPlannedRuntimeConfig {
     /// scheduler's own 10s default so leaving this untouched is byte-identical
     /// to today's behavior.
     pub lease_recovery_interval: std::time::Duration,
+    /// Folder for the scheduler's proof of life, set only where the process
+    /// journal lives on this computer
+    /// (`ProcessSupervisorConfig::with_worker_lock_dir`).
+    pub worker_lock_dir: Option<std::path::PathBuf>,
     /// Number of concurrent turn-runner slots (the scheduler semaphore permit
     /// count). `None` = unlimited — the semaphore is sized to
     /// [`tokio::sync::Semaphore::MAX_PERMITS`]. See [`scheduler_permit_count`].
@@ -161,6 +166,7 @@ impl Default for DefaultPlannedRuntimeConfig {
             heartbeat_interval: std::time::Duration::from_secs(15),
             poll_interval: std::time::Duration::from_secs(5),
             lease_recovery_interval: std::time::Duration::from_secs(10),
+            worker_lock_dir: None,
             worker_count: Some(DEFAULT_TURN_RUNNER_WORKER_COUNT),
             disabled_capability_ids: default_disabled_capability_ids(),
             unattended_denied_capability_ids: Vec::new(),
@@ -290,6 +296,7 @@ fn turn_run_scheduler_config(config: &DefaultPlannedRuntimeConfig) -> TurnRunSch
         .with_runner_heartbeat_interval(config.heartbeat_interval)
         .with_poll_interval(config.poll_interval)
         .with_lease_recovery_interval(config.lease_recovery_interval)
+        .with_worker_lock_dir(config.worker_lock_dir.clone())
 }
 
 fn default_disabled_capability_ids() -> Vec<CapabilityId> {

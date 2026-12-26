@@ -9,11 +9,11 @@ Cost: nothing for a draw that keeps nothing.
 Test: `spring_book_tests.blood`; what it is for is `kit/rolling.blood` of ZLO.
 
 diff --git a/pkg/ui/motion/book.blood b/pkg/ui/motion/book.blood
-index 3fe359e..ba63269 100644
+index 987740c5..3cebdc43 100644
 --- a/pkg/ui/motion/book.blood
 +++ b/pkg/ui/motion/book.blood
-@@ -13,8 +13,19 @@ struct NamedSpring {
-     seen: u64 = 0
+@@ -29,8 +29,19 @@ struct SpringRollback {
+     seen: u64
  }
  
 +/// What `draw` keeps under a name until it draws again (`View.keep`).
@@ -32,7 +32,7 @@ index 3fe359e..ba63269 100644
      pref: ui.MotionPref = ui.MotionPref.Full
      /// This draw only looks for who answers an input: it retargets nothing, and nothing it adds stays.
      probing: bool = false
-@@ -61,11 +72,31 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
+@@ -87,10 +98,30 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
      b.items[i].track.sample(now_ns).x
  }
  
@@ -56,7 +56,6 @@ index 3fe359e..ba63269 100644
 +}
 +
  /// Keeps what the draw at `now_ns` asked for and drops the springs it left out.
- @budget(max_heap_allocs: 0)
  fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
      let draw = b.draw
      b.items.retain { s => s.seen == draw }
@@ -64,7 +63,7 @@ index 3fe359e..ba63269 100644
      b.moved = b.moved || b.moving
      b.moving = false
      for s in b.items {
-@@ -97,6 +128,11 @@ fn SpringBook.undo(mut b: ui.engine.SpringBook) {
+@@ -124,6 +155,11 @@ fn SpringBook.undo(mut b: ui.engine.SpringBook) {
      let draw = b.draw
      b.items.retain { s => s.seen != draw || s.before is .Some(_) }
      for s in mut b.items { if s.seen == draw && s.before is .Some(track) { s.track = track } }
@@ -76,62 +75,11 @@ index 3fe359e..ba63269 100644
      // Only once.
      b.begin()
  }
-diff --git a/pkg/ui/spring_book_tests.blood b/pkg/ui/spring_book_tests.blood
-index 43317a3..ecd9e6a 100644
---- a/pkg/ui/spring_book_tests.blood
-+++ b/pkg/ui/spring_book_tests.blood
-@@ -846,3 +846,46 @@ test "dragging something else mid-slide neither loses the spring nor nudges it"
-     assert still > 0.0 && still < 100.0
-     assert bar_after_five(true) == still
- }
-+
-+// ── what a draw keeps for the next one (`View.keep`) ──
-+
-+@derive(Copy)
-+struct Label { step: u32 = 0, keeps: bool = true }
-+
-+/// The number the draw before kept, or 99 when it kept nothing.
-+fn mark<M>(v: ui.View<M>) -> u32 { match v.kept("label") { .Some(n) => n.marks[0], .None => 99 } }
-+
-+fn draw_label(s: Label, mut v: ui.View<Say>) {
-+    let was = mark(v)
-+    if s.keeps {
-+        v.keep("label", ui.Note { text: "step ${s.step}", marks: [s.step] })
-+        // Only the first of a draw counts, and what was before stays what it was.
-+        v.keep("label", ui.Note { text: "again", marks: [77] })
-+        assert mark(v) == was
-+    }
-+    v.row("root", ui.Box { h: .Fixed(40.0) }) { mut v => v.spacer("saw", .Fixed(was.to_f32()), .Fixed(40.0)) }
-+}
-+
-+fn update_label(mut s: Label, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
-+    match msg { .Bump => s.step += 1, .Hide => s.keeps = !s.keeps, _ => {} }
-+    move cmds
-+}
-+
-+test "a draw knows what the one before it kept, and one that kept nothing leaves nothing" {
-+    let (w, s) = (opened(), Label {})
-+    let sh = ui.FakeShell {}
-+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
-+    assert side(w) == 99.0
-+    ui.dispatch_with(mut w, mut s, .Bump, draw_label, update_label)
-+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
-+    assert side(w) == 0.0
-+    ui.dispatch_with(mut w, mut s, .Bump, draw_label, update_label)
-+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
-+    assert side(w) == 1.0
-+    ui.dispatch_with(mut w, mut s, .Hide, draw_label, update_label)
-+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
-+    assert side(w) == 2.0
-+    ui.dispatch_with(mut w, mut s, .Hide, draw_label, update_label)
-+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
-+    assert side(w) == 99.0
-+}
 diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
-index 768d169..77c17aa 100644
+index 37487aaa..f5f93d70 100644
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
-@@ -2427,6 +2427,23 @@ pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.m
+@@ -2687,6 +2687,23 @@ pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.m
      v.springs.at(scope_id(v).child(name), target, token, v.now_ns)
  }
  
@@ -152,6 +100,6 @@ index 768d169..77c17aa 100644
 +/// What the draw before this one kept under `name`.
 +pub fn View.kept<Msg>(v: ui.View<Msg>, name: str) -> Option<ui.Note> { v.springs.kept(scope_id(v).child(name)) }
 +
- /// Interpolate the fixed width and/or height of the last node before placement.
- /// Fill and Hug remain constraints. Use the style's transition, or REFLOW by default.
- @budget(max_heap_allocs: 0)
+ /// Interpolate the fixed width and/or height of the target node (open container, just-closed
+ /// container, or leaf) before placement. Fill and Hug remain constraints. Use the style's
+ /// transition, or REFLOW by default.

@@ -2761,6 +2761,78 @@ async fn local_list_dir_page_follows_keyset_contract() {
     list_dir_page_contract(&filesystem, "/projects/paging").await;
 }
 
+/// Shared `record_paths` contract: the records of one kind at or below the
+/// path, as `query` finds them, and nothing that only shares its beginning.
+async fn record_paths_contract<F: RootFilesystem>(filesystem: &F, base: &str) {
+    let at = |leaf: &str| VirtualPath::new(format!("{base}/{leaf}")).unwrap();
+    let note = RecordKind::new("note").unwrap();
+    let put = |leaf: &'static str, kind: Option<RecordKind>| {
+        let path = at(leaf);
+        async move {
+            let mut entry = Entry::bytes(b"text".to_vec());
+            entry.kind = kind;
+            filesystem
+                .put(&path, entry, CasExpectation::Absent)
+                .await
+                .unwrap();
+        }
+    };
+    for leaf in [
+        "all/b/2",
+        "all/a_1",
+        "all/b/1",
+        "all/b0",
+        "all/B/1",
+        "all/b-old/1",
+        "all/b%/1",
+    ] {
+        put(leaf, Some(note.clone())).await;
+    }
+    put("all/b/other", Some(RecordKind::new("other").unwrap())).await;
+    put("all/b/plain", None).await;
+    let found = |leaf: &'static str| {
+        let (path, note) = (at(leaf), note.clone());
+        async move { filesystem.record_paths(&path, &note).await.unwrap() }
+    };
+    let expected = |leaves: &[&str]| leaves.iter().map(|leaf| at(leaf)).collect::<Vec<_>>();
+    assert_eq!(found("all/b").await, expected(&["all/b/1", "all/b/2"]));
+    assert_eq!(
+        found("all/b/1").await,
+        expected(&["all/b/1"]),
+        "the path itself"
+    );
+    assert_eq!(
+        found("all/b/plain").await,
+        expected(&[]),
+        "a file of no kind"
+    );
+    assert_eq!(found("all/missing").await, expected(&[]));
+    assert_eq!(
+        found("all").await,
+        expected(&[
+            "all/B/1",
+            "all/a_1",
+            "all/b%/1",
+            "all/b-old/1",
+            "all/b/1",
+            "all/b/2",
+            "all/b0",
+        ]),
+        "byte order"
+    );
+}
+
+#[tokio::test]
+async fn libsql_record_paths_lists_one_kind_below_a_path() {
+    let filesystem = libsql_root().await;
+    record_paths_contract(&*filesystem, "/engine/tenants/t1/users/u1/kinds").await;
+}
+
+#[tokio::test]
+async fn in_memory_record_paths_lists_one_kind_below_a_path() {
+    record_paths_contract(&InMemoryBackend::new(), "/secrets/leases/kinds").await;
+}
+
 /// Shared `subtree_mark` contract: the mark stays while nothing below the
 /// folder changes; a new file, a rewrite and a deletion each move it, and a
 /// file deleted and written again is not taken for the first one. What
@@ -3199,6 +3271,14 @@ mod postgres_tests {
             return;
         };
         super::versions_never_repeat_across_delete_and_recreate_contract(&fs, &prefix).await;
+    }
+
+    #[tokio::test]
+    async fn postgres_record_paths_lists_one_kind_below_a_path() {
+        let Some((fs, prefix)) = postgres_root().await else {
+            return;
+        };
+        super::record_paths_contract(&fs, &prefix).await;
     }
 
     #[tokio::test]

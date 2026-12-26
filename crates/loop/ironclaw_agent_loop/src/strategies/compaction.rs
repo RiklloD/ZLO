@@ -1,9 +1,6 @@
-use std::collections::BTreeMap;
-
 use crate::state::{
     CompactionEffectivenessBaseline, IndexedMessageKind, LoopExecutionState, MessageIndexEntry,
 };
-use ironclaw_host_api::ids::CapabilityId;
 use ironclaw_loop_contracts::{CompactionInitiator, LoopRunContext, PromptContextTokenBudget};
 
 /// Decides whether to replace older transcript context with a host-managed summary.
@@ -286,8 +283,7 @@ fn is_eligible_drop_boundary(
 /// A forced compaction is expensive: it replaces the transcript prefix (which
 /// invalidates the provider's prompt-cache prefix) and spends an iteration
 /// without a model call. The default policy is therefore
-/// [`BudgetFractionStrategy`], which scales with the run's real context
-/// window; [`ByteCapStrategy`] is the retired fixed-cap policy.
+/// [`BudgetFractionStrategy`], which scales with the run's real context window.
 pub(crate) trait CompactionForceStrategy: Send + Sync {
     fn should_force_compact(
         &self,
@@ -372,100 +368,6 @@ impl CompactionForceStrategy for BudgetFractionStrategy {
     }
 }
 
-/// Per-capability byte-cap compaction force strategy. Trips compaction when any
-/// single capability id has accumulated more than its configured byte cap in
-/// `pending_capability_bytes` during the current turn.
-///
-/// Retired as the default in favour of [`BudgetFractionStrategy`]: its fixed
-/// 32 KB fallback is below one ordinary `read_file` result and ignores the
-/// model's context window. Kept as an explicit alternative policy.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "retired fixed-cap policy kept as an explicit alternative; \
-                  BudgetFractionStrategy is the production default"
-    )
-)]
-#[derive(Debug, Clone)]
-pub(crate) struct ByteCapStrategy {
-    caps: BTreeMap<CapabilityId, u64>,
-    default_cap: u64,
-}
-
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "retired fixed-cap policy kept as an explicit alternative"
-    )
-)]
-impl ByteCapStrategy {
-    /// Default cap applied to any capability not explicitly listed.
-    pub(crate) const DEFAULT_FALLBACK_CAP_BYTES: u64 = 32_000;
-
-    /// Built-in default caps. Override or extend via `with_cap`.
-    pub(crate) fn with_defaults() -> Self {
-        let mut caps = BTreeMap::new();
-        // spawn_subagent results can carry larger structured payloads.
-        caps.insert(
-            CapabilityId::new("builtin.spawn_subagent").expect("builtin capability id"), // safety: compile-time constant builtin id, structurally valid by construction
-            48_000,
-        );
-        // http + web_fetch occasionally return large pages/JSON.
-        caps.insert(
-            CapabilityId::new("builtin.http").expect("builtin capability id"), // safety: compile-time constant builtin id, structurally valid by construction
-            32_000,
-        );
-        caps.insert(
-            CapabilityId::new("builtin.web_fetch").expect("builtin capability id"), // safety: compile-time constant builtin id, structurally valid by construction
-            32_000,
-        );
-        Self {
-            caps,
-            default_cap: Self::DEFAULT_FALLBACK_CAP_BYTES,
-        }
-    }
-}
-
-impl Default for ByteCapStrategy {
-    fn default() -> Self {
-        Self::with_defaults()
-    }
-}
-
-impl CompactionForceStrategy for ByteCapStrategy {
-    fn should_force_compact(
-        &self,
-        state: &LoopExecutionState,
-        _ctx: &LoopRunContext,
-    ) -> Option<CompactionInitiator> {
-        for (capability_id, bytes) in &state.post_capability_state.pending_capability_bytes {
-            let cap = self
-                .caps
-                .get(capability_id)
-                .copied()
-                .unwrap_or(self.default_cap);
-            if *bytes > cap {
-                return Some(CompactionInitiator::CapabilityResultOverflow);
-            }
-        }
-        None
-    }
-}
-
-#[cfg(test)]
-mod test_seams {
-    use super::*;
-
-    impl ByteCapStrategy {
-        pub(crate) fn with_cap(mut self, capability_id: CapabilityId, cap_bytes: u64) -> Self {
-            self.caps.insert(capability_id, cap_bytes);
-            self
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,28 +435,6 @@ mod tests {
         let strategy = DefaultCompactionStrategy {
             prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
             preserve_tail_tokens: 60,
-            deadline_ms: 1,
-        };
-
-        assert_eq!(
-            strategy.should_compact(&state, &context),
-            CompactionDecision::Skip
-        );
-    }
-
-    #[test]
-    fn can_evaluate_skips_when_visible_threshold_equals_preserve_tail() {
-        let context = crate::test_support::test_run_context("compaction-strategy-equal-tail");
-        let mut state = LoopExecutionState::initial_for_run(&context);
-        state.compaction_prompt =
-            CompactionPromptSnapshot::from_message_index(vec![MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 100,
-            }]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 90,
             deadline_ms: 1,
         };
 
@@ -1294,90 +1174,6 @@ mod tests {
         // panicking; a saturated sum still exceeds the saturated fraction.
         assert_eq!(
             strategy.should_force_compact(&state, &context),
-            Some(CompactionInitiator::CapabilityResultOverflow)
-        );
-    }
-
-    // --- ByteCapStrategy tests ---
-
-    #[test]
-    fn byte_cap_strategy_trips_when_capability_exceeds_cap() {
-        let context = crate::test_support::test_run_context("byte-cap-policy-trips");
-        let mut state = LoopExecutionState::initial_for_run(&context);
-        let id = CapabilityId::new("builtin.http").expect("valid capability");
-        // 32_000 is the cap; 32_001 exceeds it.
-        state
-            .post_capability_state
-            .pending_capability_bytes
-            .insert(id, 32_001);
-
-        let strategy = ByteCapStrategy::with_defaults();
-        assert_eq!(
-            strategy.should_force_compact(&state, &context),
-            Some(CompactionInitiator::CapabilityResultOverflow)
-        );
-    }
-
-    #[test]
-    fn byte_cap_strategy_skips_when_under_threshold() {
-        let context = crate::test_support::test_run_context("byte-cap-policy-under");
-        let mut state = LoopExecutionState::initial_for_run(&context);
-        let http_id = CapabilityId::new("builtin.http").expect("valid capability");
-        let subagent_id = CapabilityId::new("builtin.spawn_subagent").expect("valid capability");
-        // Both under their respective caps.
-        state
-            .post_capability_state
-            .pending_capability_bytes
-            .insert(http_id, 31_999);
-        state
-            .post_capability_state
-            .pending_capability_bytes
-            .insert(subagent_id, 47_999);
-
-        let strategy = ByteCapStrategy::with_defaults();
-        assert_eq!(strategy.should_force_compact(&state, &context), None);
-    }
-
-    #[test]
-    fn byte_cap_strategy_uses_default_cap_for_unknown_capability() {
-        let context = crate::test_support::test_run_context("byte-cap-policy-unknown");
-        let mut state = LoopExecutionState::initial_for_run(&context);
-        let id = CapabilityId::new("custom.unknown_tool").expect("valid capability");
-        // DEFAULT_FALLBACK_CAP_BYTES is 32_000; 32_001 exceeds it.
-        state
-            .post_capability_state
-            .pending_capability_bytes
-            .insert(id, ByteCapStrategy::DEFAULT_FALLBACK_CAP_BYTES + 1);
-
-        let strategy = ByteCapStrategy::with_defaults();
-        assert_eq!(
-            strategy.should_force_compact(&state, &context),
-            Some(CompactionInitiator::CapabilityResultOverflow)
-        );
-    }
-
-    #[test]
-    fn byte_cap_strategy_empty_accumulator_returns_none() {
-        let context = crate::test_support::test_run_context("byte-cap-policy-empty");
-        let state = LoopExecutionState::initial_for_run(&context);
-        // pending_capability_bytes is empty by default.
-        let strategy = ByteCapStrategy::with_defaults();
-        assert_eq!(strategy.should_force_compact(&state, &context), None);
-    }
-
-    #[test]
-    fn byte_cap_strategy_with_cap_overrides_default_cap() {
-        let ctx = crate::test_support::test_run_context("byte-cap-with-cap");
-        let mut state = LoopExecutionState::initial_for_run(&ctx);
-        let id = CapabilityId::new("custom.large_tool").unwrap();
-        state
-            .post_capability_state
-            .pending_capability_bytes
-            .insert(id.clone(), 5_000);
-        // Default cap (32_000) would NOT trip at 5_000; custom cap of 4_000 should trip.
-        let strategy = ByteCapStrategy::with_defaults().with_cap(id, 4_000);
-        assert_eq!(
-            strategy.should_force_compact(&state, &ctx),
             Some(CompactionInitiator::CapabilityResultOverflow)
         );
     }

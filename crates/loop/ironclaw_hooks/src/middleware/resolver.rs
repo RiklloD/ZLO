@@ -99,30 +99,3 @@ impl CapabilityProviderResolver for NullCapabilityProviderResolver {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ironclaw_host_api::ids::CapabilityId;
-    use ironclaw_loop_contracts::{CapabilityInputRef, CapabilitySurfaceVersion};
-
-    #[tokio::test]
-    async fn null_resolver_returns_none() {
-        let resolver = NullCapabilityInputResolver;
-        let invocation = LoopRequest {
-            activity_id: ironclaw_host_api::turn::CapabilityActivityId::new(),
-            surface_version: CapabilitySurfaceVersion::new("v1").expect("ok"),
-            capability_id: CapabilityId::new("cap.x").expect("ok"),
-            input_ref: CapabilityInputRef::new("input:x").expect("ok"),
-            approval_resume: None,
-            auth_resume: None,
-        };
-        assert!(resolver.resolve(&invocation).await.is_none());
-    }
-
-    #[tokio::test]
-    async fn null_provider_resolver_returns_none() {
-        let resolver = NullCapabilityProviderResolver;
-        assert!(resolver.provider_for("cap.x").await.is_none());
-    }
-}

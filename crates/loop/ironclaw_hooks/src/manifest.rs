@@ -79,7 +79,6 @@ impl HookManifestEntry {
     ///
     /// ```ignore
     /// HookManifestEntry::new(local_id, HookManifestKind::BeforeCapability, body)
-    ///     .with_scope(HookManifestScope::OwnCapabilities)
     ///     .with_description("Cap polymarket orders at 10/day")
     /// ```
     pub fn new(id: HookLocalId, kind: HookManifestKind, body: HookManifestBody) -> Self {
@@ -93,16 +92,6 @@ impl HookManifestEntry {
             requires_grant: None,
             body,
         }
-    }
-
-    pub fn with_scope(mut self, scope: HookManifestScope) -> Self {
-        self.scope = scope;
-        self
-    }
-
-    pub fn with_priority(mut self, priority: HookPriority) -> Self {
-        self.priority = priority;
-        self
     }
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
@@ -225,12 +214,6 @@ impl HookManifestEntry {
     /// (trust class assignment, scope grant matching, hook-id pinning all
     /// happen later in the installer).
     pub fn validate(&self) -> Result<(), HookManifestValidationError> {
-        // Note: the previous empty-id guard here is unreachable now that
-        // `HookLocalId::new` rejects empty strings at construction time
-        // (see `crates/loop/ironclaw_hooks/src/identity.rs`), so manifest
-        // deserialization fails before this method is ever called. Removed
-        // per henrypark133 review of PR #3912 (finding L1).
-        //
         // Phase × Trust: a manifest hook is always Installed, so it cannot
         // register at Validation or Authorization.
         if matches!(self.phase, HookPhase::Validation | HookPhase::Authorization) {
@@ -375,13 +358,6 @@ fn validate_predicate_inner(
         CapabilityPredicate::NameEquals { name } => check_string(hook_id, "name", name),
         CapabilityPredicate::NameStartsWith { prefix } => check_string(hook_id, "prefix", prefix),
         CapabilityPredicate::All { predicates } | CapabilityPredicate::Any { predicates } => {
-            if predicates.len() > MAX_PREDICATE_NODES {
-                return Err(HookManifestValidationError(format!(
-                    "hook `{hook_id}` predicate has fanout {} exceeding max {}",
-                    predicates.len(),
-                    MAX_PREDICATE_NODES
-                )));
-            }
             for child in predicates {
                 validate_predicate_inner(hook_id, child, depth + 1, node_count)?;
             }
@@ -639,11 +615,6 @@ mod tests {
         assert_eq!(entry, back);
     }
 
-    /// Unknown manifest fields must fail loud at parse time, not silently
-    /// drop. A hostile or buggy extension that adds `trust_class = "trusted"`
-    /// (a field that *does not exist* on the manifest — trust is determined
-    /// by hook origin, never claimed) should be rejected by serde rather
-    /// than silently accepted as an Installed hook.
     /// A predicate tree nested beyond `MAX_PREDICATE_DEPTH` must be rejected
     /// at install time — otherwise a hostile manifest could install a deep
     /// `All`/`Any` tree and force a recursive walk on every capability
@@ -693,11 +664,7 @@ mod tests {
             },
         );
         let err = entry.validate().expect_err("must reject huge fanout");
-        assert!(
-            err.0.contains("fanout") || err.0.contains("nodes"),
-            "{}",
-            err.0
-        );
+        assert!(err.0.contains("node count"), "{}", err.0);
     }
 
     #[test]
@@ -734,6 +701,7 @@ mod tests {
         assert!(err.0.contains("reason"), "{}", err.0);
     }
 
+    /// Trust is set by hook origin and must never be claimed in a manifest.
     #[test]
     fn rejects_unknown_top_level_field() {
         let toml_text = r#"

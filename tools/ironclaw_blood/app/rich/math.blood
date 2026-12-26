@@ -18,11 +18,14 @@ fn glyph_of(code: u32) -> u16 {
 
 fn lean(glyph: u16) -> f32 { for (g, v) in zlo.rich.math_table.LEANS { if g == glyph { return v.to_f32() / 1000.0 } }; 0.0 }
 
-fn grows(glyph: u16) -> Option<u64> {
-    let (lo, hi): (u64, u64) = (0, zlo.rich.math_table.GROWS.len())
+/// Entry `i` of the face's larger forms, upright or across.
+fn form(axis: math.tex.MathMetrics.Axis, i: u64) -> (u16, u16, u16, i16, u16, u16) { if axis is .Vertical { zlo.rich.math_table.GROWS[i] } else { zlo.rich.math_table.WIDENS[i] } }
+
+fn grows(axis: math.tex.MathMetrics.Axis, glyph: u16) -> Option<u64> {
+    let (lo, hi): (u64, u64) = (0, if axis is .Vertical { zlo.rich.math_table.GROWS.len() } else { zlo.rich.math_table.WIDENS.len() })
     while lo < hi {
         let mid = (lo + hi) / 2
-        let g = zlo.rich.math_table.GROWS[mid].0
+        let g = form(axis, mid).0
         if glyph < g { hi = mid } else if glyph > g { lo = mid + 1 } else { return .Some(mid) }
     }
     .None
@@ -54,24 +57,24 @@ impl math.tex.MathMetrics for Face {
         math.tex.TextMetrics { width: w, ascent: 0.7, descent: 0.2 }
     }
     fn min_connector_overlap(m: Self) -> f32 { let _ = m; zlo.rich.math_table.OVERLAP }
-    fn vert_variant_count(m: Self, glyph_id: u16) -> u64 { let _ = m; if grows(glyph_id) is .Some(i) { zlo.rich.math_table.GROWS[i].2.to_u64() } else { 0 } }
-    fn vert_variant(m: Self, glyph_id: u16, index: u64) -> Option<math.tex.GlyphVariantRecord> {
+    fn variant_count(m: Self, axis: math.tex.MathMetrics.Axis, glyph_id: u16) -> u64 { let _ = m; if grows(axis, glyph_id) is .Some(i) { form(axis, i).2.to_u64() } else { 0 } }
+    fn variant(m: Self, axis: math.tex.MathMetrics.Axis, glyph_id: u16, index: u64) -> Option<math.tex.GlyphVariantRecord> {
         let _ = m
-        let i = grows(glyph_id) ?? return .None
-        if index >= zlo.rich.math_table.GROWS[i].2.to_u64() { return .None }
-        let (g, v) = zlo.rich.math_table.LARGER[zlo.rich.math_table.GROWS[i].1.to_u64() + index]
+        let i = grows(axis, glyph_id) ?? return .None
+        if index >= form(axis, i).2.to_u64() { return .None }
+        let (g, v) = zlo.rich.math_table.LARGER[form(axis, i).1.to_u64() + index]
         .Some(math.tex.GlyphVariantRecord { variant_glyph: g, advance_measurement: v.to_f32() / 1000.0 })
     }
-    fn vert_assembly_info(m: Self, glyph_id: u16) -> Option<math.tex.AssemblyInfo> {
+    fn assembly_info(m: Self, axis: math.tex.MathMetrics.Axis, glyph_id: u16) -> Option<math.tex.AssemblyInfo> {
         let _ = m
-        let i = grows(glyph_id) ?? return .None
-        let (_, _, _, leans, _, count) = zlo.rich.math_table.GROWS[i]
+        let i = grows(axis, glyph_id) ?? return .None
+        let (_, _, _, leans, _, count) = form(axis, i)
         if count == 0 { .None } else { .Some(math.tex.AssemblyInfo { italic_correction: leans.to_f32() / 1000.0, part_count: count.to_u64() }) }
     }
-    fn vert_assembly_part(m: Self, glyph_id: u16, index: u64) -> Option<math.tex.GlyphPartRecord> {
+    fn assembly_part(m: Self, axis: math.tex.MathMetrics.Axis, glyph_id: u16, index: u64) -> Option<math.tex.GlyphPartRecord> {
         let _ = m
-        let i = grows(glyph_id) ?? return .None
-        let (_, _, _, _, from, count) = zlo.rich.math_table.GROWS[i]
+        let i = grows(axis, glyph_id) ?? return .None
+        let (_, _, _, _, from, count) = form(axis, i)
         if index >= count.to_u64() { return .None }
         let (glyph, a, b, len, again) = zlo.rich.math_table.PIECES[from.to_u64() + index]
         .Some(math.tex.GlyphPartRecord { glyph, start_connector_len: a.to_f32() / 1000.0, end_connector_len: b.to_f32() / 1000.0, full_advance: len.to_f32() / 1000.0, is_extender: again == 1 })
@@ -86,7 +89,10 @@ const SIZE: f32 = 100.0
 /// `tex` set as a formula, or nothing when it says something that cannot be read.
 pub fn typeset(tex: str, display: bool) -> Option<zlo.kit.Formula> {
     if tex.trim().is_empty() || tex.len() > 8_000 { return .None }
-    formula_of(tex, display, 0)
+    if !tex.contains("\\newcommand") && !tex.contains("\\renewcommand") { return formula_of(tex, display, 0) }
+    // Commands a formula makes for itself hold in it alone.
+    let whole = math.tex.expand_macros(tex, []) catch { math.tex.ParseError { .. } => return .None }
+    formula_of(whole, display, 0)
 }
 
 fn formula_of(tex: str, display: bool, deep: u32) -> Option<zlo.kit.Formula> {
@@ -101,6 +107,7 @@ fn formula_of(tex: str, display: bool, deep: u32) -> Option<zlo.kit.Formula> {
         match x {
             .Glyph { x: at, y, size, codepoint, glyph_id } => if codepoint >= PART && (codepoint - PART).to_u64() < face.parts.len() { lay(mut f, face.parts[(codepoint - PART).to_u64()], at / SIZE, y / SIZE, size / SIZE) } else { f.signs.push(zlo.kit.Sign { code: if glyph_id != 0 { PRIVATE + glyph_id.to_u32() } else { codepoint }, x: at / SIZE, y: y / SIZE, pt: size / SIZE }) }
             .Rule { x: at, y, width, height } => f.bars.push(zlo.kit.Bar { x: at / SIZE, y: y / SIZE, w: width / SIZE, h: height / SIZE })
+            .Line { x0, y0, x1, y1, .. } => f.slants.push(zlo.kit.Slant { x: x0 / SIZE, y: y0 / SIZE, w: (x1 - x0) / SIZE, h: (y1 - y0) / SIZE })
             .Text { x: at, y, size, byte_off, byte_len } => {
                 let words = set.text_at(byte_off, byte_len) ?? ""
                 let pen = at / SIZE
@@ -372,6 +379,7 @@ fn inline(s: str, mut all: Vec<Lifted>) -> str {
 pub fn place(mut d: zlo.kit.Doc, all: [Lifted]) {
     if all.is_empty() { return }
     for i in 0..d.blocks.len() {
+        if d.blocks[i].kind is .Code { text, .. } && text.contains(HOLD) { d.blocks[i].code = .None }
         d.blocks[i].kind = match std.mem.replace(mut d.blocks[i].kind, zlo.kit.Kind.Rule) {
             .Text { runs } => .Text { runs: filled(runs, all) }
             .Heading { level, runs } => .Heading { level, runs: filled(runs, all) }

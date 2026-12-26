@@ -1141,8 +1141,6 @@ updates:
     );
 }
 
-/// The pin table itself has to be well-formed, or every assertion above
-/// compares against nonsense.
 /// The consumer half of the pin: exactly one workspace crate may name the
 /// MTProto stack, and this table says which.
 ///

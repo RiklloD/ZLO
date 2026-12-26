@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, ThreadId, UserId};
-use ironclaw_loop_contracts::{AgentLoopHostError, RunProfileResolver};
+use ironclaw_loop_contracts::RunProfileResolver;
 use ironclaw_loop_contracts::{LoopCancelReasonKind, LoopCancellationPort};
 use ironclaw_turns::{
     AcceptedMessageRef, AgentTurnRuntimePort, CancelRunRequest, CancelRunResponse, EventCursor,
@@ -17,23 +17,9 @@ use ironclaw_turns::{
 };
 
 use super::{
-    AgentTurnRunCancellationFactory, AlwaysAliveLoopCancellationPort,
-    AlwaysAliveRunCancellationFactory, RunCancellationFactory, RunCancellationHandle,
-    RunCancellationObservationKind, RunStateLoopCancellationPort,
+    AgentTurnRunCancellationFactory, RunCancellationFactory, RunCancellationHandle,
+    RunStateLoopCancellationPort,
 };
-
-struct TestLiveCancellationFactory;
-
-#[async_trait]
-impl RunCancellationFactory for TestLiveCancellationFactory {
-    async fn handle_for_run(
-        &self,
-        _scope: &TurnScope,
-        _run_id: TurnRunId,
-    ) -> Result<RunCancellationHandle, AgentLoopHostError> {
-        Ok(RunCancellationHandle::default())
-    }
-}
 
 struct StaticAgentTurnRuntime {
     state: TurnRunState,
@@ -290,41 +276,6 @@ fn handle_signal_visible_after_atomic_load() {
     assert_eq!(signal.reason_kind, LoopCancelReasonKind::UserRequested);
 }
 
-#[test]
-fn always_alive_port_returns_none() {
-    let port = AlwaysAliveLoopCancellationPort;
-
-    assert_eq!(port.observe_cancellation(), None);
-}
-
-#[tokio::test]
-async fn always_alive_cancellation_requested_never_resolves() {
-    let port = AlwaysAliveLoopCancellationPort;
-
-    let result =
-        tokio::time::timeout(Duration::from_millis(10), port.cancellation_requested()).await;
-
-    assert!(result.is_err());
-}
-
-#[tokio::test]
-async fn always_alive_factory_is_identified_as_inert_fallback() {
-    let factory = AlwaysAliveRunCancellationFactory;
-
-    assert_eq!(
-        factory.observation_kind(),
-        RunCancellationObservationKind::InertFallback
-    );
-    assert!(!factory.observation_kind().is_live_capable());
-
-    let state = test_run_state(TurnStatus::Running);
-    let handle = factory
-        .handle_for_run(&state.scope, TurnRunId::new())
-        .await
-        .unwrap();
-    assert!(!handle.is_requested());
-}
-
 #[tokio::test]
 async fn turn_state_factory_seeds_already_cancel_requested_run() {
     let state = test_run_state(TurnStatus::CancelRequested);
@@ -541,15 +492,4 @@ async fn turn_state_factory_prunes_run_after_terminal_wake() {
 
     assert!(!handle.is_requested());
     assert_eq!(factory.registered_run_count(), 0);
-}
-
-#[test]
-fn custom_run_cancellation_factory_defaults_to_live_capable() {
-    let factory = TestLiveCancellationFactory;
-
-    assert_eq!(
-        factory.observation_kind(),
-        RunCancellationObservationKind::LiveCapable
-    );
-    assert!(factory.observation_kind().is_live_capable());
 }

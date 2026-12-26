@@ -794,7 +794,7 @@ async fn thread_one_authors_a_scripted_skill_and_thread_two_executes_it() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root.clone()))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
 
     let installed = invoke_product_capability(
         bundle.as_ref(),
@@ -864,7 +864,8 @@ async fn thread_one_authors_a_scripted_skill_and_thread_two_executes_it() {
     // own view, so the bytes land correctly even when the string handed to the model is wrong -- which
     // is exactly what shipped once (`/workspace/tenants/<t>/users/<u>/.skills/<name>`, resolved a
     // second time beneath the per-caller root, a directory that does not exist). That string is pinned
-    // where it is produced, by `runnable_dir_tests` in ironclaw_first_party_extension_ports.
+    // where it is produced, by `an_unsafe_entry_is_dropped_without_losing_the_rest_of_the_bundle` in
+    // `ironclaw_loop_host`'s `skill_activation/bundle_staging.rs`.
     let mut staged = Vec::new();
     find_staged_script(&storage_root.join("workspace"), &mut staged);
     assert_eq!(
@@ -936,7 +937,7 @@ async fn skills_script_from_advertised_workdir() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root.clone()))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     invoke_product_capability(
         bundle.as_ref(),
         two_thread_caller(),
@@ -1011,7 +1012,7 @@ async fn a_skill_installed_without_a_description_is_still_discoverable() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
 
     invoke_product_capability(
         bundle.as_ref(),

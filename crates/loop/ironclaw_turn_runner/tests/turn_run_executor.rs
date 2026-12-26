@@ -1311,7 +1311,7 @@ async fn a_hung_hook_is_timed_out_and_the_next_hook_still_runs() {
     );
     assert_eq!(
         timed_out[0].0,
-        ironclaw_hooks::telemetry::hook_id_string(hung_id),
+        hung_id.to_hex(),
         "the recorded failure is the hung hook, not the survivor"
     );
     assert_eq!(

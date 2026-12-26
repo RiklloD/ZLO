@@ -1,7 +1,3 @@
-//! Regression coverage for the durable `build_local_runtime` product-auth
-//! branch. The old in-memory branch is gone from normal builds, so this test now
-//! always compiles with the production-shaped durable service.
-
 //! Regression (issue #5378): the standalone / hosted-single-tenant product-auth
 //! composition must wrap the credential-account service in
 //! `ProviderBackedCredentialAccountService` so the runtime token-refresh path is

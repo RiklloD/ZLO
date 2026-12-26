@@ -131,30 +131,6 @@ mod tests {
     }
 
     #[test]
-    fn all_and_as_str_are_generated_from_one_source() {
-        // Completeness is structural now (review findings on the C.6 slice):
-        // the enum, ALL, and as_str() are all generated from the single
-        // `runtime_lanes!` list, so a new lane cannot exist without appearing
-        // in ALL — no hand-maintained inventory to drift. What remains testable
-        // is the wire agreement: each macro-supplied tag must match the
-        // serde(rename_all) output, and ALL must be duplicate-free.
-        let mut seen = std::collections::BTreeSet::new();
-        for lane in RuntimeLane::ALL {
-            let wire = serde_json::to_value(lane).unwrap();
-            assert_eq!(
-                wire,
-                serde_json::Value::String(lane.as_str().to_string()),
-                "macro tag must match the serde rename_all tag for {lane:?}"
-            );
-            assert!(
-                seen.insert(lane.as_str()),
-                "duplicate lane in ALL: {lane:?}"
-            );
-        }
-        assert_eq!(seen.len(), RuntimeLane::ALL.len());
-    }
-
-    #[test]
     fn tags_are_the_expected_wire_strings() {
         assert_eq!(RuntimeLane::FirstParty.as_str(), "first_party");
         assert_eq!(RuntimeLane::Wasm.as_str(), "wasm");

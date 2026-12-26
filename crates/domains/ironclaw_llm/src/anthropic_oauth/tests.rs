@@ -49,7 +49,7 @@ fn host_reminder_merges_into_the_trailing_tool_result_message() {
         blocks[0],
         AnthropicContentBlock::ToolResult { .. }
     ));
-    let AnthropicContentBlock::Text { text, .. } = &blocks[1] else {
+    let AnthropicContentBlock::HostReminder { text } = &blocks[1] else {
         panic!("expected the reminder appended as a text block");
     };
     assert!(text.contains("Current date/time at loop start"));
@@ -68,11 +68,18 @@ fn host_reminder_merges_into_a_trailing_text_user_message() {
     let (_, converted) = convert_messages(messages, false);
 
     assert_eq!(converted.len(), 1, "expected one merged user message");
-    let AnthropicContent::Text(text) = &converted[0].content else {
-        panic!("expected text content, got {:?}", converted[0].content);
+    let AnthropicContent::Blocks(blocks) = &converted[0].content else {
+        panic!("expected block content, got {:?}", converted[0].content);
     };
-    assert!(text.starts_with("what time is it"));
-    assert!(text.contains("Current date/time at loop start"));
+    let [
+        AnthropicContentBlock::Text { text, .. },
+        AnthropicContentBlock::HostReminder { text: reminder },
+    ] = blocks.as_slice()
+    else {
+        panic!("expected the person's text and the reminder, got {blocks:?}");
+    };
+    assert_eq!(text, "what time is it");
+    assert!(reminder.contains("Current date/time at loop start"));
 }
 
 use crate::config::CacheRetention;

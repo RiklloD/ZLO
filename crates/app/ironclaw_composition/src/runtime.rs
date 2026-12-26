@@ -480,6 +480,9 @@ pub struct RebornRuntime {
     // arch-exempt: optional_arc, libSQL-only engine absent on other backends, plan #orchestrator-stage-3
     pub(crate) orchestrator: Option<Arc<ironclaw_orchestrator::engine::Engine>>,
     pub(crate) nova_surface: Arc<ironclaw_assistant::orchestration::NovaSurfaceHandle>,
+    /// The one surface [`RebornRuntime::product_surface`] hands out, once asked for.
+    shared_product_surface:
+        std::sync::Mutex<Option<Arc<dyn ironclaw_product_contracts::surface::ProductSurface>>>,
     /// Approvals, live stream and MCP tokens of CLI threads; set with `orchestrator`.
     // arch-exempt: optional_arc, libSQL-only like the engine it serves, plan #25
     pub(crate) cli_bridge: Option<Arc<ironclaw_cli_providers::bridge::CliBridge>>,
@@ -634,7 +637,7 @@ pub struct RebornRuntime {
     auth_interaction_service: Arc<dyn AuthInteractionService>,
     #[cfg(any(test, feature = "test-support"))]
     interaction_service_test_parts: Option<InteractionServiceTestParts>,
-    runtime_event_sink: Arc<dyn NonBlockingEventSink>,
+    pub(crate) runtime_event_sink: Arc<dyn NonBlockingEventSink>,
     default_run_profile_id: String,
     send_locks: Mutex<HashMap<ConversationId, Arc<Mutex<()>>>>,
     #[cfg(feature = "test-support")]

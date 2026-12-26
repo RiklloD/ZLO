@@ -117,6 +117,7 @@ pub fn drop_date(mut s: zlo.State, of: Ahead) {
         let had = std.mem.take(mut s.mission.store.map.profiles[i].dates)
         s.mission.store.map.profiles[i].dates = [d.clone() for d in had if !of.ids.contains(d.date_id)]
     }
+    s.mission.store.touched()
     s.mission.dropped = move dropped
     zlo.mission.pass(mut s, zlo.mission.Toast { text: "'${of.what}' is no date any more", undo: true })
 }

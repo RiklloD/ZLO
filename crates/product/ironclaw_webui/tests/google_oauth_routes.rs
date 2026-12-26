@@ -589,10 +589,7 @@ async fn callback_with_unknown_state_redirects_with_error_code() {
 #[tokio::test]
 async fn callback_with_state_replay_fails_closed() {
     // The bug class being locked: a successfully-consumed state
-    // token must not be re-usable on the SAME router. The earlier
-    // version of this test built a fresh router for the replay,
-    // which only exercised "unknown state" — already covered by
-    // `callback_with_unknown_state_redirects_with_error_code`.
+    // token must not be re-usable on the SAME router.
     let provider = StubProvider::google_with_profile(alice_profile());
     let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
 
@@ -890,9 +887,9 @@ fn state_extraction_handles_urlencoded_value() {
     assert_eq!(state_from_location(url), "foo+bar");
 }
 
-// ─── callback error-path regression tests (reviewer-requested) ────────
+// ─── callback error-path regression tests ─────────────────────────────
 
-// Finding #5: the callback maps missing/empty `code` and `state`
+// The callback maps missing/empty `code` and `state`
 // to `?login_error=invalid_request`, but only the unknown-state
 // branch had test coverage. Lock both missing and empty shapes.
 #[tokio::test]
@@ -929,7 +926,7 @@ async fn callback_missing_code_or_state_redirects_invalid_request() {
     }
 }
 
-// Finding #6 (High): cross-provider state replay. The callback
+// Cross-provider state replay. The callback
 // rejects when `flow.provider != provider_name`. Mint state for
 // `google` (login) then drive `/auth/callback/github` with that
 // state on the SAME router. Must redirect to
@@ -991,7 +988,7 @@ async fn callback_with_state_for_different_provider_redirects_provider_mismatch(
     assert_eq!(location, "/?login_error=provider_mismatch");
 }
 
-// Finding #7: provider exchange failures map to
+// Provider exchange failures map to
 // `?login_error=exchange_failed`. Drive a provider whose
 // `exchange_code` returns `OAuthError::CodeExchange` (network
 // failure / non-2xx Google response shape) — distinct from the
@@ -1099,7 +1096,7 @@ async fn callback_when_profile_fetch_fails_redirects_exchange_failed() {
     );
 }
 
-// Finding #8: `UserDirectory::resolve` distinguishes
+// `UserDirectory::resolve` distinguishes
 // `Unknown` -> `unauthorized` vs `Backend` -> `server_error`.
 // Drive a stub directory that returns each variant.
 mod user_directory_branches {
@@ -1205,7 +1202,6 @@ mod user_directory_branches {
     }
 }
 
-// Finding #9: signed-session `create_session` failures map to `server_error`.
 mod session_store_failure {
     use super::*;
 

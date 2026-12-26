@@ -3764,7 +3764,6 @@ name = "ironclaw_common"
 version = "0.4.2"
 dependencies = [
  "base64 0.23.1",
- "chrono-tz",
  "dirs",
  "hex",
  "llm-prices",
@@ -3775,7 +3774,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
@@ -4858,6 +4856,7 @@ dependencies = [
  "ironclaw_host_api",
  "ironclaw_resources",
  "libsql",
+ "nix 0.32.0",
  "serde",
  "serde_json",
  "tempfile",

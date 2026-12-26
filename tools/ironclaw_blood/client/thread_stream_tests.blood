@@ -85,6 +85,79 @@ test "frames arrive typed and one that cannot be read does not end the stream" {
     }
 }
 
+priv fn whole_text(cursor: str, id: str, body: str) -> str {
+    "event: projection_update\ndata: {\"type\":\"projection_update\",\"state\":{\"thread_id\":\"t\",\"items\":[{\"text\":{\"id\":\"$id\",\"run_id\":\"r\",\"body\":${std.json.encode(body)}}}]}}\nid: $cursor\n\n"
+}
+
+priv fn whole_thinking(body: str) -> str {
+    "event: projection_update\ndata: {\"type\":\"projection_update\",\"state\":{\"thread_id\":\"t\",\"items\":[{\"thinking\":{\"id\":\"h\",\"run_id\":\"r\",\"body\":\"$body\"}}]}}\n\n"
+}
+
+priv fn added(id: str, at: u64, add: str) -> str {
+    "event: text_added\ndata: {\"type\":\"text_added\",\"id\":\"$id\",\"at\":$at,\"add\":${std.json.encode(add)}}\n\n"
+}
+
+priv const REFUSED: str = "event: stream_error\ndata: {\"kind\":\"forbidden\",\"retryable\":false}\n\n"
+
+/// Watches a gateway that gives these replies, connection by connection; every
+/// text it was handed, and what was asked.
+priv fn texts_of(replies: Vec<str>) -> (Vec<str>, Vec<str>) needs { zlo.client.Wire } fails { std.sys.IoError, zlo.client.Failure } {
+    let listener = zlo.client.loopback.listen()?
+    defer std.sys.Net.close_quiet(move listener)
+    let c = zlo.client.loopback.client_of(listener)?
+    let lane = StreamLane.new()
+    let seen: Vec<str> = []
+    let asked: Vec<str> = []
+    scope {
+        let server = fork { zlo.client.loopback.serve(listener, replies) }
+        let end = watch(c, lane.subscribe("t"), std.tasks.scope_token(), { _ => true }, { move f =>
+            if f is .Event(.ProjectionUpdate { state }) {
+                for item in state.items.list {
+                    if item is .Text { id, body, .. } { seen.push("$id:$body") }
+                    if item is .Thinking { id, body, .. } { seen.push("$id:$body") }
+                }
+            }
+            true
+        })
+        asked = std.tasks.Task.join_ok(move server)
+        if !(end is .Closed(_)) { seen.push("ended ${std.text.show(end)}") }
+    }
+    (move seen, move asked)
+}
+
+/// The words a text grew by are handed on as the whole text, each letter once,
+/// also where a letter takes several bytes and where reasoning grows between.
+test "added words arrive as the whole text" {
+    provide { zlo.client.loopback.Real } {
+        let (seen, asked) = texts_of(["$OPEN${whole_text("c1", "a", "Grü")}${added("a", 4, "ße 👋")}${whole_thinking("hm")}${added("a", 12, "\nund")}${added("h", 2, ", so")}${whole_text("c2", "a", "Neu")}${added("a", 3, "!")}$REFUSED"])?
+        assert seen == ["a:Grü", "a:Grüße 👋", "h:hm", "a:Grüße 👋\nund", "h:hm, so", "a:Neu", "a:Neu!"]
+        assert asked.len() == 1 && query(asked[0], "text") == "added"
+    }
+}
+
+/// Words that do not fit are never shown. The stream starts anew at once, as a
+/// newer one of its lane and without a resume point, and asks for whole texts.
+test "words that do not fit start the stream anew with whole texts" {
+    provide { zlo.client.loopback.Real } {
+        for wrong in [added("a", 4, "!"), added("b", 3, "!"), "event: text_added\ndata: {}\n\n"] {
+            let (seen, asked) = texts_of(["$OPEN${whole_text("c1", "a", "one")}$wrong${added("a", 3, " no")}", "$OPEN${whole_text("c2", "a", "one two")}$REFUSED"])?
+            assert seen == ["a:one", "a:one two"]
+            assert query(asked[0], "text") == "added" && query(asked[1], "text") == "whole"
+            assert query(asked[0], "connection_id") == query(asked[1], "connection_id")
+            assert query(asked[1], "connection_generation") == "${GENERATIONS / 2 + 1}"
+        }
+    }
+}
+
+/// What a connection was sent does not count on the next one: words without
+/// their text there do not grow the one held before.
+test "a new connection begins with the whole text" {
+    provide { zlo.client.loopback.Real } {
+        let (seen, asked) = texts_of(["$OPEN${whole_text("c1", "a", "one")}", "$OPEN${added("a", 3, " no")}", "$OPEN${whole_text("c2", "a", "one two")}$REFUSED"])?
+        assert seen == ["a:one", "a:one two"] && query(asked[2], "text") == "whole"
+    }
+}
+
 /// One frame and then only comments (the projection stalled behind a live
 /// connection): the silence ends the stream, and the next try resumes after the
 /// frame.

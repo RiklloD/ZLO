@@ -424,10 +424,6 @@ fn with_observed_terminal_cursor(
     }
 }
 
-pub fn keep_alive_item() -> ProjectionStreamItem {
-    ProjectionStreamItem::KeepAlive
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

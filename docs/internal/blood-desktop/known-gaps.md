@@ -5,7 +5,7 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## Blood and its toolkit
 
-- **Blood is pre-alpha** (0.0.19, pinned). Its authors advise against production use.
+- **Blood is pre-alpha** (0.0.23, pinned). Its authors advise against production use.
 - **Screen readers on Linux** find the window, its fields with what is typed in them and the caret, headings, buttons,
   states and what changes (`patches/0035-ui-linux-screen-readers.patch`). Looked at in about 50 scenes with an AT-SPI
   client (`dev/xdrive --reader`); nobody has used it with Orca yet. Unlike the Rune app's: no landmarks, no tool bar and no
@@ -46,8 +46,7 @@ What is missing or different and known to be, for the whole app. A feature's own
   and lines between them (flowcharts, states, classes, entities, requirements, C4). The other kinds stand in their new
   place at once. The Rune app also holds each layout to the one before, so a thing never changes sides.
 - **Formulas:** what Blood's `math.tex` does not know the app sets itself (`app/rich/math_parts.blood`). Of what the Rune app's
-  engine knows, `\genfrac`, `{a \over b}`, `{n \choose k}`, `CD` diagrams, `\rule`, `\raisebox`, `\href` and macros of one's own
-  (`\newcommand`) still stay as they were written, and so do about twenty rare signs the formulas' face has no glyph for.
+  engine knows, `\genfrac`, `{a \over b}`, `{n \choose k}`, `CD` diagrams, `\rule`, `\raisebox` and `\href` still stay as they were written, and so do about twenty rare signs the formulas' face has no glyph for.
   Chemistry (`\ce`) neither app draws.
 - **The mark of setup's current step** fades from one to the next where the Rune app's glides.
 - **The opening at launch** (`launch-*`) is Classic's and is not here; the garden opens with its own.

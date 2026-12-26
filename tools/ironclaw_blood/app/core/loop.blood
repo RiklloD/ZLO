@@ -35,7 +35,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
     // A picture has a window of its own that no system knows.
     let shown = shot is .None
     // The name of its entry in a Linux desktop's app menu (`install-linux.sh`).
-    if shown { let _ = zlo.host.Window.begin(std.bytes.of_str(if s.places.light { "zlo-light" } else { "zlo" }), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx); zlo.menubar.fill() }
+    if shown { let _ = zlo.host.Window.begin(std.bytes.of_str(if s.places.light { "zlo-light" } else { "zlo" }), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.bell()); zlo.menubar.fill() }
     if shown && !s.fixture { let _ = zlo.host.Window.notes() }
     let doors = Doors { launches: if door is .Some(d) { d.borrow().raw_fd() } else { -1 } }
     // Before the workers start: they inherit that the signal is held back.
@@ -463,7 +463,6 @@ pub fn laid_out(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
         let _ = scene.eph.scroll_by(r.within, dy, FAR, s.now_ns)
         again = true
     }
-    if zlo.pages.fit.all(mut scene) { again = true }
     zlo.pages.fit.forget(mut s.scrolled, mut scene)
     let (typing, listed) = (zlo.kit.in_field(scene), s.page.is_settings() && zlo.kit.focus_in(scene, zlo.nav.list(s)))
     // The keys of the window follow who has the keyboard.

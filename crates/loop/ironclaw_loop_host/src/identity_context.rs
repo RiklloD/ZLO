@@ -163,10 +163,6 @@ pub enum HostIdentityContextBuildError {
     InvalidIdentityFile,
     #[error("identity context denied by run policy")]
     PolicyDenied,
-    /// Reserved for a future hard-limit mode. Currently, `build_identity_messages_for_run`
-    /// truncates silently on budget overflow rather than returning this error.
-    #[error("identity context budget exceeded")]
-    ContextBudgetExceeded,
     #[error("identity context budget misconfigured")]
     BudgetMisconfigured,
     #[error("identity context internal error")]
@@ -180,7 +176,6 @@ impl HostIdentityContextBuildError {
             Self::UnknownIdentityFile | Self::InvalidIdentityFile | Self::PolicyDenied => {
                 AgentLoopHostErrorKind::PolicyDenied
             }
-            Self::ContextBudgetExceeded => AgentLoopHostErrorKind::ContextOverflow,
             Self::BudgetMisconfigured | Self::Internal => AgentLoopHostErrorKind::Internal,
         };
         AgentLoopHostError::new(kind, self.to_string())

@@ -39,6 +39,7 @@
 //! [`ProductSurfaceCaller`]: ironclaw_product_contracts::surface::ProductSurfaceCaller
 //! [`IngressRouteDescriptor`]: ironclaw_host_api::ingress::IngressRouteDescriptor
 
+mod added_text;
 mod descriptors;
 mod error;
 mod handlers;

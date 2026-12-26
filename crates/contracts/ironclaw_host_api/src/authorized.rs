@@ -78,8 +78,7 @@ pub struct AuthorizationGrant(());
 /// invocation, the descriptor authorization evaluated, the descriptor-resolved
 /// lane, the fold's `Option<MountView>`, and the fold's
 /// `Option<ResourceReservation>` — all verbatim, never re-derived. The
-/// descriptor is absent only for a continuation persisted before descriptors
-/// became part of the witness.
+/// descriptor is absent only in witnesses minted by the test constructors.
 pub type AuthorizedParts = (
     Invocation,
     Option<CapabilityDescriptor>,
@@ -105,8 +104,8 @@ pub type AuthorizedParts = (
 #[derive(Debug)]
 pub struct Authorized {
     invocation: Invocation,
-    /// The exact descriptor authorization evaluated. `None` is reserved for a
-    /// durable process continuation written before this field existed.
+    /// The exact descriptor authorization evaluated. `None` occurs only in
+    /// witnesses minted by the test constructors.
     descriptor: Option<CapabilityDescriptor>,
     lane: RuntimeLane,
     /// The filesystem mounts the fold's `UseScopedMounts` obligation produced
@@ -173,28 +172,6 @@ impl Authorized {
         })
     }
 
-    /// Re-mint a witness from a durable continuation written before the
-    /// authorized descriptor was persisted. New continuations always use
-    /// [`Self::seal`]; this compatibility path lets in-flight legacy processes
-    /// keep using the registry-bound descriptor they were created with.
-    pub fn seal_legacy_process_continuation(
-        _grant: AuthorizationGrant,
-        invocation: Invocation,
-        lane: RuntimeLane,
-        mounts: Option<MountView>,
-        reservation: Option<ResourceReservation>,
-        deadline: Timestamp,
-    ) -> Self {
-        Self {
-            invocation,
-            descriptor: None,
-            lane,
-            mounts,
-            reservation,
-            deadline,
-        }
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn seal_for_test(
         invocation: Invocation,
@@ -244,8 +221,7 @@ impl Authorized {
 
     /// The exact capability descriptor authorization evaluated.
     ///
-    /// `None` is possible only for a durable process continuation persisted
-    /// before descriptor freezing was introduced.
+    /// `None` is possible only for a witness minted by the test constructors.
     pub fn descriptor(&self) -> Option<&CapabilityDescriptor> {
         self.descriptor.as_ref()
     }
@@ -396,7 +372,7 @@ mod process_authorized_descriptor_serde {
 pub struct ProcessAuthorizedContinuation {
     pub invocation: ProcessAuthorizedInvocation,
     /// Exact descriptor frozen at spawn authorization. `None` means the record
-    /// predates descriptor freezing and must use the legacy registry binding.
+    /// predates descriptor freezing; re-minting a witness from it fails closed.
     #[serde(default, with = "process_authorized_descriptor_serde")]
     pub descriptor: Option<CapabilityDescriptor>,
     pub lane: RuntimeLane,

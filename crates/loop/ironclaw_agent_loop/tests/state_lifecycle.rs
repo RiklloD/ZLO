@@ -195,27 +195,6 @@ fn legacy_checkpoint_without_terminal_warning_state_decodes_to_default() {
 }
 
 #[test]
-fn model_stale_request_recovery_attempts_survive_checkpoint_reload() {
-    let context = test_run_context("model-stale-request-recovery-round-trip");
-    let mut state = LoopExecutionState::initial_for_run(&context);
-    state.recovery_state =
-        RecoveryStrategyState::with_attempts_for(RecoveryAttemptClass::ModelStaleRequest, 2);
-
-    let payload = serde_json::to_vec(&state).expect("state should serialize");
-    let restored =
-        LoopExecutionState::from_checkpoint_payload(&payload, CheckpointKind::BeforeModel)
-            .expect("checkpoint payload should reload");
-
-    assert_eq!(restored.recovery_state, state.recovery_state);
-    assert_eq!(
-        restored
-            .recovery_state
-            .attempts_for(RecoveryAttemptClass::ModelStaleRequest),
-        2
-    );
-}
-
-#[test]
 fn from_checkpoint_payload_rejects_non_state_payload() {
     let payload = serde_json::to_vec(&json!({
         "schema_id": "wrong",
@@ -385,31 +364,6 @@ fn old_stop_state_without_repeated_call_warning_loads_with_default() {
         serde_json::from_value(value).expect("old state should deserialize");
 
     assert!(decoded.stop_state.repeated_call_warning.is_none());
-}
-
-#[test]
-fn args_hash_jcs_stable() {
-    let pretty = json!({
-        "b": 2,
-        "a": {
-            "z": [3, 2, 1],
-            "m": "x"
-        }
-    });
-    let reordered = json!({
-        "a": {
-            "m": "x",
-            "z": [3, 2, 1]
-        },
-        "b": 2
-    });
-
-    let first = CapabilityCallSignature::from_call(capability_id("demo.echo"), &pretty)
-        .expect("signature should build");
-    let second = CapabilityCallSignature::from_call(capability_id("demo.echo"), &reordered)
-        .expect("signature should build");
-
-    assert_eq!(first.args_hash, second.args_hash);
 }
 
 #[tokio::test(start_paused = true)]

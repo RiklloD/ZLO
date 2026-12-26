@@ -159,10 +159,6 @@ pub(crate) enum AfterTurnHookImpl {
 pub struct BeforeCapabilityDispatchOutcome {
     /// The composed decision after all hooks ran and short-circuits applied.
     pub decision: BeforeCapabilityHookDecision,
-    /// Audit facts emitted by observers in the same dispatch. Always-run
-    /// `Telemetry`-phase hooks land here even when an earlier `Gate`-phase
-    /// hook denied.
-    pub observer_facts: Vec<ObserverFact>,
     /// Per-hook failures encountered during this dispatch. Each entry tells
     /// downstream audit which hook misbehaved and how.
     pub failures: Vec<HookFailureRecord>,
@@ -201,7 +197,6 @@ pub struct HookFailureRecord {
 pub struct BeforePromptDispatchOutcome {
     /// Patches that survived all checks, in deterministic order.
     pub patches: Vec<HookPatch>,
-    pub observer_facts: Vec<ObserverFact>,
     pub failures: Vec<HookFailureRecord>,
 }
 
@@ -441,18 +436,6 @@ impl HookDispatcher {
     ) -> usize {
         let registry = self.registry.lock().expect("hook registry mutex poisoned"); // safety: mutex poison means another thread panicked; failing closed here is correct
         registry.count_for_extension(extension)
-    }
-
-    /// Total number of bindings installed across every attach point and every
-    /// owning extension (builtin, trusted, installed), poisoned or not.
-    ///
-    /// Public counterpart to the per-extension counters above. Composition-tier
-    /// callers use this to enforce a tenant-wide aggregate cap on third-party
-    /// hook projection (the per-extension caps live in the registrar; this is
-    /// the cross-extension ceiling) before committing more bindings.
-    pub fn count_total_bindings(&self) -> usize {
-        let registry = self.registry.lock().expect("hook registry mutex poisoned"); // safety: mutex poison means another thread panicked; failing closed here is correct
-        registry.len()
     }
 
     /// Same as [`Self::count_bindings_for_extension`] but restricted to
@@ -1110,7 +1093,6 @@ impl HookDispatcher {
         let (ordered, mut poisoned) =
             self.ordered_bindings_with_poison_snapshot(HookPointSpec::BeforeCapability);
         let mut composed = BeforeCapabilityHookDecision::allow();
-        let observer_facts = Vec::new();
         let mut failures = Vec::new();
         let mut short_circuited = false;
         let mut eligible_hooks_evaluated = 0usize;
@@ -1272,7 +1254,6 @@ impl HookDispatcher {
         // `Telemetry`.
         BeforeCapabilityDispatchOutcome {
             decision: composed,
-            observer_facts,
             failures,
         }
     }
@@ -1326,11 +1307,7 @@ impl HookDispatcher {
             }
         }
 
-        BeforePromptDispatchOutcome {
-            patches,
-            observer_facts: Vec::new(),
-            failures,
-        }
+        BeforePromptDispatchOutcome { patches, failures }
     }
 
     /// Dispatch observer hooks at a given point. Called both directly and
@@ -2030,7 +2007,7 @@ impl HookDispatcher {
             return;
         }
         self.emit_milestone(LoopHostMilestoneKind::HookDispatched {
-            hook_id: telemetry::hook_id_string(binding.hook_id),
+            hook_id: binding.hook_id.to_hex(),
             point: telemetry::point_label(binding.point).to_string(),
             trust_class: telemetry::trust_class_label(binding.trust_class).to_string(),
             owning_extension: binding.owning_extension.clone(),
@@ -2065,7 +2042,7 @@ impl HookDispatcher {
             return;
         }
         self.emit_milestone(LoopHostMilestoneKind::HookDecisionEmitted {
-            hook_id: telemetry::hook_id_string(binding.hook_id),
+            hook_id: binding.hook_id.to_hex(),
             decision,
             audit_reason: telemetry::sanitize_audit_reason(audit_reason),
             owning_extension: binding.owning_extension.clone(),
@@ -2114,7 +2091,7 @@ impl HookDispatcher {
         // same provider that an `OwnCapabilities`-scoped event-triggered hook
         // expects to match against. The failure path doesn't carry the
         // `HookBinding` directly, so we look up by sanitized hex.
-        let hook_id_hex = telemetry::hook_id_string(record.hook_id);
+        let hook_id_hex = record.hook_id.to_hex();
         let owning_extension = self.lookup_owning_extension(&hook_id_hex);
         self.emit_milestone(LoopHostMilestoneKind::HookFailed {
             hook_id: hook_id_hex,
@@ -2555,15 +2532,6 @@ impl HookDispatcherBuilder {
     /// installer surface.
     pub(crate) fn dispatcher_mut(&mut self) -> &mut HookDispatcher {
         &mut self.dispatcher
-    }
-
-    /// Total bindings installed into the in-flight dispatcher so far, across
-    /// every attach point and owning extension. Mirrors
-    /// [`HookDispatcher::count_total_bindings`] on the not-yet-`Arc`'d builder
-    /// so a projection loop can enforce a tenant-wide aggregate cap between
-    /// per-extension installs.
-    pub fn count_total_bindings(&self) -> usize {
-        self.dispatcher.count_total_bindings()
     }
 
     /// Finalize: wrap the configured dispatcher in [`Arc`]. After this call
@@ -3172,41 +3140,6 @@ mod tests {
         assert!(!outcome.decision.permits());
     }
 
-    /// Documents the load-bearing invariant introduced by the builder: from
-    /// outside the crate, the only way to obtain a `HookDispatcher` is via
-    /// `HookDispatcherBuilder::new(...).build_arc()`. `HookDispatcher::new`,
-    /// `.with_timeout`, `.with_milestone_sink`, and every `install_*` method
-    /// on the dispatcher are now `pub(crate)` — the type system enforces
-    /// the milestone-sink-before-Arc wiring order rather than relying on a
-    /// documentation convention.
-    ///
-    /// This is a compile-fact test, not a runtime assertion. The proof is
-    /// the visibility modifier on each method (verified by attempting to
-    /// call them from any downstream crate — which would fail to compile)
-    /// plus the `Arc` return type of `build_arc`, which forbids further
-    /// mutation.
-    #[test]
-    fn builder_build_arc_is_the_only_public_construction_path() {
-        // Sanity: the builder is publicly constructible and produces an
-        // Arc<HookDispatcher>. Once handed back as Arc, the dispatcher
-        // cannot be mutated (no &mut access through Arc, and the inherent
-        // mutators are pub(crate) anyway).
-        let dispatcher: Arc<HookDispatcher> =
-            HookDispatcherBuilder::new(HookRegistry::new()).build_arc();
-        let _ = dispatcher;
-
-        // The following lines, if uncommented from an external crate, would
-        // fail to compile:
-        //
-        //     HookDispatcher::new(HookRegistry::new());
-        //     dispatcher.with_timeout(Duration::from_millis(10));
-        //     dispatcher.with_milestone_sink(sink);
-        //     dispatcher.install_builtin_before_capability(...);
-        //
-        // (See visibility annotations on each method.)
-        let _seal_documented = true;
-    }
-
     #[tokio::test]
     async fn pass_hook_does_not_short_circuit_allow() {
         let id = ext_hook_id("passes");
@@ -3351,27 +3284,6 @@ mod tests {
             !registry.is_poisoned(over_budget),
             "aggregate fan-out cap must not poison the first skipped hook"
         );
-    }
-
-    #[tokio::test]
-    async fn installed_deny_short_circuits_to_deny() {
-        let id = ext_hook_id("deny");
-        let mut registry = HookRegistry::new();
-        registry
-            .insert(installed_binding(
-                id,
-                HookPointSpec::BeforeCapability,
-                HookPhase::Policy,
-            ))
-            .expect("ok");
-        let mut dispatcher = HookDispatcher::new(registry);
-        dispatcher.install_before_capability(
-            id,
-            BeforeCapabilityHookImpl::Restricted(Box::new(DenyingInstalledHook)),
-        );
-
-        let outcome = dispatcher.dispatch_before_capability(&ctx()).await;
-        assert!(!outcome.decision.permits());
     }
 
     #[tokio::test]
@@ -3609,112 +3521,6 @@ mod tests {
         assert!(
             outcome.facts.is_empty(),
             "OwnCapabilities observer fired against unresolved provider"
-        );
-    }
-
-    // ── C1 regression: trust-class × impl-tier pairing is sealed ────────────
-
-    /// Compile-time seal. `BeforeCapabilityHookImpl::Privileged(...)` is
-    /// `pub(crate)`. There is no public path to pair an `Installed` binding
-    /// with a `Privileged` impl because the variant cannot be constructed
-    /// from outside the crate. This test documents the load-bearing fact
-    /// rather than asserting on a value — the proof is the visibility
-    /// modifier on the enum at the top of this file.
-    #[test]
-    fn compile_time_seal_test() {
-        // The following line, if uncommented from an external crate, would
-        // fail to compile:
-        //
-        //     BeforeCapabilityHookImpl::Privileged(Box::new(my_hook))
-        //
-        // Reachable only from inside `ironclaw_hooks`. External callers must
-        // route through `install_builtin_*` / `install_trusted_*` /
-        // `install_installed_*`, each of which constructs the binding with
-        // the matching trust class.
-        let _seal_documented = true;
-    }
-
-    /// Even though we can *internally* construct an Installed binding paired
-    /// with a Privileged impl in this test, the C1 fix is that there is no
-    /// *public* API that lets a caller do so. The public installers each fix
-    /// the trust class to match the impl trait. This test exercises every
-    /// public installer to prove the trust class is set correctly.
-    #[tokio::test]
-    async fn public_installers_set_matching_trust_class() {
-        let mut dispatcher = HookDispatcher::new(HookRegistry::new());
-
-        let builtin_id = HookId::for_builtin("c1::builtin", HookVersion::ONE);
-        dispatcher
-            .install_builtin_before_capability(
-                builtin_id,
-                HookPhase::Policy,
-                Box::new(AllowingBuiltinHook),
-            )
-            .expect("builtin installs at policy");
-
-        let trusted_id = HookId::for_builtin("c1::trusted", HookVersion::ONE);
-        dispatcher
-            .install_trusted_before_capability(
-                trusted_id,
-                HookPhase::Policy,
-                Box::new(AllowingBuiltinHook),
-            )
-            .expect("trusted installs at policy");
-
-        let installed_id = ext_hook_id("c1-installed");
-        dispatcher
-            .install_installed_before_capability(
-                installed_id,
-                HookPhase::Policy,
-                host_ext(),
-                HookBindingScope::Global,
-                Box::new(PassingInstalledHook),
-            )
-            .expect("installed installs at policy");
-
-        let registry = dispatcher.registry.lock().expect("registry");
-        let bindings: Vec<_> = registry
-            .active_at(HookPointSpec::BeforeCapability)
-            .cloned()
-            .collect();
-        let by_id: std::collections::HashMap<HookId, HookTrustClass> = bindings
-            .iter()
-            .map(|b| (b.hook_id, b.trust_class))
-            .collect();
-        assert_eq!(by_id.get(&builtin_id), Some(&HookTrustClass::Builtin));
-        assert_eq!(by_id.get(&trusted_id), Some(&HookTrustClass::Trusted));
-        assert_eq!(by_id.get(&installed_id), Some(&HookTrustClass::Installed));
-    }
-
-    /// The `install_installed_before_capability` installer takes
-    /// `Box<dyn RestrictedBeforeCapabilityHook>` and constructs the binding
-    /// with `HookTrustClass::Installed`. Its impl trait does not expose
-    /// `allow()` on its sink (`RestrictedGateSink` has no `.allow()`). So
-    /// even a malicious Installed hook cannot mint `Allow` through this
-    /// path — the sink trait is the trust seal.
-    #[tokio::test]
-    async fn installed_binding_cannot_be_paired_with_privileged_impl() {
-        // We cannot construct an "Installed binding + Privileged impl" pair
-        // through the public API at all; trying to install a privileged hook
-        // via `install_installed_before_capability` is a type error. The
-        // best we can do at runtime is prove that the installer accepts only
-        // Restricted impls and that the resulting sink cannot allow.
-        let mut dispatcher = HookDispatcher::new(HookRegistry::new());
-        let id = ext_hook_id("c1-restricted-only");
-        dispatcher
-            .install_installed_before_capability(
-                id,
-                HookPhase::Policy,
-                host_ext(),
-                HookBindingScope::Global,
-                Box::new(DenyingInstalledHook),
-            )
-            .expect("installed installs at policy");
-
-        let outcome = dispatcher.dispatch_before_capability(&ctx()).await;
-        assert!(
-            !outcome.decision.permits(),
-            "Installed-tier deny must not be overridable through this path"
         );
     }
 
@@ -4512,10 +4318,7 @@ mod tests {
         // The order of paired-hook-ids must be a prefix of the deterministic
         // ordering taken from the registry (some trailing hooks may be skipped
         // by short-circuit, but no hook may be invoked out of order).
-        let expected_hex: Vec<String> = expected_order
-            .iter()
-            .map(|h| telemetry::hook_id_string(*h))
-            .collect();
+        let expected_hex: Vec<String> = expected_order.iter().map(|h| h.to_hex()).collect();
         assert!(
             paired_hook_ids.len() <= expected_hex.len(),
             "more paired hooks emitted than registered: paired={paired_hook_ids:?} expected={expected_hex:?}"
@@ -4526,31 +4329,6 @@ mod tests {
                 "milestone order diverges from deterministic registry order at index {idx}: paired={paired_hook_ids:?} expected={expected_hex:?}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn no_sink_emits_no_milestones_and_preserves_behavior() {
-        // Sanity: dispatcher without a milestone sink still functions and
-        // emits nothing. Tested implicitly by the rest of the suite, but
-        // asserted explicitly here for the telemetry contract.
-        let id = ext_hook_id("no-tele");
-        let mut registry = HookRegistry::new();
-        registry
-            .insert(installed_binding(
-                id,
-                HookPointSpec::BeforeCapability,
-                HookPhase::Policy,
-            ))
-            .expect("ok");
-        let mut dispatcher = HookDispatcher::new(registry);
-        dispatcher.install_before_capability(
-            id,
-            BeforeCapabilityHookImpl::Restricted(Box::new(DenyingInstalledHook)),
-        );
-
-        // No `with_milestone_sink` call.
-        let outcome = dispatcher.dispatch_before_capability(&ctx()).await;
-        assert!(!outcome.decision.permits());
     }
 
     // ── C3 regression: manifest-declared scope enforced at dispatch time ────

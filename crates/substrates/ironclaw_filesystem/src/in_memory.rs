@@ -32,7 +32,7 @@ use crate::vector::{cosine_similarity, decode_embedding_blob};
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat, FileType,
     FilesystemError, FilesystemOperation, Filter, IndexKey, IndexKind, IndexName, IndexSpec,
-    IndexValue, Page, RecordVersion, RootFilesystem, SeqNo, VersionedEntry,
+    IndexValue, Page, RecordKind, RecordVersion, RootFilesystem, SeqNo, VersionedEntry,
     root::validate_atomic_subtree_entries,
 };
 
@@ -347,6 +347,26 @@ impl RootFilesystem for InMemoryBackend {
             path: path.clone(),
             operation: FilesystemOperation::Stat,
         })
+    }
+
+    async fn record_paths(
+        &self,
+        path: &VirtualPath,
+        kind: &RecordKind,
+    ) -> Result<Vec<VirtualPath>, FilesystemError> {
+        let prefix = with_trailing_slash(path.as_str());
+        let state = self.state.lock().await;
+        let mut paths: Vec<VirtualPath> = state
+            .entries
+            .iter()
+            .filter(|(key, stored)| {
+                (key.as_str() == path.as_str() || key.as_str().starts_with(&prefix))
+                    && stored.entry.kind.as_ref() == Some(kind)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        paths.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
+        Ok(paths)
     }
 
     async fn query(
@@ -1134,7 +1154,7 @@ const _: fn() -> Option<IndexName> = || None;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RecordKind, VersionedEntry};
+    use crate::VersionedEntry;
 
     fn vpath(s: &str) -> VirtualPath {
         VirtualPath::new(s).unwrap()

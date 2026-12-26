@@ -437,6 +437,14 @@ terms). Backends translate those shared semantics into their native query
 language. A query with no searchable terms is a successful empty result, not
 a backend or input failure.
 
+**A ranked query has no word limit, and its cost must not explode.**
+`Filter::FtsRanked` is handed whole messages (a 60 KB pasted log, a fork's
+digest), so every word counts and none is cut off. FTS5's `bm25()` costs the
+product of query words and their occurrences; the libSQL backend therefore asks
+a long query in parts of a few words, each distinct word once with its number
+of repeats as the weight, and adds the scores up in the same statement. The
+ranking is that of one `MATCH` over every word.
+
 **Projection machinery is static and versioned.** Each SQL backend installs one
 generation of projection triggers for the whole database (currently `v3`), not
 one per declaration; declaring an index writes a catalog row. Installing a

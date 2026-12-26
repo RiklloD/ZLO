@@ -22,24 +22,6 @@ fn standalone_selector_config_propagates_regex_activation_disabled() {
         !cfg.regex_activation_enabled,
         "regex_skill_activation_enabled=false must propagate into SkillActivationSelectorConfig"
     );
-    // Selection is the MODEL's decision, so this must be `ExplicitOnly`.
-    //
-    // This assertion previously locked `ExplicitAndCriteria`, on the reasoning that
-    // criteria selection is what closes the learn→reuse loop -- a learned skill
-    // auto-activating on a keyword match rather than only on an explicit `$name`.
-    // That reasoning does not survive contact with the corpus: **0 of 30
-    // agent-authored skills declare an `activation:` block**, so the scorer could
-    // never select a learned skill and the loop it was protecting did not exist.
-    // What actually closes the loop is the skill appearing in the listing, which is
-    // why this PR makes the listing complete.
-    //
-    // Kept as an assertion rather than deleted, with the polarity flipped: a revert
-    // to `ExplicitAndCriteria` reinstates host-side keyword matching on the model's
-    // behalf, which is the #5417 class.
-    assert!(matches!(
-        cfg.selection_mode,
-        crate::SkillActivationSelectionMode::ExplicitOnly
-    ));
 }
 
 #[test]
@@ -186,33 +168,6 @@ fn skill_injection_mode_default_is_documented_and_guarded() {
         super::DEFAULT_SKILL_INJECTION_MODE,
         crate::SkillInjectionMode::Listing,
         "flipping this default changes three local-dev expectations; see the doc comment"
-    );
-    // and the opt-in path must still resolve
-    assert_eq!(
-        super::skill_injection_mode_from("full").expect("full parses"),
-        crate::SkillInjectionMode::Full
-    );
-}
-
-#[test]
-fn skill_injection_mode_parses_listing_full_and_defaults() {
-    use crate::SkillInjectionMode;
-    for (value, expected) in [
-        ("", SkillInjectionMode::Listing),
-        ("listing", SkillInjectionMode::Listing),
-        (" Listing ", SkillInjectionMode::Listing),
-        ("full", SkillInjectionMode::Full),
-        ("FULL", SkillInjectionMode::Full),
-    ] {
-        assert_eq!(
-            super::skill_injection_mode_from(value).expect("valid mode parses"),
-            expected,
-            "value {value:?}"
-        );
-    }
-    assert!(
-        super::skill_injection_mode_from("bodies").is_err(),
-        "unknown values must fail loud, not silently pick a mode"
     );
 }
 

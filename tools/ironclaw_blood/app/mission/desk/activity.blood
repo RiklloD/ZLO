@@ -4,6 +4,15 @@
 namespace zlo.mission.desk.activity
 
 const BALL: f32 = 14.0
+/// The least a row takes: a name, a line under it, and the room over and under both.
+const ROW_LEAST: f32 = 48.0
+
+pub struct Part {
+    /// Which rows of what goes on are near the window, and how tall they all are.
+    pub near: zlo.kit.Near = zlo.kit.Near.new()
+    /// Rows laid out in the last picture, for the tests.
+    pub laid: u64 = 0
+}
 
 pub enum Msg {
     Go { id: zlo.mission.model.NodeId, ask: Option<str> }
@@ -71,11 +80,13 @@ fn said(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: zlo.mission.sky.Sign, x: zl
     } else { zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: (x.said ?? x.profile).clone(), ink: if x.ember { zlo.mission.optics.ember(p) } else { p.muted } }]) }
 }
 
-fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: zlo.mission.sky.Sign, x: zlo.mission.desk.going.Thing) {
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: zlo.mission.sky.Sign, x: zlo.mission.desk.going.Thing, key: str, seen: bool, fresh: bool) {
     let spoken = if x.said is .Some(w) { "${x.title}, ${x.profile}, $w" } else { "${x.title}, ${x.profile}" }
     let thread = match x.id { .Task(id) => id.clone(), .Project(id) => id.clone(), _ => "" }
-    v.col("mc-now-${x.id.key()}", ui.Box { style: v.style(s.l.listed(ui.Style {})), h: .Hug }) { mut v =>
-        zlo.mission.desk.parts.pressed(s, mut v, "row", zlo.mission.desk.parts.Press { spoken, send: msg(.Go { id: x.id.clone(), ask: x.ask.clone() }), lit: zlo.mission.desk.parts.is_open(s, thread), at: .Some(x.profile_id.clone()) }) { mut v =>
+    // One far outside the window neither comes nor goes for the person, and one that scrolled into sight was there before.
+    let look = if !seen { ui.Style {} } else if fresh { s.l.listed(ui.Style {}) } else { s.l.listed_before(ui.Style {}) }
+    v.col(key, ui.Box { style: v.style(look), h: .Hug }) { mut v =>
+        zlo.mission.desk.parts.pressed(s, mut v, "row", zlo.mission.desk.parts.Press { spoken, send: msg(.Go { id: x.id.clone(), ask: x.ask.clone() }), lit: zlo.mission.desk.parts.is_open(s, thread), at: .Some(x.profile_id.clone()), far: !seen }) { mut v =>
             zlo.mission.desk.parts.planet(s, mut v, x.profile_id, BALL)
             zlo.mission.desk.parts.said(mut v) { mut v => said(s, mut v, sign, x) }
         }
@@ -112,32 +123,111 @@ fn coming_up(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.mission.ahead.Soon) {
     v.col("ahead", ui.Box { h: .Hug, pad: ui.Insets { top: zlo.mission.desk.parts.APART } }) { mut v => zlo.mission.ahead.draw(s, mut v, x) }
 }
 
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+/// The type of the rows, whose size their heights go by.
+fn type_size(s: zlo.State) -> f32 { s.l.scale }
+
+/// The rows of a group that are near the window, and the room of the others.
+fn near(s: zlo.State, g: zlo.mission.desk.going.Group, end: f32) -> zlo.kit.Chosen {
+    let n = s.mission.desk.activity.near
+    n.choose(g.keys, n.top(title(g.sign), end), zlo.mission.desk.parts.room(s), type_size(s), ROW_LEAST, s.window.h)
+}
+
+fn group(s: zlo.State, mut v: ui.View<zlo.Msg>, g: zlo.mission.desk.going.Group, stretches: [zlo.kit.Stretch]) {
     let p = s.l.p
-    let groups = zlo.mission.desk.going.groups(s)
-    let waits = if !groups.is_empty() && groups[0].sign is .Asks { groups[0].things.len() } else { 0 }
-    let lately = zlo.mission.desk.lately.all(s)
+    // The leading words are the first group's heading.
+    v.col("mc-now-${title(g.sign)}", ui.Box { h: .Hug, gap: 3.0, pad: ui.Insets { top: if g.sign is .Asks { 10.0 } else { zlo.mission.desk.parts.APART } } }) { mut v =>
+        if !(g.sign is .Asks) { zlo.mission.desk.parts.heading(s, mut v, title(g.sign), if g.sign is .Broken { zlo.mission.optics.crimson(p) } else { p.faint }) }
+        zlo.mission.desk.parts.rows(mut v) { mut v =>
+            for i in 0..stretches.len() {
+                match stretches[i] {
+                    .Row { at, seen } => line(s, mut v, g.sign, g.things[at], g.keys[at], seen, g.fresh.contains(g.keys[at]))
+                    .Room { tall, .. } => v.rect("room-$i", ui.Box { w: .Fill, h: .Fixed { pt: tall } })
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    // What is kept is how things stand but for the one picture between a change and the turn that sees it.
+    let kept = s.mission.desk.going
+    if zlo.mission.desk.going.beats(s) { all(s, mut v, kept.still, kept.busy) }
+    else if zlo.mission.desk.going.holds(s) { all(s, mut v, kept.still, zlo.mission.desk.going.busy_now(s, kept.still)) }
+    else {
+        let still = zlo.mission.desk.going.still_now(s)
+        let busy = zlo.mission.desk.going.busy_now(s, still)
+        all(s, mut v, still, busy)
+    }
+}
+
+/// How its page is found, to see which rows are near.
+const PAGE: str = "mission:activity"
+
+fn all(s: zlo.State, mut v: ui.View<zlo.Msg>, still: [zlo.mission.desk.going.Group], busy: [zlo.mission.desk.going.Group]) {
+    let p = s.l.p
+    let none = still.is_empty() && busy.is_empty()
+    let waits = if !still.is_empty() && still[0].sign is .Asks { still[0].things.len() } else { 0 }
+    let lately = zlo.mission.desk.lately.now(s)
     let later = zlo.mission.held.starts(s)
-    let ahead = zlo.mission.ahead.soon(s, !groups.is_empty())
+    let ahead = zlo.mission.ahead.soon(s, !none)
     zlo.mission.desk.parts.scroll(mut v, "mc-now-scroll", 0.0) { mut v =>
+        zlo.kit.named(mut v, PAGE)
         // What matters most is said first, in words.
-        if groups.is_empty() && lately.is_empty() && later.is_empty() && ahead.some.is_empty() { zlo.mission.desk.parts.empty(s, mut v, "Nothing waits on you", if zlo.mission.setup.mute(s) { "Nothing is running either. Your agents need an AI account first." } else { "Nothing is running either. Ask Nova for something." }) }
+        if none && lately.is_empty() && later.is_empty() && ahead.some.is_empty() { zlo.mission.desk.parts.empty(s, mut v, "Nothing waits on you", if zlo.mission.setup.mute(s) { "Nothing is running either. Your agents need an AI account first." } else { "Nothing is running either. Ask Nova for something." }) }
         else {
             let n = zlo.mission.phrase.capital(zlo.mission.phrase.count(waits))
             zlo.mission.desk.parts.lead(s, mut v, if waits == 0 { "Nothing waits on you" } else if waits == 1 { "One thing waits on you" } else { "$n things wait on you" }, if waits > 0 { .Some(zlo.mission.optics.orange(p)) } else { .None })
         }
         let said = false
-        for g in groups {
+        let end: f32 = 0.0
+        for i in 0..still.len() + busy.len() {
+            let sign = if i < still.len() { still[i].sign } else { busy[i - still.len()].sign }
             // Today and tomorrow come before what can be read any time.
-            if ahead.pressing && !said && !(g.sign is .Asks | .Broken) { said = true; coming_up(s, mut v, ahead) }
-            // The leading words are the first group's heading.
-            v.col("mc-now-${title(g.sign)}", ui.Box { h: .Hug, gap: 3.0, pad: ui.Insets { top: if g.sign is .Asks { 10.0 } else { zlo.mission.desk.parts.APART } } }) { mut v =>
-                if !(g.sign is .Asks) { zlo.mission.desk.parts.heading(s, mut v, title(g.sign), if g.sign is .Broken { zlo.mission.optics.crimson(p) } else { p.faint }) }
-                zlo.mission.desk.parts.rows(mut v) { mut v => for x in g.things { line(s, mut v, g.sign, x) } }
-            }
+            if ahead.pressing && !said && !(sign is .Asks | .Broken) { said = true; coming_up(s, mut v, ahead) }
+            let x = if i < still.len() { near(s, still[i], end) } else { near(s, busy[i - still.len()], end) }
+            end = x.end
+            if i < still.len() { group(s, mut v, still[i], x.stretches) } else { group(s, mut v, busy[i - still.len()], x.stretches) }
         }
         if !later.is_empty() { v.col("later", ui.Box { h: .Hug, pad: ui.Insets { top: zlo.mission.desk.parts.APART } }) { mut v => starts_later(s, mut v, later) } }
         if !said { coming_up(s, mut v, ahead) }
         if !lately.is_empty() { v.col("lately", ui.Box { h: .Hug, pad: ui.Insets { top: zlo.mission.desk.parts.APART } }) { mut v => zlo.mission.desk.lately.draw(s, mut v, lately) } }
     }
+}
+
+/// After every turn: gathers what changed, learns how tall the rows are that were laid out, and sees how far the page
+/// is scrolled. True when other rows are near the window now.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    for k in zlo.mission.desk.going.keep(mut s) { s.mission.desk.activity.near.changed(k) }
+    let .Some(page) = zlo.kit.find_described(scene, PAGE) else { s.mission.desk.activity.laid = 0; return false }
+    // The rows are chosen as they were for the picture: nothing it hangs on has changed since.
+    let drawn: Vec<(str, Vec<str>)> = []
+    let end: f32 = 0.0
+    let kept = s.mission.desk.going
+    for g in kept.still { end = laid(s, g, end, mut drawn) }
+    for g in kept.busy { end = laid(s, g, end, mut drawn) }
+    let near = std.mem.replace(mut s.mission.desk.activity.near, zlo.kit.Near.new())
+    near.at(zlo.mission.desk.parts.room(s), type_size(s))
+    let at: f32 = if scene.slab.v.decl.find(page) is .Some(node) { scene.slab.laid.target[node.to_u64()].y } else { 0.0 }
+    let count: u64 = 0
+    let held: Option<str> = .None
+    for (group, keys) in drawn {
+        let read = near.measure(scene, group, page.child("mc-now-$group").child("rows"), keys, at)
+        at = read.end
+        count += read.laid
+        if read.held is .Some(k) { held = .Some(k.clone()) }
+    }
+    let again = near.moved(scene, page)
+    if held != near.held { near.held = held; again = true }
+    s.mission.desk.activity.near = move near
+    s.mission.desk.activity.laid = count
+    again
+}
+
+/// The rows of `g` that were chosen, put to `out`; answers where the group ends.
+fn laid(s: zlo.State, g: zlo.mission.desk.going.Group, end: f32, mut out: Vec<(str, Vec<str>)>) -> f32 {
+    let x = near(s, g, end)
+    let keys: Vec<str> = []
+    for part in x.stretches { if part is .Row { at, .. } { keys.push(g.keys[at].clone()) } }
+    out.push((title(g.sign), move keys))
+    x.end
 }

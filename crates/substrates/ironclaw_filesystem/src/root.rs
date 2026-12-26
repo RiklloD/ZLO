@@ -4,8 +4,8 @@ use ironclaw_host_api::path::VirtualPath;
 use crate::backend::{EventRecord, StorageTxn};
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat,
-    FilesystemError, FilesystemOperation, Filter, IndexSpec, OrderedPage, Page, RecordVersion,
-    SeqNo, VersionedEntry,
+    FilesystemError, FilesystemOperation, Filter, IndexSpec, OrderedPage, Page, RecordKind,
+    RecordVersion, SeqNo, VersionedEntry,
 };
 
 /// Unified filesystem interface over canonical virtual paths.
@@ -150,6 +150,39 @@ pub trait RootFilesystem: Send + Sync {
         _page: Page,
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
         unsupported(path, FilesystemOperation::Query)
+    }
+
+    /// The paths of every record of `kind` at or below `path`, in byte order:
+    /// what [`query`](Self::query) with [`Filter::All`] would find, for a
+    /// caller that wants to know which records exist and would throw their
+    /// contents away.
+    ///
+    /// The default asks `query` and drops the rest. Backends that can leave
+    /// contents and projections unread override it.
+    async fn record_paths(
+        &self,
+        path: &VirtualPath,
+        kind: &RecordKind,
+    ) -> Result<Vec<VirtualPath>, FilesystemError> {
+        let mut paths = Vec::new();
+        let mut offset: u64 = 0;
+        loop {
+            let page = Page::new(offset, Page::MAX_LIMIT);
+            let entries = self.query(path, &Filter::All, page).await?;
+            let received = entries.len() as u64;
+            paths.extend(
+                entries
+                    .into_iter()
+                    .filter(|found| found.entry.kind.as_ref() == Some(kind))
+                    .map(|found| found.path),
+            );
+            if received < u64::from(Page::MAX_LIMIT) {
+                break;
+            }
+            offset = offset.saturating_add(received);
+        }
+        paths.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
+        Ok(paths)
     }
 
     /// Ordered keyset query over one declared indexed projection.

@@ -78,6 +78,8 @@ pub struct Look {
     pub thinking: bool = false
     /// What is at work may move by itself.
     pub ambient: bool = false
+    /// Something stands over all of it: what never ends waits until it is seen again.
+    pub covered: bool = false
     pub light: bool = false
     /// The room's floor, in linear light.
     pub ground: [f32; 3] = [0.0, 0.0, 0.0]

@@ -60,9 +60,6 @@ pub(crate) trait RecoveryStrategy: Send + Sync {
     }
 }
 
-/// Compile-time object-safety check.
-fn _recovery_strategy_object_safe(_: &dyn RecoveryStrategy) {}
-
 /// Sanitized, strategy-visible error summary text.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(transparent)]
@@ -106,10 +103,6 @@ impl<'de> serde::Deserialize<'de> for SanitizedStrategySummary {
 /// summary string. Strategies never see raw
 /// provider errors, host paths, or secrets; sanitization happens at the host
 /// port boundary before recovery strategy code runs.
-///
-/// The retired loop-private `CapabilityErrorClass` re-declared the
-/// recoverability domain beside the host's; the summary now carries the
-/// unified kind and decision sites ask [`FailureKind::fate`] instead.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CapabilityErrorSummary {
     pub(crate) kind: FailureKind,

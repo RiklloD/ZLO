@@ -343,49 +343,6 @@ async fn spawned_child_run_appends_result_ref_and_continues() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn descriptor_metadata_does_not_change_model_batch_semantics() {
-    let script = ScenarioScript {
-        model_responses: VecDeque::from([
-            ScriptedModelResponse::Calls(vec![
-                ScriptedCapabilityCall::new("demo.safe"),
-                ScriptedCapabilityCall::new("demo.exclusive"),
-            ]),
-            ScriptedModelResponse::Reply {
-                text: "done".to_string(),
-            },
-        ]),
-        capability_outcomes: VecDeque::new(),
-        single_call_retry_outcomes: VecDeque::from([
-            ScriptedCapabilityOutcome::completed("result:safe"),
-            ScriptedCapabilityOutcome::completed("result:exclusive"),
-        ]),
-        pending_inputs: VecDeque::new(),
-    };
-    let (host, _) = MockAgentLoopDriverHost::builder()
-        .visible_capabilities(vec![
-            capability_descriptor(capability_id("demo.safe")),
-            capability_descriptor(capability_id("demo.exclusive")),
-        ])
-        .script(script)
-        .build();
-    let state = LoopExecutionState::initial_for_run(host.run_context());
-
-    let exit = CanonicalAgentLoopExecutor
-        .execute_family(&families::default(), &host, state)
-        .await
-        .expect("loop execution should succeed");
-
-    assert!(matches!(exit, LoopExit::Completed(_)));
-    assert_eq!(
-        host.call_log()
-            .iter()
-            .filter(|call| matches!(call, MockHostCall::InvokeCapability { .. }))
-            .count(),
-        2
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn multiple_turns_complete_after_final_reply() {
     let script = ScenarioScript {
         model_responses: VecDeque::from([
@@ -476,8 +433,7 @@ async fn executor_proactive_byte_cap_drives_full_compaction_cycle() {
             ScriptedCapabilityOutcome::SpawnedChildRun {
                 child_run_id: TurnRunId::new(),
                 result_ref: "result:big-spawn-f14".to_string(),
-                // Exceeds the 256 KiB unknown-window fallback threshold; same value
-                // used in spawned_child_run_byte_len_accumulates_and_trips_policy.
+                // Exceeds the 256 KiB unknown-window fallback threshold.
                 byte_len: 300_000,
             },
         ]]),

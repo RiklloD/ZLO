@@ -526,7 +526,7 @@ fn referenced_vendors_require_an_auth_recipe() {
 /// surface disagreed with its credentials would offer a connect affordance
 /// that services a challenge the engine cannot mint. The setup carries no
 /// scopes: a linked device holds the account's own authority, which is why
-/// `VendorAuthRecipe::scope_ceiling` is empty for this method.
+/// the `device_link` recipe has no scopes.
 #[test]
 fn device_link_recipe_projects_onto_the_device_link_account_setup() {
     let toml = ACME_MANIFEST

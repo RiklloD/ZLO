@@ -28,17 +28,23 @@ use ironclaw_auth::{
     AuthProductScope, AuthSurface, CredentialAccountLabel, CredentialAccountStatus,
     CredentialOwnership, NewCredentialAccount, ProviderScope,
 };
-use ironclaw_composition::test_support::with_test_authenticated_session_channel;
+use ironclaw_composition::test_support::{
+    runtime_event_sink_for_test, with_test_authenticated_session_channel,
+};
 use ironclaw_composition::{
     OAuthClientConfig, PollSettings, RebornRuntime, RebornRuntimeIdentity, RebornRuntimeInput,
     build_reborn_runtime,
 };
+use ironclaw_event_log::RuntimeEvent;
 use ironclaw_host_api::runtime_policy::{
     ApprovalPolicy, AuditMode, DeploymentMode, EffectiveRuntimePolicy, FilesystemBackendKind,
     NetworkMode, ProcessBackendKind, RuntimeProfile, SecretMode,
 };
 use ironclaw_host_api::{
-    ids::{AgentId, CapabilityId, InvocationId, ProviderToolName, SecretHandle, TenantId, UserId},
+    ids::{
+        AgentId, CapabilityId, InvocationId, ProviderToolName, SecretHandle, TenantId, ThreadId,
+        UserId,
+    },
     resource::ResourceScope,
 };
 use ironclaw_loop_contracts::{
@@ -761,7 +767,7 @@ async fn build_harness_at_with_runtime_owner_auth_user_and_google_oauth_backend(
             })
             .await
             .expect("enable global auto-approve for e2e dispatch");
-        let bundle = runtime.product_surface(None).expect("product surface");
+        let bundle = runtime.product_surface().expect("product surface");
         let session_channel_extension_id = runtime
             .session_channel_extension_id()
             .expect("test deployment resolves exactly one session channel")
@@ -845,7 +851,7 @@ async fn build_two_user_harness_with_workspace_scoping(
         })
         .await
         .expect("enable global auto-approve for user A");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let session_channel_extension_id = runtime
         .session_channel_extension_id()
         .expect("test deployment resolves exactly one session channel")
@@ -1650,6 +1656,166 @@ async fn webui_v2_sse_streams_first_assistant_text_update_before_model_completio
         .expect("runtime shutdown clean");
 }
 
+/// Records `runs` finished runs of three events each in the thread, and waits
+/// until its stream starts behind all of them.
+async fn give_thread_a_history(harness: &Harness, thread_id: &str, runs: usize) {
+    let sink = runtime_event_sink_for_test(&harness.runtime);
+    let model = CapabilityId::new("loop.model").expect("capability id");
+    for _ in 0..runs {
+        let scope = ResourceScope {
+            tenant_id: TenantId::new(TENANT).expect("tenant id"),
+            user_id: UserId::new(USER).expect("user id"),
+            agent_id: Some(AgentId::new(AGENT).expect("agent id")),
+            project_id: None,
+            mission_id: None,
+            thread_id: Some(ThreadId::new(thread_id).expect("thread id")),
+            invocation_id: InvocationId::new(),
+        };
+        for event in [
+            RuntimeEvent::model_started(scope.clone(), model.clone()),
+            RuntimeEvent::model_completed(scope.clone(), model.clone()),
+            RuntimeEvent::loop_completed(scope, model.clone()),
+        ] {
+            sink.try_emit(event).expect("record runtime event");
+        }
+    }
+    // The baseline's resume point says how far it reaches.
+    let reaches_all = |bytes: &[u8]| {
+        event_ids(&parse_sse_events(bytes)).iter().any(|id| {
+            // The id is a JSON string that holds the cursor's JSON.
+            serde_json::from_str::<String>(id)
+                .and_then(|cursor| serde_json::from_str::<Value>(&cursor))
+                .is_ok_and(|cursor| cursor["runtime"]["runtime"].as_u64() >= Some(3 * runs as u64))
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let mut body = open_sse(&harness.router, thread_id, None).await.into_body();
+        let bytes = collect_sse_until(&mut body, Duration::from_secs(1), |bytes| {
+            reaches_all(bytes) || events_include_stream_error(bytes)
+        })
+        .await;
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!events_include_stream_error(&bytes), "refused: {raw}");
+        if reaches_all(&bytes) {
+            assert!(
+                bytes.len() < 8 * 1024,
+                "opening a thread does not replay its {runs} finished runs: {raw}"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the thread's history never reached its stream: {raw}"
+        );
+    }
+}
+
+fn finalized_texts(events: &[ParsedSseEvent], expected: &str) -> usize {
+    events
+        .iter()
+        .filter_map(|event| {
+            event_payload_json(event)["state"]["items"]
+                .as_array()
+                .cloned()
+        })
+        .flatten()
+        .filter(|item| {
+            item["text"]["finalized"].as_bool() == Some(true) && item["text"]["body"] == expected
+        })
+        .count()
+}
+
+/// The live view of a thread with more stored events than one projection page
+/// holds (256): it used to be refused with a retryable error at every open and
+/// every resume, so nobody saw the answer being written.
+#[tokio::test]
+async fn webui_v2_sse_streams_a_running_turn_in_a_thread_of_300_stored_events() {
+    let (first_update_tx, first_update_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let harness = build_harness_with_gateway(Arc::new(DelayedStreamingTextGateway::new(
+        first_update_tx,
+        release_rx,
+    )))
+    .await;
+    let thread_id = create_thread(&harness.router, "e2e-long-create").await;
+    give_thread_a_history(&harness, &thread_id, 100).await;
+
+    // Open before the turn: its first words arrive while it runs.
+    let mut body = open_sse(&harness.router, &thread_id, None)
+        .await
+        .into_body();
+    send_message(&harness.router, &thread_id, "e2e-long-send").await;
+    tokio::time::timeout(Duration::from_secs(20), first_update_rx)
+        .await
+        .expect("model gateway should emit its first text update")
+        .expect("first text update signal should be sent");
+    let says = |expected: &'static str| {
+        move |bytes: &[u8]| {
+            parse_sse_events(bytes)
+                .iter()
+                .any(|event| event_has_exact_assistant_text_update(event, expected))
+        }
+    };
+    let watched = collect_sse_until(&mut body, Duration::from_secs(5), says("Hel")).await;
+    let raw = String::from_utf8_lossy(&watched);
+    assert!(says("Hel")(&watched), "no words while the turn runs: {raw}");
+    assert!(!events_include_stream_error(&watched), "refused: {raw}");
+    let watched = parse_sse_events(&watched);
+    let baseline_id = event_ids(&watched).first().expect("baseline id").clone();
+    let last_id = event_ids(&watched).last().expect("last id").clone();
+
+    // The connection breaks in the middle of the answer. A new window opens,
+    // the broken one resumes, and one that slept since before the turn resumes.
+    drop(body);
+    let mut reopened = open_sse(&harness.router, &thread_id, None)
+        .await
+        .into_body();
+    let mut resumed = open_sse(&harness.router, &thread_id, Some(&last_id))
+        .await
+        .into_body();
+    let mut resumed_from_baseline = open_sse(&harness.router, &thread_id, Some(&baseline_id))
+        .await
+        .into_body();
+    let opened = collect_sse_until(&mut reopened, Duration::from_secs(5), says("Hel")).await;
+    assert!(
+        says("Hel")(&opened),
+        "a window opened during the turn is told what was said so far: {}",
+        String::from_utf8_lossy(&opened)
+    );
+
+    release_tx.send(()).expect("release delayed model");
+    for (label, body) in [
+        ("reopened", &mut reopened),
+        ("resumed", &mut resumed),
+        ("resumed from its first id", &mut resumed_from_baseline),
+    ] {
+        let mut bytes = collect_sse_until(body, Duration::from_secs(10), |bytes| {
+            finalized_texts(&parse_sse_events(bytes), "Hello") > 0
+        })
+        .await;
+        // A second copy would follow at once.
+        bytes.extend(collect_sse_until(body, Duration::from_millis(300), |_| false).await);
+        let raw = String::from_utf8_lossy(&bytes);
+        let events = parse_sse_events(&bytes);
+        assert!(
+            !events_include_stream_error(&bytes),
+            "{label}: refused: {raw}"
+        );
+        assert_eq!(
+            finalized_texts(&events, "Hello"),
+            1,
+            "{label}: the finished answer comes once: {raw}"
+        );
+    }
+
+    harness
+        .runtime
+        .shutdown()
+        .await
+        .expect("runtime shutdown clean");
+}
+
 #[tokio::test]
 async fn webui_v2_gmail_oauth_setup_complete_allows_activation() {
     let harness = build_harness().await;
@@ -2105,7 +2271,7 @@ mod operator_llm_config {
         .with_boot_config(boot);
 
         let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-        let bundle = runtime.product_surface(None).expect("product surface");
+        let bundle = runtime.product_surface().expect("product surface");
         let config = WebuiServeConfig::new(
             TenantId::new(TENANT).expect("tenant"),
             Arc::new(OperatorToken),

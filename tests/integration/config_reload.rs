@@ -282,7 +282,7 @@ async fn settings_set_active(b: &Booted, body: Value) -> (axum::http::StatusCode
 
     let surface = b
         .runtime
-        .product_surface(None)
+        .product_surface()
         .expect("production product surface builds");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("config-reload-tenant").expect("tenant"),

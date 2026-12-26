@@ -418,7 +418,6 @@ struct SpawnCompensationState {
     /// `abandon_awaited_child` is the enclosing `run_context.run_id` at
     /// rollback time.
     edge_written: Option<(TurnScope, TurnRunId)>,
-    result_written: Option<LoopResultRef>,
     submitted_child_tree: Option<(TurnScope, TurnRunId)>,
     submitted_child_run: Option<(TurnScope, TurnActor, TurnRunId)>,
     thread_written: Option<(ThreadScope, ThreadId)>,
@@ -994,7 +993,6 @@ impl SubagentSpawnCapabilityPort {
             })
             .await?;
         let result_ref = write_result.result_ref;
-        compensation.result_written = Some(result_ref.clone());
         let child_thread_metadata_json = child_thread_metadata(SubagentThreadMetadata {
             kind: SubagentThreadKind::Subagent,
             parent_run_id: self.run_context.run_id,

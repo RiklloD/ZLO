@@ -20,10 +20,8 @@ use std::path::{Path, PathBuf};
 // `#[cfg(test)]` removal — TWO scanners, deliberately, because the callers ask
 // two different questions (CHECKLIST WS10, the scanner-consolidation row).
 //
-// The row that ordered this consolidation described "one `strip_cfg_test_blocks`"
-// maintained in four copies. Measured on this tree the copies are **six**
-// spellings in **two semantic families**, and collapsing the families onto one
-// body would silently change two gates' verdicts:
+// They are **two semantic families**, and collapsing them onto one body would
+// silently change two gates' verdicts:
 //
 //   * [`strip_cfg_test_blocks`] — the *byte-scanning* family (four byte-identical
 //     copies: the two port-inversion gates, `reborn_runner_sheds`,
@@ -66,12 +64,8 @@ pub(crate) struct TypeDefOccurrence {
 /// `root.join("crates")` resolve to `crates/crates`, the walk finds nothing, and
 /// the gate passes having scanned zero files (CHECKLIST WS0, #6963).
 ///
-/// This is the crate's ONLY definition of the rule — all twelve private copies
-/// were deleted in its favour, including
-/// `reborn_registration_pipeline_boundary.rs`'s (a review catch on #6996: it
-/// had been left behind with a comment claiming it needed one, which was never
-/// true — nothing about resolving scopes prevents a test binary from declaring
-/// `mod ratchet_support`).
+/// This is the crate's ONLY definition of the rule: declare `mod ratchet_support`
+/// instead of copying it.
 #[allow(dead_code)]
 pub(crate) fn find_workspace_root(start: &Path) -> Result<PathBuf, String> {
     let mut current = Some(start);
@@ -527,165 +521,6 @@ pub(crate) fn names_crate(code: &str, krate: &str) -> bool {
     false
 }
 
-/// Out-of-line module declarations (`mod name;`) in stripped source, each with
-/// whether the declaration's immediately preceding attribute run contains
-/// `cfg(test)`. Inline modules (`mod name { … }`) are not returned — their
-/// contents live in the same file and are the brace-stripper's problem.
-///
-/// The gate is read by walking **backwards** from the `mod` keyword, so the
-/// visibility qualifier that may sit between the attribute run and `mod` has to
-/// be stepped over first ([`strip_trailing_visibility`]). Not doing so ended the
-/// run at `pub` and reported `#[cfg(test)] pub mod x;` as **ungated** — the
-/// fail-open direction, since [`cfg_test_only_files`] would then leave a
-/// test-only file classified as production and a test double in a
-/// production-named file could satisfy a residue row or an implementor pin.
-/// Raised by @serrrfirat on #7000.
-#[allow(dead_code)]
-pub(crate) fn out_of_line_mod_decls(stripped: &str) -> Vec<(String, bool)> {
-    let bytes = stripped.as_bytes();
-    let mut decls = Vec::new();
-    let mut search = 0;
-    while let Some(pos) = stripped[search..].find("mod ") {
-        let at = search + pos;
-        search = at + "mod ".len();
-        if at > 0 {
-            let prev = bytes[at - 1];
-            if prev.is_ascii_alphanumeric() || prev == b'_' {
-                continue;
-            }
-        }
-        let rest = &stripped[at + "mod ".len()..];
-        let name: String = rest
-            .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-            .collect();
-        if name.is_empty() {
-            continue;
-        }
-        if !rest[name.len()..].trim_start().starts_with(';') {
-            continue;
-        }
-        let before = strip_trailing_visibility(&stripped[..at]);
-        let gated = trailing_attribute_run_is_test_only(before);
-        decls.push((name, gated));
-    }
-    decls
-}
-
-/// `#[path = "…"] mod name;` declarations in **raw** source (the path lives in
-/// a string literal, which the stripper blanks), mapping module name to its
-/// explicit file path. The scan tolerates further attributes between the
-/// `path` attribute and the `mod` keyword.
-#[allow(dead_code)]
-pub(crate) fn explicit_mod_paths(raw: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let mut search = 0;
-    while let Some(pos) = raw[search..].find("#[path") {
-        let at = search + pos;
-        search = at + "#[path".len();
-        let rest = &raw[at..];
-        let Some(open_quote) = rest.find('"') else {
-            continue;
-        };
-        let after_quote = &rest[open_quote + 1..];
-        let Some(close_quote) = after_quote.find('"') else {
-            continue;
-        };
-        let path = &after_quote[..close_quote];
-        // Walk forward past whitespace and further attributes to `mod name;`.
-        let mut tail = after_quote[close_quote + 1..].trim_start();
-        tail = tail.strip_prefix(']').unwrap_or(tail).trim_start();
-        while tail.starts_with("#[") {
-            let Some(close) = tail.find(']') else { break };
-            tail = tail[close + 1..].trim_start();
-        }
-        for visibility in ["pub(crate) ", "pub(super) ", "pub "] {
-            tail = tail.strip_prefix(visibility).unwrap_or(tail).trim_start();
-        }
-        let Some(after_mod) = tail.strip_prefix("mod ") else {
-            continue;
-        };
-        let name: String = after_mod
-            .trim_start()
-            .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-            .collect();
-        if !name.is_empty() {
-            out.insert(name, path.to_string());
-        }
-    }
-    out
-}
-
-/// Strip one trailing visibility qualifier — `pub`, `pub(crate)`,
-/// `pub(super)`, `pub(in path)` — from the end of `before`, so a backwards
-/// attribute-run walk starts at the true beginning of the declaration rather
-/// than stopping dead at `pub`. Returns `before` (trimmed) unchanged when the
-/// tail is not a visibility qualifier, so nothing else can be consumed by
-/// accident: the parenthesised form is only stripped when the group balances
-/// *and* is immediately preceded by the whole token `pub`.
-fn strip_trailing_visibility(before: &str) -> &str {
-    let trimmed = before.trim_end();
-    // `pub(crate)` / `pub(super)` / `pub(in a::b)` — step over the group first.
-    let head = match trimmed.strip_suffix(')') {
-        Some(inner) => {
-            let bytes = inner.as_bytes();
-            let mut depth = 1usize;
-            let mut index = inner.len();
-            while index > 0 {
-                index -= 1;
-                match bytes[index] {
-                    b')' => depth += 1,
-                    b'(' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if depth != 0 {
-                return trimmed;
-            }
-            inner[..index].trim_end()
-        }
-        None => trimmed,
-    };
-    // `pub` must be a whole token: not the tail of an identifier, and not the
-    // raw form `r#pub`.
-    match head.strip_suffix("pub") {
-        Some(rest)
-            if rest
-                .chars()
-                .next_back()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '#')) =>
-        {
-            rest
-        }
-        _ => trimmed,
-    }
-}
-
-/// Whether the contiguous run of `#[…]` attributes ending at the end of
-/// `before` holds a test-only one ([`attribute_line_is_test_only`], strict:
-/// `feature = "test-support"` is a real build, and its string value is blanked
-/// here anyway). Strings are already stripped, so `#[` inside a literal cannot
-/// mislead the backwards walk.
-fn trailing_attribute_run_is_test_only(before: &str) -> bool {
-    let mut rest = before.trim_end();
-    while rest.ends_with(']') {
-        let Some(open) = rest.rfind("#[") else {
-            return false;
-        };
-        if attribute_line_is_test_only(&rest[open..], false) {
-            return true;
-        }
-        rest = rest[..open].trim_end();
-    }
-    false
-}
-
 /// Directories pruned from **every** walk at any depth — build output,
 /// vendored packages, and git metadata, which hold no first-party Rust source.
 const PRUNED_DIRS: &[&str] = &["target", "node_modules", ".git"];
@@ -726,14 +561,8 @@ pub(crate) fn is_pruned_dir(dir: &Path) -> bool {
 /// `src/**/tests/` directory was dropped by directory (§9). Same rule as
 /// `scripts/check_no_panics.py`'s `is_test_only_path`.
 ///
-/// Ratchets used to each spell this two-step recipe themselves, and they had
-/// already drifted: `reborn_extension_host_port_inversion.rs` skipped
-/// `node_modules` and `reborn_extension_manager_split.rs` did not. That is
-/// exactly the failure mode a shrink-only list cannot survive — two gates
-/// disagreeing about what production code *is* means one of them is measuring
-/// a different tree than the row it enforces was written against. Raised by
-/// @serrrfirat on #7003 (and independently on #7004). Since 2026-11-17 every
-/// walker in this directory that filters test code goes through it (§9).
+/// Every walker in this directory that filters test code goes through it, so no
+/// two gates disagree about what production code is (§9).
 ///
 /// I/O errors are **fatal**, not skipped: a scan that silently swallows a
 /// failed `read_dir` walks a smaller tree and passes a shrink-only list
@@ -1300,9 +1129,6 @@ fn all_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// The `;`-before-`{` guard is what makes a bodiless gated item
 /// (`#[cfg(test)] mod tests;`, `#[cfg(test)] use …;`) end at its own semicolon
 /// instead of brace-balancing from the *next* item's block and eating it.
-/// `reborn_registration_pipeline_boundary.rs`'s copy shipped without that guard;
-/// adopting this body restores it, which can only ever KEEP more production code
-/// (the fail-closed direction).
 #[allow(dead_code)]
 pub(crate) fn strip_cfg_test_blocks(source: &str) -> String {
     const MARKER: &str = "#[cfg(test)]";
@@ -2051,36 +1877,6 @@ pub(crate) fn production_code_lines(source: &str) -> Vec<(usize, String)> {
         .filter(|(_, (_, in_test))| !in_test)
         .map(|(index, (line, _))| (index + 1, line.to_string()))
         .collect()
-}
-
-/// For a stripped code line that is exactly an out-of-line `mod name;`
-/// (optionally `pub`/`pub(..)`), the module name.
-#[allow(dead_code)]
-fn out_of_line_mod_name(code: &str) -> Option<String> {
-    let mut rest = code.trim_start();
-    if let Some(after) = rest.strip_prefix("pub") {
-        let after_trim = after.trim_start();
-        if let Some(group) = after_trim.strip_prefix('(') {
-            rest = group[group.find(')')? + 1..].trim_start();
-        } else if after.starts_with(char::is_whitespace) {
-            rest = after_trim;
-        } else {
-            return None;
-        }
-    }
-    let after_mod = rest.strip_prefix("mod")?;
-    if !after_mod.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let after_mod = after_mod.trim_start();
-    let name: String = after_mod
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    if name.is_empty() || !after_mod[name.len()..].trim_start().starts_with(';') {
-        return None;
-    }
-    Some(name)
 }
 
 /// Whether `path` is the feature-gated `src/test_support` root (the file

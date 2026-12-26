@@ -77,6 +77,7 @@ pub fn draw(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, d: zlo.kit.Doc, 
             if q.key == id.bits && q.event.kind is .Down { .. } | .Move {
                 r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
                 r.places = h.places.clone()
+                zlo.kit.look_under(mut v)
             }
         }
         r.start(0)

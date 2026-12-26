@@ -553,7 +553,7 @@ fn normalize_one_of_variants(
     // JSON) can still fall through to a `string` variant in the schema
     // instead of producing a false-positive `InvalidInvocation` error.
     let candidate = coerce_json_string(value, label).unwrap_or_else(|_| value.clone());
-    let shape = value_shape(&candidate);
+    let shape = json_value_kind(&candidate);
     for variant in variants {
         // In JSON Schema every `integer` is also a valid `number`, so allow
         // integer-shaped values to match `number` variants as well.
@@ -566,18 +566,6 @@ fn normalize_one_of_variants(
     // No declared variant matches the value's shape; leave the original value
     // alone so full schema validation can produce the authoritative error.
     Ok(value.clone())
-}
-
-fn value_shape(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Object(_) => "object",
-        serde_json::Value::Array(_) => "array",
-        serde_json::Value::String(_) => "string",
-        serde_json::Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
-        serde_json::Value::Number(_) => "number",
-        serde_json::Value::Bool(_) => "boolean",
-        serde_json::Value::Null => "null",
-    }
 }
 
 fn schema_type_matches(schema: &serde_json::Value, expected: &str) -> bool {

@@ -441,3 +441,143 @@ test "a pasted token goes once and is kept nowhere, and one that was refused is 
         assert tokens(s) == 2
     }
 }
+
+/// A table of `n` rows, the words "the needle" in row `at` of it, and a paragraph after it.
+priv fn long_table(n: u64, at: u64) -> str {
+    let out = "Before it.\n\n| Name | Load |\n|---|---|\n"
+    for i in 0..n { out.push("| station $i | ${if i == at { "the needle" } else { "$i MW" }} |\n") }
+    "$out\nAfter the needle."
+}
+
+/// What of the conversation's tall blocks shows and was not drawn: never anything once the window is at rest.
+priv fn holes(w: ui.Scene<zlo.Msg>) -> u64 {
+    let n: u64 = 0
+    for b in zlo.kit.tall_in(w) { if b.lacks(120.0, 520.0) { n += 1 } }
+    n
+}
+
+test "the search finds a row of a long table that is not drawn, and what stands after the table" {
+    provide { std.sys.Random.Fixed } {
+        let s = state([said("a1", long_table(400, 250))])
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        let no = s.chat.talks[0].no
+        zlo.on(mut s, .Chat(.At { no, say: .Read(.Find { field: ui.Id.none() }) }))
+        zlo.on(mut s, .Chat(.At { no, say: .Read(.FindText { text: "the needle" }) }))
+        for forward in [true, true, false] {
+            for _ in 0..3 { rest(mut s, mut w) }
+            // The one it is on is drawn, in its own colour, in the window.
+            let lit: u64 = 0
+            let tint = zlo.kit.Reader.new(s.l.p).current_fill
+            for p in w.slab.v.decl.paints {
+                if p.mark.fill != tint { continue }
+                let y = w.slab.shown.presented[p.node.to_u64()].y
+                if y > 0.0 && y < 600.0 { lit += 1 }
+            }
+            assert lit == 1 && holes(w) == 0
+            zlo.on(mut s, .Chat(.At { no, say: .Read(.FindStep { forward }) }))
+        }
+    }
+}
+
+test "long code and a long table are drawn wherever the list goes, and only near the window" {
+    provide { std.sys.Random.Fixed } {
+        let code = "```rust\n${std.text.join(["let a_$i = load($i);" for i in 0..900], "\n")}\n```"
+        let s = state([said("a0", "A line first."), said("a1", "Some words.\n\n$code\n\nMore words."), said("a2", long_table(500, 0)), said("a3", code)])
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        assert holes(w) == 0
+        let drew: u64 = 0
+        // A turn of the wheel, a page, a jump to an end: the first draw after it already has what shows.
+        for k in 0..60 {
+            if k == 20 { zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Read(.Home) })) }
+            else if k == 40 { zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Read(.ToEnd) })) }
+            else { give(mut s, mut w, .Wheel { x: 400.0, y: 300.0, dy: if k > 20 && k < 40 { 700.0 } else { -140.0 }, dx: 0.0, precise: true }) }
+            rest(mut s, mut w)
+            assert holes(w) == 0
+            drew = std.num.max<u64>(drew, w.slab.v.decl.paint_texts.len())
+        }
+        assert drew > 100 && drew < 1_500
+    }
+}
+
+/// One turn of the app's loop: a draw if there is one, and what the app makes of the layout.
+priv fn turn(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, draws: bool) {
+    let shell = ui.FakeShell {}
+    if draws { let _ = w.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => draw(s, mut v) } }
+    if zlo.app.laid_out(mut s, mut w) { w.invalidate() }
+}
+
+test "two long blocks in one message are found again whatever comes between two draws" {
+    provide { std.sys.Random.Fixed } {
+        let code = "```rust\n${std.text.join(["let a_$i = load($i);" for i in 0..200], "\n")}\n```"
+        let s = state([said("a0", "A line first."), said("a1", "$code\n\n${long_table(120, 0)}")])
+        let w = window()
+        defer w.close()
+        let whole: u64 = 0
+        for k in 0..400 {
+            // Turns without a draw, pointers that move, wheels, and messages of others, in no order.
+            match k * 7 % 11 {
+                0 | 4 => give(mut s, mut w, .Move { x: 300.0 + (k % 90).to_f32(), y: 200.0 + (k % 70).to_f32() })
+                2 => give(mut s, mut w, .Wheel { x: 400.0, y: 300.0, dy: if k / 40 % 2 == 0 { -230.0 } else { 410.0 }, dx: 0.0, precise: true })
+                5 => w.invalidate()
+                _ => {}
+            }
+            turn(mut s, mut w, k % 3 != 1)
+            if k % 20 == 19 {
+                for _ in 0..4 { turn(mut s, mut w, true) }
+                if holes(w) == 0 && s.chat.talks[0].tall.len() == 2 { whole += 1 }
+            }
+        }
+        assert whole == 20
+    }
+}
+
+test "a pointer that moves between a draw and what is made of it leaves no hole" {
+    provide { std.sys.Random.Fixed } {
+        let code = "```rust\n${std.text.join(["let a_$i = load($i);" for i in 0..200], "\n")}\n```"
+        let s = state([said("a0", "A line first."), said("a1", "$code\n\n${long_table(120, 0)}")])
+        let w = window()
+        defer w.close()
+        let shell = ui.FakeShell {}
+        w.invalidate()
+        for k in 0..12 {
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => draw(s, mut v) }
+            give(mut s, mut w, .Move { x: 300.0 + k.to_f32(), y: 200.0 })
+            if !zlo.app.laid_out(mut s, mut w) { break }
+            w.invalidate()
+        }
+        assert holes(w) == 0 && s.chat.talks[0].tall.len() == 2
+    }
+}
+
+test "a drag over long code picks lines that were not drawn when it began, and they are copied" {
+    provide { std.sys.Random.Fixed } {
+        let lines = ["let a_$i = load($i);" for i in 0..600]
+        let s = state([said("a1", "```rust\n${std.text.join(lines, "\n")}\n```")])
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Read(.Home) }))
+        rest(mut s, mut w)
+        let code = zlo.kit.tall_in(w)[0]
+        let left = code.at.x + 13.5
+        give(mut s, mut w, .Down { x: left, y: code.at.y + 13.0 + 30.0 })
+        for _ in 0..3 { give(mut s, mut w, .Wheel { x: 400.0, y: 300.0, dy: 2_000.0, dx: 0.0, precise: true }); rest(mut s, mut w) }
+        let now = zlo.kit.tall_in(w)[0]
+        let row: f32 = std.f32.floor((300.0 - now.at.y - 13.0) / 20.0)
+        give(mut s, mut w, .Move { x: left, y: now.at.y + 13.0 + row * 20.0 + 10.0 })
+        give(mut s, mut w, .Up { x: left, y: now.at.y + 13.0 + row * 20.0 + 10.0 })
+        rest(mut s, mut w)
+        let no = s.chat.talks[0].no
+        zlo.on(mut s, .Chat(.At { no, say: .Read(.CopyPicked) }))
+        let copied = ""
+        for a in s.acts { if a is .Copy { text } { copied = text.clone() } }
+        assert row > 200.0
+        let want = ""
+        for i in 1..row.to_u64() { want.push("${lines[i]}\n") }
+        assert copied == want
+    }
+}

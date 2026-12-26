@@ -5,8 +5,6 @@
 //! shared vocabulary and scoped view shape; concrete port implementations live in
 //! host/runtime service crates.
 
-use std::collections::BTreeSet;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -167,40 +165,6 @@ impl HostPortCatalog {
         self.entries
             .binary_search_by(|entry| entry.id.cmp(id))
             .is_ok()
-    }
-
-    /// Return every required port that is not present in the catalog, in input
-    /// order, with duplicates removed.
-    pub fn missing_required<'a, I>(&self, required: I) -> Vec<HostPortId>
-    where
-        I: IntoIterator<Item = &'a HostPortId>,
-    {
-        let mut seen = BTreeSet::new();
-        let mut missing: Vec<HostPortId> = Vec::new();
-        for id in required {
-            if !self.contains(id) && seen.insert(id.clone()) {
-                missing.push(id.clone());
-            }
-        }
-        missing
-    }
-
-    pub fn validate_required<'a, I>(&self, required: I) -> Result<(), HostApiError>
-    where
-        I: IntoIterator<Item = &'a HostPortId>,
-    {
-        let missing = self.missing_required(required);
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let names = missing
-            .iter()
-            .map(HostPortId::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        Err(HostApiError::invariant(format!(
-            "unknown host ports {names}"
-        )))
     }
 }
 

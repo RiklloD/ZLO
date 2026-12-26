@@ -45,7 +45,6 @@ pub struct ActiveExtension {
 pub struct BoundExtension {
     contract: ExtensionContract,
     tools: Option<Arc<dyn ToolAdapter>>,
-    channel: ChannelSurfaces,
 }
 
 impl BoundExtension {
@@ -53,7 +52,6 @@ impl BoundExtension {
         resolved: &ResolvedExtensionManifest,
         installation_id: &str,
         tools: Option<Arc<dyn ToolAdapter>>,
-        channel: ChannelSurfaces,
     ) -> Result<Self, ironclaw_host_api::error::HostApiError> {
         Ok(Self {
             contract: ExtensionContract {
@@ -61,12 +59,9 @@ impl BoundExtension {
                     extension_id: resolved.id.clone(),
                     instance_id: ExtensionInstanceId::new(installation_id.to_string())?,
                 },
-                display_name: resolved.name.clone(),
                 capabilities: capability_descriptors(resolved),
-                channel: resolved.channel.clone(),
             },
             tools,
-            channel,
         })
     }
 }
@@ -114,10 +109,6 @@ impl Extension for BoundExtension {
 
     fn capability_adapter(&self) -> Option<Arc<dyn ToolAdapter>> {
         self.tools.clone()
-    }
-
-    fn channel_surfaces(&self) -> ChannelSurfaces {
-        self.channel.clone()
     }
 }
 

@@ -241,9 +241,9 @@ pub fn pass(mut s: zlo.State, move t: Toast) {
     if !s.fixture { s.later("mission-toast", TOAST_MS, .Mission(.ToastGone)) }
 }
 
-/// `thread_id` reported: a light goes from its planet to Nova.
+/// `thread_id` reported: a light goes from its planet to Nova, where it can be seen.
 pub fn pulse_for(mut s: zlo.State, thread_id: str) {
-    if !ambient(s) { return }
+    if !ambient(s) || zlo.mission.stage.covered(s) { return }
     if s.mission.store.home_of(thread_id) is .Some(id) { s.mission.rig.report(id) }
 }
 

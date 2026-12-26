@@ -11,10 +11,10 @@ ones) show them apart; and colour emoji, for the atlas holds coverage only.
 
 diff --git a/pkg/ui/linux/faces_linux_test.c b/pkg/ui/linux/faces_linux_test.c
 new file mode 100644
-index 0000000..4cf1ecf
+index 00000000..ff4b9f8f
 --- /dev/null
 +++ b/pkg/ui/linux/faces_linux_test.c
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,34 @@
 +// Which face a letter comes from when the run's own has none (text_linux.c), without a display.
 +#include "text_linux.c"
 +#include <assert.h>
@@ -32,12 +32,13 @@ index 0000000..4cf1ecf
 +        assert(one == 1u && g_other.n == 1u && path && path[0] == '/');
 +        assert(ui_text_other_face(0xAE00u, NULL, NULL) == one && g_other.n == 1u);
 +        float w = 0.0f, plain = 0.0f;
-+        assert(shape(t, f, fb, (const uint8_t *)"ab", 2u, &plain) == 2u);
-+        assert(shape(t, f, fb, (const uint8_t *)"a\xED\x95\x9C" "b", 5u, &w) == 3u);
-+        assert(t->shaped[0].slot == 0u && t->shaped[2].slot == 0u);
-+        assert(t->shaped[1].slot == slot && t->shaped[1].gid != 0u && w > plain + 8.0f);
++        const Shaped *got = NULL;
++        assert(shape(t, f, fb, (const uint8_t *)"ab", 2u, &plain, &got) == 2u);
++        assert(shape(t, f, fb, (const uint8_t *)"a\xED\x95\x9C" "b", 5u, &w, &got) == 3u);
++        assert(got[0].slot == 0u && got[2].slot == 0u);
++        assert(got[1].slot == slot && got[1].gid != 0u && w > plain + 8.0f);
 +        // And it leaves ink.
-+        const GlyphEntry *e = raster(t, get_sized(t, slot, f->key & 0xFFFFu), t->shaped[1].gid, 0u, 0u);
++        const GlyphEntry *e = raster(t, get_sized(t, slot, f->key & 0xFFFFu), got[1].gid, 0u, 0u);
 +        assert(e && e->w > 4u && e->h > 4u);
 +    }
 +    // A letter nobody has is looked for once and stays the box it was.
@@ -49,7 +50,7 @@ index 0000000..4cf1ecf
 +    return 0;
 +}
 diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
-index 8ee030e..158994a 100644
+index e04a9b94..310360df 100644
 --- a/pkg/ui/linux/text_linux.c
 +++ b/pkg/ui/linux/text_linux.c
 @@ -12,6 +12,7 @@ UI_LINUX_DEP_LIB("harfbuzz");
@@ -60,8 +61,8 @@ index 8ee030e..158994a 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -33,6 +34,9 @@ UI_LINUX_DEP_LIB("freetype");
- #define GLYPH_MAX_PX 256u
+@@ -44,6 +45,9 @@ _Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_INIT_CAP, "SHAPE_CACHE_MAX_GLYPHS
+ #define GLYPH_SINGLE_BIN_PX 128u
  // The fallback face takes the slot after the last registrable one.
  #define FALLBACK_SLOT UI_FACE_SLOTS
 +// And after it those for letters that neither has: one for each script or so that is met.
@@ -70,7 +71,7 @@ index 8ee030e..158994a 100644
  
  // Where a face slot's glyphs come from: a font file and the face inside it.
  typedef struct {
-@@ -63,12 +67,12 @@ typedef struct {
+@@ -74,12 +78,12 @@ typedef struct {
      bool     used;
  } GlyphEntry;
  
@@ -84,8 +85,8 @@ index 8ee030e..158994a 100644
 +    uint32_t slot;
  } Shaped;
  
- struct UiText {
-@@ -136,6 +140,73 @@ static bool fc_find(const char *object, const char *name, int weight, bool exact
+ // One cached shaped run: keyed by (font_key, fb_key, byte_len, bytes[0..byte_len]).
+@@ -171,6 +175,73 @@ static bool fc_find(const char *object, const char *name, int weight, bool exact
      return ok;
  }
  
@@ -159,7 +160,7 @@ index 8ee030e..158994a 100644
  static void forget_glyphs(UiText *t) {
      memset(t->glyphs, 0, sizeof(t->glyphs));
      memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
-@@ -230,22 +301,19 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
+@@ -278,22 +349,19 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
      return found.set;
  }
  
@@ -190,7 +191,7 @@ index 8ee030e..158994a 100644
      uint32_t key = (slot << 16) | px_q4;
      uint32_t free_ix = FONT_CACHE, cold = FONT_CACHE;
      for (uint32_t i = 0; i < FONT_CACHE; i++) {
-@@ -265,7 +333,8 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+@@ -313,7 +381,8 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
      SizedFont *f = &t->fonts[free_ix < FONT_CACHE ? free_ix : cold];
      if (f->used) drop_font(f);
      FT_Face face = NULL;
@@ -200,7 +201,7 @@ index 8ee030e..158994a 100644
      if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
          FT_Done_Face(face);
          return NULL;
-@@ -302,6 +371,15 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+@@ -350,6 +419,15 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
      return f;
  }
  
@@ -216,17 +217,17 @@ index 8ee030e..158994a 100644
  // Blurs the w by h coverage at 'at' in rows of 'stride' bytes with a Gaussian of 'sigma' pixels. What
  // it needs beyond a line of its own is on the stack: no side is longer than GLYPH_MAX_PX.
  static void blur_glyph(uint8_t *at, size_t stride, uint32_t w, uint32_t h, float sigma) {
-@@ -399,7 +477,8 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
-     return e;
+@@ -487,7 +565,8 @@ static uint32_t ensure_shaped(UiText *t, uint32_t need) {
+     return need;
  }
  
--// Shapes 'len' bytes into t->shaped; a glyph 'f' lacks comes from the fallback face. Answers the
-+// Shapes 'len' bytes into t->shaped; a glyph 'f' lacks comes from the fallback face, and one that lacks
-+// too from whichever has it, letter by letter: scripts whose letters join show them apart. Answers the
- // glyph count and, through width_px, their whole advance.
- static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px) {
-     hb_buffer_clear_contents(t->buf);
-@@ -418,12 +497,19 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+-// Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
++// Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face, and one that lacks too from whichever
++// has it, letter by letter: scripts whose letters join show them apart. Answers the glyph count
+ // and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
+ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
+     if (!s || len == 0u) {
+@@ -534,12 +613,19 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
              .gid = info[i].codepoint, .cluster = info[i].cluster,
              .adv = (float)pos[i].x_advance / 64.0f,
              .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
@@ -251,10 +252,10 @@ index 8ee030e..158994a 100644
              }
          }
          t->shaped[i] = g;
-@@ -489,7 +575,8 @@ static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, uint32_
+@@ -625,7 +711,8 @@ static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const S
      float pen = x_px;
      for (uint32_t i = i0; i < i1; i++) {
-         const Shaped *g = &t->shaped[i];
+         const Shaped *g = &shaped[i];
 -        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
 +        SizedFont *from = g->slot == 0u ? f : (g->slot == FALLBACK_SLOT ? fb : get_sized(t, g->slot, f->key & 0xFFFFu));
 +        if (from) emit_glyph(t, em, from, g->gid, pen + g->dx, base_px, g->dy);
@@ -262,10 +263,10 @@ index 8ee030e..158994a 100644
      }
  }
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index c4532eb..10bd600 100644
+index 0a2dd25c..a5996690 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -179,6 +179,7 @@ const uint8_t *ui_text_atlas(const UiText *t);
+@@ -182,6 +182,7 @@ const uint8_t *ui_text_atlas(const UiText *t);
  float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint8_t *family, uint64_t family_len);
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
@@ -274,10 +275,10 @@ index c4532eb..10bd600 100644
  // The surface the renderer presents to: none (headless, an offscreen target), a Wayland
  // wl_surface, or an X11 window.
 diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index 997ee2a..62eca48 100644
+index bf841ca7..e8965e49 100644
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
-@@ -2428,6 +2428,21 @@ float ui_text_measure(
+@@ -3030,6 +3030,21 @@ float ui_text_measure(
                  continue;
              }
          }
@@ -300,10 +301,10 @@ index 997ee2a..62eca48 100644
      }
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
 diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
-index ff8978a..1d6db21 100644
+index 713b1b52..4a60c6b6 100644
 --- a/pkg/ui/linux_shell_tests.blood
 +++ b/pkg/ui/linux_shell_tests.blood
-@@ -363,6 +363,22 @@ exec "$0" -std=gnu23 -Wall -Wextra -pthread $(pkg-config --cflags dbus-1 wayland
+@@ -392,6 +392,22 @@ exec "$0" -std=gnu23 -Wall -Wextra -pthread $(pkg-config --cflags dbus-1 wayland
      }
  }
  
