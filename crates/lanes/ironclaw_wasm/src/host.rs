@@ -294,11 +294,6 @@ where
         }
     }
 
-    pub fn with_capability_id(mut self, capability_id: CapabilityId) -> Self {
-        self.capability_id = capability_id;
-        self
-    }
-
     pub fn with_credential_provider(
         mut self,
         credential_provider: Arc<dyn WasmRuntimeCredentialProvider>,

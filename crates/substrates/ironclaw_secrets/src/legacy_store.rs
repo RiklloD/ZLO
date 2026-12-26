@@ -46,20 +46,10 @@ impl fmt::Debug for DecryptedSecret {
     }
 }
 
-impl Clone for DecryptedSecret {
-    fn clone(&self) -> Self {
-        Self {
-            value: SecretString::from(self.value.expose_secret().to_string()),
-        }
-    }
-}
-
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SecretError {
     #[error("Secret not found: {0}")]
     NotFound(String),
-    #[error("Secret has expired")]
-    Expired,
     #[error("Decryption failed: {0}")]
     DecryptionFailed(String),
     #[error("Encryption failed: {0}")]
@@ -68,10 +58,6 @@ pub enum SecretError {
     InvalidMasterKey,
     #[error("Secret value is not valid UTF-8")]
     InvalidUtf8,
-    #[error("Database error: {0}")]
-    Database(String),
-    #[error("Secret access denied for tool")]
-    AccessDenied,
     #[error("Keychain error: {0}")]
     KeychainError(String),
 }

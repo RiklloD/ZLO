@@ -133,13 +133,6 @@ impl DbProbeError {
             Self::CleanupAfterBaseline { .. } | Self::BaselineCleanup { .. } => "baseline cleanup",
         }
     }
-
-    pub fn cleanup_error(&self) -> Option<&DbProbeError> {
-        match self {
-            Self::BaselineCleanup { cleanup, .. } => Some(cleanup),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

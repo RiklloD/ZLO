@@ -46,20 +46,6 @@ impl Default for OnePasswordReferenceResolver {
     }
 }
 
-impl OnePasswordReferenceResolver {
-    /// Use a specific `op` binary.
-    pub fn with_binary(binary: PathBuf) -> Self {
-        Self {
-            binary: Some(binary),
-        }
-    }
-
-    /// Whether an `op` binary was found on this machine.
-    pub fn available(&self) -> bool {
-        self.binary.is_some()
-    }
-}
-
 /// `op://<vault>/<item>/<field>` (with an optional `/<section>` before the
 /// field and `?attribute=` after it): three or more non-empty segments.
 pub fn is_op_reference(raw: &str) -> bool {

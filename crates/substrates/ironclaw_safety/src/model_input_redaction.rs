@@ -2,7 +2,7 @@ use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
 use regex::Regex;
 
-use crate::{LeakDetector, LeakPatternClass};
+use crate::{LeakDetector, LeakPatternClass, leak_detector::merge_ranges};
 
 const REDACTED_SECRET: &str = "[REDACTED_SECRET]";
 const REDACTED_HOST_PATH: &str = "[REDACTED_HOST_PATH]";
@@ -191,7 +191,7 @@ fn redact_plain_text(value: &str) -> ModelInputRedaction {
         .filter(|finding| finding.pattern_class() != LeakPatternClass::AmbiguousHexDigest)
         .map(|finding| finding.location)
         .collect::<Vec<_>>();
-    let detector_ranges = merge_ranges(detector_ranges);
+    let detector_ranges = merge_ranges(&detector_ranges);
     let redaction_count = labeled_ranges
         .len()
         .saturating_add(host_path_ranges.len())
@@ -342,7 +342,7 @@ fn redact_json_string_values(value: &mut serde_json::Value, encoded_depth: usize
 }
 
 fn labeled_secret_ranges(value: &str, patterns: &[Regex]) -> Vec<Range<usize>> {
-    let mut ranges = patterns
+    let ranges = patterns
         .iter()
         .flat_map(|pattern| pattern.captures_iter(value))
         .filter_map(|captures| {
@@ -353,8 +353,7 @@ fn labeled_secret_ranges(value: &str, patterns: &[Regex]) -> Vec<Range<usize>> {
             )
         })
         .collect::<Vec<_>>();
-    ranges.sort_by_key(|range| range.start);
-    merge_ranges(ranges)
+    merge_ranges(&ranges)
 }
 
 fn credential_candidate_range(
@@ -476,19 +475,6 @@ fn is_redaction_marker(value: &str) -> bool {
     ) || normalized.contains("...")
 }
 
-fn merge_ranges(ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        match merged.last_mut() {
-            Some(previous) if range.start <= previous.end => {
-                previous.end = previous.end.max(range.end);
-            }
-            _ => merged.push(range),
-        }
-    }
-    merged
-}
-
 fn host_path_ranges(value: &str) -> Vec<Range<usize>> {
     const PREFIXES: [&str; 6] = [
         "/users/",
@@ -529,8 +515,7 @@ fn host_path_ranges(value: &str) -> Vec<Range<usize>> {
             }
         }
     }
-    ranges.sort_by_key(|range| range.start);
-    merge_ranges(ranges)
+    merge_ranges(&ranges)
 }
 
 fn apply_redactions<'a>(

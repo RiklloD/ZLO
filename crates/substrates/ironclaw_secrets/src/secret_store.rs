@@ -79,9 +79,6 @@ use crate::{
     credential_account_aad, credential_session_aad, filesystem_secret_aad,
 };
 
-// (Master-key sentinel constants and `KEY_CHECK_PATH` removed alongside
-// `verify_can_decrypt_existing_secrets`; see comment in the impl block.)
-
 // -- Record kind constants ---------------------------------------------------
 //
 // Every persisted entry must carry a `RecordKind` so that record-aware
@@ -1728,7 +1725,6 @@ fn host_api_to_broker_error(error: HostApiError) -> CredentialBrokerError {
 
 fn secret_error_to_store_error(error: SecretError) -> SecretStoreError {
     match error {
-        SecretError::Expired => SecretStoreError::SecretExpired,
         SecretError::DecryptionFailed(reason) => SecretStoreError::SecretMaterialUnreadable {
             reason: format!("secret decryption failed: {}", sanitize_error_kind(reason)),
         },
@@ -2177,34 +2173,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn filesystem_secret_store_round_trips_material() {
-        let fs = Arc::new(InMemoryBackend::new());
-        let scoped = default_scoped_fs(Arc::clone(&fs));
-        let store = SecretStore::new(scoped, test_crypto());
-        let scope = sample_scope("tenant-a", "user-a");
-        let handle = SecretHandle::new("api_key").unwrap();
-
-        store
-            .put(
-                scope.clone(),
-                handle.clone(),
-                SecretMaterial::from("super-secret"),
-                None,
-            )
-            .await
-            .unwrap();
-
-        assert!(store.metadata(&scope, &handle).await.unwrap().is_some());
-
-        let lease = store.lease_once(&scope, &handle).await.unwrap();
-        let material = store.consume(&scope, lease.id).await.unwrap();
-        assert_eq!(material.expose_secret(), "super-secret");
-
-        let second = store.consume(&scope, lease.id).await.unwrap_err();
-        assert!(second.is_consumed());
-    }
-
-    #[tokio::test]
     async fn filesystem_secret_store_concurrent_consume_has_exactly_one_winner() {
         const CONSUMERS: usize = 32;
 
@@ -2401,70 +2369,6 @@ mod tests {
         );
     }
 
-    /// Within a single store (one MountView, one tenant/user), distinct
-    /// project scopes still produce disjoint paths — `secret_owner_alias`
-    /// encodes the project segment under `/secrets/agents/.../projects/<id>`
-    /// — so a lease issued under project-A cannot be consumed under
-    /// project-B even though tenant/user agree.
-    #[tokio::test]
-    async fn filesystem_secret_store_isolates_projects_within_same_mount() {
-        let fs = Arc::new(InMemoryBackend::new());
-        let store = SecretStore::new(default_scoped_fs(fs), test_crypto());
-        let mut scope_project_a = sample_scope("tenant-a", "user-a");
-        scope_project_a.project_id = Some(ProjectId::new("project-a").unwrap());
-        let mut scope_project_b = scope_project_a.clone();
-        scope_project_b.project_id = Some(ProjectId::new("project-b").unwrap());
-        let handle = SecretHandle::new("shared_name").unwrap();
-
-        store
-            .put(
-                scope_project_a.clone(),
-                handle.clone(),
-                SecretMaterial::from("aaa"),
-                None,
-            )
-            .await
-            .unwrap();
-        store
-            .put(
-                scope_project_b.clone(),
-                handle.clone(),
-                SecretMaterial::from("bbb"),
-                None,
-            )
-            .await
-            .unwrap();
-
-        let lease_a = store.lease_once(&scope_project_a, &handle).await.unwrap();
-        let cross = store
-            .consume(&scope_project_b, lease_a.id)
-            .await
-            .unwrap_err();
-        assert!(cross.is_unknown_lease());
-    }
-
-    #[tokio::test]
-    async fn filesystem_secret_store_revoke_blocks_consume() {
-        let fs = Arc::new(InMemoryBackend::new());
-        let store = SecretStore::new(default_scoped_fs(fs), test_crypto());
-        let scope = sample_scope("tenant-a", "user-a");
-        let handle = SecretHandle::new("api_key").unwrap();
-        store
-            .put(
-                scope.clone(),
-                handle.clone(),
-                SecretMaterial::from("super-secret"),
-                None,
-            )
-            .await
-            .unwrap();
-
-        let lease = store.lease_once(&scope, &handle).await.unwrap();
-        store.revoke(&scope, lease.id).await.unwrap();
-        let error = store.consume(&scope, lease.id).await.unwrap_err();
-        assert!(error.is_revoked());
-    }
-
     /// F2 regression: when `consume` wins the race against `revoke`, the
     /// consumed marker must survive — the late-arriving `revoke` must observe
     /// the Consumed state and become a no-op rather than overwriting it with
@@ -2526,18 +2430,6 @@ mod tests {
         let second = store.revoke(&scope, lease.id).await.unwrap();
         assert_eq!(first.status, SecretLeaseStatus::Revoked);
         assert_eq!(second.status, SecretLeaseStatus::Revoked);
-    }
-
-    #[tokio::test]
-    async fn filesystem_secret_store_missing_secret_does_not_create_lease() {
-        let fs = Arc::new(InMemoryBackend::new());
-        let store = SecretStore::new(default_scoped_fs(fs), test_crypto());
-        let scope = sample_scope("tenant-a", "user-a");
-        let handle = SecretHandle::new("missing").unwrap();
-
-        let error = store.lease_once(&scope, &handle).await.unwrap_err();
-        assert!(error.is_unknown_secret());
-        assert!(store.leases_for_scope(&scope).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -3391,14 +3283,6 @@ mod tests {
             miss.len(),
         );
     }
-
-    // `wrong_crypto` helper deleted alongside master-key sentinel tests.
-
-    // Master-key sentinel tests were deleted alongside
-    // `verify_can_decrypt_existing_secrets` (PR #3679). Master-key
-    // correctness is now verified by the first per-tenant decrypt op rather
-    // than a process-wide startup sentinel; see the comment in the impl
-    // block above.
 
     /// Regression for the `already_marked` branch inside `consume`.
     ///

@@ -125,12 +125,6 @@ impl ComputerUse {
         self.status(key)
     }
 
-    /// [`Self::take_over_as`] from a caller that names no viewer. `None`
-    /// is kept for the port's busy answer; a take over always fits.
-    pub fn take_over(&self, key: &ComputerUseSession) -> Option<SessionStatus> {
-        Some(self.take_over_as(key, "route"))
-    }
-
     pub fn hand_back(&self, key: &ComputerUseSession) -> SessionStatus {
         self.live.hand_back(&desk(key));
         self.status(key)

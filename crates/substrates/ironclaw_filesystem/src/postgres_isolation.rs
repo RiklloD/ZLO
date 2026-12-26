@@ -6,19 +6,10 @@
 //! provisions a private database on the configured server instead — the
 //! isolation the jsonl/libsql twins get from per-test temp files.
 //!
-//! This module is the single home of that scaffolding. It was first written
-//! inline in `ironclaw_filesystem/tests/db_root_filesystem_contract.rs` (the
-//! fabric contract's `IsolatedDatabase`), then copied — with the sweep
-//! hardening below — into the event-store and product-workflow-ledger
-//! suites, at which point the copies were byte-identical but for the name
-//! prefix and env var. The sweep's correctness argument depends on the
-//! epoch-in-name convention holding at *every* site, so the copies were
-//! hoisted here (parameterised by prefix and env var) rather than left to
-//! drift. The fabric suite still carries its older per-call variant beside
-//! its container-resolution and skip-flag machinery; see the note at its
-//! `IsolatedDatabase`.
+//! `tests/db_root_filesystem_contract.rs` deliberately keeps its own
+//! `IsolatedDatabase` variant; see the note there.
 //!
-//! # Sweep hardening (why this differs from the fabric original)
+//! # Sweep hardening
 //!
 //! - **One stale-database sweep per test binary, ahead of every creation.**
 //!   Sweeping per provisioning call can race a sibling test of the same

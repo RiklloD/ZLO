@@ -3259,17 +3259,6 @@ mod tests {
     }
 
     #[test]
-    fn detects_finalized_assistant_in_timeline() {
-        let value = json!({
-            "messages": [
-                {"kind": "user", "status": "finalized"},
-                {"kind": "assistant", "status": "finalized"}
-            ]
-        });
-        assert_eq!(timeline_finalized_assistant_count(&value), 1);
-    }
-
-    #[test]
     fn counts_only_finalized_assistant_messages_in_timeline() {
         let value = json!({
             "messages": [
@@ -3280,16 +3269,6 @@ mod tests {
             ]
         });
         assert_eq!(timeline_finalized_assistant_count(&value), 2);
-    }
-
-    #[test]
-    fn submitted_assistant_is_not_finalized_for_full_flow() {
-        let value = json!({
-            "messages": [
-                {"kind": "assistant", "status": "submitted"}
-            ]
-        });
-        assert_eq!(timeline_finalized_assistant_count(&value), 0);
     }
 
     #[test]

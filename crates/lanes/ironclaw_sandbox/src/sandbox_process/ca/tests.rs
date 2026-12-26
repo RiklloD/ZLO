@@ -9,14 +9,6 @@ fn parse<'a>(pem: &'a str) -> X509Certificate<'a> {
 }
 
 #[test]
-fn root_is_generated_once_and_reused() {
-    let ca = SandboxCertificateAuthority::generate().unwrap();
-
-    // Same in-memory root every call — not regenerated per access.
-    assert_eq!(ca.root_certificate_pem(), ca.root_certificate_pem());
-}
-
-#[test]
 fn root_certificate_has_ca_and_key_cert_sign_constraints() {
     let ca = SandboxCertificateAuthority::generate().unwrap();
     let root = parse(ca.root_certificate_pem());

@@ -34,11 +34,6 @@ ignore = [
     # confidentiality; rustls 0.22 never offers the X25519MLKEM768 hybrid group,
     # so its libsql connections are classical-only regardless.
     "RUSTSEC-2026-0349",
-    # url 2.5.8 stack overflow in `Url::origin()` on nested `blob:` URLs. The fix
-    # (2.5.9) was published 2026-11-20 and is still inside the 7-day supply-chain
-    # cooldown (`.cargo/config.toml`); no workspace code calls `Url::origin()`.
-    # Remove this entry with `cargo update -p url` once it clears (2026-11-27).
-    "RUSTSEC-2026-0592",
     # chrono / chrono-tz declared unmaintained (informational, no vulnerability,
     # "no safe upgrade"). chrono is the timestamp type across ~50 crates and the
     # persisted record formats; migrating to jiff/time is a tracked follow-up,

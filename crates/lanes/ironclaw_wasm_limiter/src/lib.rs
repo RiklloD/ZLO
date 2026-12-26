@@ -7,9 +7,7 @@
 //! import (henrypark133 must-fix #1 on PR #3634). The consumers
 //! enforce identical limits; centralizing the impl prevents drift and
 //! makes the dependency edge visible to `cargo check`, `cargo doc`, and
-//! architecture-linting tests. `ironclaw_wasm` previously kept a
-//! verbatim copy (plus the `memory_used`/`memory_limit` accessors, now folded
-//! in here); it imports this one instead.
+//! architecture-linting tests.
 
 #![deny(clippy::let_underscore_must_use)]
 use wasmtime::ResourceLimiter;
@@ -34,14 +32,6 @@ impl WasmResourceLimiter {
             max_instances: 10,
             max_memories: 10,
         }
-    }
-
-    pub fn memory_used(&self) -> u64 {
-        self.memory_used
-    }
-
-    pub fn memory_limit(&self) -> u64 {
-        self.memory_limit
     }
 }
 

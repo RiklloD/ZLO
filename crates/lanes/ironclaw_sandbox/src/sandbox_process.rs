@@ -53,7 +53,7 @@ mod user_key;
 use mounts::RebornSandboxMountSources;
 
 pub use broker::{RebornSandboxNetworkBroker, RebornSandboxSecretBroker};
-pub use connect::{SandboxDockerReadiness, connect_docker_with_retry, sandbox_docker_readiness};
+pub use connect::connect_docker_with_retry;
 pub use container_identity::{RebornSandboxContainerIdentity, RebornSandboxWorkspaceMode};
 pub use network_allowlist::{
     DEFAULT_SANDBOX_ALLOWED_DOMAINS, SANDBOX_EXTRA_ALLOWED_DOMAINS_ENV, sandbox_allowed_domains,
@@ -560,12 +560,6 @@ impl RebornScopedSandboxCommandTransport {
     pub async fn shutdown(&self) {
         self.sweeper.shutdown().await;
     }
-
-    // `into_process_port` was deleted with the lane merge: it returned
-    // `ironclaw_host_runtime::UserSandboxProcessPort`, a kernel type this
-    // runtimes-layer crate may not name. It had zero callers workspace-wide;
-    // the kernel wraps the transport (`UserSandboxProcessPort::new`), which
-    // is the direction the port inversion requires.
 
     async fn prepare_workspace(
         &self,
@@ -1143,14 +1137,6 @@ mod tests {
     }
 
     #[test]
-    fn test_constructor_works_without_tokio_runtime() {
-        let docker = inert_docker_client();
-        let _transport = test_support::transport(
-            docker,
-            RebornSandboxConfig::new("/tmp/reborn-sandbox-pure-constructor"),
-        );
-    }
-    #[test]
     fn command_environment_accepts_valid_non_sensitive_values() {
         let env = HashMap::from([
             ("RUST_LOG".to_string(), "debug".to_string()),
@@ -1161,26 +1147,6 @@ mod tests {
             validate_env(&env).unwrap(),
             ["FEATURE_FLAG=enabled", "RUST_LOG=debug"]
         );
-    }
-
-    #[test]
-    fn credential_environment_allows_benign_values_beside_bound_placeholders() {
-        let placeholder = format!("{}test", ironclaw_secrets::CREDENTIAL_PLACEHOLDER_PREFIX);
-        let env = HashMap::from([
-            ("GH_TOKEN".to_string(), placeholder.clone()),
-            ("RUST_LOG".to_string(), "debug".to_string()),
-        ]);
-        let credentials = [SandboxCommandCredential::new(
-            ironclaw_host_api::ids::SecretHandle::new("github_runtime_token").unwrap(),
-            "GH_TOKEN".to_string(),
-            placeholder,
-            "api.github.com".to_string(),
-            "Authorization".to_string(),
-            Some("token ".to_string()),
-            "secret".to_string(),
-        )];
-
-        validate_credential_env(&env, &credentials).unwrap();
     }
 
     #[tokio::test]

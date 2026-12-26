@@ -683,7 +683,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/extensions/ironclaw_extension_host/src/generic_host.rs"
-lines = [723]
+lines = [711]
 owner = "@nearai/reborn"
 reason = "Parameter type of DenyAllEgressFactory::egress_for_channel, retyped to the relocated ChannelEgressDescriptor. The whole function (lines 719-726) reads 0 hits in the same lcov, so this is a pre-existing gap in a deny-all stub, not coverage this PR lost."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -1088,8 +1088,8 @@ review_after = "2026-11-02"
 
 [[exemption]]
 path = "crates/substrates/ironclaw_filesystem/src/postgres.rs"
-lines = [2152, 2153, 2215, 2216]
-branch_lines = [2126, 2206, 2214, 2215, 2216, 2217]
+lines = [2136, 2137, 2199, 2200]
+branch_lines = [2110, 2190, 2198, 2199, 2200, 2201]
 owner = "@nearai/reborn"
 reason = "The PostgreSQL contract suite provisions a real PG16 instance, validates the full static trigger set and update/delete projection behavior, and exercises the isolated legacy sweep. Residual arms are driver-error mapping, over-arity input rejected by the typed API, and defensive identifier filtering over catalog names created only by trusted DDL."
 issue = "https://github.com/nearai/ironclaw/issues/6974"

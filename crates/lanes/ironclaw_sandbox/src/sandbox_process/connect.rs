@@ -4,10 +4,9 @@
 //! Docker socket discovery is inherently flaky in dev environments (Docker
 //! Desktop restarts, Colima cold start, transient daemon busy states, etc).
 //! This module wraps the existing single-attempt connect logic
-//! ([`connect_once`]) in a bounded retry loop, adds an
+//! ([`connect_once`]) in a bounded retry loop and adds an
 //! `IRONCLAW_REBORN_DOCKER_HOST` env override for environments where local
-//! socket discovery doesn't apply (CI runners, remote daemons), and exposes
-//! a cheap readiness probe for boot diagnostics.
+//! socket discovery doesn't apply (CI runners, remote daemons).
 //!
 //! CRITICAL: retry exhaustion here always propagates as a hard
 //! [`RuntimeProcessError`]. Callers MUST NOT catch that error and fall back
@@ -17,8 +16,7 @@
 //!
 //! [`RebornScopedSandboxCommandTransport::connect`](super::RebornScopedSandboxCommandTransport::connect)
 //! uses [`connect_docker_with_retry`] as the single canonical local Docker
-//! connection path. [`sandbox_docker_readiness`] reuses the same bounded
-//! single-attempt primitive for boot diagnostics.
+//! connection path.
 
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -71,30 +69,16 @@ const BASE_BACKOFF: Duration = Duration::from_millis(250);
 /// so the two mechanisms agree on the same bound.
 const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Outcome of a Docker daemon readiness probe, surfaced as a boot
-/// diagnostic.
-///
-/// This is a diagnostic signal only (e.g. for a startup log line or health
-/// endpoint) — it must never be used to gate a fallback to unsandboxed
-/// execution. See module docs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SandboxDockerReadiness {
-    Ready,
-    Unreachable { reason: String },
-}
-
 /// Single connection attempt: env override first, then local-default
 /// discovery, then well-known unix socket candidates. No retry here — see
 /// [`connect_docker_with_retry`] for the retrying entrypoint.
 ///
 /// The whole attempt (all three sub-branches, sequentially) is bounded by
-/// [`CONNECT_ATTEMPT_TIMEOUT`] here, in one place, so every caller — the
-/// retry loop *and* the one-shot [`sandbox_docker_readiness`] probe —
-/// inherits the same bound automatically. This matters most for the
+/// [`CONNECT_ATTEMPT_TIMEOUT`] here, in one place. This matters most for the
 /// local-default branch: `Docker::connect_with_local_defaults()` uses
 /// Bollard's own internal client timeout, which this module does not
 /// parameterize, so without an outer timeout here a stalled (connects but
-/// never answers `ping()`) local daemon would block past what either caller
+/// never answers `ping()`) local daemon would block past what the retry loop
 /// promises.
 async fn connect_once() -> Result<Docker, RuntimeProcessError> {
     match tokio::time::timeout(CONNECT_ATTEMPT_TIMEOUT, connect_once_attempt()).await {
@@ -151,12 +135,11 @@ async fn connect_once_attempt() -> Result<Docker, RuntimeProcessError> {
 /// deliberate and applies at every branch, not just the ones that reach
 /// Bollard: this crate's `AGENTS.md` bans "raw host paths, backend error
 /// details ... in errors, events, snapshots, logs, or docs" outright, with
-/// no carve-out for `debug!`-level logging. A previous fix here sanitized
-/// only `SandboxDockerReadiness.reason`, which papered over the symptom —
-/// the underlying `RuntimeProcessError` still carried the full endpoint and
-/// raw Bollard error text into debug logs and every retry consumer, and an
+/// no carve-out for `debug!`-level logging. Otherwise the
+/// `RuntimeProcessError` would carry the full endpoint and raw Bollard error
+/// text into debug logs and every retry consumer, and an
 /// `IRONCLAW_REBORN_DOCKER_HOST` containing `user:pass@host` user-info would
-/// have leaked that credential into both.
+/// leak that credential into both.
 ///
 /// This does cost operator debuggability: today nothing in this crate
 /// records which literal endpoint or backend error caused a connect
@@ -166,7 +149,7 @@ async fn connect_once_attempt() -> Result<Docker, RuntimeProcessError> {
 /// back to them, and the fixed kind+category (e.g. "unix socket ping
 /// failed") is enough to tell them whether the daemon is unreachable
 /// (connect) or unhealthy (ping) without re-introducing a host/credential
-/// leak into a surface (debug logs, boot diagnostics) that isn't
+/// leak into a surface (debug logs) that isn't
 /// necessarily trusted-internal-only.
 async fn connect_override(host: &str) -> Result<Docker, RuntimeProcessError> {
     if host.starts_with("unix://") || host.starts_with('/') {
@@ -325,35 +308,6 @@ where
 /// `docs/safety-and-sandbox.md`.
 pub async fn connect_docker_with_retry() -> Result<Docker, RuntimeProcessError> {
     run_with_retry(MAX_ATTEMPTS, BASE_BACKOFF, connect_once).await
-}
-
-/// Boot-time Docker daemon readiness probe.
-///
-/// Thin wrapper around a single connect attempt (not the retry loop — this
-/// is meant to be a fast, one-shot diagnostic reported at startup, not a
-/// gate that blocks boot waiting for the daemon to come up). Bounded by
-/// [`CONNECT_ATTEMPT_TIMEOUT`] via [`connect_once`] — a daemon that accepts
-/// the connection but never answers cannot stall this past that bound.
-pub async fn sandbox_docker_readiness() -> SandboxDockerReadiness {
-    match connect_once().await {
-        Ok(_) => SandboxDockerReadiness::Ready,
-        Err(err) => {
-            // `err` is already sanitized at construction time
-            // (`connect_once`/`connect_override`): fixed endpoint-kind +
-            // failure-category text only, never the configured socket path,
-            // remote address, or Bollard's raw backend error. That holds
-            // for this `debug!` field too, not just the public `reason`
-            // below — this probe is documented as a boot diagnostic
-            // surfaced on "a startup log line or health endpoint", a
-            // surface that is not necessarily trusted-internal-only, and
-            // this crate's `AGENTS.md` bans raw host paths/backend error
-            // details in logs outright (no debug-level carve-out).
-            tracing::debug!(error = %err, "sandbox docker readiness probe failed");
-            SandboxDockerReadiness::Unreachable {
-                reason: "docker daemon unreachable".to_string(),
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -564,47 +518,6 @@ mod tests {
         );
     }
 
-    // Uses the env override (like the two tests above) so the daemon is
-    // deterministically unreachable and the underlying `RuntimeProcessError`
-    // is guaranteed to embed the configured endpoint (see
-    // `connect_override`'s format! strings) — that's the exact string the
-    // public `reason` must NOT leak. See the comment on
-    // `docker_host_env_override_is_consulted_first` for why this is a plain
-    // `#[test]` driving the async probe via `block_on` rather than
-    // `#[tokio::test]` holding the guard across an `.await`.
-    #[test]
-    fn readiness_surfaces_reason_on_unreachable_daemon() {
-        let _guard = lock_env();
-        let unreachable_host = "/nonexistent/ironclaw-test-docker-readiness.sock";
-        set_runtime_env(DOCKER_HOST_ENV, unreachable_host);
-
-        let readiness = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("build current-thread runtime for test")
-            .block_on(sandbox_docker_readiness());
-
-        remove_runtime_env(DOCKER_HOST_ENV);
-
-        match readiness {
-            SandboxDockerReadiness::Unreachable { reason } => {
-                assert!(!reason.is_empty(), "reason should be a non-empty string");
-                assert!(
-                    !reason.contains(unreachable_host),
-                    "readiness reason leaked the configured Docker endpoint \
-                     into a diagnostic surface that isn't necessarily \
-                     trusted-internal-only, got: {reason}"
-                );
-            }
-            SandboxDockerReadiness::Ready => {
-                panic!(
-                    "expected Unreachable: {unreachable_host} is a nonexistent \
-                     socket path and can never be Ready"
-                );
-            }
-        }
-    }
-
     // Pins the worst-case wall-clock bound documented on
     // `connect_docker_with_retry`. A real end-to-end timing test would need
     // a Docker daemon that accepts the connection but never answers
@@ -641,13 +554,11 @@ mod tests {
         );
     }
 
-    // ironloop review finding (PR #6746): sandbox_docker_readiness() called
-    // connect_once() directly with nothing wrapping the local-default
-    // discovery branch, which uses Bollard's own internal 120s client
-    // timeout rather than CONNECT_ATTEMPT_TIMEOUT. A daemon that accepts the
-    // connection but never answers `ping()` (the dangerous case — a closed
-    // port fails fast and proves nothing) could stall the "cheap one-shot
-    // probe" documented on `SandboxDockerReadiness` for up to two minutes.
+    // The local-default discovery branch uses Bollard's own internal 120s
+    // client timeout rather than CONNECT_ATTEMPT_TIMEOUT, so only the outer
+    // timeout in `connect_once` bounds a daemon that accepts the connection
+    // but never answers `ping()` (the dangerous case: a closed port fails
+    // fast and proves nothing).
     //
     // This reproduces that exact daemon shape: a real unix-socket listener
     // that accepts the connection and then never writes a response. Real
@@ -655,19 +566,19 @@ mod tests {
     // `IRONCLAW_REBORN_DOCKER_HOST` override) is pointed at it so
     // `connect_once` takes the `Docker::connect_with_local_defaults()`
     // branch — the one with no parameterized timeout — rather than the
-    // override branch, which already threaded `CONNECT_ATTEMPT_TIMEOUT`
-    // through to Bollard before this fix.
+    // override branch, which threads `CONNECT_ATTEMPT_TIMEOUT` through to
+    // Bollard.
     //
     // Plain `#[test]` (not `#[tokio::test]`), same reasoning as
     // `docker_host_env_override_is_consulted_first` above: `lock_env()`'s
     // guard must not be held across an `.await` in an outer async fn
     // (clippy `await_holding_lock`), so a current-thread runtime's
-    // `block_on` drives the probe to completion synchronously inside the
+    // `block_on` drives the attempt to completion synchronously inside the
     // guarded section instead. `block_on` also drives the
     // `tokio::time::timeout` wrapper, so the ceiling assertion still holds.
     #[cfg(unix)]
     #[test]
-    fn sandbox_docker_readiness_bounded_when_daemon_accepts_but_never_answers() {
+    fn connect_once_bounded_when_daemon_accepts_but_never_answers() {
         let _guard = lock_env();
         remove_runtime_env(DOCKER_HOST_ENV);
 
@@ -716,7 +627,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("build current-thread runtime for test")
-            .block_on(async { tokio::time::timeout(ceiling, sandbox_docker_readiness()).await });
+            .block_on(async { tokio::time::timeout(ceiling, connect_once()).await });
         let elapsed = started.elapsed();
 
         // SAFETY: still under the same `lock_env()` guard as the set above.
@@ -729,41 +640,27 @@ mod tests {
         remove_runtime_env(DOCKER_HOST_ENV);
         std::fs::remove_dir_all(&dir).ok();
 
-        let readiness = outcome.unwrap_or_else(|_| {
+        let result = outcome.unwrap_or_else(|_| {
             panic!(
-                "sandbox_docker_readiness() did not return within {ceiling:?} \
-                 (2x CONNECT_ATTEMPT_TIMEOUT + slack) even though it is \
-                 documented as a cheap, bounded one-shot probe; a daemon \
-                 that accepts the connection and never answers must not be \
-                 able to stall it past that bound (elapsed={elapsed:?})"
+                "connect_once() did not return within {ceiling:?} \
+                 (2x CONNECT_ATTEMPT_TIMEOUT + slack); a daemon that \
+                 accepts the connection and never answers must not be able \
+                 to stall it past that bound (elapsed={elapsed:?})"
             )
         });
 
-        assert_eq!(
-            readiness,
-            SandboxDockerReadiness::Unreachable {
-                reason: "docker daemon unreachable".to_string(),
-            },
-            "expected the stalled daemon to be reported Unreachable, not Ready"
+        assert!(
+            result.is_err(),
+            "expected the stalled daemon to fail the attempt, not connect"
         );
     }
 
-    // ironloop review finding (PR #6746): the earlier fix in this file
-    // (`readiness_surfaces_reason_on_unreachable_daemon`) only sanitized
-    // `SandboxDockerReadiness.reason`. The underlying `RuntimeProcessError`
-    // built by `connect_override` still embedded the full configured
-    // endpoint and Bollard's raw error text, so every *other* consumer of
-    // that error (debug logs, the retry loop's exhausted error) still saw
-    // it — and if `IRONCLAW_REBORN_DOCKER_HOST` carried `user:pass@host`
-    // user-info, that credential leaked into both. This pins the fix at
-    // its source (`connect_override`'s error constructors), covering the
-    // http connect/ping branch where the credential-bearing case actually
-    // lives.
-    //
-    // `readiness`'s `debug!(error = %err, ...)` field logs `err`'s exact
-    // `Display` output — the same string asserted on below — so proving
-    // this string is clean also proves the log field is clean; there is no
-    // separate log-formatting path to test independently.
+    // `connect_override`'s `RuntimeProcessError` reaches debug logs and the
+    // retry loop's exhausted error, so it must not embed the configured
+    // endpoint or Bollard's raw error text: an `IRONCLAW_REBORN_DOCKER_HOST`
+    // carrying `user:pass@host` user-info would leak that credential into
+    // both. This pins the error constructors, covering the http connect/ping
+    // branch where the credential-bearing case actually lives.
     //
     // RED evidence: reverting the `_e` param names in `connect_override`
     // back to `e` and re-inserting `for {host}: {e}` into the four

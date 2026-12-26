@@ -276,11 +276,6 @@ where
             planned.plan.response_body_limit,
             request.max_output_bytes,
         );
-        // Explicit `McpClientError::client`, not `?`: the removed
-        // `impl From<String> for McpClientError` used to make this conversion
-        // invisible, which is how the crate charter's "no module builds a
-        // failure string of its own" rule lost its one enforceable seam. The
-        // reason itself already comes from `diagnostics::request_denied`.
         let credential_injections = planned
             .method
             .credential_injections(planned.plan.credential_injections)
@@ -762,16 +757,6 @@ where
                 parse_tools_list_page(&result).map_err(McpClientError::invalid_tool_catalog)?;
             accepted_catalog_bytes = accepted_catalog_bytes.saturating_add(page_bytes);
 
-            // Over-large catalogs TRUNCATE; they no longer fail the pass.
-            //
-            // Returning `Err` here discarded every tool already collected, so an endpoint
-            // one tool over the ceiling published exactly as many tools as an endpoint that
-            // was unreachable: none. Measured against a 47,337-tool server, discovery pulled
-            // six pages, tripped the ceiling, and the extension came up with an empty index
-            // while reporting itself installed -- the agent then ran 55 fruitless
-            // `tool_search` calls and answered from nothing. A partial catalog is worth
-            // vastly more than no catalog, and the caller cannot tell the difference between
-            // "server has no tools" and "server had too many" from a bare error.
             match page_intake(
                 discovered.len(),
                 page_tools.len(),
@@ -801,9 +786,6 @@ where
             match next_cursor {
                 // Running out of pages is a RESOURCE limit, like the tool and byte
                 // ceilings above -- so it truncates rather than discarding the catalog.
-                // Erroring here threw away every page already collected, which is how a
-                // 47,337-tool server yielded 10,000 tools' worth of work and then published
-                // nothing at all.
                 Some(_next_cursor) if page >= MAX_MCP_TOOLS_LIST_PAGES => {
                     tracing::debug!(
                         discovered = discovered.len(),
@@ -1172,16 +1154,6 @@ mod tests {
     use super::*;
 
     /// The two ceilings are different KINDS of limit and must behave differently.
-    ///
-    /// Regression test for the failure this replaced: crossing the host ceiling returned an
-    /// error that discarded every tool already collected, so a server one tool over it
-    /// published exactly as many as an unreachable one -- zero. Measured against a
-    /// 47,337-tool endpoint, discovery pulled six pages, tripped the old 1,024 ceiling, and
-    /// the extension came up installed with an empty index.
-    ///
-    /// The manifest limit is NOT that. It is what the extension declared and the user
-    /// approved, so a server exceeding its own declaration still fails: truncating there
-    /// would let a package that asked to publish one tool publish five hundred.
     #[test]
     fn the_host_ceiling_truncates_but_the_manifest_ceiling_still_fails() {
         const HUGE: usize = 65_536;

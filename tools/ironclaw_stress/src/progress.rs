@@ -60,12 +60,6 @@ impl ProgressCounters {
     }
 }
 
-impl Default for ProgressCounters {
-    fn default() -> Self {
-        Self::new(false)
-    }
-}
-
 pub(crate) struct ProgressReporter {
     stop_sender: mpsc::Sender<()>,
     handle: JoinHandle<()>,

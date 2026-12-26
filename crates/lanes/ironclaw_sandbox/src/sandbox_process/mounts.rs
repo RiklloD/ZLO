@@ -7,7 +7,7 @@ use ironclaw_host_api::{
 
 use ironclaw_host_api::process::RuntimeProcessError;
 
-use super::CONTAINER_WORKSPACE_ROOT;
+use super::{CONTAINER_WORKSPACE_ROOT, reject_nul};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct RebornSandboxMountSources {
@@ -237,15 +237,6 @@ fn validate_container_mount_target(target: &str) -> Result<(), RuntimeProcessErr
 
 fn virtual_path_prefix_matches(prefix: &str, path: &str) -> bool {
     Path::new(path).starts_with(Path::new(prefix))
-}
-
-fn reject_nul(label: &str, value: &str) -> Result<(), RuntimeProcessError> {
-    if value.as_bytes().contains(&0) {
-        return Err(RuntimeProcessError::ExecutionFailed(format!(
-            "{label} contains null bytes"
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
