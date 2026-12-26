@@ -176,7 +176,7 @@ impl PredicateEvaluator {
                         let window_dur = match enforceable_window(window) {
                             Ok(window) => window,
                             Err(reason) => {
-                                tracing::warn!(
+                                tracing::debug!(
                                     %reason,
                                     "predicate evaluator cannot enforce window; failing closed"
                                 );
@@ -400,11 +400,20 @@ pub fn validate_window(window: &str) -> Result<(), String> {
 /// share this rule, so a spec that skipped validation denies at evaluation
 /// time instead of running with a window that keeps no history.
 fn enforceable_window(window: &str) -> Result<Duration, String> {
-    match parse_window(window) {
-        Some(d) if d > MAX_PREDICATE_WINDOW => Err(format!(
+    let duration = parse_positive_window(window)?;
+    if duration > MAX_PREDICATE_WINDOW {
+        return Err(format!(
             "window `{window}` exceeds the maximum of {} days",
             MAX_PREDICATE_WINDOW.as_secs() / 86_400
-        )),
+        ));
+    }
+    Ok(duration)
+}
+
+/// Parse a well-formed, non-zero window without applying
+/// [`MAX_PREDICATE_WINDOW`].
+pub(crate) fn parse_positive_window(window: &str) -> Result<Duration, String> {
+    match parse_window(window) {
         Some(d) if !d.is_zero() => Ok(d),
         Some(_) => Err(format!(
             "window `{window}` parses to zero duration; use a positive value"

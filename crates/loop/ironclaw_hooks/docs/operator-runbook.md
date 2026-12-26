@@ -169,9 +169,14 @@ These are by-design rejections. The extension author has either:
    `MAX_HOOKS_PER_EXTENSION_PER_KIND = 8`) — same advice.
 3. Declared `SameTenant` scope without the required grant — surface
    the grant in the install UX.
-4. Used a window string that is unparseable, zero, or longer than
-   3650 days (`MAX_PREDICATE_WINDOW`); see the error message for the
-   bad value.
+4. Used an unparseable or zero window string; see the error message
+   for the bad value.
+
+A cap window longer than 3650 days (`MAX_PREDICATE_WINDOW`) also fails
+manifest validation, but the hook is still installed and applies its
+`on_exceeded` action to every matching call. Dropping it would leave an
+already installed extension running without its cap. The hooks catalog
+shows the reason; the author has to ship a shorter window.
 
 ### What you should NOT do
 

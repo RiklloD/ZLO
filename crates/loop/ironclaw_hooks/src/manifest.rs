@@ -21,7 +21,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::evaluator::validate_window;
+use crate::evaluator::{parse_positive_window, validate_window};
 use crate::identity::HookLocalId;
 use crate::ordering::{HookPhase, HookPriority};
 use crate::predicate::{CapabilityPredicate, HookPredicateSpec, ValueOrRateBound};
@@ -214,6 +214,29 @@ impl HookManifestEntry {
     /// (trust class assignment, scope grant matching, hook-id pinning all
     /// happen later in the installer).
     pub fn validate(&self) -> Result<(), HookManifestValidationError> {
+        self.validate_for_install()?;
+        if let HookManifestBody::Predicate {
+            spec:
+                HookPredicateSpec::RateOrValueCap {
+                    bound:
+                        ValueOrRateBound::InvocationCount { window, .. }
+                        | ValueOrRateBound::NumericSum { window, .. },
+                    ..
+                },
+        } = &self.body
+        {
+            validate_window(window).map_err(|msg| self.invalid_window(&msg))?;
+        }
+        Ok(())
+    }
+
+    /// The subset of [`Self::validate`] whose failure keeps a hook from being
+    /// installed. It accepts a cap window above
+    /// [`crate::predicate_state::MAX_PREDICATE_WINDOW`]: an extension stored
+    /// before that ceiling existed would otherwise lose its cap while its
+    /// capabilities keep running. Installed, such a hook applies its
+    /// `on_exceeded` action to every matching call.
+    pub(crate) fn validate_for_install(&self) -> Result<(), HookManifestValidationError> {
         // Phase × Trust: a manifest hook is always Installed, so it cannot
         // register at Validation or Authorization.
         if matches!(self.phase, HookPhase::Validation | HookPhase::Authorization) {
@@ -310,16 +333,27 @@ impl HookManifestEntry {
                 }
             }
             if let Some(window) = window {
-                validate_window(window).map_err(|msg| {
-                    HookManifestValidationError(format!(
-                        "hook `{}` has invalid window: {}",
-                        self.id.as_str(),
-                        msg
-                    ))
-                })?;
+                parse_positive_window(window).map_err(|msg| self.invalid_window(&msg))?;
             }
         }
         Ok(())
+    }
+
+    /// Why this hook, once installed, applies its `on_exceeded` action to every
+    /// matching call; `None` when its limit can be enforced or when it does
+    /// not install at all.
+    pub fn unenforceable_limit(&self) -> Option<HookManifestValidationError> {
+        self.validate_for_install()
+            .is_ok()
+            .then(|| self.validate().err())
+            .flatten()
+    }
+
+    fn invalid_window(&self, msg: &str) -> HookManifestValidationError {
+        HookManifestValidationError(format!(
+            "hook `{}` has invalid window: {msg}",
+            self.id.as_str()
+        ))
     }
 }
 
