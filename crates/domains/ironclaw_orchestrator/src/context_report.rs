@@ -312,16 +312,6 @@ impl Store {
 }
 
 impl Engine {
-    /// Keep the latest sample of a native prompt (every model call).
-    pub async fn record_context_sample(
-        &self,
-        thread: &ThreadId,
-        sample: &ContextSample,
-        at: Millis,
-    ) -> Result<()> {
-        self.store.put_context_sample(thread, sample, at).await
-    }
-
     /// What fills `thread`'s context window. The split of a CLI thread is
     /// estimated once per turn (keyed by its latest telemetry) and reused
     /// until the next turn reports.

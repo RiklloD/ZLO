@@ -32,7 +32,6 @@ pub(super) struct PermissionScope {
     pub(super) thread: ThreadId,
     pub(super) run: String,
     pub(super) runtime: String,
-    pub(super) session: String,
     /// The name of the turn's own MCP server (ZLO's route), when the turn
     /// was given one.
     pub(super) own_server: Option<String>,
@@ -99,7 +98,6 @@ pub(super) async fn permission_answer(
     let proxied = live::proxied_mcp(call);
     let request = PermissionRequest {
         runtime: scope.runtime.clone(),
-        session_id: scope.session.clone(),
         tool: match &proxied {
             Some(_) => "mcp".to_string(),
             None => ["name", "kind", "title"]
@@ -240,7 +238,6 @@ mod tests {
             thread: thread.clone(),
             run: "r1".into(),
             runtime: "antigravity".into(),
-            session: "s".into(),
             own_server: Some(OWN.into()),
         }
     }

@@ -1563,17 +1563,6 @@ impl LoopExitEvidencePort for HarnessLoopExitEvidencePort {
             .is_cancellation_observed(scope, turn_id, run_id)
             .await
     }
-
-    async fn latest_checkpoint_kind(
-        &self,
-        scope: &TurnScope,
-        turn_id: ironclaw_turns::TurnId,
-        run_id: TurnRunId,
-    ) -> Result<Option<ironclaw_loop_contracts::LoopCheckpointKind>, TurnError> {
-        self.inner
-            .latest_checkpoint_kind(scope, turn_id, run_id)
-            .await
-    }
 }
 
 fn binding_request(

@@ -3,7 +3,7 @@
 use ironclaw_host_api::ids::ThreadId;
 use serde_json::{Value, json};
 
-use crate::engine::{Engine, Result, continue_prompt, skip_note};
+use crate::engine::{Engine, Result};
 use crate::model::*;
 use crate::restart::{self, SkipReason};
 use crate::runtime::TurnOrigin;
@@ -312,7 +312,7 @@ impl Engine {
                         SkipReason::Expired => RecoveryStatus::Expired,
                         _ => RecoveryStatus::Skipped,
                     },
-                    Some(skip_note(reason)),
+                    Some(reason.as_str()),
                 ),
             };
             if status == RecoveryStatus::Fired {
@@ -401,7 +401,7 @@ impl Engine {
         let started = self
             .deliver(
                 &r.thread_id,
-                continue_prompt(),
+                restart::CONTINUE_PROMPT.to_string(),
                 TurnOrigin::AutoContinue,
                 true,
             )

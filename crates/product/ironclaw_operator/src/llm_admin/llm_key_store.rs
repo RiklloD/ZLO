@@ -154,10 +154,6 @@ pub enum LlmKeyStoreError {
     InvalidProviderId { provider_id: String, reason: String },
     /// A port call failed. `operation` names which one.
     ///
-    /// All five port calls used to collapse into a bare
-    /// `Store(OperatorSecretValueStoreError)`, so the stable reason survived
-    /// but the operation did not: a store failure could not be attributed to
-    /// `put`, `contains`, `handles`, `read` or `delete` without a stack trace.
     /// The name is `&'static str` rather than an enum because it is diagnostic
     /// only — nothing branches on it, and a caller that needs to branch should
     /// match the source error instead.
@@ -207,11 +203,6 @@ mod tests {
             "sk-test-value"
         );
     }
-
-    // `read_is_repeatable_across_reloads` moved to
-    // `ironclaw_composition::operator_secret_store`: repeatability is a
-    // property of the lease protocol, which now lives behind the port, and a
-    // fake asserting its own repeatability would prove nothing.
 
     /// Through the caller: every operation fails closed when the port errors,
     /// and the substrate's classification reaches the caller unchanged so a

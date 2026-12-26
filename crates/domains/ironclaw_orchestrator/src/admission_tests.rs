@@ -84,8 +84,6 @@ fn steers_of(h: &Harness, thread: &ThreadId, text: &str) -> usize {
         .count()
 }
 
-// ── 1: a turn ends while a steer is out ─────────────────────────────────
-
 /// The run ends while the runtime still holds the steer, then it answers
 /// "too late": the words start the next turn exactly once (the end did
 /// not also requeue the in-flight steer).
@@ -164,8 +162,6 @@ async fn a_read_report_racing_recovery_is_atomic() {
     }
 }
 
-// ── 2: one claim path ───────────────────────────────────────────────────
-
 /// A promote racing the readiness delivery of the same deferred item:
 /// the words reach the runtime once more, never twice.
 #[tokio::test]
@@ -240,8 +236,6 @@ async fn concurrent_drains_claim_only_the_head() {
     assert_eq!(queued(&h, &a).await, vec!["second"]);
 }
 
-// ── 3: Stop against the run ─────────────────────────────────────────────
-
 /// Stop while a steer is out, then the runtime answers "too late": the
 /// words wait in the held queue instead of starting a turn after the Stop.
 #[tokio::test]
@@ -315,8 +309,6 @@ async fn a_send_into_a_stopped_run_does_not_steer_it() {
     assert_eq!(sent["delivery"], serde_json::json!("queued"));
     assert!(h.rt.steered_on(&a.thread_id).is_empty());
 }
-
-// ── 4: crash and storage failures ───────────────────────────────────────
 
 /// The backend dies while a deferred steer is out: the restarted engine
 /// does not replay it (nobody knows whether the agent got it); it is kept
@@ -396,8 +388,6 @@ async fn a_failed_recovery_still_ends_the_run_and_is_retried() {
     assert_eq!(h.rt.starts_on(&a.thread_id), vec!["words".to_string()]);
 }
 
-// ── 5: readiness ────────────────────────────────────────────────────────
-
 /// `turn_ready` returns without calling back into the runtime, even while
 /// the runtime holds the session lock its steers need; delivery follows
 /// once the lock is free.
@@ -432,8 +422,6 @@ async fn readiness_of_another_run_delivers_nothing() {
     assert_eq!(queued(&h, &a.thread_id).await, vec!["x"]);
     assert_eq!(steers_of(&h, &a.thread_id, "x"), 1);
 }
-
-// ── 6: order without timing ─────────────────────────────────────────────
 
 /// No pauses: messages enqueued within one millisecond of the steer keep
 /// their places around it (the monotonic `seq`, not timestamps).
@@ -506,8 +494,6 @@ async fn a_tick_cannot_overtake_a_too_late_steer() {
     assert_eq!(queued(&h, &a.thread_id).await, vec!["older"]);
 }
 
-// ── 6b: a start's own turn event ────────────────────────────────────────
-
 /// A queued schedule prompt drains while the runtime is still inside
 /// `start_turn` (holding `dispatch`), and the turn's start event arrives
 /// meanwhile: IronClaw's loop commits to the process journal inside
@@ -558,8 +544,6 @@ async fn a_turn_start_event_during_a_drained_start_does_not_wait_on_it() {
     );
 }
 
-// ── 7: one delivery per client action ───────────────────────────────────
-
 /// A retried submit (same client action id) answers what the first one
 /// did and never reaches the runtime again.
 #[tokio::test]
@@ -579,8 +563,6 @@ async fn a_retried_submit_reaches_the_runtime_once() {
     assert_eq!(first, again);
     assert_eq!(steers_of(&h, &a.thread_id, "x"), 1);
 }
-
-// ── 8: schema upgrade from two openers ──────────────────────────────────
 
 /// Two backends upgrading one pre-steering database at once both succeed
 /// (the loser of a column add sees "duplicate column", which is fine).
@@ -629,8 +611,6 @@ async fn two_openers_upgrade_one_old_database() {
         "{duplicate}"
     );
 }
-
-// ── 7: a start that errors ──────────────────────────────────────────────
 
 /// A send whose turn start errors (worktree gone, runtime missing) gives
 /// the error back and leaves no "sending" row: later queued messages

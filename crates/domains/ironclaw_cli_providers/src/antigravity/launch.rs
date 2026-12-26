@@ -372,7 +372,7 @@ const VERSION_PROBE_CAP: u64 = 4096;
 /// The installed `agy`, when it is new enough to serve ACP. Asks
 /// `agy --version` with a clean environment and a short deadline.
 pub async fn find_cli(home: &Path) -> Option<PathBuf> {
-    let agy = crate::rpc::find_on_path(home, "agy")?;
+    let agy = crate::binaries::find(home, "agy")?;
     match probe_cli(&agy).await {
         CliProbe::Usable => Some(agy),
         CliProbe::Rejected | CliProbe::Unanswered => None,

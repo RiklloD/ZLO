@@ -756,16 +756,6 @@ impl ironclaw_turns::loop_exit::LoopExitEvidencePort for VerifiedEvidencePort {
     ) -> Result<bool, ironclaw_turns::TurnError> {
         Ok(true)
     }
-
-    async fn latest_checkpoint_kind(
-        &self,
-        _scope: &ironclaw_turns::TurnScope,
-        _turn_id: ironclaw_turns::TurnId,
-        _run_id: ironclaw_turns::TurnRunId,
-    ) -> Result<Option<ironclaw_loop_contracts::LoopCheckpointKind>, ironclaw_turns::TurnError>
-    {
-        Ok(None)
-    }
 }
 
 /// Permissive transition port for the `after_turn` dispatch tests: echoes the

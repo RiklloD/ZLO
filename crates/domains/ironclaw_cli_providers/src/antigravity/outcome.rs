@@ -19,6 +19,7 @@ use ironclaw_orchestrator::runtime::{TurnEndStatus, TurnOutcome};
 
 use super::fold::{INVALID_THINKING_SIGNATURE, reset_at, reset_stamp, usage_limited};
 use super::launch::APP_DATA_DIR;
+use super::ownership::unhex;
 use super::paths::{self, Kind, Managed};
 use super::sqlite;
 
@@ -419,16 +420,6 @@ fn parse_span(output: &str) -> Option<Span> {
         }),
         max_idx: max_idx?,
     })
-}
-
-fn unhex(hex: &str) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-        .collect()
 }
 
 #[cfg(test)]

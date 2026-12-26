@@ -361,7 +361,7 @@ async fn telemetry_view(
     engine: &Engine,
     thread: &ThreadRecord,
 ) -> Result<Value, OrchestratorError> {
-    let latest = engine.thread_telemetry(&thread.thread_id).await?;
+    let latest = engine.store().telemetry(&thread.thread_id).await?;
     let (t, updated_at) = match latest {
         Some(r) => (r.telemetry, Some(r.updated_at)),
         None => (Default::default(), None),

@@ -55,11 +55,11 @@ layer.
 | #3026 criterion | Closeout evidence |
 | --- | --- |
 | Explicit typed production profile/config path | `RebornCompositionProfile`, `RebornHostBindings`, `RebornRuntimeInput`, profile parsing tests, and `run_honors_boot_profile_from_config_file`. |
-| Disabled mode exposes no partial Reborn production services | `RebornHostBindings::disabled`, `disabled_returns_empty_services`, `disabled_readiness_is_redaction_safe`, and `runtime_rejects_disabled_profile_before_local_substrate_lookup`. |
+| Disabled mode exposes no partial Reborn production services | `RebornHostBindings::disabled`, `disabled_readiness_is_redaction_safe`, and `runtime_rejects_disabled_profile_before_local_substrate_lookup`. |
 | Local-dev/local-yolo are visibly non-production | `dev_only_profiles_are_visible_non_production_in_readiness`, `local_dev_factory_readiness_includes_non_production_diagnostic`, and `local_dev_yolo_factory_readiness_includes_non_production_diagnostic`. |
-| Migration-dry-run validates but does not switch live traffic | `migration_dry_run_validates_libsql_shape`, process-port fail-closed tests, and `runtime_rejects_migration_dry_run_before_live_traffic`. |
+| Migration-dry-run validates but does not switch live traffic | `runtime_rejects_migration_dry_run_before_live_traffic`. |
 | Production fails closed on missing/local-only/unverified/unsupported services | `build_production_shaped` wiring validation, `ProductionWiringReport` mapping tests, and required-backend parity tests for libSQL/PostgreSQL. |
-| Redacted stable readiness diagnostics | `readiness_diagnostics_do_not_carry_sensitive_detail_fields`, backend URL/secret redaction assertions, and operator observability backend contract requirements. |
+| Redacted stable readiness diagnostics | `readiness_serializes_diagnostics_with_stable_redacted_vocabulary`, `production_rejects_local_only_runtime_policy`, backend URL/secret redaction assertions, and operator observability backend contract requirements. |
 | AppBuilder/default startup stays clear | Reborn production composition remains in `ironclaw_composition`. (Historical: this was also guarded by `legacy_main_does_not_compose_reborn_runtime` against legacy `src/main.rs`, removed along with `src/` under Tier B.) |
 | Reborn binary remains thin bootstrap | `ironclaw` delegates to command modules and Reborn-owned factories; `reborn_binary_main_is_thin_bootstrap` guards this mechanically. |
 | WebUI/ProductSurface consume runtime/product APIs | `RebornRuntime::product_surface`, `ProductSurface`, product-live surface tests, and crate guardrails in `crates/app/ironclaw_composition/CLAUDE.md`. |

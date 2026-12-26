@@ -101,14 +101,6 @@ fn profile_predicates_capture_storage_contract() {
     );
     assert!(!RebornCompositionProfile::Production.uses_hosted_extension_installation_state());
     assert!(!RebornCompositionProfile::MigrationDryRun.uses_hosted_extension_installation_state());
-
-    assert!(!RebornCompositionProfile::Disabled.starts_live_runtime());
-    assert!(RebornCompositionProfile::Standalone.starts_live_runtime());
-    assert!(RebornCompositionProfile::StandaloneUnrestricted.starts_live_runtime());
-    assert!(RebornCompositionProfile::HostedSingleTenant.starts_live_runtime());
-    assert!(RebornCompositionProfile::HostedSingleTenantVolume.starts_live_runtime());
-    assert!(RebornCompositionProfile::Production.starts_live_runtime());
-    assert!(!RebornCompositionProfile::MigrationDryRun.starts_live_runtime());
 }
 
 #[test]
@@ -516,40 +508,6 @@ async fn standalone_yolo_factory_readiness_includes_non_production_diagnostic() 
         vec![RebornReadinessDiagnostic::standalone_unrestricted()]
     );
     runtime.shutdown().await.unwrap();
-}
-
-#[test]
-fn readiness_diagnostics_do_not_carry_sensitive_detail_fields() {
-    let readiness = readiness_for_contract(
-        RebornCompositionProfile::Production,
-        RebornReadinessState::ProductionValidated,
-        vec![
-            production_blocker(
-                RebornCompositionProfile::Production,
-                RebornReadinessDiagnosticComponent::SecretStore,
-                RebornReadinessDiagnosticReason::Missing,
-            ),
-            production_blocker(
-                RebornCompositionProfile::Production,
-                RebornReadinessDiagnosticComponent::ApprovalRequests,
-                RebornReadinessDiagnosticReason::LocalOnly,
-            ),
-            production_blocker(
-                RebornCompositionProfile::Production,
-                RebornReadinessDiagnosticComponent::RuntimeBackend,
-                RebornReadinessDiagnosticReason::Unsupported,
-            ),
-        ],
-    );
-    let json = serde_json::to_string(&readiness).unwrap();
-
-    assert!(!json.contains("postgres://user:password@db.example"));
-    assert!(!json.contains("sslmode"));
-    assert!(!json.contains("/root/workspace"));
-    assert!(!json.contains("crate::"));
-    assert!(!json.contains("ironclaw_host_runtime::"));
-    assert!(!json.contains("approval_id"));
-    assert!(!json.contains("lease_id"));
 }
 
 #[test]

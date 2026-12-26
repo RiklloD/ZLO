@@ -1354,9 +1354,6 @@ fn live_work_sql(
     ))
 }
 
-/// The conditional status move of [`Store::move_task`], for a transaction.
-/// `from` empty = any non-terminal status; `require_live` additionally
-/// refuses cancel-requested rows.
 /// Roll `tx` back after `error`, which is what the caller gets: a rollback
 /// that fails too is logged, never put in its place.
 async fn rolled_back(tx: libsql::Transaction, error: libsql::Error) -> OrchestratorError {

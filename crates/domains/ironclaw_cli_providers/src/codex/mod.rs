@@ -11,7 +11,7 @@
 //! Tools fail closed. With a bridge, threads run in the `workspace-write`
 //! sandbox with the `untrusted` approval policy: anything outside Codex's
 //! known-safe read-only commands asks first, and every request becomes an
-//! IronClaw approval through [`crate::permissions::decide`] (allow once or
+//! IronClaw approval through [`crate::permissions::decide_receipted`] (allow once or
 //! decline; never "for session"). A thread whose profile is on "Full
 //! access" runs with no sandbox and nothing asked instead (read at each
 //! turn's start). Without a bridge the sandbox is
@@ -1049,7 +1049,6 @@ impl Turn {
         }
         let request = PermissionRequest {
             runtime: self.config.runtime_id.clone(),
-            session_id: self.session.clone(),
             tool,
             subject,
             // Codex approval requests carry an optional model-written `reason`.
@@ -1094,7 +1093,7 @@ async fn open_session(
     mcp: Option<&TurnMcpToken>,
 ) -> Result<(String, Option<String>), RpcError> {
     handshake(client).await?;
-    let cwd = canonical(cwd);
+    let cwd = session::canonical(cwd);
     let file = config.thread_file(session);
     let saved = saved_thread(config, session).await;
     let mut params = json!({
@@ -1130,7 +1129,6 @@ async fn open_session(
         .ok_or_else(|| RpcError::Remote {
             code: 0,
             message: "codex returned no thread id".into(),
-            data: None,
         })?;
     if saved.as_deref() != Some(id.as_str()) {
         if let Some(dir) = file.parent()
@@ -1216,7 +1214,6 @@ fn open_failed(error: &RpcError) -> TurnOutcome {
     TurnOutcome::ended(TurnEndStatus::Failed, Some(message))
 }
 
-/// The canonical path (macOS `/tmp` is `/private/tmp`).
 /// A turn's `input`: the text, then each attached picture as a data URL
 /// (T3 Code's Codex shape). The text keeps the file paths either way.
 /// The prompt as Codex reads it, with the pictures `typed` (the person's
@@ -1227,13 +1224,6 @@ async fn codex_input(text: &str, typed: &str) -> Value {
         input.push(json!({"type": "image", "url": image.data_url()}));
     }
     Value::Array(input)
-}
-
-fn canonical(dir: &Path) -> String {
-    std::fs::canonicalize(dir)
-        .unwrap_or_else(|_| dir.to_path_buf()) // silent-ok: Codex rejects a bad cwd itself
-        .display()
-        .to_string()
 }
 
 #[async_trait]
@@ -1259,7 +1249,6 @@ impl TurnRuntime for CodexRuntime {
             native_fork: false,
             // `turn/steer` injects into the running turn.
             steer_in_turn: true,
-            reports_usage: true,
             reports_restart_cuts: false,
             host_files: true,
         }
@@ -1491,7 +1480,7 @@ impl TurnRuntime for CodexRuntime {
 
 /// The `codex` binary.
 pub fn find_binary(home: &Path) -> Option<PathBuf> {
-    rpc::find_on_path(home, "codex")
+    crate::binaries::find(home, "codex")
 }
 
 /// The Codex CLI's own folder (`CODEX_HOME`, else `~/.codex`), which holds

@@ -253,23 +253,6 @@ async fn tools_reject_without_external_wiring_and_accept_with_it() {
     assert_eq!(body["error"]["param"], "tools");
     assert_eq!(workflow.accepted_count(), 0);
 
-    // An empty tools array is treated as omitted on the same router.
-    let workflow = Arc::new(FakeProductSurface::new());
-    let router = test_router(workflow.clone());
-    let response = router
-        .oneshot(response_create_request(json!({
-            "model": "default",
-            "input": "hello",
-            "tools": [],
-        })))
-        .await
-        .expect("response");
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "empty tools array must be treated as omitted"
-    );
-
     // With external-tool wiring: accepted and registered.
     let workflow = Arc::new(FakeProductSurface::new());
     let store = Arc::new(RecordingExternalToolStore::default());

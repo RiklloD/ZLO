@@ -12,7 +12,7 @@
 //! Agents are looked for on `PATH`, then in the home folders the native
 //! installers use (`~/.local/bin`, `~/.claude/local`), which they do not
 //! always add to `PATH` — the app's own CLI finders look there too
-//! (`ironclaw_cli_providers::claude::find_binary`, `rpc::find_on_path`,
+//! (`ironclaw_cli_providers::claude::find_binary`, `binaries::find`,
 //! `ironclaw_usage::probe::find_binary`). With none found and a terminal to
 //! ask on, triage offers to run one's installer, then starts it.
 

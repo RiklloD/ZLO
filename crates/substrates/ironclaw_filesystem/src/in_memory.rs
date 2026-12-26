@@ -1146,11 +1146,6 @@ fn join_path(parent: &str, child: &str) -> String {
     }
 }
 
-// Silence unused warning on `IndexName` import while keeping the symbol
-// available for documentation/test crates that re-export from this module.
-#[allow(dead_code)]
-const _: fn() -> Option<IndexName> = || None;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1394,38 +1389,6 @@ mod tests {
         let log = fs.tail(&path, SeqNo::ZERO).await.unwrap();
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].seq, log_seq);
-    }
-
-    /// A version token from a deleted incarnation never matches a later one:
-    /// the recreate starts above the deleted version (CONTRACT.md invariant
-    /// 9), so `delete_if_version` with the stale token refuses instead of
-    /// deleting the second incarnation's data. (This test used to pin the
-    /// opposite — versions restarting at 1 — as documented behavior.)
-    #[tokio::test]
-    async fn delete_if_version_rejects_a_token_from_a_deleted_incarnation() {
-        let fs = InMemoryBackend::new();
-        let path = vpath("/secrets/leases/cas-delete-aba");
-
-        let first = fs
-            .put(&path, Entry::bytes(vec![1]), CasExpectation::Absent)
-            .await
-            .unwrap();
-        fs.delete_if_version(&path, first).await.unwrap();
-        assert!(fs.get(&path).await.unwrap().is_none());
-
-        let second = fs
-            .put(&path, Entry::bytes(vec![2]), CasExpectation::Absent)
-            .await
-            .unwrap();
-        assert!(
-            second > first,
-            "the recreate must start above the deleted version"
-        );
-        assert!(matches!(
-            fs.delete_if_version(&path, first).await,
-            Err(FilesystemError::VersionMismatch { .. })
-        ));
-        assert_eq!(fs.read_file(&path).await.unwrap(), vec![2]);
     }
 
     #[tokio::test]
@@ -2020,50 +1983,6 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "a.md");
         assert_eq!(entries[1].name, "b.md");
-    }
-
-    #[tokio::test]
-    async fn list_dir_page_uses_stable_name_keyset_without_duplicates() {
-        let fs = InMemoryBackend::new();
-        for p in [
-            "/projects/a.md",
-            "/projects/b.md",
-            "/projects/c.md",
-            "/projects/sub/nested.md",
-        ] {
-            fs.put(&vpath(p), Entry::bytes(vec![]), CasExpectation::Absent)
-                .await
-                .unwrap();
-        }
-
-        let first = fs
-            .list_dir_page(&vpath("/projects"), None, 2)
-            .await
-            .unwrap();
-        let second = fs
-            .list_dir_page(
-                &vpath("/projects"),
-                first.last().map(|entry| entry.name.as_str()),
-                2,
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(
-            first
-                .iter()
-                .map(|entry| entry.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["a.md", "b.md"]
-        );
-        assert_eq!(
-            second
-                .iter()
-                .map(|entry| entry.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["c.md", "sub"]
-        );
-        assert_eq!(second[1].file_type, FileType::Directory);
     }
 
     #[tokio::test]

@@ -22,8 +22,8 @@ part through unchanged.
   each format.
 - `html_to_pdf` renders the documented HTML subset using deterministic
   standard-font metrics.
-- `DocumentError` reports unsupported formats, malformed package parts,
-  unknown addresses, and bounded-input violations.
+- `DocumentError` reports malformed package parts, unknown addresses,
+  and bounded-input violations.
 
 ## Invariants
 

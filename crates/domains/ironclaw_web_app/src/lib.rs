@@ -26,7 +26,7 @@ pub use crypto::{MAX_ENCRYPTED_BODY_BYTES, MAX_PLAINTEXT_BYTES, encrypt_payload}
 pub use error::WebAppError;
 pub use grammar::{
     WEB_APP_CHANNEL_NAME, WEB_APP_EXTENSION_ID, WEB_APP_TARGET_ID, WEB_APP_VAPID_CREDENTIAL_HANDLE,
-    decode_web_app_target_ref, encode_web_app_target_ref, is_web_app_target_ref,
+    decode_web_app_target_ref, encode_web_app_target_ref,
 };
 pub use message::{
     DEFAULT_TTL_SECONDS, PushUrgency, WebAppNotificationPayload, WebAppRequestPlan,

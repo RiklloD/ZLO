@@ -62,16 +62,6 @@ impl DocumentFormat {
             _ => None,
         }
     }
-
-    pub fn mime_type(self) -> &'static str {
-        match self {
-            Self::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            Self::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            Self::Pptx => {
-                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-            }
-        }
-    }
 }
 
 #[cfg(test)]

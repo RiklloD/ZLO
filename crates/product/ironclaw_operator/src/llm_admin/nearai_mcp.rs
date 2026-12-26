@@ -69,13 +69,6 @@ pub enum NearAiMcpBootstrapConfigError {
     SessionTokenRead { reason: String },
 }
 
-pub fn nearai_mcp_endpoint_from_env() -> Result<NearAiMcpEndpoint, String> {
-    let configured_base = ironclaw_common::env_helpers::env_or_override("NEARAI_BASE_URL")
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    nearai_mcp_endpoint_from_base(configured_base.as_deref())
-}
-
 pub fn nearai_mcp_bootstrap_config_from_env()
 -> Result<Option<NearAiMcpBootstrapConfig>, NearAiMcpBootstrapConfigError> {
     nearai_mcp_bootstrap_config_from_lookup(ironclaw_common::env_helpers::env_or_override)

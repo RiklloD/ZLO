@@ -801,7 +801,6 @@ mod tests {
             .send(Err(RpcError::Remote {
                 code: 1,
                 message: "no".into(),
-                data: None,
             }))
             .unwrap();
         let event = pipe.event().await;

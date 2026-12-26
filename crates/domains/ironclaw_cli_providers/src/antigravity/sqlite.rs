@@ -38,7 +38,7 @@ pub(crate) fn tool() -> Option<PathBuf> {
         return Some(system);
     }
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    crate::rpc::find_on_path(&home, "sqlite3")
+    crate::binaries::find(&home, "sqlite3")
 }
 
 /// `db` as an `immutable` URI. agy checkpoints and deletes a conversation's

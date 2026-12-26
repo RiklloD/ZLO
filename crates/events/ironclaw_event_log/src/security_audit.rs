@@ -9,20 +9,9 @@
 //!
 //! # Why a dedicated sink?
 //!
-//! Across recent PR review on hooks (#3573), no-exposure guard (#3767),
-//! product-auth continuations (#3888), and the credential boundary (#3903),
-//! the same pattern keeps recurring: security boundaries emit their decisions
-//! via `tracing::warn!` or `tracing::error!`. The repo `CLAUDE.md` explicitly
-//! forbids `warn!`/`info!` for non-user-facing diagnostics — those levels
-//! corrupt the REPL/TUI rendering. CLAUDE.md *also* says:
-//!
-//! > LLM data is never deleted. All LLM output … is the most valuable data in
-//! > the system. Never strip, truncate, or delete it from the database. Mark
-//! > with timestamps, make filterable, but always retain.
-//!
-//! Security-boundary decisions are exactly this class of data: they must be
-//! retained, filterable by boundary/decision/scope, and never be the only
-//! signal carried on a `warn!` line.
+//! Security-boundary decisions must be retained, filterable by
+//! boundary/decision/scope, and never be the only signal carried on a `warn!`
+//! line.
 //!
 //! # Payload-free invariant
 //!
@@ -195,15 +184,6 @@ where
     }
 }
 
-/// Drops every event. Suitable for tests and contexts that do not yet need
-/// durable security-audit recording.
-#[derive(Clone, Debug, Default)]
-pub struct NoopSecurityAuditSink;
-
-impl SecurityAuditSink for NoopSecurityAuditSink {
-    fn record(&self, _event: SecurityAuditEvent) {}
-}
-
 /// Emits each event at `tracing::debug!`.
 ///
 /// `debug!` is chosen deliberately: per the repo `CLAUDE.md` REPL/TUI rule,
@@ -318,16 +298,6 @@ mod tests {
         assert_eq!(SecurityDecision::Allowed.as_str(), "allowed");
         assert_eq!(SecurityDecision::ScopeMismatch.as_str(), "scope_mismatch");
         assert_eq!(SecurityDecision::ReplayRejected.as_str(), "replay_rejected");
-    }
-
-    #[test]
-    fn noop_sink_drops_events() {
-        let sink = NoopSecurityAuditSink;
-        sink.record(SecurityAuditEvent::new(
-            SecurityBoundary::LeakDetector,
-            SecurityDecision::Blocked,
-            "test_code",
-        ));
     }
 
     #[test]

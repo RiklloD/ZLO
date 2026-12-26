@@ -45,13 +45,6 @@
 //! [`FILESYSTEM_CAS_RETRIES`]; exceeding the cap returns
 //! [`CasUpdateError::RetriesExhausted`] rather than looping indefinitely.
 //!
-//! ## Constants (ported verbatim from the `ironclaw_turns` reference)
-//!
-//! - [`FILESYSTEM_CAS_RETRIES`] = 32 — mutation-attempt cap under contention.
-//! - [`FILESYSTEM_APPLY_TIMEOUT`] = 15s — deadline for the entire loop.
-//! - [`FILESYSTEM_CAS_BACKOFF_BASE`] = 2ms — backoff at the first retry.
-//! - [`FILESYSTEM_CAS_BACKOFF_MAX`] = 50ms — backoff ceiling.
-//!
 //! ## Capability gate (fail closed)
 //!
 //! Before attempting any mutation, [`cas_update`] asserts the backend can honor
@@ -107,23 +100,6 @@ pub const FILESYSTEM_CAS_BACKOFF_MAX: Duration = Duration::from_millis(50);
 ///
 /// `snapshot` is the next snapshot to persist; `outcome` is whatever the caller
 /// wants returned from the whole `cas_update` call on success.
-///
-/// The caller selects one of four typed mutation outcomes:
-///
-/// 1. **Write** — return `CasApply::new`. When the returned snapshot equals the
-///    existing value that `apply` received, `cas_update` skips the write as a
-///    convenience fast-path for callers with a `PartialEq` snapshot.
-/// 2. **No-op** — return `CasApply::no_op`. This unconditionally bypasses the
-///    mutation regardless of `snapshot`; use it when `current` is `None` and
-///    no empty/default record should be created.
-/// 3. **Delete** — return `CasApply::delete`. The helper conditionally deletes
-///    the version just read, then re-runs `apply` against a fresh read to prove
-///    the caller's postcondition across delete + recreate ABA cycles.
-/// 4. **Force write** — return `CasApply::force_write`. This bypasses only the
-///    decoded-snapshot equality fast-path, so the entry is encoded and written
-///    with the same bounded, capability-gated CAS retry behavior as a normal
-///    write. Use it when entry sidecars such as indexed projection metadata
-///    need repair even though the decoded body is already current.
 pub struct CasApply<S, T> {
     /// The new snapshot to write back. Ignored for persistence when writing is
     /// not selected (i.e., constructed via [`CasApply::no_op`] or
@@ -196,7 +172,8 @@ impl<S, T> CasApply<S, T> {
     /// delete (or a concurrent `NotFound`), the helper unconditionally re-reads
     /// and re-runs `apply`; it returns only after the caller reports that the
     /// freshly observed state satisfies its postcondition. This closes the ABA
-    /// hole for paths whose version restarts after delete + recreate. A
+    /// hole for paths deleted before the version floors existed, whose version
+    /// may restart once after delete + recreate (CONTRACT.md invariant 9). A
     /// verification-only invocation does not replace `outcome`: after the
     /// postcondition is established, the helper returns the outcome from the
     /// successful delete invocation.
@@ -261,8 +238,8 @@ impl<E: std::fmt::Display + std::fmt::Debug> std::error::Error for CasUpdateErro
 /// Lock-free, bounded, capability-gated CAS read-modify-mutate over a single
 /// scoped snapshot at `path`.
 ///
-/// See the [module docs](self) for the full contract, retry/timeout/backoff
-/// constants, and the capability-gate rationale.
+/// See the [module docs](self) for the full contract and the capability-gate
+/// rationale.
 ///
 /// ## Type parameters
 ///
@@ -282,21 +259,6 @@ impl<E: std::fmt::Display + std::fmt::Debug> std::error::Error for CasUpdateErro
 ///   write) and computes the next snapshot + outcome. **Must be idempotent /
 ///   re-runnable**: it is re-invoked on every CAS retry against a freshly read
 ///   snapshot, so it must not mutate external state.
-///
-///   The mutation signals are:
-///   - Return `CasApply::no_op(snapshot, outcome)` to skip the write for any
-///     case, including when `current` is `None` (absent record).
-///   - Return `CasApply::new(unchanged_snapshot, outcome)` where
-///     `unchanged_snapshot` equals what `apply` was handed; `cas_update`
-///     detects the equality via `PartialEq` and skips the write as a
-///     convenience fast path.
-///   - Return `CasApply::force_write(snapshot, outcome)` to persist an entry
-///     despite decoded equality, such as when its indexed sidecar needs a
-///     physical rewrite. It still uses the same conditional put and retry
-///     behavior as `CasApply::new`.
-///   - Return `CasApply::delete(snapshot, outcome)` to conditionally delete the
-///     current version. The helper re-runs `apply` after deletion to establish
-///     the caller-defined postcondition across delete + recreate ABA cycles.
 ///
 /// `S: PartialEq` powers the equality fast path (skip the write when nothing
 /// changed); `S: Clone` lets each retry hand `apply` an owned snapshot while the

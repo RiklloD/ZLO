@@ -23,8 +23,8 @@ use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::environment_access::PeerLinkAccess;
 use ironclaw_product_contracts::peer::{
-    BalancePreference, EnvironmentResources, PeerCaller, PeerLinkError, PeerLinkService,
-    PeerLinkSummary, PeerToolHandler, PeerToolRequest,
+    EnvironmentResources, PeerCaller, PeerLinkError, PeerLinkService, PeerLinkSummary,
+    PeerToolHandler, PeerToolRequest,
 };
 use libsql::Value as Sql;
 use serde_json::{Value, json};
@@ -1453,11 +1453,6 @@ impl PeerToolHandler for PeerReceiver {
             })
             .collect()
     }
-}
-
-/// Balance preference parsing for hosts.
-pub fn parse_preference(raw: &str) -> Option<BalancePreference> {
-    BalancePreference::parse(raw)
 }
 
 #[cfg(test)]

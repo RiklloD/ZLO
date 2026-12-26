@@ -202,8 +202,6 @@ pub enum RebornEventStoreError {
     RemotePostgresClearTextDisabled,
     #[error("Reborn Postgres pool max_size must be greater than 0")]
     InvalidPostgresPoolMaxSize,
-    #[error("{backend} Reborn event store backend is not enabled in this build")]
-    BackendUnavailable { backend: &'static str },
     #[error("{backend} Reborn event store failed during {operation}")]
     BackendOperation {
         backend: &'static str,

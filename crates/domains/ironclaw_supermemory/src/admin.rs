@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::binding::{ContainerTag, SupermemoryBinding, SupermemoryCaller};
 use crate::error::SupermemoryError;
-use crate::service::{SearchHit, Supermemory};
+use crate::service::Supermemory;
 use crate::wire::WireDocument;
 
 const DEFAULT_PAGE_LIMIT: u32 = 25;
@@ -176,19 +176,6 @@ impl Supermemory {
             total_pages: listed.total_pages,
             total_items: listed.total_items,
         })
-    }
-
-    /// Semantic search for the page; same container rules as the tool.
-    pub async fn search_memories(
-        &self,
-        caller: &SupermemoryCaller,
-        binding: Option<&SupermemoryBinding>,
-        query: &str,
-        container: Option<&str>,
-        limit: Option<usize>,
-    ) -> Result<Vec<SearchHit>, SupermemoryError> {
-        self.search_with(caller, binding, query, container, limit)
-            .await
     }
 
     /// Delete document `id`, which must live in the primary container and no

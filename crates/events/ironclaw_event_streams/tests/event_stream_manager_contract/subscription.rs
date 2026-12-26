@@ -239,14 +239,6 @@ async fn subscribe_resume_maps_projection_update_errors() {
             },
             ProjectionStreamError::Source,
         ),
-        (
-            ProjectionError::MissingProjectionMetadata {
-                field: ironclaw_event_projections::MissingMetadataField::OwnerUserId,
-            },
-            ProjectionStreamError::InvalidRequest {
-                reason: "projection metadata missing on lifecycle event",
-            },
-        ),
     ] {
         let manager = EventStreamManager::new(
             Arc::new(FailingUpdatesProjectionService {

@@ -105,7 +105,6 @@ pub(crate) fn parse_external_tools(
     }
     let mut specs = Vec::with_capacity(tools.len());
     let mut seen_names = HashSet::with_capacity(tools.len());
-    let mut seen_capability_names = HashSet::with_capacity(tools.len());
     for tool in tools {
         let wire: ExternalToolWire =
             serde_json::from_value(tool.clone()).map_err(|_| invalid_tools())?;
@@ -118,9 +117,6 @@ pub(crate) fn parse_external_tools(
             .ok_or_else(invalid_tools)?;
         validate_external_tool_name(&name)?;
         if !seen_names.insert(name.clone()) {
-            return Err(invalid_tools());
-        }
-        if !seen_capability_names.insert(name.to_ascii_lowercase()) {
             return Err(invalid_tools());
         }
         let description = wire.description.unwrap_or_default();

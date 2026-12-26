@@ -344,13 +344,7 @@ async fn image_gen_requests_are_checked_before_the_agent_starts() {
 }
 
 #[test]
-fn magic_bytes_decide_the_image_type() {
-    assert_eq!(sniff_image(PNG), Some("image/png"));
-    assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
-    assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
-    assert_eq!(sniff_image(b"<svg xmlns="), None);
-    assert_eq!(sniff_image(b"GIF89a"), None);
-    assert_eq!(sniff_image(b""), None);
+fn a_name_becomes_a_safe_file_stem() {
     assert_eq!(file_stem("Fox picture.PNG").unwrap(), "Fox-picture");
 }
 
@@ -384,7 +378,6 @@ async fn image_generator_opens_an_approval_while_other_subagents_stay_refused() 
         thread: thread.clone(),
         run: "r1".into(),
         runtime: "antigravity".into(),
-        session: "s".into(),
         own_server: None,
     };
     for call in refused {
@@ -415,7 +408,6 @@ async fn image_generator_opens_an_approval_while_other_subagents_stay_refused() 
                 thread: thread.clone(),
                 run: "r1".into(),
                 runtime: "antigravity".into(),
-                session: "s".into(),
                 own_server: None,
             };
             let params = permission(call);
@@ -454,7 +446,6 @@ async fn image_generator_opens_an_approval_while_other_subagents_stay_refused() 
         thread: thread.clone(),
         run: "r1".into(),
         runtime: "antigravity".into(),
-        session: "s".into(),
         own_server: None,
     };
     let (answer, _, _) = super::super::approve::permission_answer(

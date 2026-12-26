@@ -643,10 +643,6 @@ async fn a_pending_cancel_says_the_child_may_still_be_working() {
             &json!({"action": "cancel", "task_id": id.as_str()}),
         )
         .await;
-    if cancelled["status"] == "cancelled" {
-        assert!(cancelled.get("next").is_none(), "{cancelled}");
-        return;
-    }
     assert_eq!(cancelled["cancelRequested"], true, "{cancelled}");
     let next = cancelled["next"].as_str().unwrap_or_default();
     assert!(
