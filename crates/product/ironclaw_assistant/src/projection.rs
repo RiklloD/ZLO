@@ -16,11 +16,11 @@ use ironclaw_event_projections::{
     RunProjectionStatus, RunStatusProjection,
 };
 use ironclaw_event_streams::{
-    AllowAllProjectionAccessPolicy, EventStreamManager, InMemoryProjectionStreamAdmissionPolicy,
-    InMemoryProjectionUpdateSource, NoExposureProjectionRedactionValidator,
-    ProductProjectionEnvelope, ProjectionStreamError as EventProjectionStreamError,
-    ProjectionStreamItem, ProjectionSubscribeRequest,
-    ProjectionSubscription as EventProjectionSubscription, ProjectionTarget, ProjectionViewClass,
+    EventStreamManager, InMemoryProjectionStreamAdmissionPolicy, InMemoryProjectionUpdateSource,
+    NoExposureProjectionRedactionValidator, ProductProjectionEnvelope,
+    ProjectionStreamError as EventProjectionStreamError, ProjectionStreamItem,
+    ProjectionSubscribeRequest, ProjectionSubscription as EventProjectionSubscription,
+    ProjectionTarget, ProjectionViewClass, ScopeMatchingProjectionAccessPolicy,
     SubscriberCapabilities, ThreadLiveProjectionUpdate,
 };
 use ironclaw_extension_contracts::external::{ExternalActorRef, ExternalConversationRef};
@@ -281,7 +281,7 @@ pub fn build_reborn_projection_services(
     let live_epoch: Arc<str> = Arc::from(Uuid::new_v4().to_string());
     let event_stream_manager = Arc::new(EventStreamManager::new(
         projection,
-        Arc::new(AllowAllProjectionAccessPolicy),
+        Arc::new(ScopeMatchingProjectionAccessPolicy),
         Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
         live_updates.clone(),
         Arc::new(NoExposureProjectionRedactionValidator),

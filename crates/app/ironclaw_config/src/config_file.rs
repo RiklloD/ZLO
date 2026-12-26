@@ -1396,24 +1396,68 @@ pub fn begin_default_llm_slot_update(
     })
 }
 
+/// Create `path` and any missing parents for a config file, restricting
+/// newly created directories to owner-only access (`0o700` on unix) so other
+/// local users cannot enumerate config filenames.
+///
+/// Only directories that did not exist before this call are chmodded:
+/// pre-existing ancestors (e.g. `/tmp` when a test writes to
+/// `/tmp/foo.toml`, or an already-provisioned `~/.zlo`) keep their mode.
+pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut cursor = Some(path);
+    while let Some(dir) = cursor {
+        if dir.as_os_str().is_empty() || dir.exists() {
+            break;
+        }
+        missing.push(dir.to_path_buf());
+        cursor = dir.parent();
+    }
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in missing {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn acquire_update_lock(path: &Path) -> Result<fs::File, RebornConfigFileUpdateError> {
     let lock_path = config_update_lock_path(path);
     if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| RebornConfigFileUpdateError::Lock {
+        create_private_dir_all(parent).map_err(|source| RebornConfigFileUpdateError::Lock {
             path: lock_path.clone(),
             source,
         })?;
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
         .open(&lock_path)
         .map_err(|source| RebornConfigFileUpdateError::Lock {
             path: lock_path.clone(),
             source,
         })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Tighten pre-existing lock files that predate the 0o600 default.
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|source| RebornConfigFileUpdateError::Lock {
+                path: lock_path.clone(),
+                source,
+            })?;
+    }
     file.lock()
         .map_err(|source| RebornConfigFileUpdateError::Lock {
             path: lock_path,
@@ -1504,7 +1548,7 @@ pub(crate) fn write_config_text_atomic(
     text: &str,
 ) -> Result<(), RebornConfigFileUpdateError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|source| RebornConfigFileUpdateError::Write {
+        create_private_dir_all(parent).map_err(|source| RebornConfigFileUpdateError::Write {
             path: parent.to_path_buf(),
             source,
         })?;
@@ -2875,6 +2919,107 @@ not_a_field = true
         let err = RebornConfigFile::parse_text(toml, &attributed())
             .expect_err("deny_unknown_fields must catch typos in [trigger_poller]");
         assert!(matches!(err, RebornConfigFileError::Toml { .. }));
+    }
+
+    #[cfg(unix)]
+    fn unix_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_private_dir_all_restricts_only_newly_created_directories() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        // Simulate a pre-existing, loosely-permissioned ancestor directory
+        // (e.g. a shared `/tmp`-style directory): it must never be chmodded.
+        let existing = temp.path().join("existing");
+        fs::create_dir(&existing).expect("create existing dir");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&existing, fs::Permissions::from_mode(0o755))
+                .expect("loosen existing dir");
+        }
+
+        let nested = existing.join("nested").join("deeper");
+        create_private_dir_all(&nested).expect("create private dirs");
+
+        assert_eq!(
+            unix_mode(&existing),
+            0o755,
+            "pre-existing ancestor directory must keep its mode"
+        );
+        assert_eq!(
+            unix_mode(&existing.join("nested")),
+            0o700,
+            "newly created intermediate directory must be owner-only"
+        );
+        assert_eq!(
+            unix_mode(&nested),
+            0o700,
+            "newly created target directory must be owner-only"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_update_lock_creates_private_parent_and_lock_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = temp.path().join("new-subdir").join("config.toml");
+        let lock = acquire_update_lock(&config).expect("acquire update lock");
+
+        let lock_path = config_update_lock_path(&config);
+        assert_eq!(
+            unix_mode(lock_path.parent().expect("lock parent")),
+            0o700,
+            "newly created config parent directory must be owner-only"
+        );
+        assert_eq!(
+            unix_mode(&lock_path),
+            0o600,
+            "newly created lock file must be owner-only"
+        );
+        drop(lock);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_update_lock_tightens_preexisting_lock_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = temp.path().join("config.toml");
+        let lock_path = config_update_lock_path(&config);
+        fs::write(&lock_path, "").expect("write pre-existing lock file");
+        fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644))
+            .expect("loosen pre-existing lock file");
+
+        let lock = acquire_update_lock(&config).expect("acquire update lock");
+        assert_eq!(
+            unix_mode(&lock_path),
+            0o600,
+            "pre-existing lock file must be tightened to owner-only"
+        );
+        drop(lock);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_config_text_atomic_creates_private_parent_directories() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = temp.path().join("nested").join("config.toml");
+        write_config_text_atomic(&config, "api_version = \"ironclaw.runtime/v1\"\n")
+            .expect("write config");
+
+        assert_eq!(
+            unix_mode(config.parent().expect("config parent")),
+            0o700,
+            "newly created config parent directory must be owner-only"
+        );
+        assert_eq!(
+            unix_mode(&config),
+            0o600,
+            "atomically written config file must be owner-only"
+        );
     }
 }
 // arch-exempt: large_file, versioned config migration remains centralized, plan #6175
