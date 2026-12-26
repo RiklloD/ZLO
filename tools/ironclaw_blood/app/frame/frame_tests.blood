@@ -215,3 +215,26 @@ test "the pointer says what a press does: a hand, a bar in a field, arrows on an
         assert zlo.app.pointer(w, w.hovered()) > zlo.host.CURSOR
     }
 }
+
+test "a page that comes under a resting pointer lights what is there now" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        s.frame.sidebar_open = true
+        zlo.frame.show(mut s, .Notifications)
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        // The pointer rests where the garden's bar has a thread.
+        zlo.frame.show(mut s, .Mission)
+        zlo.hand.look(mut s, mut w)
+        let thread = zlo.hand.find(w, ["mc-now-mc-t-club-mobile", "row", "hit"])
+        let at = w.rect_of(thread) ?? ui.Rect.zero()
+        zlo.frame.show(mut s, .Notifications)
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.act(mut s, mut w, [.Move { x: at.x + at.w * 0.5, y: at.y + at.h * 0.5 }])
+        assert w.hovered() != thread
+        // Nobody moves it as the page changes.
+        zlo.frame.show(mut s, .Mission)
+        zlo.hand.look(mut s, mut w)
+        assert w.hovered() == thread
+    }
+}
