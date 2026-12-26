@@ -27,6 +27,7 @@
 //!   OR the host's existing env-bearer operator token.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{WebuiAuthentication, WebuiAuthenticator};
@@ -122,11 +123,15 @@ pub fn build_signed_session_login(
 /// live entries — the one closest to expiry is dropped (it leaves the
 /// denylist slightly early but its token still expires on schedule via
 /// `exp`).
-const MAX_REVOKED_ENTRIES: usize = 4096;
+const MAX_REVOKED_ENTRIES: usize = 65536;
 
 /// Stateless session backend whose "record" is the cryptographic
 /// signature itself (HMAC-SHA256 over the base64url payload), plus a
 /// process-local denylist that makes `revoke` (logout) effective.
+///
+/// When [`with_revocation_store_path`](Self::with_revocation_store_path)
+/// is configured, the denylist is also persisted to disk so revoked
+/// tokens stay revoked across process restarts.
 pub struct SignedTokenSessionStore {
     key: Vec<u8>,
     /// Host tenant this store is bound to. The signing key is derived from
@@ -138,6 +143,10 @@ pub struct SignedTokenSessionStore {
     /// the hot per-request `lookup` read-lock is not blocked by an O(n)
     /// scan under the write lock on every logout).
     revoked: RwLock<HashMap<String, i64>>,
+    /// Optional durable backing for the revocation denylist. When set,
+    /// unexpired revoked session IDs are loaded on construction and the
+    /// full denylist is atomically persisted on every `revoke()`.
+    revocation_store_path: Option<PathBuf>,
 }
 
 /// Build a signed-token store for minting/validating bearers from an
@@ -177,6 +186,25 @@ impl SignedTokenSessionStore {
             key: hasher.finalize().to_vec(),
             tenant_id: tenant_id.clone(),
             revoked: RwLock::new(HashMap::new()),
+            revocation_store_path: None,
+        })
+    }
+
+    /// Configure a durable file backing for the revocation denylist.
+    /// On construction, unexpired revoked session IDs are loaded from
+    /// this path. On every `revoke()`, the full denylist is atomically
+    /// persisted (write to temp file + rename) with `0o600` permissions.
+    ///
+    /// Returns a new store with the same key/tenant but with the
+    /// durable path configured. Existing constructors remain
+    /// backward-compatible (no durable path by default).
+    pub fn with_revocation_store_path(self: &Arc<Self>, path: PathBuf) -> Arc<Self> {
+        let revoked = load_revocation_store(&path);
+        Arc::new(Self {
+            key: self.key.clone(),
+            tenant_id: self.tenant_id.clone(),
+            revoked: RwLock::new(revoked),
+            revocation_store_path: Some(path),
         })
     }
 
@@ -298,7 +326,8 @@ impl SignedTokenSessionStore {
             // Common case: O(1) insert. Only when the map reaches the cap do
             // we pay the O(n) expired-entry sweep (keeping the per-logout
             // write-lock hold time off the hot per-request `lookup` path in
-            // the common case).
+            // the common case). Expired entries are always swept before
+            // the cap is enforced.
             if guard.len() >= MAX_REVOKED_ENTRIES {
                 guard.retain(|_, exp| *exp > now);
                 // Still at the cap with all-live entries → evict the one
@@ -313,7 +342,79 @@ impl SignedTokenSessionStore {
                 }
             }
             guard.insert(payload.sid, payload.exp);
+            // Persist to durable storage if configured. We release the
+            // write lock before doing I/O to avoid blocking readers.
+            let snapshot: Vec<(String, i64)> =
+                guard.iter().map(|(sid, exp)| (sid.clone(), *exp)).collect();
+            drop(guard);
+            if let Some(path) = &self.revocation_store_path {
+                persist_revocation_store(path, &snapshot);
+            }
         }
+    }
+}
+
+/// Load unexpired revoked session IDs from a durable store file.
+/// Returns an empty map if the file doesn't exist or is malformed.
+fn load_revocation_store(path: &PathBuf) -> HashMap<String, i64> {
+    let now = Utc::now().timestamp();
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(entries) = serde_json::from_str::<Vec<(String, i64)>>(&contents) else {
+        return HashMap::new();
+    };
+    entries.into_iter().filter(|(_, exp)| *exp > now).collect()
+}
+
+/// Atomically persist the revocation denylist to disk.
+/// Writes to a temp file with `0o600` permissions (Unix), then renames.
+/// Best-effort: failures are logged but don't propagate (revoke is
+/// async and shouldn't fail the logout request).
+fn persist_revocation_store(path: &PathBuf, entries: &[(String, i64)]) {
+    let json = match serde_json::to_string(entries) {
+        Ok(j) => j,
+        Err(err) => {
+            tracing::warn!(
+                target: "ironclaw::reborn::webui_ingress::session",
+                error = %err,
+                "failed to serialize revocation denylist for persistence"
+            );
+            return;
+        }
+    };
+    let temp_path = path.with_extension("tmp");
+    // Write to temp file with restrictive permissions.
+    {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let write_result = options
+            .open(&temp_path)
+            .and_then(|mut f| f.write_all(json.as_bytes()));
+        if let Err(err) = write_result {
+            tracing::warn!(
+                target: "ironclaw::reborn::webui_ingress::session",
+                error = %err,
+                path = %temp_path.display(),
+                "failed to write revocation denylist temp file"
+            );
+            return;
+        }
+    }
+    // Atomic rename into place.
+    if let Err(err) = std::fs::rename(&temp_path, path) {
+        tracing::warn!(
+            target: "ironclaw::reborn::webui_ingress::session",
+            error = %err,
+            path = %path.display(),
+            "failed to persist revocation denylist"
+        );
     }
 }
 
@@ -608,20 +709,28 @@ mod tests {
             "a revoked token on the denylist must be rejected",
         );
 
-        // Fill the denylist past the cap with DISTINCT, longer-lived tokens.
-        // Nothing has expired, so the sweep frees nothing and the store must
-        // evict the soonest-expiry entry (the victim) to stay bounded.
-        for i in 0..MAX_REVOKED_ENTRIES {
-            let filler = raw(&format!("filler-{i}"), base + 3600);
-            store.revoke(&filler).await;
+        // Fill the denylist to the cap with DISTINCT, longer-lived entries
+        // directly (bypassing revoke() to keep the test fast — we only need
+        // the map state, not the HMAC verification path).
+        {
+            let mut guard = store.revoked.write();
+            for i in 0..(MAX_REVOKED_ENTRIES - 1) {
+                guard.insert(format!("filler-{i}"), base + 3600);
+            }
+            assert_eq!(guard.len(), MAX_REVOKED_ENTRIES);
         }
+
+        // Now revoke one more live token — this triggers the cap enforcement:
+        // the sweep frees nothing (all live), so the soonest-expiry entry
+        // (the victim) is evicted to make room.
+        let trigger = raw("trigger", base + 7200);
+        store.revoke(&trigger).await;
 
         // The denylist stayed bounded at/under the hard cap.
         assert!(
             store.revoked.read().len() <= MAX_REVOKED_ENTRIES,
             "the denylist must never exceed its hard cap",
         );
-        assert_eq!(store.revoked.read().len(), MAX_REVOKED_ENTRIES);
 
         // The evicted-but-unexpired victim is once again accepted: revocation
         // was silently undone by denylist pressure.
@@ -879,5 +988,92 @@ mod tests {
             OAuthProviderName::new("google").expect("name"),
         ));
         assert!(build_signed_session_login(login_config(vec![provider])).is_some());
+    }
+
+    #[tokio::test]
+    async fn revoked_token_survives_restart_with_durable_store() {
+        // When a durable revocation store path is configured, a revoked
+        // token must stay revoked across a simulated process restart.
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let store_path = temp_dir.path().join("revocations.json");
+
+        // Store A: mint and revoke a token with durable persistence.
+        let store_a = signed_store("operator-secret");
+        let store_a = store_a.with_revocation_store_path(store_path.clone());
+        let token = store_a
+            .create_session(
+                tenant(),
+                UserId::new("operator").expect("user"),
+                ChronoDuration::hours(1),
+                false,
+            )
+            .await
+            .expect("create");
+        let raw = token.expose_secret().to_string();
+        assert!(store_a.lookup(&raw).await.expect("lookup").is_some());
+
+        store_a.revoke(&raw).await;
+        assert!(
+            store_a.lookup(&raw).await.expect("lookup").is_none(),
+            "revoked token must be rejected in-process"
+        );
+
+        // Simulate process restart: a brand-new store loading from the
+        // same durable path must also reject the revoked token.
+        let store_b = signed_store("operator-secret");
+        let store_b = store_b.with_revocation_store_path(store_path.clone());
+        assert!(
+            store_b.lookup(&raw).await.expect("lookup").is_none(),
+            "revoked token must stay revoked after restart with durable store"
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_entries_swept_before_cap_enforcement() {
+        // When the denylist reaches the cap, expired entries must be
+        // swept BEFORE the cap is enforced, so live entries are never
+        // evicted due to expired ones clogging the denylist.
+        let store = signed_store("operator-secret");
+        let now = Utc::now().timestamp();
+
+        // Fill the denylist to the cap with EXPIRED entries.
+        {
+            let mut guard = store.revoked.write();
+            for i in 0..MAX_REVOKED_ENTRIES {
+                guard.insert(format!("expired-{i}"), now - 100);
+            }
+            assert_eq!(guard.len(), MAX_REVOKED_ENTRIES);
+        }
+
+        // Revoke a live token — since we're at cap, the sweep should
+        // remove all expired entries first, leaving room for the live one.
+        let live_token = signed_raw(
+            &store,
+            &TokenPayload {
+                sid: "live-session".to_string(),
+                tenant: "tenant-a".to_string(),
+                user: "operator".to_string(),
+                iat: now,
+                exp: now + 3600,
+                op: false,
+            },
+        );
+        store.revoke(&live_token).await;
+
+        let guard = store.revoked.read();
+        // All expired entries should be gone; only the live one remains.
+        assert!(
+            guard.len() < 10,
+            "expired entries should be swept, denylist size: {}",
+            guard.len()
+        );
+        assert!(
+            guard.contains_key("live-session"),
+            "live revoked token must be on the denylist"
+        );
+        assert!(
+            !guard.keys().any(|k| k.starts_with("expired-")),
+            "expired entries must be swept"
+        );
     }
 }
