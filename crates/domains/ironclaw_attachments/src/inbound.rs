@@ -25,11 +25,12 @@ use crate::landing::{
 /// in the attachment format registry.
 const UNKNOWN_EXTENSION: &str = "bin";
 const BATCH_MANIFEST_FILENAME: &str = ".ironclaw-attachment-batch-v1";
-/// Records which thread scope landed a batch, so stale cleanup deletes only
-/// batches of the scope it scanned. Batches landed before it existed have none.
+/// Records which thread scope landed a batch, so rollback and stale cleanup
+/// delete only batches of their own scope. Batches landed before it existed
+/// have none.
 const BATCH_OWNER_FILENAME: &str = ".ironclaw-attachment-owner-v1";
-/// Owner record of a batch that several scopes landed identically. It equals no
-/// [`batch_owner_digest`], so no single scope's cleanup may delete the batch.
+/// Owner record of a batch that was landed more than once. It equals no
+/// [`batch_owner_digest`], so neither rollback nor cleanup deletes the batch.
 const SHARED_BATCH_OWNER: &[u8] = b"shared";
 
 /// Land each inbound attachment's bytes under the project mount and return the
@@ -41,7 +42,8 @@ const SHARED_BATCH_OWNER: &[u8] = b"shared";
 /// batch with [`AttachmentLandingError::TooLarge`]. Validation and document
 /// extraction finish before one atomic subtree creation publishes the complete
 /// message batch; any failure leaves the message prefix absent. The same subtree
-/// carries the owner record that stale cleanup requires before deleting it.
+/// carries the owner record that rollback and stale cleanup require before
+/// deleting it.
 ///
 /// [`ScopedPath`]: ironclaw_host_api::path::ScopedPath
 pub async fn land_inbound_attachments<F>(
@@ -160,7 +162,7 @@ where
         Err(conflict @ FilesystemError::VersionMismatch { .. }) => {
             match filesystem.get(scope, &manifest_path).await {
                 Ok(Some(committed)) if committed.entry.body == manifest => {
-                    share_batch_landed_by_another_scope(filesystem, scope, &batch_path).await?;
+                    mark_batch_shared(filesystem, scope, &batch_path).await?;
                     Ok(refs)
                 }
                 Ok(_) | Err(FilesystemError::PermissionDenied { .. }) => {
@@ -190,10 +192,10 @@ where
     Ok(owner.is_some_and(|owner| owner.entry.body == batch_owner_digest(scope)))
 }
 
-/// An identical replay reuses the committed batch. When another scope landed
-/// it, or its owner is unknown, mark it shared before this scope's message can
-/// reference it.
-async fn share_batch_landed_by_another_scope<F>(
+/// An identical replay reuses the committed batch, which the first landing's
+/// message may already reference. Mark it shared before this call's message can
+/// reference it too, so neither rollback nor one scope's cleanup deletes it.
+async fn mark_batch_shared<F>(
     filesystem: &ScopedFilesystem<F>,
     scope: &ResourceScope,
     batch_path: &ScopedPath,
@@ -201,9 +203,6 @@ async fn share_batch_landed_by_another_scope<F>(
 where
     F: RootFilesystem,
 {
-    if batch_belongs_to_scope(filesystem, scope, batch_path).await? {
-        return Ok(());
-    }
     // `Any` is safe: "shared" is the final state, and concurrent replays write
     // the same bytes.
     filesystem

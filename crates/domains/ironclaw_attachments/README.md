@@ -64,8 +64,9 @@ used to reimplement across three crates.
   `ThreadScope`, so each batch carries an owner record
   (`.ironclaw-attachment-owner-v1`, published in the same atomic subtree) and
   cleanup deletes only old, unreferenced batches recorded for the scanned
-  scope. Batches without a record (landed by older versions) and batches that a
-  second scope replayed (record rewritten to `shared`) stay.
+  scope. Batches without a record (landed by older versions) and batches landed
+  more than once (record rewritten to `shared`) stay. Rollback after a refused
+  message follows the same record.
 - All three in-family edges (`→ extractors`, `→ threads`, and inbound
   `outbound → attachments`) are inventoried in
   `reborn_same_layer_edge_inventory.rs`; a new same-layer edge fails the gate.

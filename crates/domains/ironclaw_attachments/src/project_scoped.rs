@@ -112,6 +112,20 @@ impl<F: RootFilesystem> InboundAttachmentLander for ProjectScopedAttachmentLande
         }
 
         let scope = thread_scope.to_resource_scope();
+        // `land` also returns the refs of an identical batch that an earlier
+        // call committed. That batch is marked shared and may already be
+        // referenced by an accepted message, so it stays.
+        let owned = batch_belongs_to_scope(self.filesystem.as_ref(), &scope, &batch_path)
+            .await
+            .map_err(|error| {
+                ProductSurfaceError::internal_from(format!(
+                    "read inbound attachment batch owner for rollback at {}: {error}",
+                    batch_path.as_str()
+                ))
+            })?;
+        if !owned {
+            return Ok(());
+        }
         match self.filesystem.delete(&scope, &batch_path).await {
             Ok(()) | Err(FilesystemError::NotFound { .. }) => Ok(()),
             Err(error) => Err(ProductSurfaceError::internal_from(format!(
@@ -399,6 +413,47 @@ mod tests {
             fs.stat(&scope.to_resource_scope(), &first_path).await,
             Err(FilesystemError::NotFound { .. })
         ));
+    }
+
+    /// A second landing of an identical batch gets the first landing's refs.
+    /// When its message is refused, the first message still uses the files,
+    /// whether the replay came from the same scope or, after a change of the
+    /// default agent, from another one.
+    #[tokio::test]
+    async fn rollback_of_a_replayed_landing_keeps_the_first_landings_batch() {
+        let scope = thread_scope();
+        let other_agent = ThreadScope {
+            agent_id: AgentId::new("agent-other").unwrap(),
+            ..thread_scope()
+        };
+        for replaying in [&scope, &other_agent] {
+            let fs = workspace_fs(MountPermissions::read_write_list_delete());
+            let first = land_old_batch(&fs, &scope, "replayed").await;
+            let replay = land_old_batch(&fs, replaying, "replayed").await;
+            assert_eq!(replay, first);
+
+            ProjectScopedAttachmentLander::new(Arc::clone(&fs))
+                .rollback(
+                    replaying,
+                    &[AttachmentRef {
+                        id: "file".to_string(),
+                        kind: AttachmentKind::Document,
+                        mime_type: "text/plain".to_string(),
+                        filename: Some("file.txt".to_string()),
+                        size_bytes: None,
+                        storage_key: Some(replay.as_str().to_string()),
+                        extracted_text: None,
+                    }],
+                )
+                .await
+                .expect("rollback leaves a shared batch alone");
+
+            assert!(
+                fs.stat(&scope.to_resource_scope(), &first).await.is_ok(),
+                "rollback for {} must keep the first landing's files",
+                replaying.agent_id.as_str()
+            );
+        }
     }
 
     /// Rollback deletes a whole batch directory, so it must refuse any
