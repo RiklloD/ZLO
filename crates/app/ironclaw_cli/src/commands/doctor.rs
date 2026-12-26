@@ -1,6 +1,6 @@
 use clap::Args;
 use ironclaw_composition::{RebornRuntimeComponentStatus, reborn_runtime_readiness_snapshot};
-use ironclaw_config::{RebornConfigFile, RebornDoctorReport};
+use ironclaw_config::RebornConfigFile;
 
 use crate::context::RebornCliContext;
 use crate::dto::{CheckCategory, CheckOutcome, DoctorCheck, DoctorDto, DoctorSummary};
@@ -79,21 +79,17 @@ impl DoctorCommand {
 pub(crate) fn build_doctor_dto(context: &RebornCliContext) -> DoctorDto {
     let mut checks = Vec::new();
 
-    let report = RebornDoctorReport::from_config(context.boot_config().clone());
+    let home = context.boot_config().home();
 
     checks.push(DoctorCheck {
         name: "reborn_home".to_string(),
         category: CheckCategory::Core,
-        outcome: if report.home_path().is_dir() {
+        outcome: if home.path().is_dir() {
             CheckOutcome::Pass
         } else {
             CheckOutcome::Fail
         },
-        detail: format!(
-            "{} ({})",
-            report.home_path().display(),
-            report.home_source_label()
-        ),
+        detail: format!("{} ({})", home.path().display(), home.source_label()),
     });
 
     checks.push(check_effective_profile(context));

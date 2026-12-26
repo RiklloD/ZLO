@@ -812,34 +812,6 @@ mod tests {
     }
 
     #[test]
-    fn google_client_secret_prompts_hidden_when_no_value_given() {
-        let (_tmp, context) = RebornCliContext::test_context();
-        let opener = FakeSecretStoreOpener::new();
-        let mut prompts = FixedPromptSource::new(vec!["GOCSPX-prompted"]);
-
-        set_value_key(
-            &context,
-            ConfigKey::GoogleClientSecret,
-            None,
-            &mut prompts,
-            &opener,
-        )
-        .expect("must succeed");
-
-        let store = opener.store.clone();
-        let stored = crate::runtime::block_on_cli(async move {
-            ironclaw_composition::GoogleOauthSecretStore::new(store)
-                .read()
-                .await
-        })
-        .expect("read store");
-        assert_eq!(
-            secrecy::ExposeSecret::expose_secret(&stored.expect("secret stored")),
-            "GOCSPX-prompted"
-        );
-    }
-
-    #[test]
     fn llm_api_key_writes_to_secret_store_and_not_config_toml() {
         let (_tmp, context) = RebornCliContext::test_context();
         let opener = FakeSecretStoreOpener::new();

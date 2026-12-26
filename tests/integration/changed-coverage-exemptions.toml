@@ -193,8 +193,8 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/app/ironclaw_cli/src/commands/serve.rs"
-lines = [592, 593, 594, 595, 596, 597]
-branch_lines = [592]
+lines = [579, 580, 581, 582, 583, 584]
+branch_lines = [579]
 owner = "@serrrfirat"
 reason = "The blocking serve adapter cannot return after mounting without running the HTTP server; composition tests execute both optional mount construction and the public IronHub route through its handler and strict policy."
 issue = "https://github.com/nearai/ironclaw/issues/6524"
@@ -1669,7 +1669,7 @@ review_after = "2026-11-30"
 
 [[exemption]]
 path = "crates/app/ironclaw_cli/src/commands/serve.rs"
-lines = [442, 443, 444, 445, 569]
+lines = [429, 430, 431, 432, 556]
 owner = "@serrrfirat"
 reason = "ServeCommand body: the serve loop is not runnable in-process at the integration tier. The raise + effective-value read-back pair is pinned by the crate-tier unit test serve_scopes_workspace_writes_even_on_standalone_without_sso, which the integration lcov excludes (cfg(test) module)."
 issue = "https://github.com/nearai/ironclaw/issues/7142"

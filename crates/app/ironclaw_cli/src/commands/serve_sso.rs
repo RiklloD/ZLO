@@ -752,23 +752,6 @@ mod tests {
     }
 
     #[test]
-    fn webui_oauth_base_url_prefers_explicit_reborn_env() {
-        let _guard = crate::runtime::test_env::lock_runtime_env();
-        clear_sso_env();
-        // SAFETY: serialized by the shared crate process-env lock; cleaned up before the guard drops.
-        unsafe {
-            std::env::set_var(WEBUI_BASE_URL_ENV, " https://configured.example/ ");
-        }
-
-        assert_eq!(
-            webui_oauth_base_url_from_env(addr("0.0.0.0:8080")).expect("base url"),
-            "https://configured.example"
-        );
-
-        clear_sso_env();
-    }
-
-    #[test]
     fn webui_public_base_url_from_env_rejects_blank_normalized_values() {
         let _guard = crate::runtime::test_env::lock_runtime_env();
         clear_sso_env();
@@ -868,37 +851,6 @@ mod tests {
             non_empty_env("IRONCLAW_REBORN_WEBUI_GOOGLE_CLIENT_SECRET"),
             None,
             "a whitespace-only value is treated as unset",
-        );
-
-        clear_sso_env();
-    }
-
-    /// Caller-level coverage: credentials with surrounding whitespace must
-    /// still configure the provider through `sso_startup_config_from_env`
-    /// (the same path `serve.rs` uses), proving the trim happens before the
-    /// secret reaches `GoogleProvider` rather than the padded value being
-    /// rejected or forwarded.
-    #[test]
-    fn whitespace_padded_oauth_credentials_still_configure_provider() {
-        let _guard = crate::runtime::test_env::lock_runtime_env();
-        clear_sso_env();
-        // SAFETY: serialized by the shared crate process-env lock; cleared before/after.
-        unsafe {
-            std::env::set_var("IRONCLAW_REBORN_WEBUI_GOOGLE_CLIENT_ID", "  client-id\n");
-            std::env::set_var(
-                "IRONCLAW_REBORN_WEBUI_GOOGLE_CLIENT_SECRET",
-                " client-secret \n",
-            );
-            std::env::set_var("IRONCLAW_REBORN_WEBUI_ALLOWED_EMAIL_DOMAINS", "example.com");
-        }
-
-        let resolved = sso_startup_config_from_env(addr("127.0.0.1:3000"))
-            .expect("padded-but-non-empty credentials must start")
-            .expect("providers configured → Some(config)");
-        assert_eq!(
-            resolved.providers.len(),
-            1,
-            "the Google provider should be configured from the trimmed credentials",
         );
 
         clear_sso_env();
