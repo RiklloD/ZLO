@@ -73,6 +73,14 @@ impl UpdateHost for RecordingHost {
     }
 }
 
+fn src(repo: PathBuf, branch: Option<&str>) -> UpdateSettings {
+    UpdateSettings::Source(SourceUpdateSettings {
+        repo,
+        branch: branch.map(str::to_string),
+        auto_download: false,
+    })
+}
+
 fn binary() -> InstallKind {
     InstallKind::Binary {
         target: PathBuf::from("/opt/ironclaw/bin/ironclaw"),
@@ -189,10 +197,7 @@ fn a_job_fast_forwards_builds_and_records_success() {
     let tip = push_upstream(&r, &["New feature"]);
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let host = RecordingHost {
         restarted: Some(Restarted::Service),
         ..Default::default()
@@ -253,10 +258,7 @@ fn edits_and_commits_in_the_checkout_neither_block_an_update_nor_change() {
     std::fs::write(r.checkout.join("README"), "edited\n").expect("edit");
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let host = RecordingHost::default();
     let record = run_job(
         JobInput {
@@ -299,10 +301,7 @@ fn a_download_builds_without_installing_and_install_swaps_it_in() {
     let tip = push_upstream(&r, &["New feature"]);
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let host = RecordingHost {
         restarted: Some(Restarted::ByZlo),
         ..Default::default()
@@ -409,13 +408,10 @@ fn a_failed_download_leaves_no_staged_build_and_an_up_to_date_one_drops_it() {
     let tip = push_upstream(&r, &["New feature"]);
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     fn download<'a>(
         paths: &'a UpdatePaths,
-        settings: &'a SourceUpdateSettings,
+        settings: &'a UpdateSettings,
         running: &'a str,
     ) -> JobInput<'a> {
         JobInput {
@@ -477,10 +473,7 @@ fn a_download_over_another_build_is_never_installed() {
     let r = repos();
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     // Downloaded over A; then C got installed some other way.
     std::fs::create_dir_all(paths.staged_dir()).expect("dir");
     records::write_staged(
@@ -529,10 +522,7 @@ fn a_job_carries_its_reservations_id_to_its_outcome() {
     let head = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let records::Reservation::Reserved(reserved) =
         records::reserve(&paths, UpdateJob::Download).expect("reserve")
     else {
@@ -579,10 +569,7 @@ fn builds_run_in_a_pinned_worktree_the_checkout_cannot_touch() {
     let tip = push_upstream(&r, &["New feature"]);
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let download = |host: &RecordingHost| {
         run_job(
             JobInput {
@@ -654,10 +641,7 @@ fn an_up_to_date_build_is_not_rebuilt() {
     let head = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let host = RecordingHost::default();
     let record = run_job(
         JobInput {
@@ -700,10 +684,7 @@ fn commits_that_change_nothing_here_are_pulled_but_not_built() {
     super::super::git::tests::sh(&r.other, &["push", "-q", "origin", "main"]);
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let run = |install: InstallKind, host: &RecordingHost| {
         run_job(
             JobInput {
@@ -783,10 +764,7 @@ fn refusals_and_build_failures_are_recorded_as_failed() {
     commit(&r.checkout, "mine.txt", "x", "Local");
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let host = RecordingHost::default();
     let input = || JobInput {
         job: UpdateJob::Update,
@@ -861,10 +839,7 @@ fn a_status_probe_holding_the_lock_does_not_refuse_a_starting_job() {
         std::thread::sleep(std::time::Duration::from_millis(200));
         drop(probe);
     });
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let record = run_job(
         JobInput {
             job: UpdateJob::Update,
@@ -892,10 +867,7 @@ fn one_job_at_a_time() {
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
     let _held = records::try_lock(&paths).expect("lock").expect("free");
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let host = RecordingHost::default();
     let refused = run_job(
         JobInput {
@@ -1300,10 +1272,7 @@ fn a_backend_that_outlived_an_install_is_restarted_not_called_up_to_date() {
     let tip = push_upstream(&r, &["New feature"]);
     let home = tempfile::tempdir().expect("home");
     let paths = UpdatePaths::new(home.path());
-    let settings = SourceUpdateSettings {
-        repo: r.checkout.clone(),
-        branch: None,
-    };
+    let settings = src(r.checkout.clone(), None);
     let host = RecordingHost {
         restarted: Some(Restarted::ByZlo),
         ..Default::default()

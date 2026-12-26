@@ -49,18 +49,29 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     }
 }
 
-/// One computer's state, and "Turn on" or "Turn off". The Computers page shows it as well.
+/// One computer's state, and "Use prebuilt", "Turn on", or "Turn off". The Computers page shows it as well.
 pub fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, row: Row) {
     let l = s.l
     let p = l.p
     let ink = match row { .UpToDate | .Updated { .. } => p.success, .Behind(_) | .Downloaded(_) => p.warning, .Failed { .. } => p.danger, _ => p.muted }
+    let is_release = s.general.updates.methods.lookup(key) is .Some(.Release)
+    let words = if can_turn_off(row) && is_release { "${row.label()} · Prebuilt" } else { row.label() }
     v.row("line", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
         v.col("says", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
-            zlo.kit.para(mut v, l, "w", row.label(), l.xs().tint(ink))
+            zlo.kit.para(mut v, l, "w", words, l.xs().tint(ink))
             if row is .NotSetUp { can_enable: false } { zlo.pages.words.draw(s, mut v, "c", "update-enable-$key", ENABLE_COMMAND, zlo.kit.Type { pt: 12.0, ..l.mono() }, false, zlo.pages.block_fill(p)) }
         }
-        if row is .NotSetUp { can_enable: true } { zlo.pages.button(mut v, l, "on", zlo.pages.Press { label: "Turn on" }, .General(.Updates(.Enable { key: key.clone() }))) }
-        else if can_turn_off(row) { zlo.pages.button(mut v, l, "off", zlo.pages.Press { label: "Turn off", look: .Ghost }, .General(.Updates(.Disable { key: key.clone() }))) }
+        if row is .NotSetUp { can_enable } {
+            zlo.pages.button(mut v, l, "prebuilt", zlo.pages.Press { label: "Use prebuilt" }, .General(.Updates(.EnableRelease { key: key.clone() })))
+            if can_enable { zlo.pages.button(mut v, l, "on", zlo.pages.Press { label: "Turn on", look: .Ghost }, .General(.Updates(.Enable { key: key.clone() }))) }
+        } else if can_turn_off(row) {
+            if is_release {
+                zlo.pages.button(mut v, l, "source", zlo.pages.Press { label: "Use source", look: .Ghost }, .General(.Updates(.EnableSource { key: key.clone() })))
+            } else {
+                zlo.pages.button(mut v, l, "prebuilt", zlo.pages.Press { label: "Use prebuilt" }, .General(.Updates(.EnableRelease { key: key.clone() })))
+            }
+            zlo.pages.button(mut v, l, "off", zlo.pages.Press { label: "Turn off", look: .Ghost }, .General(.Updates(.Disable { key: key.clone() })))
+        }
     }
 }
 

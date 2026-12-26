@@ -88,4 +88,6 @@ test "a commit is a full lowercase hash" {
 test "a status decodes as the engine sends it" {
     let s = std.json.decode<UpdateStatus>(r#"{"method":"none","current":{"version":"1.2.0","commit":"98ce"},"available":null,"last_run":{"state":"idle","job":"update","started_at":null,"finished_at":null,"message":null,"log_tail":""},"can_enable":true,"staged":null}"#)?
     assert s.method.known() == .Some(.None) && s.can_enable && s.staged is .None && s.last_run.job.known() == .Some(.Update)
+    let r = std.json.decode<UpdateStatus>(r#"{"method":"release","current":{"version":"1.2.0","commit":"98ce"},"available":null,"last_run":{"state":"idle","job":"update","started_at":null,"finished_at":null,"message":null,"log_tail":""},"can_enable":false,"staged":null}"#)?
+    assert r.method.known() == .Some(.Release)
 }

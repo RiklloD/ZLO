@@ -60,6 +60,8 @@ pub fn UpdateCommit.as_str(c: UpdateCommit) -> view str from { c } { c.raw }
 pub enum UpdateMethod {
     /// Brings a local source checkout forward, builds and installs it.
     Source
+    /// Downloads prebuilt binaries from a GitHub Release and installs them.
+    Release
     /// Not set up: updates are refused.
     None
 }
@@ -177,6 +179,16 @@ pub fn check(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fai
 /// Turns self-update on, from the checkout that engine was built from.
 pub fn enable(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
     update_call(c, .Post, "$OPERATOR_UPDATE_PATH/enable", CALL_MS)?
+}
+
+/// Turns self-update on (or switches it) to prebuilt GitHub Releases with background auto-download.
+pub fn enable_release(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    update_call(c, .Post, "$OPERATOR_UPDATE_PATH/enable?method=release", CALL_MS)?
+}
+
+/// Turns self-update on (or switches it) to building from the local source checkout.
+pub fn enable_source(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    update_call(c, .Post, "$OPERATOR_UPDATE_PATH/enable?method=source", CALL_MS)?
 }
 
 pub fn disable(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {

@@ -43,6 +43,8 @@ pub const OPERATOR_UPDATE_DOWNLOAD_PATH: &str = "/api/operator/update/download";
 pub const OPERATOR_UPDATE_INSTALL_PATH: &str = "/api/operator/update/install";
 /// The install route's query parameter: a [`UpdateCommit`].
 pub const INSTALL_EXPECT_PARAM: &str = "expect";
+/// The enable route's optional query parameter: `"release"` or `"source"`.
+pub const ENABLE_METHOD_PARAM: &str = "method";
 
 /// A full git commit hash (40 or 64 lowercase hex characters): the only
 /// request input any update route takes, and only to compare.
@@ -87,6 +89,8 @@ pub const MAX_UPDATE_LOG_TAIL_LINES: usize = 40;
 pub enum UpdateMethod {
     /// Fast-forward a local source checkout, rebuild, reinstall.
     Source,
+    /// Download prebuilt binaries from a GitHub Release, verify SHA-256, reinstall.
+    Release,
     /// Not set up: updates are refused.
     #[default]
     None,

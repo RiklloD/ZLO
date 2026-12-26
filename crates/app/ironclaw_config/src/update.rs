@@ -1,16 +1,21 @@
-//! `[update]` — how this installation updates itself from a source checkout
-//! (`zlo update`, `POST /api/operator/update`).
+//! `[update]` — how this installation updates itself (`zlo update`,
+//! `POST /api/operator/update`).
 //!
 //! ```toml
 //! [update]
-//! method = "source"                  # "source" | "none" (default "none")
-//! repo = "/Users/me/ironclaw"        # the checkout this binary is built from
-//! branch = "main"                    # optional; default: the checkout's branch
+//! method = "release"                 # "release" | "source" | "none" (default "none")
+//! release_repo = "RiklloD/ZLO"       # optional; GitHub owner/repo for prebuilt releases
+//! release_tag = "zlo-latest"         # optional; release tag carrying manifest.json
+//! auto_download = true               # optional; default true for release, false for source
+//!
+//! # For method = "source":
+//! # repo = "/Users/me/ironclaw"      # the checkout this binary is built from
+//! # branch = "main"                  # optional; default: the checkout's branch
 //! ```
 //!
 //! Everything an update runs comes from here: the HTTP routes carry no
 //! command, path or branch. This module only parses and validates; git, the
-//! build and the install run in the binary.
+//! download/build and the install run in the binary.
 
 use std::path::{Path, PathBuf};
 
@@ -21,12 +26,19 @@ use crate::config_file::{
     write_edit_document,
 };
 
+/// Default GitHub repository (`owner/name`) for prebuilt release updates.
+pub const DEFAULT_RELEASE_REPO: &str = "RiklloD/ZLO";
+/// Default rolling GitHub Release tag carrying `manifest.json` and tarballs.
+pub const DEFAULT_RELEASE_TAG: &str = "zlo-latest";
+
 /// `[update] method`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateMethodSetting {
     /// Fast-forward `repo`, rebuild, reinstall.
     Source,
+    /// Download prebuilt binaries from a GitHub Release, verify SHA-256, reinstall.
+    Release,
     /// Updates are refused. The default.
     #[default]
     None,
@@ -41,6 +53,13 @@ pub struct UpdateSection {
     pub repo: Option<PathBuf>,
     /// Branch to follow. Default: the branch the checkout has checked out.
     pub branch: Option<String>,
+    /// GitHub `owner/name` repository for `method = "release"`.
+    pub release_repo: Option<String>,
+    /// GitHub Release tag for `method = "release"`.
+    pub release_tag: Option<String>,
+    /// Whether the 10-minute background check automatically downloads/stages
+    /// new updates. Defaults to `true` for `release`, `false` for `source`.
+    pub auto_download: Option<bool>,
 }
 
 /// `[update]` for `method = "source"`, validated.
@@ -48,6 +67,31 @@ pub struct UpdateSection {
 pub struct SourceUpdateSettings {
     pub repo: PathBuf,
     pub branch: Option<String>,
+    pub auto_download: bool,
+}
+
+/// `[update]` for `method = "release"`, validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseUpdateSettings {
+    pub repo: String,
+    pub tag: String,
+    pub auto_download: bool,
+}
+
+/// Resolved active `[update]` settings (`None` when `method = "none"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateSettings {
+    Source(SourceUpdateSettings),
+    Release(ReleaseUpdateSettings),
+}
+
+impl UpdateSettings {
+    pub fn auto_download(&self) -> bool {
+        match self {
+            Self::Source(s) => s.auto_download,
+            Self::Release(r) => r.auto_download,
+        }
+    }
 }
 
 impl UpdateSection {
@@ -60,7 +104,35 @@ impl UpdateSection {
         Some(SourceUpdateSettings {
             repo: self.repo.clone()?,
             branch: self.branch.clone(),
+            auto_download: self.auto_download.unwrap_or(false),
         })
+    }
+
+    /// `Some` only for `method = "release"`.
+    pub fn release(&self) -> Option<ReleaseUpdateSettings> {
+        if self.method != Some(UpdateMethodSetting::Release) {
+            return None;
+        }
+        Some(ReleaseUpdateSettings {
+            repo: self
+                .release_repo
+                .clone()
+                .unwrap_or_else(|| DEFAULT_RELEASE_REPO.to_string()),
+            tag: self
+                .release_tag
+                .clone()
+                .unwrap_or_else(|| DEFAULT_RELEASE_TAG.to_string()),
+            auto_download: self.auto_download.unwrap_or(true),
+        })
+    }
+
+    /// Resolved active settings, or `None` when updates are off.
+    pub fn resolved(&self) -> Option<UpdateSettings> {
+        match self.method.unwrap_or_default() {
+            UpdateMethodSetting::Source => self.source().map(UpdateSettings::Source),
+            UpdateMethodSetting::Release => self.release().map(UpdateSettings::Release),
+            UpdateMethodSetting::None => None,
+        }
     }
 
     pub(crate) fn validate(&self, path: &Path) -> Result<(), RebornConfigFileError> {
@@ -91,6 +163,22 @@ impl UpdateSection {
                 "must be a plain branch name (letters, digits, `.`, `_`, `-`, `/`)",
             ));
         }
+        if let Some(release_repo) = &self.release_repo
+            && !is_safe_release_repo(release_repo)
+        {
+            return Err(invalid(
+                "release_repo",
+                "must be a GitHub owner/name slug (e.g. \"RiklloD/ZLO\")",
+            ));
+        }
+        if let Some(release_tag) = &self.release_tag
+            && !is_safe_branch_name(release_tag)
+        {
+            return Err(invalid(
+                "release_tag",
+                "must be a plain release tag (letters, digits, `.`, `_`, `-`, `/`)",
+            ));
+        }
         Ok(())
     }
 }
@@ -108,6 +196,7 @@ pub fn write_update_section(
     if let Some(method) = section.method {
         let method = match method {
             UpdateMethodSetting::Source => "source",
+            UpdateMethodSetting::Release => "release",
             UpdateMethodSetting::None => "none",
         };
         table.insert("method", toml_edit::value(method));
@@ -118,9 +207,40 @@ pub fn write_update_section(
     if let Some(branch) = &section.branch {
         table.insert("branch", toml_edit::value(branch.as_str()));
     }
+    if let Some(release_repo) = &section.release_repo {
+        table.insert("release_repo", toml_edit::value(release_repo.as_str()));
+    }
+    if let Some(release_tag) = &section.release_tag {
+        table.insert("release_tag", toml_edit::value(release_tag.as_str()));
+    }
+    if let Some(auto_download) = section.auto_download {
+        table.insert("auto_download", toml_edit::value(auto_download));
+    }
     doc.as_table_mut()
         .insert("update", toml_edit::Item::Table(table));
     write_edit_document(path, &doc)
+}
+
+/// A GitHub `owner/name` repository slug: exactly two non-empty segments
+/// of ASCII letters, digits, `.`, `_`, or `-`, no leading `.` or `-`, no `..`.
+pub fn is_safe_release_repo(slug: &str) -> bool {
+    let Some((owner, name)) = slug.split_once('/') else {
+        return false;
+    };
+    if name.contains('/') {
+        return false;
+    }
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 100
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && !part.starts_with(['.', '-'])
+            && !part.ends_with('.')
+            && !part.contains("..")
+    };
+    valid_part(owner) && valid_part(name)
 }
 
 /// A branch or remote name safe to hand to git as one argument: ASCII
@@ -173,7 +293,8 @@ mod tests {
             file.update.as_ref().and_then(UpdateSection::source),
             Some(SourceUpdateSettings {
                 repo: PathBuf::from("/src/ironclaw"),
-                branch: None
+                branch: None,
+                auto_download: false,
             })
         );
         let file = parse(
@@ -190,6 +311,45 @@ mod tests {
     }
 
     #[test]
+    fn release_defaults_and_overrides() {
+        let file = parse("[update]\nmethod = \"release\"\n").expect("parses");
+        assert_eq!(
+            file.update.as_ref().and_then(UpdateSection::release),
+            Some(ReleaseUpdateSettings {
+                repo: DEFAULT_RELEASE_REPO.into(),
+                tag: DEFAULT_RELEASE_TAG.into(),
+                auto_download: true,
+            })
+        );
+        assert_eq!(
+            file.update.as_ref().and_then(UpdateSection::resolved),
+            Some(UpdateSettings::Release(ReleaseUpdateSettings {
+                repo: DEFAULT_RELEASE_REPO.into(),
+                tag: DEFAULT_RELEASE_TAG.into(),
+                auto_download: true,
+            }))
+        );
+        let custom = parse(
+            "[update]\nmethod = \"release\"\nrelease_repo = \"acme/zlo\"\nrelease_tag = \"nightly\"\nauto_download = false\n",
+        )
+        .expect("parses");
+        assert_eq!(
+            custom.update.as_ref().and_then(UpdateSection::release),
+            Some(ReleaseUpdateSettings {
+                repo: "acme/zlo".into(),
+                tag: "nightly".into(),
+                auto_download: false,
+            })
+        );
+        assert!(parse("[update]\nmethod = \"release\"\nrelease_repo = \"not-a-slug\"\n").is_err());
+        assert!(
+            parse("[update]\nmethod = \"release\"\nrelease_repo = \"https://github.com/a/b\"\n")
+                .is_err()
+        );
+        assert!(parse("[update]\nmethod = \"release\"\nrelease_tag = \"../bad\"\n").is_err());
+    }
+
+    #[test]
     fn write_keeps_other_sections_and_round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
@@ -198,6 +358,7 @@ mod tests {
             method: Some(UpdateMethodSetting::Source),
             repo: Some(PathBuf::from("/src/ironclaw")),
             branch: None,
+            ..Default::default()
         };
         write_update_section(&path, &section).expect("write");
         let text = std::fs::read_to_string(&path).expect("read");
@@ -223,11 +384,25 @@ mod tests {
             "the checkout is remembered for the next enable"
         );
 
+        let release = UpdateSection {
+            method: Some(UpdateMethodSetting::Release),
+            release_repo: Some("RiklloD/ZLO".into()),
+            release_tag: Some("zlo-latest".into()),
+            auto_download: Some(true),
+            ..Default::default()
+        };
+        write_update_section(&path, &release).expect("write release");
+        let file = RebornConfigFile::load(&path)
+            .expect("load")
+            .expect("present");
+        assert_eq!(file.update.as_ref(), Some(&release));
+
         // A relative checkout never lands on disk.
         let bad = UpdateSection {
             method: Some(UpdateMethodSetting::Source),
             repo: Some(PathBuf::from("relative")),
             branch: None,
+            ..Default::default()
         };
         assert!(write_update_section(&path, &bad).is_err());
     }

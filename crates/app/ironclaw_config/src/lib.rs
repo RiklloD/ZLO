@@ -92,7 +92,8 @@ pub use settable::{
     read_settable_fields, update_settable_field,
 };
 pub use update::{
-    SourceUpdateSettings, UpdateMethodSetting, UpdateSection, is_safe_branch_name,
+    DEFAULT_RELEASE_REPO, DEFAULT_RELEASE_TAG, ReleaseUpdateSettings, SourceUpdateSettings,
+    UpdateMethodSetting, UpdateSection, UpdateSettings, is_safe_branch_name, is_safe_release_repo,
     write_update_section,
 };
 pub use zlo_env::{

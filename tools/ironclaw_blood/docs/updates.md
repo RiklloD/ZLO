@@ -30,8 +30,8 @@ or, from your own checkout, `git pull && sh tools/ironclaw_blood/bundle.sh`. All
 
 Each machine updates from its own source checkout. A machine that built ZLO from source already knows where that checkout is, so turning updates on takes one click or one command:
 
-- **In ZLO:** Settings → Computers. A computer with updates off shows **Updates are off** and a **Turn on** button.
-- **In a terminal on that machine:** `zlo update enable`.
+- **In ZLO:** Settings → General → Updates (or Settings → Computers). Click **Use prebuilt** on any computer to switch it to fast prebuilt GitHub Releases (with background auto-download), or **Turn on** / **Use source** to build from its local checkout.
+- **In a terminal on that machine:** `zlo update enable --release` (prebuilt) or `zlo update enable` (from source).
 
 Both take effect at once; nothing restarts.
 

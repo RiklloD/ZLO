@@ -33,6 +33,7 @@ mod git;
 pub(crate) use git::is_full_hash;
 mod job;
 mod records;
+mod release;
 mod service;
 
 use std::path::{Path, PathBuf};
@@ -40,8 +41,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use clap::{Args, Subcommand};
 use ironclaw_config::{
-    RebornConfigFile, SourceUpdateSettings, UpdateMethodSetting, UpdateSection,
-    write_update_section,
+    DEFAULT_RELEASE_REPO, DEFAULT_RELEASE_TAG, RebornConfigFile, ReleaseUpdateSettings,
+    SourceUpdateSettings, UpdateMethodSetting, UpdateSection, UpdateSettings, is_safe_branch_name,
+    is_safe_release_repo, write_update_section,
 };
 use ironclaw_product_contracts::self_update::{
     BuildInfo, UpdateCommit, UpdateJob, UpdateMethod, UpdateStatus,
@@ -67,8 +69,22 @@ pub(crate) const NO_CHECKOUT_HINT: &str = "This ZLO does not know a source check
 
 #[derive(Debug, Subcommand)]
 enum UpdateAction {
-    /// Turn self-update on, from the checkout this ZLO was built from.
+    /// Turn self-update on (from prebuilt GitHub Releases with `--release`,
+    /// or from the local source checkout this ZLO was built from).
     Enable {
+        /// Download prebuilt binaries from GitHub Releases instead of
+        /// compiling from source on this machine.
+        #[arg(long, conflicts_with_all = ["repo", "branch"])]
+        release: bool,
+        /// GitHub `owner/name` repository for `--release` (default: RiklloD/ZLO).
+        #[arg(long, requires = "release")]
+        release_repo: Option<String>,
+        /// GitHub Release tag for `--release` (default: zlo-latest).
+        #[arg(long, requires = "release")]
+        release_tag: Option<String>,
+        /// Do not auto-download updates in the background when using `--release`.
+        #[arg(long, requires = "release")]
+        no_auto_download: bool,
         /// The source checkout to update from (default: the one this
         /// binary was built from).
         #[arg(long, value_name = "CHECKOUT")]
@@ -202,16 +218,68 @@ fn write_source_section(
     branch: Option<String>,
     tracking: git::Tracking,
 ) -> anyhow::Result<(SourceUpdateSettings, git::Tracking)> {
+    let existing = RebornConfigFile::load(config_path)
+        .ok()
+        .flatten()
+        .and_then(|file| file.update)
+        .unwrap_or_default();
+    let auto_download = existing.auto_download.unwrap_or(false);
     write_update_section(
         config_path,
         &UpdateSection {
             method: Some(UpdateMethodSetting::Source),
             repo: Some(repo.clone()),
             branch: branch.clone(),
+            ..existing
         },
     )
     .with_context(|| format!("write [update] to {}", config_path.display()))?;
-    Ok((SourceUpdateSettings { repo, branch }, tracking))
+    Ok((
+        SourceUpdateSettings {
+            repo,
+            branch,
+            auto_download,
+        },
+        tracking,
+    ))
+}
+
+/// Write `[update] method = "release"` into `config_path`.
+pub(crate) fn enable_release(
+    config_path: &Path,
+    release_repo: Option<String>,
+    release_tag: Option<String>,
+    auto_download: bool,
+) -> anyhow::Result<ReleaseUpdateSettings> {
+    let repo = release_repo.unwrap_or_else(|| DEFAULT_RELEASE_REPO.to_string());
+    let tag = release_tag.unwrap_or_else(|| DEFAULT_RELEASE_TAG.to_string());
+    if !is_safe_release_repo(&repo) {
+        anyhow::bail!("invalid --release-repo {repo:?}: expected GitHub owner/name");
+    }
+    if !is_safe_branch_name(&tag) {
+        anyhow::bail!("invalid --release-tag {tag:?}: expected a plain tag name");
+    }
+    let existing = RebornConfigFile::load(config_path)
+        .ok()
+        .flatten()
+        .and_then(|file| file.update)
+        .unwrap_or_default();
+    write_update_section(
+        config_path,
+        &UpdateSection {
+            method: Some(UpdateMethodSetting::Release),
+            release_repo: Some(repo.clone()),
+            release_tag: Some(tag.clone()),
+            auto_download: Some(auto_download),
+            ..existing
+        },
+    )
+    .with_context(|| format!("write [update] to {}", config_path.display()))?;
+    Ok(ReleaseUpdateSettings {
+        repo,
+        tag,
+        auto_download,
+    })
 }
 
 /// Write `[update] method = "none"`, keeping the recorded checkout and
@@ -239,12 +307,10 @@ pub(crate) fn recorded_checkout(config_path: &Path) -> Option<(PathBuf, Option<S
 }
 
 /// `[update]` from the home's config.toml, `None` for method none.
-pub(crate) fn source_settings(
-    config_file: Option<&RebornConfigFile>,
-) -> Option<SourceUpdateSettings> {
+pub(crate) fn update_settings(config_file: Option<&RebornConfigFile>) -> Option<UpdateSettings> {
     config_file
         .and_then(|file| file.update.as_ref())
-        .and_then(|section| section.source())
+        .and_then(UpdateSection::resolved)
 }
 
 impl UpdateCommand {
@@ -253,12 +319,33 @@ impl UpdateCommand {
         let config_path = context.boot_config().home().config_file_path();
         let config_file = RebornConfigFile::load(&config_path)
             .with_context(|| format!("read {}", config_path.display()))?;
-        let settings = source_settings(config_file.as_ref());
+        let settings = update_settings(config_file.as_ref());
         let paths = records::UpdatePaths::new(&home);
         let build = current_build();
 
         match self.action {
-            Some(UpdateAction::Enable { repo, branch }) => {
+            Some(UpdateAction::Enable {
+                release: true,
+                release_repo,
+                release_tag,
+                no_auto_download,
+                ..
+            }) => {
+                let rel =
+                    enable_release(&config_path, release_repo, release_tag, !no_auto_download)?;
+                println!(
+                    "Self-update is on (prebuilt releases): {} tag `{}` (auto-download: {}).",
+                    rel.repo,
+                    rel.tag,
+                    if rel.auto_download { "on" } else { "off" }
+                );
+                println!(
+                    "A running backend picks this up by itself. ZLO shows when an update is \
+                     ready; `zlo update` installs it from here."
+                );
+                return Ok(());
+            }
+            Some(UpdateAction::Enable { repo, branch, .. }) => {
                 let (settings, tracking) = match repo {
                     // Named by the person at the keyboard: taken as given.
                     Some(repo) => enable_source(&config_path, &repo, branch)?,
@@ -309,7 +396,7 @@ impl UpdateCommand {
             let job = self.job.map_or(UpdateJob::Update, UpdateJob::from);
             let config_file = RebornConfigFile::load(&config_path)
                 .with_context(|| format!("read {}", config_path.display()))?;
-            let Some(settings) = source_settings(config_file.as_ref()) else {
+            let Some(settings) = update_settings(config_file.as_ref()) else {
                 drop(lock);
                 if let Some(id) = &self.run_id {
                     records::reservation_failed(&paths, id, ENABLE_HINT)?;
@@ -349,12 +436,9 @@ impl UpdateCommand {
         }
 
         let exe = running_binary()?;
-        let service = SourceSelfUpdate::new(
-            &home,
-            settings.clone(),
-            build.clone(),
-            job::InstallKind::scope_of(&exe),
-        );
+        let install = job::InstallKind::detect(&exe);
+        let service =
+            SourceSelfUpdate::new(&home, settings.clone(), build.clone(), install.clone());
         if self.check {
             let Some(settings) = settings else {
                 return self.not_configured(&service);
@@ -403,13 +487,14 @@ impl UpdateCommand {
         let Some(settings) = settings else {
             return self.not_configured(&service);
         };
-        if exe.starts_with(settings.repo.join("target")) {
+        if let UpdateSettings::Source(src) = &settings
+            && exe.starts_with(src.repo.join("target"))
+        {
             anyhow::bail!(
                 "this `zlo` is the checkout's own build output ({}); run the installed binary instead",
                 exe.display()
             );
         }
-        let install = job::InstallKind::detect(&exe);
         if matches!(install, job::InstallKind::Zlo { .. }) {
             return self.hand_off(&paths, &exe, &home, &service);
         }

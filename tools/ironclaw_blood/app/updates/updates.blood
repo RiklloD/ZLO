@@ -59,6 +59,8 @@ pub struct Member { pub key: str, pub label: str }
 
 pub struct Part {
     pub rows: Map<str, Row> = Map.new()
+    /// Which update method each computer uses (`source`, `release`, `none`).
+    pub methods: Map<str, zlo.client.update.UpdateMethod> = Map.new()
     /// Every computer by key and name, this one first.
     pub names: Vec<(str, str)> = []
     pub checking: bool = false
@@ -105,13 +107,15 @@ pub enum Msg {
     Install { keys: Vec<str> }
     CloseInstall
     Enable { key: str }
+    EnableRelease { key: str }
+    EnableSource { key: str }
     Disable { key: str }
     Look
     Checked { key: str, got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> }
     Looked { key: str, got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> }
     Refreshed { key: str, got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> }
     RefreshOver
-    Shows { key: str, row: Row }
+    Shows { key: str, row: Row, method: Option<zlo.client.update.UpdateMethod> = .None }
     Began { key: str, job: zlo.client.update.UpdateJob, got: Began }
     FollowDue { key: str }
     Followed { key: str, got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> }
@@ -126,7 +130,7 @@ pub enum Msg {
 /// How a job began: it runs, it is over with this row, or the engine predates it.
 pub enum Began { Going(Since), Is(Row), TooOld }
 
-@derive(Copy, Eq, Show) pub enum Ask { Check, Look, Refresh, Enable, Disable, Follow }
+@derive(Copy, Eq, Show) pub enum Ask { Check, Look, Refresh, Enable, EnableRelease, EnableSource, Disable, Follow }
 
 pub enum Job {
     Ask { key: str, on: zlo.computers.fleet.Machine, ask: Ask }
@@ -433,19 +437,26 @@ priv fn unfollow(mut s: zlo.State, key: str) {
     s.forget("update-follow-$key")
 }
 
+priv fn remember_method(mut s: zlo.State, key: str, st: zlo.client.update.UpdateStatus) {
+    if st.method is .Known(m) { s.general.updates.methods.insert(key.clone(), m) }
+}
+
 priv fn looked_at(mut s: zlo.State, key: str, move got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError>) {
     let .Some(i) = follow_ix(s, key) else { return }
     let job = s.general.updates.follows[i].job
     let now = s.now_ns
     match move got {
-        .Ok(st) => match after_look(job, s.general.updates.follows[i].since, st) {
-            .Continue(row) => {
-                if progressing(job, s.general.updates.follows[i].since, st) {
-                    s.general.updates.follows[i].until_ns = std.num.min<u64>(now + GIVE_UP_MIN * MINUTE_NS, s.general.updates.follows[i].end_ns)
+        .Ok(st) => {
+            remember_method(mut s, key, st)
+            match after_look(job, s.general.updates.follows[i].since, st) {
+                .Continue(row) => {
+                    if progressing(job, s.general.updates.follows[i].since, st) {
+                        s.general.updates.follows[i].until_ns = std.num.min<u64>(now + GIVE_UP_MIN * MINUTE_NS, s.general.updates.follows[i].end_ns)
+                    }
+                    set_row(mut s, key, row)
                 }
-                set_row(mut s, key, row)
+                .Done(row) => { settle(mut s, key, job, row); return }
             }
-            .Done(row) => { settle(mut s, key, job, row); return }
         }
         .Err(.Unauthorized) => { settle(mut s, key, job, .Failed { why: zlo.client.update.UpdateCallError.Unauthorized.words() }); return }
         // A download restarts nothing, so a miss is a blip; an install does: keep asking.
@@ -507,6 +518,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .CloseInstall => s.general.updates.confirm = .None
         .Install { keys } => { s.general.updates.confirm = .None; install(mut s, keys) }
         .Enable { key } => alone(mut s, key, .Enable)
+        .EnableRelease { key } => alone(mut s, key, .EnableRelease)
+        .EnableSource { key } => alone(mut s, key, .EnableSource)
         .Disable { key } => alone(mut s, key, .Disable)
         .Look => {
             // While nobody is there it waits, and comes as soon as somebody is (`awake`).
@@ -517,6 +530,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             zlo.everything.read_all(mut s, false)
         }
         .Checked { key, got } => {
+            if got is .Ok(st) { remember_method(mut s, key, st) }
             set_row(mut s, key, match got { .Ok(st) => from_status(st), .Err(e) => from_error(e) })
             s.general.updates.checked.insert(key.clone(), s.now_ns)
             s.general.updates.going.retain { k => k != key }
@@ -524,11 +538,18 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .Looked { key, got } => {
             if s.general.updates.busy() { return }
+            if got is .Ok(st) { remember_method(mut s, key, st) }
             if from_look(s.general.updates.rows.lookup(key), got) is .Some(row) { set_row(mut s, key, row) }
         }
-        .Refreshed { key, got } => if refreshed(mut s.general.updates, key, got, s.now_ns) is .Some(row) { set_row(mut s, key, row) }
+        .Refreshed { key, got } => {
+            if got is .Ok(st) { remember_method(mut s, key, st) }
+            if refreshed(mut s.general.updates, key, got, s.now_ns) is .Some(row) { set_row(mut s, key, row) }
+        }
         .RefreshOver => s.general.updates.refreshing.clear()
-        .Shows { key, row } => set_row(mut s, key, move row)
+        .Shows { key, row, method } => {
+            if method is .Some(m) { s.general.updates.methods.insert(key.clone(), m) }
+            set_row(mut s, key, move row)
+        }
         .Began { key, job, got } => match move got {
             .TooOld => ended(mut s, key, job, .None)
             .Is(row) => { set_row(mut s, key, row.clone()); ended(mut s, key, job, .Some(row)) }
@@ -597,8 +618,15 @@ pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) 
                 .Refresh => .Refreshed { key, got }
                 .Follow => .Followed { key, got }
                 // A route the engine does not have leaves updates as they were there.
-                .Enable => .Shows { key, row: match got { .Ok(st) => from_status(st), .Err(.TooOld) => .NotSetUp { can_enable: false }, .Err(e) => .Failed { why: e.words() } } }
-                .Disable => .Shows { key, row: match got { .Ok(st) => from_status(st), .Err(e) => .Failed { why: e.words() } } }
+                .Enable | .EnableRelease | .EnableSource => match got {
+                    .Ok(st) => .Shows { key, row: from_status(st), method: st.method.known() }
+                    .Err(.TooOld) => .Shows { key, row: .NotSetUp { can_enable: false } }
+                    .Err(e) => .Shows { key, row: .Failed { why: e.words() } }
+                }
+                .Disable => match got {
+                    .Ok(st) => .Shows { key, row: from_status(st), method: st.method.known() }
+                    .Err(e) => .Shows { key, row: .Failed { why: e.words() } }
+                }
             }
         }
         .Begin { key, on, task } => .Began { key, job: task.job, got: began(on, task) }
@@ -631,6 +659,8 @@ priv fn asked(c: zlo.client.Client, ask: Ask) -> zlo.client.update.UpdateStatus 
         .Check | .Refresh => zlo.client.update.check(c)?
         // On now: see whether anything is waiting.
         .Enable => { let _ = zlo.client.update.enable(c)?; zlo.client.update.check(c)? }
+        .EnableRelease => { let _ = zlo.client.update.enable_release(c)?; zlo.client.update.check(c)? }
+        .EnableSource => { let _ = zlo.client.update.enable_source(c)?; zlo.client.update.check(c)? }
         .Disable => zlo.client.update.disable(c) catch { e => if e is .TooOld { zlo.client.update.status(c)? } else { fail e } }
     }
 }

@@ -14,15 +14,16 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ironclaw_config::{RebornConfigFile, SourceUpdateSettings};
+use ironclaw_config::{RebornConfigFile, UpdateSettings};
 use ironclaw_product_contracts::self_update::{
     BuildInfo, UpdateCommit, UpdateJob, UpdateMethod, UpdateStatus,
 };
 use ironclaw_webui::{SelfUpdateError, SelfUpdateService};
 
-use super::git::{Checkout, GitRefusal, Scope};
-use super::job;
+use super::git::{Checkout, GitRefusal};
+use super::job::{self, InstallKind};
 use super::records::{self, CheckRecord, UpdatePaths};
+use super::release;
 
 /// A backend that just started checks its source this soon.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
@@ -80,15 +81,15 @@ enum Settings {
     /// Read from this `config.toml` on every call.
     File(PathBuf),
     /// Given once (the CLI's own run, tests).
-    Fixed(Option<SourceUpdateSettings>),
+    Fixed(Option<UpdateSettings>),
 }
 
 pub(crate) struct SourceSelfUpdate {
     paths: UpdatePaths,
     settings: Settings,
     build: BuildInfo,
-    /// What this installation is built from (the app, or the backend alone).
-    scope: Scope,
+    /// What this installation is (macOS app, Linux desktop, or plain binary).
+    install: InstallKind,
     /// The checkout this binary was built from, when it knows one.
     build_checkout: Option<PathBuf>,
     spawner: Option<Arc<dyn JobSpawner>>,
@@ -102,15 +103,15 @@ impl SourceSelfUpdate {
     /// For the CLI: reads and checks, never spawns.
     pub(crate) fn new(
         reborn_home: &Path,
-        settings: Option<SourceUpdateSettings>,
+        settings: Option<UpdateSettings>,
         build: BuildInfo,
-        scope: Scope,
+        install: InstallKind,
     ) -> Self {
         Self {
             paths: UpdatePaths::new(reborn_home),
             settings: Settings::Fixed(settings),
             build,
-            scope,
+            install,
             build_checkout: None,
             spawner: None,
             starting: tokio::sync::Mutex::new(()),
@@ -135,18 +136,18 @@ impl SourceSelfUpdate {
                 reborn_home: reborn_home.to_path_buf(),
                 commit: build.commit.clone(),
             })),
-            ..Self::new(reborn_home, None, build, job::InstallKind::scope_of(&exe))
+            ..Self::new(reborn_home, None, build, InstallKind::detect(&exe))
         })
     }
 
     /// `[update]` as it is now. An unreadable `config.toml` reads as "not
     /// set up" (and is logged): nothing updates from a file that does not
     /// parse.
-    fn settings(&self) -> Option<SourceUpdateSettings> {
+    fn settings(&self) -> Option<UpdateSettings> {
         match &self.settings {
             Settings::Fixed(settings) => settings.clone(),
             Settings::File(path) => match RebornConfigFile::load(path) {
-                Ok(file) => super::source_settings(file.as_ref()),
+                Ok(file) => super::update_settings(file.as_ref()),
                 Err(error) => {
                     tracing::debug!(target: "ironclaw::reborn::cli::update", %error, "config.toml unreadable; self-update reads as off");
                     None
@@ -203,7 +204,13 @@ impl SourceSelfUpdate {
     }
 
     pub(crate) fn status_blocking(&self) -> anyhow::Result<UpdateStatus> {
-        let configured = self.configured();
+        let active = self.settings();
+        let configured = active.is_some();
+        let method = match active {
+            Some(UpdateSettings::Source(_)) => UpdateMethod::Source,
+            Some(UpdateSettings::Release(_)) => UpdateMethod::Release,
+            None => UpdateMethod::None,
+        };
         let locked = records::is_locked(&self.paths)?;
         let check = records::read_check(&self.paths)?.filter(|_| configured);
         let local_changes = check
@@ -211,11 +218,7 @@ impl SourceSelfUpdate {
             .map_or(0, |check| check.local_changes(self.build.commit.as_deref()));
         let available = check.and_then(|check| check.available(self.build.commit.as_deref()));
         Ok(UpdateStatus {
-            method: if configured {
-                UpdateMethod::Source
-            } else {
-                UpdateMethod::None
-            },
+            method,
             current: self.build.clone(),
             available,
             last_run: records::last_run(&self.paths, locked, Utc::now())?,
@@ -233,7 +236,7 @@ impl SourceSelfUpdate {
     /// change nothing this installation is built from.
     pub(crate) fn check_blocking(
         &self,
-        settings: &SourceUpdateSettings,
+        settings: &UpdateSettings,
     ) -> anyhow::Result<(UpdateStatus, u32)> {
         self.check_within(settings, None)
     }
@@ -241,32 +244,56 @@ impl SourceSelfUpdate {
     /// [`Self::check_blocking`], with the fetch cut off after `fetch_timeout`.
     fn check_within(
         &self,
-        settings: &SourceUpdateSettings,
+        settings: &UpdateSettings,
         fetch_timeout: Option<std::time::Duration>,
     ) -> anyhow::Result<(UpdateStatus, u32)> {
-        let outcome = Checkout::open(&settings.repo).and_then(|c| {
-            let c = match fetch_timeout {
-                Some(timeout) => c.fetching_within(timeout),
-                None => c,
-            };
-            c.check(
-                settings.branch.as_deref(),
-                self.build.commit.as_deref(),
-                self.scope,
-            )
-        })?;
-        records::write_check(
-            &self.paths,
-            &CheckRecord {
-                upstream: outcome.upstream,
-                behind: outcome.behind,
-                subjects: outcome.subjects,
-                checked_at: Utc::now(),
-                local_changes: outcome.local_changes,
-                checked_commit: self.build.commit.clone(),
-            },
-        )?;
-        Ok((self.status_blocking()?, outcome.not_for_this_install))
+        match settings {
+            UpdateSettings::Source(source) => {
+                let outcome = Checkout::open(&source.repo).and_then(|c| {
+                    let c = match fetch_timeout {
+                        Some(timeout) => c.fetching_within(timeout),
+                        None => c,
+                    };
+                    c.check(
+                        source.branch.as_deref(),
+                        self.build.commit.as_deref(),
+                        self.install.scope(),
+                    )
+                })?;
+                records::write_check(
+                    &self.paths,
+                    &CheckRecord {
+                        upstream: outcome.upstream,
+                        behind: outcome.behind,
+                        subjects: outcome.subjects,
+                        checked_at: Utc::now(),
+                        local_changes: outcome.local_changes,
+                        checked_commit: self.build.commit.clone(),
+                    },
+                )?;
+                Ok((self.status_blocking()?, outcome.not_for_this_install))
+            }
+            UpdateSettings::Release(rel) => {
+                let manifest = release::fetch_manifest(rel, fetch_timeout)?;
+                let outcome = release::check_manifest(
+                    &manifest,
+                    &self.install,
+                    self.build.commit.as_deref(),
+                )?;
+                records::write_check(
+                    &self.paths,
+                    &CheckRecord {
+                        upstream: outcome.upstream,
+                        behind: outcome.behind,
+                        subjects: outcome.subjects,
+                        checked_at: Utc::now(),
+                        local_changes: 0,
+                        checked_commit: self.build.commit.clone(),
+                    },
+                )?;
+                Ok((self.status_blocking()?, 0))
+            }
+        }
     }
 
     fn start_blocking(
@@ -309,10 +336,22 @@ impl SourceSelfUpdate {
         self.status_blocking().map_err(unavailable)
     }
 
-    /// Turn self-update on from the checkout this binary was built from.
-    /// Nothing here comes from a request.
-    fn enable_blocking(&self) -> Result<UpdateStatus, SelfUpdateError> {
-        if self.configured() {
+    /// Turn self-update on (or switch between `release` and `source`).
+    /// Nothing here comes from an untrusted URL or path: `release` uses the
+    /// built-in release repo/tag defaults; `source` uses the recorded or
+    /// build checkout.
+    fn enable_blocking(
+        &self,
+        method: Option<UpdateMethod>,
+    ) -> Result<UpdateStatus, SelfUpdateError> {
+        if method == Some(UpdateMethod::Release) {
+            let Settings::File(config_path) = &self.settings else {
+                return Err(SelfUpdateError::Unavailable);
+            };
+            super::enable_release(config_path, None, None, true).map_err(unavailable)?;
+            return self.status_blocking().map_err(unavailable);
+        }
+        if method.is_none() && self.configured() {
             return self.status_blocking().map_err(unavailable);
         }
         let refused = |error: anyhow::Error| match error.downcast::<GitRefusal>() {
@@ -321,7 +360,8 @@ impl SourceSelfUpdate {
             }
             Err(other) => unavailable(other),
         };
-        // Turned off earlier: back on from the checkout it followed then.
+        // Turned off earlier (or switching back from release): use the
+        // checkout it followed before.
         if let (Settings::File(config_path), Some((repo, branch))) =
             (&self.settings, self.recorded_checkout())
         {
@@ -377,9 +417,23 @@ async fn check_in_background(this: &Arc<SourceSelfUpdate>) {
                     return Ok(());
                 }
                 // Short: a start or enable may be waiting behind this.
-                worker
-                    .check_within(&settings, Some(super::git::BACKGROUND_FETCH_TIMEOUT))
-                    .map(drop)
+                let (status, _) =
+                    worker.check_within(&settings, Some(super::git::BACKGROUND_FETCH_TIMEOUT))?;
+                // Auto-download in the background when enabled (default on for
+                // prebuilt releases): by the time the user clicks Update, the
+                // new version is already staged and ready for a quick restart.
+                if settings.auto_download()
+                    && worker.spawner.is_some()
+                    && worker.build.commit.is_some()
+                    && let Some(available) = &status.available
+                    && status.staged.as_ref().map(|s| s.commit.as_str())
+                        != Some(available.commit.as_str())
+                    && !records::is_locked(&worker.paths)?
+                    && let Err(error) = worker.start_blocking(UpdateJob::Download, None)
+                {
+                    tracing::debug!(target: "ironclaw::reborn::cli::update", ?error, "background auto-download did not start");
+                }
+                Ok(())
             })();
             #[expect(
                 clippy::let_underscore_must_use,
@@ -425,10 +479,12 @@ impl SelfUpdateService for SelfUpdateRoutes {
     async fn check(&self) -> Result<UpdateStatus, SelfUpdateError> {
         blocking(&self.0, |s| {
             let settings = s.settings().ok_or(SelfUpdateError::NotConfigured)?;
+            let is_release = matches!(settings, UpdateSettings::Release(_));
             s.check_blocking(&settings)
                 .map(|(status, _)| status)
                 .map_err(|error| match error.downcast::<GitRefusal>() {
                     Ok(refusal) => SelfUpdateError::CheckFailed(refusal.to_string()),
+                    Err(other) if is_release => SelfUpdateError::CheckFailed(other.to_string()),
                     Err(other) => unavailable(other),
                 })
         })
@@ -453,9 +509,9 @@ impl SelfUpdateService for SelfUpdateRoutes {
         .await
     }
 
-    async fn enable(&self) -> Result<UpdateStatus, SelfUpdateError> {
+    async fn enable(&self, method: Option<UpdateMethod>) -> Result<UpdateStatus, SelfUpdateError> {
         let _guard = self.0.starting.lock().await;
-        blocking(&self.0, SourceSelfUpdate::enable_blocking).await
+        blocking(&self.0, move |s| s.enable_blocking(method)).await
     }
 
     async fn disable(&self) -> Result<UpdateStatus, SelfUpdateError> {
@@ -474,16 +530,32 @@ mod tests {
     use super::super::records::RunRecord;
     use super::*;
 
+    use ironclaw_config::SourceUpdateSettings;
+
+    fn app_install() -> InstallKind {
+        InstallKind::Zlo {
+            app: PathBuf::from("/Applications/ZLO.app"),
+        }
+    }
+
+    fn src(repo: PathBuf, branch: Option<String>) -> Option<UpdateSettings> {
+        Some(UpdateSettings::Source(SourceUpdateSettings {
+            repo,
+            branch,
+            auto_download: false,
+        }))
+    }
+
     impl SourceSelfUpdate {
         fn with_spawner(
             reborn_home: &Path,
-            settings: Option<SourceUpdateSettings>,
+            settings: Option<UpdateSettings>,
             build: BuildInfo,
             spawner: Arc<dyn JobSpawner>,
         ) -> Self {
             Self {
                 spawner: Some(spawner),
-                ..Self::new(reborn_home, settings, build, Scope::App)
+                ..Self::new(reborn_home, settings, build, app_install())
             }
         }
     }
@@ -528,10 +600,7 @@ mod tests {
         let spawner = Arc::new(RecordingSpawner::default());
         let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::with_spawner(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: r.checkout.clone(),
-                branch: None,
-            }),
+            src(r.checkout.clone(), None),
             build(Some(head)),
             spawner.clone(),
         )));
@@ -585,10 +654,7 @@ mod tests {
         let running = "a".repeat(40);
         let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::with_spawner(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: home.path().to_path_buf(),
-                branch: None,
-            }),
+            src(home.path().to_path_buf(), None),
             build(Some(running.clone())),
             spawner.clone(),
         )));
@@ -667,10 +733,7 @@ mod tests {
         let spawner = Arc::new(RecordingSpawner::default());
         let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::with_spawner(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: home.path().to_path_buf(),
-                branch: None,
-            }),
+            src(home.path().to_path_buf(), None),
             build(None),
             spawner.clone(),
         )));
@@ -694,12 +757,9 @@ mod tests {
         // A fresh instance, as after the restart.
         let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::new(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: home.path().to_path_buf(),
-                branch: None,
-            }),
+            src(home.path().to_path_buf(), None),
             build(None),
-            Scope::App,
+            app_install(),
         )));
         let status = routes.status().await.expect("status");
         assert_eq!(status.last_run.state, UpdateRunState::Succeeded);
@@ -771,7 +831,7 @@ mod tests {
             SelfUpdateError::NotConfigured
         );
 
-        let on = routes.enable().await.expect("enable");
+        let on = routes.enable(None).await.expect("enable");
         assert_eq!(on.method, UpdateMethod::Source);
         assert!(!on.can_enable);
         let config = std::fs::read_to_string(home.path().join("config.toml")).expect("config");
@@ -780,7 +840,10 @@ mod tests {
             .expect("load")
             .expect("present");
         assert_eq!(
-            super::super::source_settings(Some(&file)).map(|s| s.repo),
+            file.update
+                .as_ref()
+                .and_then(ironclaw_config::UpdateSection::source)
+                .map(|s| s.repo),
             Some(std::fs::canonicalize(&r.checkout).expect("canonical"))
         );
         // The same running backend now checks and starts.
@@ -793,7 +856,7 @@ mod tests {
         );
         // Enabling again changes nothing.
         assert_eq!(
-            routes.enable().await.expect("again").method,
+            routes.enable(None).await.expect("again").method,
             UpdateMethod::Source
         );
         // Turned off through the port: off at once, the checkout stays on
@@ -816,7 +879,24 @@ mod tests {
         let config = std::fs::read_to_string(home.path().join("config.toml")).expect("config");
         assert!(config.contains("# mine"), "{config}");
         assert_eq!(
-            routes.enable().await.expect("back on").method,
+            routes.enable(None).await.expect("back on").method,
+            UpdateMethod::Source
+        );
+        // Switch directly from source to prebuilt releases and back via the button route.
+        assert_eq!(
+            routes
+                .enable(Some(UpdateMethod::Release))
+                .await
+                .expect("release")
+                .method,
+            UpdateMethod::Release
+        );
+        assert_eq!(
+            routes
+                .enable(Some(UpdateMethod::Source))
+                .await
+                .expect("source")
+                .method,
             UpdateMethod::Source
         );
         // Turned off by hand: the running backend follows the file.
@@ -840,7 +920,7 @@ mod tests {
         // No checkout known to the build.
         let none = served(home.path(), None);
         assert!(!none.status().await.expect("status").can_enable);
-        match none.enable().await.expect_err("no checkout") {
+        match none.enable(None).await.expect_err("no checkout") {
             SelfUpdateError::NoCheckout(message) => {
                 assert!(message.contains("zlo update enable --repo"), "{message}")
             }
@@ -850,7 +930,7 @@ mod tests {
         let gone = served(home.path(), Some(home.path().join("deleted")));
         assert!(!gone.status().await.expect("status").can_enable);
         assert!(matches!(
-            gone.enable().await.expect_err("gone"),
+            gone.enable(None).await.expect_err("gone"),
             SelfUpdateError::NoCheckout(_)
         ));
         // A folder that is not a git checkout.
@@ -860,7 +940,7 @@ mod tests {
             !not_git.status().await.expect("status").can_enable,
             "Turn on is only offered when it would work"
         );
-        match not_git.enable().await.expect_err("not git") {
+        match not_git.enable(None).await.expect_err("not git") {
             SelfUpdateError::NoCheckout(message) => {
                 assert!(message.contains("not a git checkout"), "{message}")
             }
@@ -886,7 +966,7 @@ mod tests {
             )
         }));
         assert!(!replaced.status().await.expect("status").can_enable);
-        match replaced.enable().await.expect_err("replaced") {
+        match replaced.enable(None).await.expect_err("replaced") {
             SelfUpdateError::NoCheckout(message) => {
                 assert!(
                     message.contains("not the checkout this ZLO was built from"),
@@ -903,7 +983,7 @@ mod tests {
             let linked = served(home.path(), Some(link));
             assert!(!linked.status().await.expect("status").can_enable);
             assert!(matches!(
-                linked.enable().await.expect_err("link"),
+                linked.enable(None).await.expect_err("link"),
                 SelfUpdateError::NoCheckout(_)
             ));
         }
@@ -926,10 +1006,7 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let service = Arc::new(SourceSelfUpdate::with_spawner(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: r.checkout.clone(),
-                branch: None,
-            }),
+            src(r.checkout.clone(), None),
             build(Some(head)),
             Arc::new(RecordingSpawner::default()),
         ));
@@ -954,10 +1031,35 @@ mod tests {
             off_home.path(),
             None,
             build(None),
-            Scope::App,
+            app_install(),
         ));
         check_in_background(&off).await;
         assert!(!off_home.path().join("update").exists());
+    }
+
+    #[tokio::test]
+    async fn background_check_auto_downloads_when_enabled() {
+        let r = repos();
+        let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
+        let home = tempfile::tempdir().expect("home");
+        let spawner = Arc::new(RecordingSpawner::default());
+        let service = Arc::new(SourceSelfUpdate::with_spawner(
+            home.path(),
+            Some(UpdateSettings::Source(SourceUpdateSettings {
+                repo: r.checkout.clone(),
+                branch: None,
+                auto_download: true,
+            })),
+            build(Some(head)),
+            spawner.clone(),
+        ));
+        push_upstream(&r, &["Ready to pre-download"]);
+        check_in_background(&service).await;
+        assert_eq!(
+            *spawner.jobs.lock().expect("lock"),
+            vec![UpdateJob::Download],
+            "background check with auto_download=true should spawn a Download job"
+        );
     }
 
     /// The screenshot case: ZLO built from commits the source does not
@@ -971,10 +1073,7 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::with_spawner(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: r.checkout.clone(),
-                branch: None,
-            }),
+            src(r.checkout.clone(), None),
             build(Some(local)),
             Arc::new(RecordingSpawner::default()),
         )));
@@ -987,12 +1086,9 @@ mod tests {
         let published = sh(&r.checkout, &["rev-parse", "origin/main"]);
         let rebuilt = SourceSelfUpdate::new(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: r.checkout.clone(),
-                branch: None,
-            }),
+            src(r.checkout.clone(), None),
             build(Some(published)),
-            Scope::App,
+            app_install(),
         );
         assert_eq!(rebuilt.status_blocking().expect("status").local_changes, 0);
     }
@@ -1005,12 +1101,9 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::new(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: r.checkout.clone(),
-                branch: Some("main".into()),
-            }),
+            src(r.checkout.clone(), Some("main".into())),
             build(None),
-            Scope::App,
+            app_install(),
         )));
         match routes.check().await.expect_err("refused") {
             SelfUpdateError::CheckFailed(message) => {
@@ -1028,10 +1121,7 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::with_spawner(
             home.path(),
-            Some(SourceUpdateSettings {
-                repo: home.path().to_path_buf(),
-                branch: None,
-            }),
+            src(home.path().to_path_buf(), None),
             build(None),
             Arc::new(RecordingSpawner {
                 fail: true,

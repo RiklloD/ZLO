@@ -37,13 +37,14 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use ironclaw_config::{REBORN_HOME_ENV, REBORN_PROFILE_ENV, SourceUpdateSettings};
+use ironclaw_config::{REBORN_HOME_ENV, REBORN_PROFILE_ENV, SourceUpdateSettings, UpdateSettings};
 use ironclaw_product_contracts::self_update::{
     StagedUpdate, UpdateCommit, UpdateJob, UpdateRunState,
 };
 
 use super::git::{Checkout, Scope};
 use super::records::{self, CheckRecord, RunRecord, StagedRecord, UpdatePaths};
+use super::release::{self, ReleaseManifest};
 
 /// Where `cargo build --release -p ironclaw --bin zlo` leaves the binary.
 const BUILT_BINARY: &str = "target/release/zlo";
@@ -241,7 +242,7 @@ pub(crate) struct JobInput<'a> {
     /// An install's confirmed staged commit: any other is refused.
     pub expect: Option<UpdateCommit>,
     pub paths: &'a UpdatePaths,
-    pub settings: &'a SourceUpdateSettings,
+    pub settings: &'a UpdateSettings,
     /// The commit of the backend that is serving now, when known. Not
     /// this process's own build: the job runs a copy of the installed
     /// binary, which is newer than a backend that outlived an install.
@@ -282,9 +283,14 @@ pub(crate) fn run_locked(
     progress: &mut dyn FnMut(&str),
 ) -> anyhow::Result<RunRecord> {
     let mut log = records::fresh_log(input.paths)?;
-    let first = match input.job {
-        UpdateJob::Install => "Installing the downloaded update",
-        UpdateJob::Update | UpdateJob::Download => "Fetching the source",
+    let first = match (input.job, input.settings) {
+        (UpdateJob::Install, _) => "Installing the downloaded update",
+        (UpdateJob::Update | UpdateJob::Download, UpdateSettings::Release(_)) => {
+            "Checking the latest release"
+        }
+        (UpdateJob::Update | UpdateJob::Download, UpdateSettings::Source(_)) => {
+            "Fetching the source"
+        }
     };
     let mut record = RunRecord::running(first).for_job(input.job);
     // The reservation's id carries on, so a client follows this job.
@@ -337,12 +343,12 @@ fn steps(
         UpdateJob::Install => return install(input, host, record, log, step).map(|m| (m, true)),
         UpdateJob::Update | UpdateJob::Download => {}
     }
-    let head = match fetch(input)? {
+    match fetch(input)? {
         Fetched::Nothing(message) => {
             // The running build is as new as the source: a staged build
             // has nothing left to give.
             records::clear_staged(input.paths)?;
-            return Ok((message, false));
+            Ok((message, false))
         }
         // Installed already, by an install the serving backend outlived:
         // nothing to build or swap, only that backend to replace.
@@ -367,28 +373,45 @@ fn steps(
                     false,
                 ));
             }
-            return restart_into(input, host, record, log, step, short).map(|m| (m, true));
+            restart_into(input, host, record, log, step, short).map(|m| (m, true))
         }
-        Fetched::Build(head) => head,
-    };
-    let short = short(&head);
+        Fetched::Build(head) => stage_and_finish(input, host, record, log, step, &head, None),
+        Fetched::Release(m) => stage_and_finish(input, host, record, log, step, &m.commit, Some(&m)),
+    }
+}
+
+fn stage_and_finish(
+    input: &JobInput<'_>,
+    host: &dyn UpdateHost,
+    record: &mut RunRecord,
+    log: &mut std::fs::File,
+    step: &mut Step<'_>,
+    head: &str,
+    manifest: Option<&ReleaseManifest>,
+) -> anyhow::Result<(String, bool)> {
+    let short = short(head);
     if input.job == UpdateJob::Download
         && records::read_staged(input.paths)?
-            .and_then(|staged| staged.offer(input.running_commit))
-            .is_some_and(|staged| staged.commit == head)
+            .and_then(|s| s.offer(input.running_commit))
+            .is_some_and(|s| s.commit == head)
     {
-        return Ok((
-            format!("{short} is downloaded. Restart to install it."),
-            false,
-        ));
+        return Ok((format!("{short} is downloaded. Restart to install it."), false));
     }
-    step(
-        record,
-        &format!("Building {short} (this takes a few minutes)"),
-        log,
-    )?;
-    stage(input, host, &head, log)
-        .map_err(|e| anyhow::anyhow!("The build failed: {e:#}. See the log."))?;
+    match (manifest, input.settings) {
+        (Some(m), _) => {
+            step(record, &format!("Downloading prebuilt {short}"), log)?;
+            release::stage_release(input.paths, &input.install, input.running_commit, m, log)
+                .map_err(|e| anyhow::anyhow!("The download failed: {e:#}. See the log."))?;
+        }
+        (None, UpdateSettings::Source(source)) => {
+            step(record, &format!("Building {short} (this takes a few minutes)"), log)?;
+            stage_source(input, source, host, head, log)
+                .map_err(|e| anyhow::anyhow!("The build failed: {e:#}. See the log."))?;
+        }
+        (None, UpdateSettings::Release(_)) => {
+            anyhow::bail!("internal error: source build requested without source settings");
+        }
+    }
     if input.job == UpdateJob::Download {
         return Ok((format!("Downloaded {short}. Restart to install it."), false));
     }
@@ -399,17 +422,37 @@ fn steps(
 enum Fetched {
     /// Nothing to build; the outcome line.
     Nothing(String),
-    /// The fast-forwarded head, which this computer needs built.
+    /// The fast-forwarded head, which this computer needs built from source.
     Build(String),
+    /// A prebuilt GitHub Release manifest to download and unpack.
+    Release(ReleaseManifest),
     /// The upstream head is what is installed here, but an older backend
     /// still serves: restart it.
     Installed(String),
 }
 
 fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
-    let checkout = Checkout::open(&input.settings.repo).map_err(anyhow::Error::new)?;
+    match input.settings {
+        UpdateSettings::Source(source) => fetch_source(input, source),
+        UpdateSettings::Release(rel) => {
+            let manifest = release::fetch_manifest(rel, None)?;
+            let head = manifest.commit.clone();
+            if input.running_commit == Some(head.as_str()) {
+                record_nothing_new(input, &head, 0)?;
+                return Ok(Fetched::Nothing(format!("Already up to date ({}).", short(&head))));
+            }
+            if input.running_commit.is_some() && input.installed_commit == Some(head.as_str()) {
+                return Ok(Fetched::Installed(head));
+            }
+            Ok(Fetched::Release(manifest))
+        }
+    }
+}
+
+fn fetch_source(input: &JobInput<'_>, source: &SourceUpdateSettings) -> anyhow::Result<Fetched> {
+    let checkout = Checkout::open(&source.repo).map_err(anyhow::Error::new)?;
     let tracking = checkout
-        .tracking(input.settings.branch.as_deref())
+        .tracking(source.branch.as_deref())
         .map_err(anyhow::Error::new)?;
     // The update is the fetched upstream commit, built in a tree of its
     // own: what the checkout itself holds (edits, other commits) is never
@@ -485,8 +528,9 @@ pub(crate) fn local_build_line(local: u32) -> String {
 /// a record naming a half-built folder. The build runs in the build
 /// worktree (`UpdatePaths::build_dir`), so the record's commit is exactly
 /// what was built.
-fn stage(
+fn stage_source(
     input: &JobInput<'_>,
+    source: &SourceUpdateSettings,
     host: &dyn UpdateHost,
     head: &str,
     log: &std::fs::File,
@@ -496,7 +540,7 @@ fn stage(
     std::fs::create_dir_all(&staging).with_context(|| format!("create {}", staging.display()))?;
     // Built from a worktree of its own pinned to `head`, never from the
     // checkout: edits there (during the build or not) cannot reach it.
-    let tree = Checkout::open(&input.settings.repo)
+    let tree = Checkout::open(&source.repo)
         .and_then(|c| c.build_tree(&input.paths.build_dir(), head))
         .map_err(anyhow::Error::new)?;
     host.build_staged(&input.install, tree.path(), &staging, log)?;
