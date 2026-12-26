@@ -883,3 +883,135 @@ async fn a_moved_thread_is_closed_and_leads_to_its_live_copy() -> HarnessResult<
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn remote_file_larger_than_inline_budget_reaches_only_its_thread() -> HarnessResult<()> {
+    use base64::Engine as _;
+    use ironclaw_attachments::transfer::{ATTACHMENT_CHUNK_COMMAND, AttachmentChunk};
+    let target = Computer::start([RebornScriptedReply::text("read it")]).await?;
+    let thread = target.new_thread().await?;
+    let other = target.new_thread().await?;
+    let upload_id = uuid::Uuid::new_v4().to_string();
+    let surface = target.surface()?;
+    let bytes = (0..(11 * 1024 * 1024 + 1))
+        .map(|n| (n % 251) as u8)
+        .collect::<Vec<_>>();
+    use sha2::Digest as _;
+    let chunk = |offset: usize, data: &[u8]| AttachmentChunk {
+        sha256: hex::encode(sha2::Sha256::digest(data)),
+        thread_id: thread.clone(),
+        upload_id: upload_id.clone(),
+        offset: offset as u64,
+        total: bytes.len() as u64,
+        data_base64: base64::engine::general_purpose::STANDARD.encode(data),
+    };
+    let send = |part| ATTACHMENT_CHUNK_COMMAND.invoke_on(&surface, part, ActivityId::new());
+    let file = ProductInboundAttachment {
+        filename: Some("sample.bin".into()),
+        mime_type: "application/octet-stream".into(),
+        path: Some(format!("zlo-upload:{upload_id}:{}", bytes.len())),
+        ..Default::default()
+    };
+    let part = ironclaw_attachments::transfer::ATTACHMENT_CHUNK_BYTES;
+    let (tenant, agent, _) = ids()?;
+    let unrelated = BoundProductSurface::new(
+        target.runtime.product_surface()?,
+        ProductSurfaceCaller::new(tenant, UserId::new("unrelated")?, Some(agent), None),
+    );
+    assert!(
+        ATTACHMENT_CHUNK_COMMAND
+            .invoke_on(&unrelated, chunk(0, &bytes[..part]), ActivityId::new())
+            .await
+            .is_err()
+    );
+    let mut damaged = chunk(0, &bytes[..part]);
+    damaged.sha256 = "a".repeat(64);
+    assert!(send(damaged).await.is_err());
+    assert!(send(chunk(part, &bytes[part..2 * part])).await.is_err());
+    for (i, data) in bytes.chunks(part).enumerate() {
+        let ack = send(chunk(i * part, data)).await?;
+        assert_eq!(ack.next, (i * part + data.len()) as u64);
+        if i == 0 {
+            assert!(
+                target
+                    .chat_with(&thread, "incomplete", vec![file.clone()])
+                    .await
+                    .is_err()
+            );
+            assert_eq!(send(chunk(0, data)).await?.next, part as u64);
+            assert!(send(chunk(0, &vec![0; part])).await.is_err());
+        } else {
+            assert_eq!(send(chunk(0, &bytes[..part])).await?.next, ack.next);
+        }
+    }
+    assert!(
+        target
+            .chat_with(&other, "wrong thread", vec![file.clone()])
+            .await
+            .is_err()
+    );
+    assert!(
+        target
+            .chat_with(&thread, "too many", vec![file.clone(); 11])
+            .await
+            .is_err()
+    );
+    target
+        .chat_with(&thread, "inspect {{attachment:0}}", vec![file.clone()])
+        .await?;
+    let transcript = target.transcript(&thread).await?;
+    let (_, rest) = transcript[0]
+        .split_once(" is saved at: ")
+        .ok_or("file missing")?;
+    let (path, _) = rest.split_once(']').ok_or("file reference incomplete")?;
+    assert!(target.model_saw("sample.bin"));
+    assert!(path.ends_with("-sample.bin"));
+    assert_eq!(std::fs::read(path)?, bytes);
+    use ironclaw_product_contracts::orchestration::{
+        ORCHESTRATOR_QUEUE_MUTATE_COMMAND, OrchestratorQueueMutationRequest,
+    };
+    let queued = ORCHESTRATOR_QUEUE_MUTATE_COMMAND
+        .invoke_on(
+            &surface,
+            OrchestratorQueueMutationRequest {
+                thread_id: thread.clone(),
+                action: "add".into(),
+                text: Some("later {{attachment:0}}".into()),
+                attachments: vec![file],
+                item_id: None,
+                before_id: None,
+                mention_roots: vec![],
+            },
+            ActivityId::new(),
+        )
+        .await?;
+    let json = queued.to_string();
+    let (_, rest) = json
+        .split_once(" is saved at: ")
+        .ok_or("queued file missing")?;
+    let (queued_path, _) = rest.split_once(']').ok_or("queued reference incomplete")?;
+    assert_ne!(queued_path, path);
+    assert_eq!(std::fs::read(queued_path)?, bytes);
+    std::fs::remove_file(queued_path)?;
+    // The profile uses the real home. Only remove this test's two links.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let landed = std::fs::metadata(path)?;
+        let root = std::path::Path::new(path)
+            .parent()
+            .and_then(std::path::Path::parent)
+            .ok_or("missing attachment directory")?;
+        for entry in std::fs::read_dir(root.join(".incoming"))? {
+            let entry = entry?;
+            if let Ok(meta) = entry.metadata()
+                && meta.ino() == landed.ino()
+                && meta.dev() == landed.dev()
+            {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}

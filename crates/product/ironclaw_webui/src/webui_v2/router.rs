@@ -348,6 +348,12 @@ pub fn webui_v2_router_with_options(state: WebUiV2State, options: WebUiV2RouteOp
         )
         .route(WEBUI_V2_PATTERN_GET_SESSION, get(handlers::get_session))
         .route(
+            crate::webui_v2::descriptors::WEBUI_V2_PATTERN_ATTACHMENT_CHUNK,
+            post(handlers::attachment_chunk).layer(axum::extract::DefaultBodyLimit::max(
+                ironclaw_attachments::transfer::ATTACHMENT_CHUNK_BYTES,
+            )),
+        )
+        .route(
             WEBUI_V2_PATTERN_SESSION_CHANNEL_MESSAGE,
             post(handlers::session_channel_message),
         )

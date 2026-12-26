@@ -62,6 +62,7 @@ pub enum Request {
     Continue { thread_id: str, run_id: Option<str> }
     /// A message into a thread. The engine takes one id once, however often it is sent.
     Message { id: str, thread_id: str, text: str }
+    Upload { on: str, id: str, thread_id: str, draft: zlo.compose.inline.Held, row: u64 }
 }
 
 /// The thread the request is about, which decides the computer asked.
@@ -74,7 +75,7 @@ pub fn Request.thread(r: Request) -> Option<str> {
         .Keep { thread_id, .. } => .Some(thread_id.clone())
         .RunGoalCheck { thread_id, .. } => .Some(thread_id.clone())
         .Continue { thread_id, .. } => .Some(thread_id.clone())
-        .Message { thread_id, .. } => .Some(thread_id.clone())
+        .Message { thread_id, .. } | .Upload { thread_id, .. } => .Some(thread_id.clone())
         _ => .None
     }
 }
@@ -735,7 +736,7 @@ pub fn search_history(mut s: zlo.State, query: str, asked: u64) {
 /// or name no thread: its project says.
 pub fn asked_of(s: zlo.State, request: Request) -> str {
     match request {
-        .Ledger { on, .. } => on.clone()
+        .Ledger { on, .. } | .Upload { on, .. } => on.clone()
         .Start { on, .. } => on.clone()
         .Kept { on, .. } => on.clone()
         .DeclineAgentAsk { request_id } => of_item(s, request_id, "")
@@ -847,6 +848,15 @@ fn answered(mut s: zlo.State, who: str, move request: Request, move got: Result<
             // The gate refused (the form changed, or was answered elsewhere): its sheet has the whole form.
             if !settled(mut s, move again, failed) && s.mission.store.task(thread_id) is .Some(_) { zlo.mission.open_node(mut s, .Task(thread_id.clone())) }
         }
+        .Upload { on, id, thread_id, draft, row } => {
+            let ack: Option<zlo.client.wire.SubmitAck> = if reply is .Some(.Sent(a)) && !(a.landed() is .Refused) { .Some(a.clone()) } else { .None }
+            zlo.mission.afar.uploaded(mut s, on, thread_id, id, row, draft, ack)
+            if ack is .None {
+                let why = if failed is .Some(f) { f.message.clone() } else { "The running turn did not take the files." }
+                zlo.mission.notice(mut s, "$why Your message and files are back in the draft.")
+            }
+            refetch(mut s)
+        }
         .Message { id, thread_id, text } => {
             let ack: Option<zlo.client.wire.SubmitAck> = if reply is .Some(.Sent(a)) { .Some(a.clone()) } else { .None }
             zlo.mission.afar.sent(mut s, thread_id, ack)
@@ -873,7 +883,7 @@ fn answered(mut s: zlo.State, who: str, move request: Request, move got: Result<
 /// is listed by its gate ref already.
 fn question_gate_ref(call_id: str) -> str { if call_id.starts_with("gate:") { call_id.clone() } else { "gate:external_tool-$call_id" } }
 
-fn ask(c: zlo.client.Client, channel: str, request: Request) -> Reply needs { zlo.client.Wire } fails { zlo.client.Failure } {
+fn ask(c: zlo.client.Client, channel: str, request: Request, cancel: std.tasks.CancelToken) -> Reply needs { zlo.client.Wire, std.sys.Fs } fails { zlo.client.Failure } {
     match request {
         .MarkAttention(r) => { let _ = zlo.client.mission.mark_attention(c, r)? }
         .MarkRead(r) => { let _ = zlo.client.mission.mark_read(c, r)? }
@@ -902,12 +912,16 @@ fn ask(c: zlo.client.Client, channel: str, request: Request) -> Reply needs { zl
             // No run to retry (a restart cut it): the thread goes on from where it stopped.
             .None => { let _ = zlo.client.threads.send_message(c, channel, thread_id, CONTINUE, [])? }
         }
+        .Upload { id, thread_id, draft, .. } => {
+            let out = zlo.compose.inline.outgoing(draft)
+            return .Sent(zlo.client.threads.send_words(c, channel, thread_id, zlo.client.threads.Outgoing { id: id.clone(), words: out.text.clone() }, zlo.client.attachments.prepare(c, thread_id, out.files, cancel)?)?)
+        }
         .Message { id, thread_id, text } => return .Sent(zlo.client.threads.send_words(c, channel, thread_id, zlo.client.threads.Outgoing { id: id.clone(), words: text.clone() })?)
     }
     .Done
 }
 
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe } {
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe, std.sys.Fs } {
     let own: Option<zlo.client.Client> = match job {
         .Read { at, .. } => at.client.clone()
         .Follow { at } => at.client.clone()
@@ -928,8 +942,10 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             if !(end is .Superseded) { let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Ended { who: at.key.clone(), generation: at.generation }))) }
         }
         .Send { at, request } => {
-            let got: Result<Reply, zlo.client.Failure> = try { .Ok(ask(there, at.channel, request)?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Answered { who: at.key.clone(), request: request.clone(), got: move got })))
+            let got: Result<Reply, zlo.client.Failure> = if request is .Upload { on, .. } && (on.is_empty() || on != at.key || at.client.is_none() || at.channel.is_empty()) {
+                .Err(zlo.client.Failure.of_kind(.NotThere))
+            } else { try { .Ok(ask(there, at.channel, request, cancel)?) } catch { f => .Err(f) } }
+            let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Answered { who: at.key.clone(), request: move request, got: move got })))
         }
         .Told { at, thread_id, asked } => {
             let got: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> = try { .Ok(zlo.client.threads.timeline(there, thread_id, LAST_TURNS)?) } catch { f => .Err(f) }

@@ -1,8 +1,28 @@
 # The gateway as the Blood app uses it
 
-The gateway is unchanged: the app speaks the same contracts as the Rune app
-(`crates/contracts/ironclaw_product_contracts`, `ironclaw_host_api`, `ironclaw_extension_contracts`, and the
-orchestrator's routes). No route, field or behaviour was added for it.
+The desktop uses the product contracts and orchestrator routes through the
+authenticated gateway on the computer running the thread.
+
+## Thread files
+
+Pasting or dropping files stages a draft on the sending device. Send uses
+the thread's connection, including a linked computer's own client and
+session channel in Mission Control. If it goes offline, a file reply stays
+together in the draft. Local files on the engine's own computer go by path.
+
+When the receiving session advertises `attachment_chunk_bytes` of 4194304,
+the desktop sends regular files in raw 4 MiB parts. Small supported files
+up to 2 KiB can travel inline. Older gateways keep the existing inline
+budgets. No SSH login or shared drive is required.
+
+Each part carries its own SHA-256. A repeated first part returns the next
+verified offset for that upload. Retries keep the upload ID and require
+the same source file, size and modification time. An interrupted upload
+can resume while its temporary file remains. Starting an upload reclaims
+staging entries older than 24 hours. The receiving filesystem must have
+room for the remaining bytes plus 256 MiB on Unix. The count limit is
+shared by inline uploads and completed transfers. Large files are made
+available by path on that machine, outside the model's inline byte budget.
 
 ## Rules of every call
 
@@ -72,6 +92,7 @@ neither and sends whole texts.
 | `thread_stream` | `/api/webchat/v2/threads/{thread_id}/events?text={text}` |
 | `threads` | `/api/webchat/v2/automations?run_limit=5&include_completed=true`<br>`/api/webchat/v2/channels/{channel}/messages`<br>`/api/webchat/v2/commands`<br>`/api/webchat/v2/session`<br>`/api/webchat/v2/threads`<br>`/api/webchat/v2/threads/{thread_id}`<br>`/api/webchat/v2/threads?limit={limit}` |
 | `update` | `/api/operator/update` |
+| `uploads` | `/api/webchat/v2/threads/{thread}/uploads/{id}/{offset}/{size}` |
 | `usage` | `/api/webchat/v2/providers`<br>`/api/webchat/v2/threads/{thread_id}/context`<br>`/api/webchat/v2/threads/{thread_id}/route`<br>`/api/webchat/v2/threads/{thread_id}/telemetry`<br>`/api/webchat/v2/threads?limit=20`<br>`/api/webchat/v2/usage`<br>`/api/webchat/v2/usage/history?days={days}` |
 <!-- end of routes -->
 

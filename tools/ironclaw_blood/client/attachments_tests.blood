@@ -62,6 +62,9 @@ test "an engine on another computer is given the bytes, never the path" {
         assert std.json.encode(file.to_wire()) == r#"{"mime_type":"text/plain","filename":"notes.txt","data_base64":"aGVsbG8="}"#
         assert (try local_paths_for_remote([file.clone()])).is_ok()
 
+        std.sys.write_text(path, "a".repeat(65_536))?
+        let for_queue = stage(path, AttachmentLimits { chunk_bytes: CHUNK, accept: ["text/plain", ".txt"] }, .Remote)?
+        assert for_queue.body is .Transfer(_) && std.json.encode(for_queue.to_wire()).len() < 512
         let big = std.path.join(std.test.TempDir.path(dir), "big.txt")
         std.sys.write_text(big, "x".repeat(2048))?
         assert (try stage(big, limits(1024), .Remote)).err() is .Some(e) && e.message == "big.txt is 2.0 KB; a file sent to another computer can be at most 1.0 KB."
@@ -90,4 +93,40 @@ test "a dropped thread becomes a text file named after it" {
 test "limits decode as the engine sends them" {
     let l = std.json.decode<AttachmentLimits>(r#"{"accept":["image/png",".png"],"max_count":10,"max_file_bytes":10485760,"max_total_bytes":10485760}"#)?
     assert l.accept.len() == 2 && l.max_file_bytes == AttachmentLimits {}.max_file_bytes
+}
+
+test "a paired computer gets raw file bytes before the message, no sending path" {
+    provide { zlo.client.loopback.Real } {
+        let dir = std.test.TempDir.with_prefix("zlo-upload")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.test.TempDir.path(dir), "notes.bin")
+        std.sys.write_text(path, "${"x".repeat(CHUNK)}binary sample")?
+        let f = stage(path, AttachmentLimits { chunk_bytes: CHUNK, max_file_bytes: 2 }, .Remote)?
+        assert f.body is .Transfer(_) && f.size == CHUNK + 13
+        let listener = zlo.client.loopback.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let client = zlo.client.loopback.client_of(listener)?
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let replies: Vec<str> = [
+            zlo.client.loopback.answer("200 OK", r#"{"next":4194304}"#),
+            zlo.client.loopback.answer("429 Too Many Requests", "{}"),
+            zlo.client.loopback.answer("200 OK", r#"{"next":4194317}"#),
+        ]
+        scope {
+            let server = fork { zlo.client.loopback.serve(listener, replies) }
+            let result = try prepare(client, "t/1", [f.clone()], cancel.token())
+            let asked = std.tasks.Task.join_ok(move server)
+            let sent = result?
+            let prefix = "POST /api/webchat/v2/threads/t%2F1/uploads/${f.key}"
+            let first = "$prefix/0/${f.size} HTTP/1.1\n"
+            assert asked[0].starts_with(first) && asked[0].len() == first.len() + CHUNK
+            assert asked[1] == "$prefix/$CHUNK/${f.size} HTTP/1.1\nbinary sample"
+            assert asked[2] == asked[1]
+            assert sent[0].path == .Some("zlo-upload:${f.key}:${f.size}") && sent[0].data_base64.is_empty()
+            assert !std.json.encode(sent).contains(path)
+        }
+        std.sys.write_text(path, "edited")?
+        assert (try prepare(client, "t/1", [f.clone()], cancel.token())).is_err()
+    }
 }

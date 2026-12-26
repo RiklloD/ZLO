@@ -30,6 +30,8 @@ pub struct Sheet {
 pub struct Part {
     pub open: Option<Sheet> = .None
     /// The field to answer or go on in.
+    pub files: Vec<zlo.client.attachments.StagedFile> = []
+    pub owner: str = ""
     pub reply: zlo.kit.Editor = zlo.kit.Editor.of("")
 }
 
@@ -80,7 +82,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             .Escape => escape(mut s)
             .Tab { .. } | .Leave { .. } => {}
         }
-        .Pasted { text } => { let _ = s.mission.sheet.reply.apply(.Insert { text }) }
+        .Pasted { text } => paste(mut s, text)
         .Send => say_it(mut s)
         .Focus => { let _ = write(mut s, "") }
         .Work => {
@@ -343,31 +345,16 @@ pub fn caret_to_end(mut s: zlo.State) {
 /// Gives the field the keys again, after something put words in it.
 pub fn focus_field(mut s: zlo.State) { let _ = write(mut s, "") }
 
-/// The field starts with the thread's own draft, and leaves what was not sent there: the full
-/// thread and the next visit go on from it. (It is not the composer itself: one text cannot have
-/// its caret in two fields.)
-priv fn take_draft(mut s: zlo.State) {
-    let .Some(id) = thread(s) else { return }
-    let draft = if zlo.mission.thread.held(s, id) { zlo.compose.draft_of(s, id) } else { zlo.mission.afar.draft(s) }
-    s.mission.sheet.reply.set(draft)
-    s.mission.sheet.reply.focused = false
-}
-
-pub fn leave_draft(mut s: zlo.State) {
-    rest(mut s)
-    let .Some(id) = thread(s) else { return }
-    // Wide, the composer holds it already.
-    if full(s) { return }
-    if !zlo.mission.thread.held(s, id) { zlo.mission.afar.keep_draft(mut s); return }
-    let words = s.mission.sheet.reply.text.clone()
-    zlo.compose.set_draft(mut s, id, words)
-}
-
 /// Sends the field: an answer, a word while it works, or the next turn. The sheet stays, and
 /// shows what comes of it.
 priv fn say_it(mut s: zlo.State) {
     let words = s.mission.sheet.reply.text.trim()
     if words.is_empty() || !hears(s) { return }
+    if thread(s) is .Some(id) {
+        if zlo.compose.files.pending(s, id) { zlo.mission.notice(mut s, "Still reading files. Send once they appear."); return }
+    }
+    prune(mut s)
+    if !s.mission.sheet.files.is_empty() || !s.mission.sheet.reply.pills.is_empty() { send_files(mut s); return }
     s.mission.sheet.reply.clear()
     leave_draft(mut s)
     // Told on the way through what is new, there is nothing left to do here: the person goes on.
@@ -401,7 +388,7 @@ pub fn recover(mut s: zlo.State) {
     let .Some(id) = thread(s) else { return }
     if zlo.mission.thread.trouble(s, id).is_empty() { return }
     let draft = zlo.compose.draft_of(s, id)
-    if !draft.is_empty() { s.mission.sheet.reply.set(draft) }
+    if !draft.is_empty() { take_draft(mut s) }
 }
 
 // ── what it says ─────────────────────────────────────────────────────────
@@ -530,7 +517,8 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     let foot_h = if whole { 40.0 } else { 44.0 + if f.idle { 46.0 } else { 0.0 } + if hears_voice { zlo.voice.controls.PILL_H + 8.0 } else { 0.0 } + if moves > 0.0 { moves + 8.0 } else { 0.0 } + if line > 0.0 { line + 8.0 } else { 0.0 } + if trouble(s, x).is_empty() { 0.0 } else { 26.0 } }
     let filled = work || zlo.mission.pane.covers(s)
     // Files let go anywhere on it go to the conversation; it says so while they are held over it.
-    let takes = s.mac.hands.over || whole && v.files_held() && v.hover_within(v.scope_id().child("mc-sheet"))
+    let accepts = whole || hears(s) && zlo.mission.ask.takes_words(s) is .None
+    let takes = s.mac.hands.over || accepts && v.files_held() && v.hover_within(v.scope_id().child("mc-sheet"))
     let bed = v.style(ui.Style { bg: .Some(if takes { zlo.kit.veil(on, s.l.p.accent_wash.on(on)) } else { ui.Color.clear() }), transition: s.l.sliding() })
     v.col("mc-sheet", ui.Box { style: bed, w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
         header(s, mut v, x, f, name, w, left, col, on)
@@ -568,7 +556,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
         }
     }
     v.describe(0, "Sheet: ${called(s, x)}")
-    if whole {
+    if accepts {
         let thread = x.thread.clone()
         v.on_input { move e => match e.kind { .File { path } => .Send(.Compose(.Files(.DroppedOne { thread: thread.clone(), path: path.clone() }))), _ => .Pass } }
     }

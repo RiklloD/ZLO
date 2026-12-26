@@ -53,6 +53,7 @@ pub(super) struct PathAttachment {
     name: String,
     mime: String,
     source: PathBuf,
+    uploaded: bool,
     size: u64,
     /// A folder: the agent reads it where it is; nothing is copied.
     folder: bool,
@@ -62,6 +63,7 @@ pub(super) struct PathAttachment {
 /// file or folder by absolute path.
 pub(super) async fn take_local(
     body: &mut ProductSubmitTurnRequest,
+    uploaded: &[usize],
 ) -> Result<Vec<PathAttachment>, ProductSurfaceError> {
     let invalid = || {
         ProductSurfaceError::validation(
@@ -97,6 +99,7 @@ pub(super) async fn take_local(
             name,
             mime: ironclaw_common::normalize_mime_type(&attachment.mime_type),
             source,
+            uploaded: uploaded.contains(&slot),
             size: meta.len(),
             folder: meta.is_dir(),
         });
@@ -258,7 +261,13 @@ async fn land(
             uuid::Uuid::new_v4(),
             safe_name(&file.name)
         ));
-        tokio::fs::copy(&file.source, &path).await?;
+        if file.uploaded {
+            // Already on this volume. An ordinary local attachment must
+            // still be copied so editing the original cannot change it.
+            tokio::fs::hard_link(&file.source, &path).await?;
+        } else {
+            tokio::fs::copy(&file.source, &path).await?;
+        }
         landed.push(Landed {
             slot: file.slot,
             folder: false,
@@ -516,7 +525,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let local = take_local(&mut body).await.unwrap();
+        let local = take_local(&mut body, &[]).await.unwrap();
         assert!(body.attachments.is_empty());
         let root = dir.path().join("attachments");
         let thread = ThreadId::new("t-2").unwrap();
@@ -576,7 +585,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let local = take_local(&mut body).await.unwrap();
+        let local = take_local(&mut body, &[]).await.unwrap();
         let tail = resolve_for_loop(Some(&root), &thread, &mut body, local, usize::MAX)
             .await
             .unwrap();
@@ -624,7 +633,7 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            assert!(take_local(&mut body).await.is_err(), "{path}");
+            assert!(take_local(&mut body, &[]).await.is_err(), "{path}");
         }
     }
 }

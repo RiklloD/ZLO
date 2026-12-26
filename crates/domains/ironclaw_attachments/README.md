@@ -18,6 +18,10 @@ used to reimplement across three crates.
 
 ## Public surface
 
+- `transfer` defines the bounded chunk command, verified offset receipt and
+  per-request byte budget shared by the WebUI and the orchestrated surface.
+  The caller and thread are authorized by the product surface.
+
 - `land_inbound_attachments`: the landing routine, with
   `AttachmentLanding`, `AttachmentLandingError`, and the scoped-path helpers
   (`attachment_scoped_path`, `attachment_batch_scoped_path`,

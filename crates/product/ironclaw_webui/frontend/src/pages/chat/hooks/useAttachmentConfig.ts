@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { fetchSession, readStoredToken } from "../../../lib/api";
+import { ATTACHMENT_CHUNK_BYTES, fetchSession, readStoredToken } from "../../../lib/api";
 import { FALLBACK_ATTACHMENT_LIMITS } from "../lib/attachments";
 
 // Map the server's `session.attachments` contract (snake_case wire shape from
@@ -16,6 +16,7 @@ export function attachmentLimitsFromSession(session) {
     accept: Array.isArray(a.accept)
       ? a.accept.filter((token) => typeof token === "string")
       : FALLBACK_ATTACHMENT_LIMITS.accept,
+    chunkBytes: session.attachment_chunk_bytes === ATTACHMENT_CHUNK_BYTES ? ATTACHMENT_CHUNK_BYTES : 0,
     maxCount: Number.isFinite(a.max_count)
       ? a.max_count
       : FALLBACK_ATTACHMENT_LIMITS.maxCount,

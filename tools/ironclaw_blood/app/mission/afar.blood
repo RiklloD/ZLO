@@ -28,7 +28,8 @@ pub struct Part {
     /// computer, and the app on its way there (`sheet.grant`).
     pub wish: Option<zlo.mission.sheet.Wish> = .None
     /// What was written to a thread there and not sent.
-    drafts: Map<str, str> = Map.new()
+    drafts: Map<str, zlo.compose.inline.Held> = Map.new()
+    retries: Map<str, Retry> = Map.new()
 }
 
 priv fn fold(mut t: Told) {
@@ -107,7 +108,7 @@ pub fn landed(mut s: zlo.State, thread_id: str, asked: u64, move got: Result<zlo
 pub fn say(mut s: zlo.State, words: str) {
     if !here(s) { return }
     let thread_id = s.mission.afar.told.thread.clone()
-    let _ = s.mission.afar.drafts.remove(thread_id)
+    let _ = s.mission.afar.drafts.remove(key(zlo.mission.live.runs_on(s, thread_id), thread_id))
     let id = zlo.mission.next_action(mut s)
     if !zlo.mission.live.reaches(s, thread_id) { zlo.mission.held.keep(mut s, id, thread_id, words); return }
     s.mission.afar.told.said = .Some(s.mission.afar.told.t.push_pending_user(words, [], s.wall_ms))
@@ -127,13 +128,52 @@ pub fn sent(mut s: zlo.State, thread_id: str, ack: Option<zlo.client.wire.Submit
     fold(mut s.mission.afar.told)
 }
 
-/// What was left written to it last time.
-pub fn draft(s: zlo.State) -> str { if here(s) { s.mission.afar.drafts.lookup(s.mission.afar.told.thread) ?? "" } else { "" } }
+fn key(on: str, id: str) -> str { "${on.len()}:$on$id" }
 
-/// Keeps what is written to it and not sent.
-pub fn keep_draft(mut s: zlo.State) {
-    if !here(s) { return }
-    let id = s.mission.afar.told.thread.clone()
-    let words = s.mission.sheet.reply.text.clone()
-    if words.trim().is_empty() { let _ = s.mission.afar.drafts.remove(id) } else { s.mission.afar.drafts.insert(id, words) }
+pub fn draft(s: zlo.State, on: str, id: str) -> zlo.compose.inline.Held {
+    s.mission.afar.drafts.lookup(key(on, id)) ?? zlo.compose.inline.Held {}
+}
+
+pub fn keep_draft(mut s: zlo.State, on: str, id: str, move h: zlo.compose.inline.Held) {
+    let k = key(on, id)
+    if h.text.trim().is_empty() { let _ = s.mission.afar.drafts.remove(k) } else { s.mission.afar.drafts.insert(k, move h) }
+}
+
+/// A lost acknowledgement must not duplicate an unchanged message.
+struct Retry { id: str, text: str, pills: Vec<zlo.kit.Pill> }
+
+pub fn upload(mut s: zlo.State, on: str, thread: str, move h: zlo.compose.inline.Held) -> bool {
+    if !here(s) || on.is_empty() || zlo.mission.live.runs_on(s, thread) != on { return false }
+    if (try zlo.client.attachments.local_paths_for_remote(h.files)) is .Err(e) { zlo.mission.notice(mut s, e.message); return false }
+    let k = key(on, thread)
+    let prev = s.mission.afar.retries.remove(k)
+    let id = if prev is .Some(r) && r.text == h.text && r.pills == h.pills { r.id.clone() } else { zlo.mission.next_action(mut s) }
+    let _ = s.mission.afar.drafts.remove(k)
+    let out = zlo.compose.inline.outgoing(h)
+    let row = s.mission.afar.told.t.push_pending_user(out.text, [f.filename.clone() for f in out.files], s.wall_ms)
+    fold(mut s.mission.afar.told)
+    // A missing connection can return the draft synchronously.
+    s.mission.sheet.reply.clear()
+    s.mission.sheet.files.clear()
+    zlo.mission.live.send(mut s, .Upload { on: on.clone(), id, thread_id: thread.clone(), draft: move h, row })
+    true
+}
+
+pub fn uploaded(mut s: zlo.State, on: str, thread: str, id: str, row: u64, h: zlo.compose.inline.Held, ack: Option<zlo.client.wire.SubmitAck>) {
+    let showing = zlo.mission.sheet.destination(s, thread) == .Some(on.clone())
+    if showing {
+        if ack is .Some(a) {
+            s.mission.afar.told.t.set_pending_steer_id(row, a.steer_id.clone())
+            s.mission.afar.told.t.ack_pending_user(row)
+        } else { s.mission.afar.told.t.drop_pending_user(row) }
+        fold(mut s.mission.afar.told)
+    }
+    if ack is .Some(_) { return }
+    s.mission.afar.retries.insert(key(on, thread), Retry { id: id.clone(), text: h.text.clone(), pills: h.pills.clone() })
+    if showing {
+        let _ = zlo.compose.inline.put_back(mut s.mission.sheet.reply, mut s.mission.sheet.files, h)
+    } else {
+        let old = draft(s, on, thread)
+        keep_draft(mut s, on, thread, zlo.compose.inline.join(old, h))
+    }
 }

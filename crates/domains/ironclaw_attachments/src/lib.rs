@@ -23,6 +23,7 @@ mod inbound;
 mod landing;
 mod ports;
 mod project_scoped;
+pub mod transfer;
 
 /// Canonical project-workspace mount alias used by attachment landing and
 /// scoped file reads.

@@ -1,5 +1,9 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { afterEach, test } from "vitest";
+
+import { stageFiles, toWireAttachment } from "../pages/chat/lib/attachments";
+import { replaceBrowserGlobal } from "../test-support/browser-mocks";
 
 import {
   apiFetch,
@@ -10,6 +14,7 @@ import {
   fetchTimeline,
   getSessionChannelExtensionId,
   resolveGate,
+  sendMessage,
   setSessionChannelExtensionId,
 } from "./api";
 import { getNotificationSetupStatus } from "./notification-setup-api";
@@ -104,4 +109,58 @@ test("notification setup rejects malformed successful responses", async () => {
     getNotificationSetupStatus({ extensionId: "web-app" }),
     /invalid notification setup response/,
   );
+});
+
+test("a browser file is streamed only to the submitted thread before its message", async () => {
+  setSessionStorage();
+  setSessionChannelExtensionId("web-app");
+  const chunk = 4 * 1024 * 1024;
+  const file = new File([new Uint8Array(chunk), "tail"], "archive.bin");
+  const { staged, errors } = await stageFiles([file], {
+    limits: { accept: [".png"], chunkBytes: chunk, maxCount: 2, maxFileBytes: 10, maxTotalBytes: 10 },
+    existing: [],
+    t: (key) => key,
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(staged[0].dataBase64, undefined);
+  const requests: string[] = [];
+  let id = "";
+  let broken = true;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    requests.push(path);
+    const answer = (value: unknown) => new Response(JSON.stringify(value), {
+      headers: { "Content-Type": "application/json" },
+    });
+    if (path.endsWith("/messages")) {
+      assert.equal(path, "/api/webchat/v2/channels/web-app/messages");
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.thread_id, "a/b");
+      assert.deepEqual(body.attachments, [{
+        filename: "archive.bin", mime_type: "application/octet-stream",
+        path: `zlo-upload:${id}:${file.size}`, data_base64: "",
+      }]);
+      return answer({ outcome: "submitted" });
+    }
+    id ||= path.split("/").at(-3);
+    const offset = Number(path.split("/").at(-2));
+    assert.equal(path, `/api/webchat/v2/threads/a%2Fb/uploads/${id}/${offset}/${file.size}`);
+    const bytes = new Uint8Array(init.body as ArrayBuffer);
+    assert.equal(bytes.length, offset ? 4 : chunk);
+    assert.equal(new Headers(init.headers).get("x-zlo-sha256"), createHash("sha256").update(bytes).digest("hex"));
+    return answer({ next: broken ? 1 : offset + bytes.length });
+  };
+  const send = () => sendMessage({ threadId: "a/b", content: "inspect", attachments: staged.map(toWireAttachment) });
+  await assert.rejects(send(), /offset/);
+  assert.equal(requests.length, 1);
+  broken = false;
+  // A browser on an HTTP tailnet address can lack SubtleCrypto.
+  const restore = replaceBrowserGlobal("crypto", {});
+  try {
+    await send();
+  } finally {
+    restore();
+  }
+  assert.equal(requests.length, 4);
+  assert.equal(requests[0], requests[1]);
 });
