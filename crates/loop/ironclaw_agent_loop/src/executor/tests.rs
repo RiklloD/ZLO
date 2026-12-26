@@ -122,17 +122,3 @@ fn family_with_budget_strategy(
     let version = ComponentIdentity::from_static("executor-budget-test", ComponentDigest([6; 32]));
     LoopFamily::new(id, version, std::sync::Arc::new(planner))
 }
-
-// ---------------------------------------------------------------------------
-// WU-A Step 9 — caller-level executor tests for PostCapabilityStage + SkipModel
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// F12 — CompactionStarted event carries CapabilityResultOverflow initiator
-// ---------------------------------------------------------------------------
-
-// ── Approval-then-auth resume: invocation_id preserved ───────────────────────
-
-// ── auth-resume slot follows activity identity within a duplicate-capability batch ──
-
-// ── Resume-origin Backend failure must not die as scope_mismatch ─────────────

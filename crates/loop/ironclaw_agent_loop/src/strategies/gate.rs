@@ -24,9 +24,6 @@ pub(crate) trait GateHandlingStrategy: Send + Sync {
     async fn handle(&self, state: &LoopExecutionState, gate: &GateSummary) -> GateOutcome;
 }
 
-/// Compile-time object-safety check.
-fn _gate_handling_strategy_object_safe(_: &dyn GateHandlingStrategy) {}
-
 /// Reference baseline `GateHandlingStrategy`: always `Block`.
 ///
 /// The executor checkpoints (`BeforeBlock`) and returns

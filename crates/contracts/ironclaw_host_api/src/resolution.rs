@@ -232,13 +232,6 @@ impl Blocked {
             Blocked::Resource(_) => "resource",
         }
     }
-
-    /// Whether this gate kind may be surfaced by `dispatch()` (only `Auth`,
-    /// §5.3.1). Approval/Resource are authorize-time-only; a dispatch-time one is
-    /// a contract violation.
-    pub fn is_dispatch_time_permitted(&self) -> bool {
-        matches!(self, Blocked::Auth(_))
-    }
 }
 
 /// Parked work: the effect is in flight or handed off, and the invocation
@@ -282,20 +275,12 @@ impl Suspension {
 
     /// The gate this suspension parks on, when it is gate-shaped
     /// (`DependentRun`/`ExternalTool`). `Process` suspensions track a process
-    /// record instead — see [`Suspension::process_ref`].
+    /// record instead.
     pub fn gate_ref(&self) -> Option<&GateRef> {
         match self {
             Suspension::DependentRun { waypoint, .. } => Some(&waypoint.gate),
             Suspension::ExternalTool(w) => Some(&w.gate),
             Suspension::Process(_) => None,
-        }
-    }
-
-    /// The process record this suspension tracks, when it is process-shaped.
-    pub fn process_ref(&self) -> Option<&ProcessRef> {
-        match self {
-            Suspension::Process(w) => Some(&w.process),
-            Suspension::DependentRun { .. } | Suspension::ExternalTool(_) => None,
         }
     }
 
@@ -685,12 +670,6 @@ impl Resolution {
         }
     }
 
-    /// Whether this is a re-entrant gate (resolving it re-enters `authorize()`).
-    /// A `Denied` is terminal and is deliberately excluded.
-    pub fn is_reentrant_gate(&self) -> bool {
-        matches!(self, Resolution::Blocked(_))
-    }
-
     /// The terminal denial payload, present exactly on [`Resolution::Denied`].
     pub fn denial(&self) -> Option<&Denial> {
         match self {
@@ -809,15 +788,6 @@ mod tests {
     }
 
     #[test]
-    fn only_auth_may_be_surfaced_at_dispatch_time() {
-        // §5.3.1: dispatch() may raise only Blocked::Auth. This pins the contract
-        // the conformance test (§11.7) will enforce against lanes.
-        assert!(Blocked::Auth(gate_wp()).is_dispatch_time_permitted());
-        assert!(!Blocked::Approval(gate_wp()).is_dispatch_time_permitted());
-        assert!(!Blocked::Resource(gate_wp()).is_dispatch_time_permitted());
-    }
-
-    #[test]
     fn suspension_serde_tags_and_kinds_agree() {
         let process = Suspension::Process(proc_wp());
         assert_eq!(
@@ -833,13 +803,11 @@ mod tests {
             let tag_on_wire = wire.as_object().unwrap().keys().next().unwrap().clone();
             assert_eq!(suspension.kind(), tag);
             assert_eq!(tag_on_wire, tag);
-            // Exactly one of the two accessors answers, matching the shape.
             assert_eq!(
                 suspension.gate_ref().is_some(),
                 tag != "process",
                 "gate_ref answers iff gate-shaped: {tag}"
             );
-            assert_eq!(suspension.process_ref().is_some(), tag == "process");
         }
     }
 
@@ -941,21 +909,6 @@ mod tests {
             serde_json::from_value::<Resolution>(serde_json::to_value(&bare).unwrap()).unwrap(),
             bare
         );
-    }
-
-    #[test]
-    fn recoverable_failure_carries_its_error_kind_across_the_wire() {
-        // The recovery classification (retry-vs-terminal) survives round-trip —
-        // the field the old mapping dropped as "G1".
-        for kind in [FailureKind::Network, FailureKind::MethodMissing] {
-            let verdict = ToolVerdict::recoverable_failure_with_diagnostic(
-                kind,
-                legacy_unavailable_failure_diagnostic(),
-            );
-            let back: ToolVerdict =
-                serde_json::from_value(serde_json::to_value(&verdict).unwrap()).unwrap();
-            assert_eq!(back.error_kind(), Some(&kind));
-        }
     }
 
     #[test]
@@ -1193,7 +1146,7 @@ mod tests {
         // (today's CapabilityOutcome variant, the Resolution channel,
         //  is_suspension, parks). `parks` ⊇ `is_suspension`: it adds the three
         // re-entrant gate variants (Approval/Auth/Resource) the batch loop must
-        // also stop on — see `parks_is_a_strict_superset_of_is_suspension`.
+        // also stop on.
         let rows: [(&str, Resolution, bool, bool); 10] = [
             (
                 "Completed",
@@ -1283,104 +1236,6 @@ mod tests {
             let back: Resolution = serde_json::from_value(json).unwrap();
             assert_eq!(back, resolution, "{variant}: round-trip");
         }
-    }
-
-    /// `parks()` is the loop-suspension predicate the §5.3 batch loops must gate
-    /// on — a STRICT superset of `is_suspension()`. The inner match is
-    /// exhaustive by construction: a new `Resolution` variant added later will
-    /// fail to compile here until its park semantics are declared (§11.9).
-    #[test]
-    fn parks_is_a_strict_superset_of_is_suspension() {
-        fn expected_parks(resolution: &Resolution) -> bool {
-            match resolution {
-                // Ran (incl. the non-suspending ChildSpawned) or terminally
-                // denied: the batch continues past it.
-                Resolution::Done(_) | Resolution::Denied(_) => false,
-                // Re-entrant gates AND parked work: the batch stops here.
-                Resolution::Blocked(_) | Resolution::Suspended(_) => true,
-            }
-        }
-
-        let samples = [
-            Resolution::Done(outcome(ToolVerdict::Success)),
-            Resolution::Done(outcome(child_spawned())),
-            Resolution::Denied(Denial::new(
-                DenyRef::parse("018f6a00-0000-7000-8000-000000000002").unwrap(),
-            )),
-            Resolution::Blocked(Blocked::Approval(gate_wp())),
-            Resolution::Blocked(Blocked::Auth(gate_wp())),
-            Resolution::Blocked(Blocked::Resource(gate_wp())),
-            Resolution::Suspended(Suspension::Process(proc_wp())),
-            Resolution::Suspended(dep_run()),
-            Resolution::Suspended(Suspension::ExternalTool(gate_wp())),
-        ];
-        for resolution in &samples {
-            assert_eq!(
-                resolution.parks(),
-                expected_parks(resolution),
-                "parks() disagrees for {}",
-                resolution.kind()
-            );
-            // Superset direction: every suspension parks.
-            if resolution.is_suspension() {
-                assert!(
-                    resolution.parks(),
-                    "{}: is_suspension ⊆ parks",
-                    resolution.kind()
-                );
-            }
-        }
-
-        // STRICT: a re-entrant approval gate parks but is NOT a suspension — the
-        // exact variant a naive `is_suspension()` batch guard would mis-handle
-        // as if the call had completed (the hazard §5.3 Stage 1 closes).
-        let gate = Resolution::Blocked(Blocked::Approval(gate_wp()));
-        assert!(gate.parks(), "an approval gate parks");
-        assert!(
-            !gate.is_suspension(),
-            "an approval gate is not a suspension"
-        );
-    }
-
-    #[test]
-    fn resolution_batch_mirrors_capability_batch_outcome_and_roundtrips() {
-        let batch = ResolutionBatch {
-            resolutions: vec![
-                Resolution::Done(outcome(ToolVerdict::Success)),
-                Resolution::Blocked(Blocked::Approval(GateWaypoint::new(gate()))),
-            ],
-            stopped_on_suspension: true,
-        };
-        // Order and the stop flag survive a wire round-trip.
-        let back: ResolutionBatch =
-            serde_json::from_value(serde_json::to_value(&batch).unwrap()).unwrap();
-        assert_eq!(back, batch);
-        assert!(back.stopped_on_suspension);
-        assert_eq!(back.resolutions.len(), 2);
-        assert_eq!(back.resolutions[0].kind(), "done");
-        // The batch stopped on a variant that parks (a gate) — exactly why the
-        // flip's loop must gate on parks(), not the narrower is_suspension().
-        assert!(back.resolutions[1].parks());
-        assert!(!back.resolutions[1].is_suspension());
-    }
-
-    #[test]
-    fn resolution_channel_predicates() {
-        assert!(
-            Resolution::Suspended(Suspension::Process(ProcessWaypoint::new(
-                ProcessRef::parse("0f0e0d0c-0b0a-4908-8706-050403020100").unwrap()
-            )))
-            .is_suspension()
-        );
-        assert!(Resolution::Blocked(Blocked::Approval(gate_wp())).is_reentrant_gate());
-        // Denied is terminal — not a re-entrant gate, not a suspension.
-        let denied = Resolution::Denied(Denial::new(
-            DenyRef::parse("018f6a00-0000-7000-8000-000000000002").unwrap(),
-        ));
-        assert!(!denied.is_reentrant_gate());
-        assert!(!denied.is_suspension());
-        // A spawned child run completes; it does not suspend.
-        assert!(!Resolution::Done(outcome(child_spawned())).is_suspension());
     }
 
     /// Table-driven wire contract: every `Resolution` channel paired with its

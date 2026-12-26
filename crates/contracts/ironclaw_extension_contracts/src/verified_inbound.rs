@@ -28,21 +28,9 @@
 //! the two halves of the mint family live in the two crates §6 assigns them to
 //! without either crate handing out an unguarded constructor.
 //!
-//! Before WS1.5 this family sat in `ironclaw_host_api` behind a `host-auth-mint`
-//! cargo feature and was reached through two `ironclaw_assistant` re-export paths.
-//! The feature sealed nothing — cargo unifies features across a build, so one
-//! consumer's opt-in compiled the family open workspace-wide. See
-//! `crates/contracts/ironclaw_host_api/src/product_adapter/auth.rs` for the measurement.
-//!
-//! ✎ **WS8, 2026-08-05:** the family is two functions, not four. The
-//! `_for_tenant` variants of both recipes had zero callers in any build and
-//! were deleted as dead mint surface; the ingress router mints unscoped
-//! evidence and resolves tenancy from the installation afterwards. Tenant
-//! threading through a grant-gated mint stays pinned by the surviving
-//! `mark_bearer_token_verified_for_tenant` and by
-//! `ProtocolAuthEvidence::seal_verified_inbound`'s own `Some(tenant)` path in
-//! `ironclaw_host_api/tests/protocol_auth_evidence_seal.rs`. Reviving a
-//! tenant-scoped channel mint means adding it back **with** its caller.
+//! The ingress router mints unscoped evidence and resolves tenancy from the
+//! installation afterwards, so neither function takes a tenant. A tenant-scoped
+//! channel mint must arrive **with** its caller.
 //!
 //! Tests that need verified evidence use
 //! [`ProtocolAuthEvidence::test_verified`] (the `test-support` seam), not these

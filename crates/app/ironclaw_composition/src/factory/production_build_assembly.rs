@@ -432,6 +432,12 @@ async fn build_local_storage_production_shaped(
         },
     )
     .await?;
+    if matches!(
+        filesystem_bundle.durable_backend,
+        DurableBackend::LibSql { .. }
+    ) {
+        runtime_stores.process_worker_lock_dir = Some(root.join("process-workers"));
+    }
     if let Some((engine, bridge)) = orchestrator {
         // Filled once per build; a second set cannot happen on this path.
         #[expect(

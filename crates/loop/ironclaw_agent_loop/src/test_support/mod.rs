@@ -44,7 +44,7 @@ pub mod compaction;
 
 use crate::state::{
     CapabilityCallSignature, CheckpointKind, LoopExecutionState, RecoveryAttemptClass,
-    RecoveryStrategyState, TerminalWarningObservation,
+    RecoveryStrategyState,
 };
 
 /// Scriptable implementation of [`AgentLoopDriverHost`].
@@ -67,7 +67,6 @@ pub struct MockAgentLoopDriverHost {
     compaction_result: Mutex<Result<LoopCompactionOutcome, LoopCompactionError>>,
     progress_events: Mutex<Vec<LoopProgressEvent>>,
     prompt_requests: Mutex<Vec<LoopPromptBundleRequest>>,
-    acked_tokens: Mutex<Vec<LoopInputAckToken>>,
     finalized_assistant_messages: Mutex<Vec<String>>,
     model_requests: Mutex<Vec<LoopModelRequest>>,
     cancellation: Mutex<Option<LoopCancellationSignal>>,
@@ -97,11 +96,6 @@ impl MockAgentLoopDriverHost {
             .iter()
             .filter(|call| matches!(call, MockHostCall::StreamModel))
             .count()
-    }
-
-    /// Returns all ack tokens passed to [`ack_inputs`] so far, in call order.
-    pub fn acked_tokens(&self) -> Vec<LoopInputAckToken> {
-        lock_or_panic(&self.acked_tokens).clone()
     }
 
     /// Returns loop progress events emitted through the host progress port.
@@ -226,15 +220,6 @@ impl MockAgentLoopDriverHostBuilder {
         self
     }
 
-    /// Sets the full outcome returned by the host compaction port.
-    pub fn compaction_outcome(
-        mut self,
-        outcome: Result<LoopCompactionOutcome, LoopCompactionError>,
-    ) -> Self {
-        self.compaction_result = outcome;
-        self
-    }
-
     /// Sets the cancellation signal returned by the host accessor.
     pub fn cancellation_signal(mut self, signal: LoopCancellationSignal) -> Self {
         self.cancellation = Some(signal);
@@ -266,7 +251,6 @@ impl MockAgentLoopDriverHostBuilder {
                 compaction_result: Mutex::new(self.compaction_result),
                 progress_events: Mutex::new(Vec::new()),
                 prompt_requests: Mutex::new(Vec::new()),
-                acked_tokens: Mutex::new(Vec::new()),
                 finalized_assistant_messages: Mutex::new(Vec::new()),
                 model_requests: Mutex::new(Vec::new()),
                 cancellation: Mutex::new(self.cancellation),
@@ -364,23 +348,6 @@ impl ScenarioScript {
             capability_outcomes: VecDeque::from([vec![ScriptedCapabilityOutcome::completed(
                 "result:done",
             )]]),
-            single_call_retry_outcomes: VecDeque::new(),
-            pending_inputs: VecDeque::new(),
-        }
-    }
-
-    /// Creates a script whose model repeats the same single capability call.
-    pub fn same_calls_repeated(name: impl Into<String>, count: usize) -> Self {
-        let name = name.into();
-        Self {
-            model_responses: (0..count)
-                .map(|_| {
-                    ScriptedModelResponse::Calls(vec![ScriptedCapabilityCall::new(name.clone())])
-                })
-                .collect(),
-            capability_outcomes: (0..count)
-                .map(|_| vec![ScriptedCapabilityOutcome::completed("result:repeat")])
-                .collect(),
             single_call_retry_outcomes: VecDeque::new(),
             pending_inputs: VecDeque::new(),
         }
@@ -506,16 +473,6 @@ pub enum ScriptedCapabilityOutcome {
         /// Gate ref.
         gate_ref: String,
     },
-    /// Auth gate.
-    AuthRequired {
-        /// Gate ref.
-        gate_ref: String,
-    },
-    /// Resource gate.
-    ResourceBlocked {
-        /// Gate ref.
-        gate_ref: String,
-    },
     /// Dependent-run gate.
     AwaitDependentRun {
         /// Gate ref.
@@ -600,20 +557,6 @@ impl ScriptedCapabilityOutcome {
         Self::Failed {
             error_kind: scripted_failure_kind(error_kind.as_ref()),
         }
-    }
-}
-
-/// Bundle fixture [`Resolution`]s into a [`ResolutionBatch`], carrying the
-/// `stopped_on_suspension` flag through unchanged — the batch-loop test sites'
-/// helper (§5.3 Stage 2b: producers emit `Resolution` directly, so fixtures
-/// build them through `ironclaw_loop_contracts::resolution::*`).
-pub fn resolution_batch_from_scripted(
-    resolutions: impl IntoIterator<Item = Resolution>,
-    stopped_on_suspension: bool,
-) -> ResolutionBatch {
-    ResolutionBatch {
-        resolutions: resolutions.into_iter().collect(),
-        stopped_on_suspension,
     }
 }
 
@@ -708,22 +651,6 @@ impl Default for LoopExecutionStateBuilder {
     }
 }
 
-/// Returns a state that has already consumed its one no-progress warning.
-///
-/// This exposes a stable scenario setup to downstream integration tests
-/// without making terminal-warning scheduler internals part of the production
-/// API.
-pub fn state_after_no_progress_warning_attempt(context: &LoopRunContext) -> LoopExecutionState {
-    let mut state = LoopExecutionState::initial_for_run(context);
-    let scheduled = state
-        .terminal_warning_state
-        .schedule(TerminalWarningObservation::no_progress(None, None));
-    assert!(scheduled); // safety: test-support scenario construction must fail loudly on invalid static setup.
-    state.terminal_warning_state.mark_delivered();
-    state.terminal_warning_state.clear_active();
-    state
-}
-
 impl LoopRunInfoPort for MockAgentLoopDriverHost {
     fn run_context(&self) -> &LoopRunContext {
         &self.run_context
@@ -815,9 +742,8 @@ impl ironclaw_loop_contracts::LoopInputPort for MockAgentLoopDriverHost {
         })
     }
 
-    async fn ack_inputs(&self, tokens: Vec<LoopInputAckToken>) -> Result<(), AgentLoopHostError> {
+    async fn ack_inputs(&self, _tokens: Vec<LoopInputAckToken>) -> Result<(), AgentLoopHostError> {
         self.record_call(MockHostCall::AckInputs);
-        lock_or_panic(&self.acked_tokens).extend(tokens);
         Ok(())
     }
 }
@@ -1179,17 +1105,6 @@ fn scripted_capability_outcome(
             )
             .resolution)
         }
-        ScriptedCapabilityOutcome::AuthRequired { gate_ref } => Ok(resolution::auth_required(
-            loop_gate_ref(&gate_ref),
-            Vec::new(),
-            "auth required".to_string(),
-            None,
-        )
-        .resolution),
-        ScriptedCapabilityOutcome::ResourceBlocked { gate_ref } => Ok(
-            resolution::resource_blocked(loop_gate_ref(&gate_ref), "resource blocked".to_string())
-                .resolution,
-        ),
         ScriptedCapabilityOutcome::AwaitDependentRun {
             gate_ref,
             result_ref,
@@ -1324,27 +1239,5 @@ mod tests {
         assert_eq!(approval.kind(), "blocked");
         assert!(approval.parks());
         assert!(!approval.is_suspension());
-    }
-
-    #[test]
-    fn resolution_batch_from_scripted_preserves_order_and_stop_flag() {
-        let batch = resolution_batch_from_scripted(
-            [
-                outcome(ScriptedCapabilityOutcome::completed("result:a")),
-                outcome(ScriptedCapabilityOutcome::AwaitDependentRun {
-                    gate_ref: "gate:dep-1".to_string(),
-                    result_ref: "result:dep-1".to_string(),
-                    byte_len: 0,
-                }),
-            ],
-            true,
-        );
-        assert!(batch.stopped_on_suspension);
-        assert_eq!(batch.resolutions.len(), 2);
-        assert_eq!(batch.resolutions[0].kind(), "done");
-        // AwaitDependentRun → Suspended: parks and is a suspension.
-        assert_eq!(batch.resolutions[1].kind(), "suspended");
-        assert!(batch.resolutions[1].parks());
-        assert!(batch.resolutions[1].is_suspension());
     }
 }

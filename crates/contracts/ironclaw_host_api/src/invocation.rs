@@ -188,11 +188,6 @@ pub struct Invocation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::InvocationId;
-
-    fn sample_scope() -> ResourceScope {
-        ResourceScope::local_default(UserId::new("user1").unwrap(), InvocationId::new()).unwrap()
-    }
 
     #[test]
     fn invocation_origin_serde_is_snake_case_tagged_and_roundtrips() {
@@ -290,44 +285,5 @@ mod tests {
         assert!(upper.contains("product"), "unexpected rejection: {upper}");
         assert!(ProductKind::new("settings").is_ok());
         assert!(RoutineId::new("heartbeat.30m").is_ok());
-    }
-
-    #[test]
-    fn activity_id_is_a_stable_carried_identity() {
-        // Idempotency turns on carrying the SAME id across a retry, so a parsed /
-        // reconstructed id must equal its origin (not a fresh mint).
-        let id = ActivityId::new();
-        let reparsed = ActivityId::parse(&id.to_string()).unwrap();
-        assert_eq!(id, reparsed);
-        assert_eq!(ActivityId::from_uuid(id.as_uuid()), id);
-    }
-
-    #[test]
-    fn invocation_carries_one_payload_for_each_origin() {
-        for origin in [
-            InvocationOrigin::LoopRun(RunId::new()),
-            InvocationOrigin::Product(ProductKind::new("settings").unwrap()),
-            InvocationOrigin::Automation(RoutineId::new("heartbeat").unwrap()),
-        ] {
-            let kind = origin.kind();
-            let inv = Invocation {
-                activity_id: ActivityId::new(),
-                capability: CapabilityId::new("shell.exec").unwrap(),
-                input: serde_json::json!({ "cmd": "echo hi" }),
-                scope: sample_scope(),
-                actor: Actor::Sealed(UserId::new("user1").unwrap()),
-                origin,
-                estimate: ResourceEstimate::default(),
-                correlation_id: CorrelationId::new(),
-                process_id: None,
-                parent_process_id: None,
-            };
-            // The payload shape is identical across origins — origin is one field,
-            // not a parallel type (§3.1, Mechanisms 2 & 4 dissolve).
-            assert_eq!(inv.origin.kind(), kind);
-            assert_eq!(inv.capability.as_str(), "shell.exec");
-            // Clone-equality holds (in-process payload, PartialEq).
-            assert_eq!(inv.clone(), inv);
-        }
     }
 }

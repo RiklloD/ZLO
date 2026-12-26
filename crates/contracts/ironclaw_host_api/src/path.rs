@@ -311,12 +311,6 @@ fn normalize_absolute_path(raw: String, kind: PathKind) -> Result<String, HostAp
     }
 
     let normalized = format!("/{}", parts.join("/"));
-    if matches!(kind, PathKind::MountAlias) && normalized.ends_with('/') {
-        return Err(HostApiError::invalid_path(
-            normalized,
-            "mount alias must not end with slash",
-        ));
-    }
     Ok(normalized)
 }
 

@@ -9,7 +9,8 @@
 
 use ironclaw_host_api::failure::categories::MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY;
 
-const GENERIC_FAILURE_SUMMARY: &str = "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
+const GENERIC_FAILURE_SUMMARY: &str =
+    "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
 
 #[test]
 fn failure_summary_covers_agent_loop_safe_summary_categories() {
@@ -119,7 +120,6 @@ fn failure_summary_covers_agent_loop_safe_summary_categories() {
 fn agent_loop_safe_summary_category_values_from_source() -> std::collections::BTreeSet<&'static str>
 {
     const MAPPING: &str = include_str!("../src/executor/mapping.rs");
-    const PROMPT: &str = include_str!("../src/executor/prompt.rs");
     let mut values = std::collections::BTreeSet::new();
     values.extend(fn_match_arm_string_values(
         MAPPING,
@@ -128,10 +128,6 @@ fn agent_loop_safe_summary_category_values_from_source() -> std::collections::BT
     values.extend(fn_match_arm_string_values(
         MAPPING,
         "model_error_failure_category",
-    ));
-    values.extend(fn_match_arm_string_values(
-        PROMPT,
-        "compaction_failure_category",
     ));
     values
 }

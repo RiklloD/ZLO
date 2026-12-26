@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     FilesystemAuthProductServices, credential_status_for_completed_flow,
-    domain::{
-        update_account_from_request, validate_account_update_target,
-        validate_bound_account_update_target, validate_manual_token_update_binding,
-        validate_new_credential_account,
-    },
     paths::{fs_error, interaction_path, manual_token_secret_handle},
     scope_matches,
+};
+use crate::domain::{
+    update_account_from_request, validate_account_update_target,
+    validate_bound_account_update_target, validate_manual_token_update_binding,
+    validate_new_credential_account,
 };
 use crate::{
     AuthChallenge, AuthInteractionId, AuthInteractionService, AuthProductError, CredentialAccount,

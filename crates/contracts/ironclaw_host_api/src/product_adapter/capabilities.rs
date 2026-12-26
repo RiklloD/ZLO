@@ -43,60 +43,7 @@ impl ProductAdapterCapabilities {
         }
     }
 
-    pub fn empty() -> Self {
-        Self::default()
-    }
-
     pub fn contains(&self, flag: ProductCapabilityFlag) -> bool {
         self.flags.contains(&flag)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = ProductCapabilityFlag> + '_ {
-        self.flags.iter().copied()
-    }
-
-    pub fn with(mut self, flag: ProductCapabilityFlag) -> Self {
-        self.flags.insert(flag);
-        self
-    }
-
-    pub fn without(mut self, flag: ProductCapabilityFlag) -> Self {
-        self.flags.remove(&flag);
-        self
-    }
-
-    /// Convenience preset for an external chat channel that reports delivery
-    /// status and supports inbound messages, commands, and attachments, plus
-    /// final-reply push (no progress push by default — opt-in per #3266).
-    pub fn external_channel_default() -> Self {
-        Self::new([
-            ProductCapabilityFlag::InboundMessages,
-            ProductCapabilityFlag::InboundCommands,
-            ProductCapabilityFlag::InboundAttachments,
-            ProductCapabilityFlag::ExternalFinalReplyPush,
-            ProductCapabilityFlag::DeliveryStatusReporting,
-        ])
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn external_channel_default_excludes_progress_and_gate_push() {
-        let caps = ProductAdapterCapabilities::external_channel_default();
-        assert!(!caps.contains(ProductCapabilityFlag::ExternalProgressPush));
-        assert!(!caps.contains(ProductCapabilityFlag::ExternalGatePush));
-        assert!(caps.contains(ProductCapabilityFlag::ExternalFinalReplyPush));
-    }
-
-    #[test]
-    fn capability_round_trips() {
-        let caps = ProductAdapterCapabilities::external_channel_default()
-            .with(ProductCapabilityFlag::ExternalProgressPush);
-        let json = serde_json::to_string(&caps).expect("serialize");
-        let parsed: ProductAdapterCapabilities = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(caps, parsed);
     }
 }

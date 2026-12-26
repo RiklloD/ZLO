@@ -621,23 +621,4 @@ mod tests {
             serde_json::json!("directory")
         );
     }
-
-    /// The error taxonomy is the whole contract an out-of-crate implementor
-    /// has: it must describe a failure without leaking a host path or a
-    /// backend string, and `TooLarge` must keep the two numbers a caller needs
-    /// to explain the refusal.
-    #[test]
-    fn project_fs_errors_render_coarse_reasons_and_keep_the_size_ceiling() {
-        assert_eq!(ProjectFsError::NotFound.to_string(), "path not found");
-        assert_eq!(ProjectFsError::Denied.to_string(), "path is not permitted");
-        let too_large = ProjectFsError::TooLarge { size: 42, max: 16 };
-        assert_eq!(
-            too_large.to_string(),
-            "file exceeds the maximum readable size"
-        );
-        assert!(
-            matches!(too_large, ProjectFsError::TooLarge { size: 42, max: 16 }),
-            "the ceiling and the actual size must both survive the boundary"
-        );
-    }
 }

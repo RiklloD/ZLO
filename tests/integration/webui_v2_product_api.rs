@@ -321,7 +321,7 @@ async fn operator_can_import_extension_bundle_through_production_webui_facade() 
     .await
     .expect("production Reborn runtime builds");
     let webui = runtime
-        .product_surface(None)
+        .product_surface()
         .expect("production product surface builds");
     let caller = ProductSurfaceCaller::new(tenant_id, user_id, Some(agent_id), None);
     let bundle = importable_extension_zip("webui-uploaded");
@@ -428,7 +428,7 @@ async fn production_runtime_canonicalizes_legacy_multi_row_extension_installs() 
     .await
     .expect("production Reborn runtime builds");
     let webui = runtime
-        .product_surface(None)
+        .product_surface()
         .expect("production product surface builds");
     let operator_caller =
         ProductSurfaceCaller::new(tenant_id.clone(), operator_id, Some(agent_id.clone()), None);
@@ -541,7 +541,7 @@ async fn production_runtime_canonicalizes_legacy_multi_row_extension_installs() 
     .await
     .expect("rebuilt production Reborn runtime builds");
     let rebuilt_webui = rebuilt_runtime
-        .product_surface(None)
+        .product_surface()
         .expect("rebuilt product surface builds");
 
     let store =
@@ -658,7 +658,7 @@ async fn production_runtime_restart_skips_installation_row_absent_from_catalog()
     .await
     .expect("production Reborn runtime builds");
     let webui = runtime
-        .product_surface(None)
+        .product_surface()
         .expect("production product surface builds");
     let operator_caller = ProductSurfaceCaller::new(
         tenant_id.clone(),
@@ -787,7 +787,7 @@ async fn production_runtime_restart_skips_installation_row_absent_from_catalog()
     .await
     .expect("rebuilt production Reborn runtime builds despite the orphan installation row");
     let rebuilt_webui = rebuilt_runtime
-        .product_surface(None)
+        .product_surface()
         .expect("rebuilt product surface builds");
 
     // The orphan row is preserved untouched (never deleted or rewritten) so
@@ -880,7 +880,7 @@ async fn users_and_operator_install_and_remove_independently_through_production_
     .await
     .expect("production Reborn runtime builds");
     let webui = runtime
-        .product_surface(None)
+        .product_surface()
         .expect("production product surface builds");
 
     let extension_id = "member-eviction-fixture";
@@ -1137,7 +1137,7 @@ async fn operator_lists_uninstalled_manifest_admin_configuration_with_secrets_re
     .await
     .expect("production Reborn runtime builds");
     let webui = runtime
-        .product_surface(None)
+        .product_surface()
         .expect("production product surface builds");
     let caller = ProductSurfaceCaller::new(tenant_id, user_id, Some(agent_id), None);
     let operator_router = webui_v2_router(WebUiV2State::new(
@@ -1280,7 +1280,7 @@ async fn operator_saves_admin_configuration_and_reads_back_new_redacted_revision
     .await
     .expect("production Reborn runtime builds");
     let webui = runtime
-        .product_surface(None)
+        .product_surface()
         .expect("production product surface builds");
     let caller = ProductSurfaceCaller::new(tenant_id, user_id, Some(agent_id), None)
         .with_operator_config(true);
@@ -1743,7 +1743,7 @@ impl AdminConfigurationFixture {
         .await
         .expect("production Reborn runtime builds");
         let webui = runtime
-            .product_surface(None)
+            .product_surface()
             .expect("production product surface builds");
         let caller = ProductSurfaceCaller::new(tenant_id, user_id, Some(agent_id), None);
         Self {
@@ -2576,7 +2576,7 @@ async fn browser_channel_notification_setup_round_trip_through_production_facade
     .await
     .expect("production Reborn runtime builds");
     let webui = runtime
-        .product_surface(None)
+        .product_surface()
         .expect("production product surface builds");
     let caller = ProductSurfaceCaller::new(
         tenant_id.clone(),

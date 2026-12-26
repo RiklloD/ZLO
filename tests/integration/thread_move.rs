@@ -134,7 +134,7 @@ impl Computer {
     fn surface(&self) -> HarnessResult<BoundProductSurface> {
         let (tenant, agent, user) = ids()?;
         Ok(BoundProductSurface::new(
-            self.runtime.product_surface(None)?,
+            self.runtime.product_surface()?,
             ProductSurfaceCaller::new(tenant, user, Some(agent), None),
         ))
     }

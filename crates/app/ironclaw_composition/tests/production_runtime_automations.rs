@@ -2,14 +2,9 @@
 //! asserts the automation service is reachable (no 503 `ServiceUnavailable`)
 //! when the production profile is used.
 //!
-//! This test lives in its own integration-test binary so cargo executes it
-//! sequentially with respect to lib unit tests.  The lib unit tests include
-//! `standalone_runtime_*` tests with hard 3-second `RunTimeout` budgets; if
-//! this production-runtime build runs in the same binary it starves those
-//! tests on parallel CPU-heavy builds.
-//!
-//! Gated on `libsql` because the production-runtime path under test requires
-//! the libsql substrate.
+//! Kept out of the lib unit-test binary: the `standalone_runtime_*` tests there
+//! have hard 3-second `RunTimeout` budgets, and this CPU-heavy production build
+//! would starve them.
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;
@@ -111,9 +106,7 @@ async fn production_runtime_webui_serves_automations_without_local_runtime() {
         .await
         .expect("production runtime builds");
 
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface builds");
+    let bundle = runtime.product_surface().expect("product surface builds");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-automation-prod-tenant").unwrap(),
         UserId::new("runtime-automation-prod-owner").unwrap(),

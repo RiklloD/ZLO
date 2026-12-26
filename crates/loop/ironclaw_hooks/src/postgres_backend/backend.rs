@@ -78,8 +78,8 @@ use rust_decimal::Decimal;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio_postgres::IsolationLevel;
 
-use crate::postgres_backend::hashing::{Digest, invocation_key_hash, scope_hash, value_key_hash};
 use crate::postgres_backend::schema::{INVOCATIONS_TABLE, VALUES_TABLE};
+use crate::predicate_hash::{Digest, invocation_key_hash, scope_hash, value_key_hash};
 
 /// Which typed table a record targets. Replaces the old `kind CHAR(1)`
 /// discriminator column: the table identity now carries the
@@ -154,16 +154,6 @@ impl PostgresPredicateStateBackend {
         self.pool.get().await.map_err(map_pool)
     }
 
-    /// Compute the wall-clock cutoff `now - window`. Delegates to the
-    /// **canonical** [`crate::predicate_state::window_cutoff`] (the
-    /// same function the libSQL backend uses) rather than reimplementing the
-    /// `Duration → cutoff` math, so the overflow/boundary behaviour — saturate
-    /// to `now` for windows beyond chrono's range, trim `occurred_at < cutoff`
-    /// strictly — is byte-for-byte identical across backends and can't drift.
-    fn cutoff(now: DateTime<Utc>, window: Duration) -> DateTime<Utc> {
-        window_cutoff(now, window)
-    }
-
     /// Shared transaction body for both record paths. The trim / dedup / cap
     /// / quota steps are identical across the two typed tables; only the
     /// INSERT column list and the final aggregate differ, expressed via
@@ -193,7 +183,7 @@ impl PostgresPredicateStateBackend {
             "value presence must match the value table"
         );
         let table = kind.table();
-        let cutoff = Self::cutoff(now, window);
+        let cutoff = window_cutoff(now, window);
         let mut client = self.client().await?;
         // READ COMMITTED + a transaction-scoped advisory lock keyed on the
         // bucket. The advisory lock serializes ALL writers to the same

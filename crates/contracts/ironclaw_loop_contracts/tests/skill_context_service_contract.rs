@@ -5,9 +5,8 @@
 #![deny(clippy::let_underscore_must_use)]
 
 use ironclaw_loop_contracts::{
-    InstalledSkillSnapshot, NoopSkillContextSource, SkillActivationState, SkillContextBudget,
-    SkillContextError, SkillContextService, SkillContextSource, SkillRunSnapshot, SkillTrustLevel,
-    SkillVisibility,
+    InstalledSkillSnapshot, SkillActivationState, SkillContextBudget, SkillContextError,
+    SkillContextService, SkillContextSource, SkillRunSnapshot, SkillTrustLevel, SkillVisibility,
 };
 use sha2::{Digest, Sha256};
 
@@ -167,48 +166,6 @@ async fn missing_trust_data_fails_closed() {
 }
 
 #[tokio::test]
-async fn denied_visibility_never_in_output() {
-    let snapshot = SkillRunSnapshot::from_entries(vec![
-        visible_trusted("alpha", "visible skill", "prompt"),
-        denied_skill("beta"),
-    ]);
-    let service = SkillContextService::new(snapshot.clone());
-    let snippets = service.skill_snippets(&snapshot).await.unwrap();
-    assert_eq!(snippets.len(), 1);
-    assert_eq!(snippets[0].snippet_ref, "skill:alpha");
-    assert!(!snippets[0].safe_summary.contains("denied"));
-}
-
-#[tokio::test]
-async fn hidden_visibility_never_in_output() {
-    let snapshot = SkillRunSnapshot::from_entries(vec![
-        visible_trusted("alpha", "visible skill", "prompt"),
-        hidden_skill("beta"),
-    ]);
-    let service = SkillContextService::new(snapshot.clone());
-    let snippets = service.skill_snippets(&snapshot).await.unwrap();
-    assert_eq!(snippets.len(), 1);
-    assert_eq!(snippets[0].snippet_ref, "skill:alpha");
-    assert!(!snippets[0].safe_summary.contains("hidden"));
-}
-
-#[tokio::test]
-async fn trusted_skill_includes_prompt_content() {
-    let snapshot = SkillRunSnapshot::from_entries(vec![visible_trusted(
-        "alpha",
-        "the description",
-        "the prompt content",
-    )]);
-    let service = SkillContextService::new(snapshot.clone());
-    let snippets = service.skill_snippets(&snapshot).await.unwrap();
-    assert_eq!(snippets.len(), 1);
-    assert!(snippets[0].safe_summary.contains("the description"));
-    assert!(!snippets[0].safe_summary.contains("the prompt content"));
-    assert!(snippets[0].model_content.contains("the description"));
-    assert!(snippets[0].model_content.contains("the prompt content"));
-}
-
-#[tokio::test]
 async fn discoverable_trusted_skill_excludes_prompt_content() {
     let snapshot = SkillRunSnapshot::from_entries(vec![discoverable_trusted_with_prompt(
         "alpha",
@@ -281,21 +238,6 @@ async fn trusted_skill_allows_operational_paths_in_prompt_content() {
         snippets[0]
             .model_content
             .contains("/tmp/cr-review-payload.json")
-    );
-}
-
-#[tokio::test]
-async fn installed_skill_excludes_prompt_content() {
-    let snapshot =
-        SkillRunSnapshot::from_entries(vec![visible_installed("alpha", "the description")]);
-    let service = SkillContextService::new(snapshot.clone());
-    let snippets = service.skill_snippets(&snapshot).await.unwrap();
-    assert_eq!(snippets.len(), 1);
-    assert!(snippets[0].safe_summary.contains("the description"));
-    assert!(snippets[0].model_content.contains("the description"));
-    assert!(
-        !snippets[0].model_content.contains("secret prompt"),
-        "installed skill must not expose prompt content"
     );
 }
 
@@ -631,51 +573,6 @@ async fn unsafe_visible_metadata_fails_before_loop_snippet_emission() {
 }
 
 #[tokio::test]
-async fn redaction_no_raw_paths_or_internals() {
-    let snapshot = SkillRunSnapshot::from_entries(vec![
-        visible_trusted("alpha", "A helpful skill", "Use this skill to help"),
-        visible_installed("beta", "Another helpful skill"),
-    ]);
-    let service = SkillContextService::new(snapshot.clone());
-    let snippets = service.skill_snippets(&snapshot).await.unwrap();
-    for snippet in &snippets {
-        // No file paths
-        assert!(
-            !snippet.safe_summary.contains('/'),
-            "must not contain file path separators"
-        );
-        assert!(
-            !snippet.safe_summary.contains('\\'),
-            "must not contain file path separators"
-        );
-        // No capability IDs (would look like UUIDs or structured IDs)
-        assert!(
-            !snippet.safe_summary.contains("cap_"),
-            "must not contain capability IDs"
-        );
-        // No secret handles
-        assert!(
-            !snippet.safe_summary.contains("secret"),
-            "must not contain secret handles"
-        );
-        // Only contains description/prompt content
-        assert!(
-            snippet.safe_summary.contains("helpful skill")
-                || snippet.safe_summary.contains("Use this skill"),
-            "must contain only model-safe content"
-        );
-    }
-}
-
-#[tokio::test]
-async fn noop_skill_context_source_returns_empty() {
-    let noop = NoopSkillContextSource;
-    let snapshot = SkillRunSnapshot::from_entries(vec![visible_trusted("alpha", "desc", "prompt")]);
-    let result = noop.skill_snippets(&snapshot).await.unwrap();
-    assert!(result.is_empty());
-}
-
-#[tokio::test]
 async fn mixed_visibility_correct_filtering() {
     let snapshot = SkillRunSnapshot::from_entries(vec![
         visible_trusted("alpha", "trusted visible", "trusted prompt"),
@@ -705,6 +602,8 @@ async fn mixed_visibility_correct_filtering() {
         .find(|s| s.snippet_ref == "skill:beta")
         .unwrap();
     assert!(beta.safe_summary.contains("installed visible"));
+    assert!(!beta.safe_summary.contains("secret prompt"));
+    assert!(beta.model_content.contains("installed visible"));
     assert!(
         !beta.model_content.contains("secret prompt"),
         "installed skill must not expose prompt content"

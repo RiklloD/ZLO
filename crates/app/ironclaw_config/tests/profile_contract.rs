@@ -148,11 +148,6 @@ fn profile_predicates_capture_hosted_volume_local_runtime_contract() {
 }
 
 #[test]
-fn profile_default_is_standalone_for_explicit_binary_invocations() {
-    assert_eq!(RebornProfile::default(), RebornProfile::Standalone);
-}
-
-#[test]
 fn invalid_profile_is_rejected() {
     let err = RebornProfile::from_str("prod").expect_err("invalid profile should fail");
 

@@ -342,9 +342,7 @@ mod tests {
                     instance_id: ExtensionInstanceId::new(format!("{provider}:install"))
                         .expect("instance id"),
                 },
-                display_name: provider.to_string(),
                 capabilities: vec![descriptor],
-                channel: None,
             },
             adapter,
         })

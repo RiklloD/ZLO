@@ -35,23 +35,33 @@ impl RebornRuntime {
         &self.readiness
     }
 
-    /// Build the canonical product surface over this runtime graph.
+    /// The canonical product surface over this runtime graph: one, built by
+    /// the first caller and shared by all (channels, WebUI, the
+    /// OpenAI-compatible routes).
     ///
-    /// The returned surface reuses this runtime's thread service, turn
-    /// coordinator, projection stream, product-auth services, lifecycle/admin
-    /// ports, and product capability invoker. Consumers should use this handle
-    /// instead of assembling product-facing services from runtime internals.
-    pub fn product_surface(
-        &self,
-        event_stream: Option<Arc<dyn ProjectionStream>>,
-    ) -> Result<Arc<dyn ProductSurface>, RebornBuildError> {
-        let channel_connection = self.generic_channel_connection_facade();
-        crate::product_surface::build_product_surface_with_channel_connection(
+    /// It reuses this runtime's thread service, turn coordinator, projection
+    /// stream, product-auth services, lifecycle/admin ports, and product
+    /// capability invoker. Consumers should use this handle instead of
+    /// assembling product-facing services from runtime internals.
+    ///
+    /// Building it starts the work around finished turns (titles, results,
+    /// notes, history), which asks paid models: a second surface would do it
+    /// all again. That work holds the surface weakly, so the runtime keeps it.
+    pub fn product_surface(&self) -> Result<Arc<dyn ProductSurface>, RebornBuildError> {
+        let mut shared = self
+            .shared_product_surface
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(surface) = shared.as_ref() {
+            return Ok(Arc::clone(surface));
+        }
+        let surface = crate::product_surface::build_product_surface_with_channel_connection(
             self,
-            event_stream,
-            channel_connection,
+            self.generic_channel_connection_facade(),
             Vec::new(),
-        )
+        )?;
+        *shared = Some(Arc::clone(&surface));
+        Ok(surface)
     }
 
     pub(crate) fn ironhub_link_service(

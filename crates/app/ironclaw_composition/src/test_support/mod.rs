@@ -282,6 +282,8 @@ pub use outbound_delivery::{
 };
 pub use project_create::PROJECT_CREATE_CAPABILITY_ID;
 pub use projection::build_product_event_stream_for_test;
+#[cfg(feature = "test-support")]
+pub use projection::runtime_event_sink_for_test;
 pub use refreshing_capability_port::{
     ExtensionManagementTestHandle, RefreshingCapabilityPortTestParts,
     build_extension_management_for_test, create_refreshing_capability_port_for_test,

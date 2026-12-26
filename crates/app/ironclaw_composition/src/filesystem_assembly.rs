@@ -136,6 +136,7 @@ pub(crate) async fn build_default_database_roots(
     root: &Path,
     composite: &mut CompositeRootFilesystem,
 ) -> Result<DurableBackend, RebornBuildError> {
+    ironclaw_libsql_runtime::read_ahead_once(&standalone_db_path(root));
     let db = open_standalone_libsql_database(root).await?;
     let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db)?);
     let database = Arc::new(LibSqlRootFilesystem::from_runtime(Arc::clone(&runtime)));

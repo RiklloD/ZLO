@@ -80,8 +80,7 @@ use self::surface_snapshot::{
 
 use self::dispatch_records::*;
 pub use self::factory::{
-    DecoratingLoopCapabilityPortFactory, HostRuntimeLoopCapabilityPortFactory,
-    LoopCapabilityPortDecorator, LoopCapabilityPortFactory,
+    HostRuntimeLoopCapabilityPortFactory, LoopCapabilityPortDecorator, LoopCapabilityPortFactory,
 };
 use self::failure_preview::*;
 use self::gate_stores::*;

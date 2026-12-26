@@ -548,8 +548,8 @@ fn credential_setup_requires_stored_scopes(setup: &RuntimeCredentialAccountSetup
     match setup {
         RuntimeCredentialAccountSetup::OAuth { .. } => true,
         // A linked device holds the account's own authority; there is no scope
-        // parameter to store or intersect against (see
-        // `VendorAuthRecipe::scope_ceiling`, which is empty for `device_link`).
+        // parameter to store or intersect against (the
+        // `device_link` recipe has no scopes).
         RuntimeCredentialAccountSetup::ManualToken
         | RuntimeCredentialAccountSetup::Pairing
         | RuntimeCredentialAccountSetup::DeviceLink

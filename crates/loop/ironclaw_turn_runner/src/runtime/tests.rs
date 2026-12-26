@@ -32,8 +32,8 @@ use ironclaw_loop_contracts::{
 use ironclaw_turns::{TurnId, TurnRunId, TurnScope};
 
 use ironclaw_loop_host::{
-    CapabilityResolveError, CapabilitySurfaceProfileResolver, DecoratingLoopCapabilityPortFactory,
-    LoopCapabilityPortDecorator, LoopCapabilityPortFactory,
+    CapabilityResolveError, CapabilitySurfaceProfileResolver, LoopCapabilityPortDecorator,
+    LoopCapabilityPortFactory,
 };
 
 #[test]
@@ -179,20 +179,6 @@ async fn scheduled_trigger_run_context() -> LoopRunContext {
     test_run_context_with_resolved_profile(resolved)
 }
 
-struct FailingFactory {
-    error: AgentLoopHostError,
-}
-
-#[async_trait]
-impl LoopCapabilityPortFactory for FailingFactory {
-    async fn create_capability_port(
-        &self,
-        _run_context: &LoopRunContext,
-    ) -> Result<Arc<dyn LoopCapabilityPort>, AgentLoopHostError> {
-        Err(self.error.clone())
-    }
-}
-
 struct InnerPort {
     label: &'static str,
     log: Arc<Mutex<Vec<&'static str>>>,
@@ -230,112 +216,6 @@ impl LoopCapabilityPort for InnerPort {
             format!("{label} unused", label = self.label),
         ))
     }
-}
-
-struct LoggingDecorator {
-    label: &'static str,
-    log: Arc<Mutex<Vec<&'static str>>>,
-}
-
-impl LoopCapabilityPortDecorator for LoggingDecorator {
-    fn decorate(
-        &self,
-        _run_context: &LoopRunContext,
-        inner: Arc<dyn LoopCapabilityPort>,
-    ) -> Arc<dyn LoopCapabilityPort> {
-        Arc::new(LoggingDecoratorPort {
-            label: self.label,
-            log: Arc::clone(&self.log),
-            inner,
-        })
-    }
-}
-
-struct LoggingDecoratorPort {
-    label: &'static str,
-    log: Arc<Mutex<Vec<&'static str>>>,
-    inner: Arc<dyn LoopCapabilityPort>,
-}
-
-#[async_trait]
-impl LoopCapabilityPort for LoggingDecoratorPort {
-    async fn visible_capabilities(
-        &self,
-        request: VisibleCapabilityRequest,
-    ) -> Result<VisibleCapabilitySurface, AgentLoopHostError> {
-        self.log.lock().unwrap().push(self.label);
-        self.inner.visible_capabilities(request).await
-    }
-
-    async fn invoke_capability(
-        &self,
-        request: LoopRequest,
-    ) -> Result<Resolution, AgentLoopHostError> {
-        self.log.lock().unwrap().push(self.label);
-        self.inner.invoke_capability(request).await
-    }
-
-    async fn invoke_capability_batch(
-        &self,
-        request: LoopRequestBatch,
-    ) -> Result<ResolutionBatch, AgentLoopHostError> {
-        self.log.lock().unwrap().push(self.label);
-        self.inner.invoke_capability_batch(request).await
-    }
-}
-
-#[tokio::test]
-async fn decorating_factory_applies_layers_in_order() {
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let inner = Arc::new(InnerPort {
-        label: "inner",
-        log: Arc::clone(&log),
-    });
-    let factory = DecoratingLoopCapabilityPortFactory::new(Arc::new(StaticFactory { port: inner }))
-        .with_decorator(Arc::new(LoggingDecorator {
-            label: "first",
-            log: Arc::clone(&log),
-        }))
-        .with_decorator(Arc::new(LoggingDecorator {
-            label: "second",
-            log: Arc::clone(&log),
-        }));
-
-    let port = factory
-        .create_capability_port(&test_run_context().await)
-        .await
-        .expect("decorated capability port");
-
-    let error = match port.visible_capabilities(VisibleCapabilityRequest).await {
-        Ok(_) => panic!("inner port should fail"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::Unavailable);
-    assert_eq!(&*log.lock().unwrap(), &["second", "first", "inner"]);
-}
-
-#[tokio::test]
-async fn decorating_factory_propagates_inner_error() {
-    let decorate_calls = Arc::new(AtomicUsize::new(0));
-    let factory = DecoratingLoopCapabilityPortFactory::new(Arc::new(FailingFactory {
-        error: AgentLoopHostError::new(AgentLoopHostErrorKind::Unavailable, "inner factory failed"),
-    }))
-    .with_decorator(Arc::new(NoopDecorator {
-        decorate_calls: Arc::clone(&decorate_calls),
-    }));
-
-    let error = match factory
-        .create_capability_port(&test_run_context().await)
-        .await
-    {
-        Ok(_) => panic!("inner error should propagate"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::Unavailable);
-    assert_eq!(error.safe_summary, "inner factory failed");
-    assert_eq!(decorate_calls.load(Ordering::SeqCst), 0);
 }
 
 struct StaticFactory {

@@ -8,7 +8,7 @@ use ironclaw_host_api::turn::{LoopMessageRef, TurnRunId, TurnScope};
 
 use super::error::AgentLoopHostError;
 use super::model::PromptMode;
-use super::refs::{LoopInputCursorToken, origin_input_cursor_token};
+use super::refs::LoopInputCursorToken;
 use super::run_context::LoopRunContext;
 use crate::{
     SkillTrustLevel,
@@ -141,7 +141,7 @@ impl LoopInputCursor {
         Self {
             scope: context.scope.clone(),
             run_id: context.run_id,
-            token: origin_input_cursor_token(),
+            token: LoopInputCursorToken::origin(),
         }
     }
 

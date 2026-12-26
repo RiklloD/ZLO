@@ -80,7 +80,8 @@ pub fn could_come(s: zlo.State, whose: Option<str>) -> Vec<Could> {
     out
 }
 
-/// What stands over the history of `whose` now; `every` step where the person asked for all.
+/// What stands over the history of `whose` now; `every` step where the person asked for all. What came in is not in it
+/// yet: that goes through every result there is, and is made anew only where the map changed (`ledger.refresh`).
 pub fn top(s: zlo.State, whose: Option<str>, every: bool) -> Top {
     let next = could_come(s, whose)
     let all = next.len()
@@ -100,7 +101,7 @@ pub fn top(s: zlo.State, whose: Option<str>, every: bool) -> Top {
     let busy = works.len()
     if whose is .None && busy > WORKS + 1 { works.truncate(WORKS) }
     Top {
-        next_more: all - next.len(), next, coming, coming_more, works_more: busy - works.len(), works, came: zlo.mission.day.came(s, whose)
+        next_more: all - next.len(), next, coming, coming_more, works_more: busy - works.len(), works
         gone: s.mission.rest.gone, today: s.zone.day(s.wall_ms)
     }
 }

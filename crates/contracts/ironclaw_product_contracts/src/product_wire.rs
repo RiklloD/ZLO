@@ -329,17 +329,6 @@ pub struct RebornServiceLifecycleResponse {
     pub remediation: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RebornChannelConnectAction {
-    pub title: String,
-    pub instructions: String,
-    #[serde(rename = "input_placeholder")]
-    pub input_placeholder: String,
-    pub submit_label: String,
-    pub success_message: String,
-    pub error_message: String,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebornDeleteThreadRequest {
     pub thread_id: String,
@@ -1524,11 +1513,6 @@ pub struct RebornExtensionOnboardingPayload {
 }
 
 /// WebUI v2 setup projection for extension lifecycle.
-///
-/// This intentionally uses the v2 `phase`/`blockers` lifecycle contract and
-/// omits the legacy `status` field from the earlier unimplemented route shape.
-/// The live browser consumer still uses the v1 setup route, so this v2 contract
-/// can become lifecycle-native before it has compatibility consumers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebornSetupExtensionResponse {
     pub package_ref: LifecyclePackageRef,

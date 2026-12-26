@@ -68,7 +68,7 @@ owner, and a deleted one fails until its entry goes.
 | Sub-owner | Owns | Never contains | Files |
 |---|---|---|---|
 | `core-contract` | The `LlmProvider` trait, the request/response vocabulary, the error taxonomy, the config types, shared HTTP hardening, and the factory that assembles everything | A vendor protocol, or reliability behavior | `lib.rs`, `provider.rs`, `agent_message.rs`, `error.rs`, `config.rs`, `url_check.rs` |
-| `providers` | One concrete `LlmProvider` per vendor and the protocol shims used by that vendor alone | Cross-provider normalization (that is `normalization`), or credential lifecycle (that is `auth-sessions`) | `nearai_chat.rs`, `rig_adapter.rs`, `rig_adapter/convert.rs`, `rig_adapter/errors.rs`, `rig_adapter/live.rs`, `rig_adapter/live/answer.rs`, `rig_adapter/models_endpoint.rs`, `rig_adapter/provider_impl.rs`, `rig_adapter/request.rs`, `gemini_oauth.rs`, `codex_chatgpt.rs`, `bedrock.rs`, `openai_codex_provider.rs`, `anthropic_oauth.rs`, `anthropic_oauth/stream.rs`, `bedrock/prompt_cache.rs`, `github_copilot.rs`, `github_copilot/tests.rs`, `nearai_tool_message_flattening.rs`, `responses_reasoning.rs`, `anthropic_thinking.rs` |
+| `providers` | One concrete `LlmProvider` per vendor and the protocol shims used by that vendor alone | Cross-provider normalization (that is `normalization`), or credential lifecycle (that is `auth-sessions`) | `nearai_chat.rs`, `rig_adapter.rs`, `rig_adapter/convert.rs`, `rig_adapter/errors.rs`, `rig_adapter/live.rs`, `rig_adapter/live/answer.rs`, `rig_adapter/models_endpoint.rs`, `rig_adapter/provider_impl.rs`, `rig_adapter/request.rs`, `gemini_oauth.rs`, `codex_chatgpt.rs`, `bedrock.rs`, `openai_codex_provider.rs`, `anthropic_oauth.rs`, `anthropic_oauth/stream.rs`, `anthropic_oauth/prompt_cache.rs`, `bedrock/prompt_cache.rs`, `github_copilot.rs`, `github_copilot/tests.rs`, `nearai_tool_message_flattening.rs`, `responses_reasoning.rs`, `anthropic_thinking.rs` |
 | `auth-sessions` | Acquiring, persisting, refreshing and revoking provider credentials | Request/response shaping | `auth.rs`, `session.rs`, `openai_codex_session.rs`, `chatgpt_plan.rs`, `github_copilot_auth.rs`, `codex_auth.rs`, `token_refreshing.rs` |
 | `registry` | The **provider** catalog: definitions, protocols, base-URL and api-key resolution | Model facts (that is `model-catalog`) | `registry.rs`, `resolution.rs`, `resolution/tests.rs` |
 | `decorators` | Anything that wraps `dyn LlmProvider` and is not credential work: retry, breaker, failover, cache, hot-reload, cost routing | Vendor protocol | `retry.rs`, `circuit_breaker.rs`, `failover.rs`, `response_cache.rs`, `runtime.rs`, `smart_routing.rs`, `provider_routing.rs` |
@@ -429,8 +429,15 @@ Both Anthropic credentials go through one transport, `anthropic_oauth.rs`
 (`AnthropicProvider::build_request`), which emits explicit `cache_control`
 breakpoints when `cache_retention` (env: `ANTHROPIC_CACHE_RETENTION`, default
 `short`) is not `none` (#6984): system prompt block, last tool definition, and
-the last content block of the last message, all carrying the retention TTL
-(`{"type":"ephemeral"}` for short, `+ "ttl":"1h"` for long). Every entry point
+the last content block the next request will repeat, all carrying the retention
+TTL (`{"type":"ephemeral"}` for short, `+ "ttl":"1h"` for long). That last one
+is the block before the trailing `Role::HostReminder` guidance: recalled memory
+and the clock are rebuilt for every request, so an entry that contained them
+could never be read. `anthropic_oauth/prompt_cache.rs` gives reminders a text
+block of their own to make room for it. The fourth and last allowed
+breakpoint sits 15 positions before it in longer conversations, because the
+API looks back only 20 positions from each, and the host shortens tool results
+close to the tail (`SECOND_BREAKPOINT_DISTANCE`). Every entry point
 — buffered and streamed, with and without tools — builds its request there, so
 streamed calls carry the same breakpoints as buffered ones (before the shared
 builder, the OAuth streamed paths sent none, and API keys went through rig's

@@ -24,8 +24,6 @@ pub(crate) trait ContextStrategy: Send + Sync {
     async fn plan_context_request(&self, state: &LoopExecutionState) -> ContextPlan;
 }
 
-fn _assert_object_safe(_: &dyn ContextStrategy) {}
-
 pub(crate) struct ContextPlan {
     pub(crate) request: LoopPromptBundleRequest,
     pub(crate) emitted_admission_control: bool,
@@ -274,11 +272,6 @@ mod tests {
             },
         };
         LoopRunContext::new(scope, TurnId::new(), TurnRunId::new(), resolved_run_profile)
-    }
-
-    #[test]
-    fn default_max_messages_is_five_hundred_twelve() {
-        assert_eq!(DefaultContextStrategy::default().max_messages, 512);
     }
 
     #[tokio::test]

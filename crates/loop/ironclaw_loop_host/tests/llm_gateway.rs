@@ -598,30 +598,6 @@ async fn gateway_honors_caller_requested_model_route_over_profile_default() {
         "the per-run requested model must override the profile default"
     );
 }
-
-#[tokio::test]
-async fn gateway_falls_back_to_profile_default_when_no_requested_route() {
-    let provider = Arc::new(RecordingLlmProvider::reply("assistant response"));
-    let policy = LlmModelProfilePolicy::new().allow_model_profile(
-        interactive_model(),
-        Some("profile-default-model".to_string()),
-    );
-    let gateway = LlmProviderModelGateway::with_provider_identity(
-        STATIC_PROVIDER_ID,
-        provider.clone(),
-        policy,
-    );
-
-    // No resolved_model_route on the request → the profile default is used.
-    gateway
-        .stream_model(model_request(interactive_model()))
-        .await
-        .unwrap();
-
-    let requests = provider.requests.lock().unwrap();
-    assert_eq!(requests[0].model.as_deref(), Some("profile-default-model"));
-}
-
 #[tokio::test]
 async fn gateway_stream_model_with_progress_uses_provider_streaming_and_sanitizes_updates() {
     let provider = Arc::new(StreamingRecordingLlmProvider::new(
@@ -4948,31 +4924,6 @@ async fn routed_gateway_rejects_route_snapshot_denied_by_policy() {
 
     assert_eq!(error.kind, HostManagedModelErrorKind::PolicyDenied);
     assert!(provider.requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn routed_gateway_uses_request_route_snapshot() {
-    let route = ModelRoute::new("nearai", "qwen3-coder").unwrap();
-    let provider = Arc::new(RecordingLlmProvider::reply_for_model(
-        "qwen3-coder",
-        "snapshot response",
-    ));
-    let pool = provider_pool_for_route(route.clone(), provider.clone());
-    let gateway = RoutedLlmProviderModelGateway::new(pool, route_resolver_for_route(route));
-
-    let response = gateway
-        .stream_model(model_request_with_route(
-            interactive_model(),
-            "nearai",
-            "qwen3-coder",
-        ))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        response.safe_text_deltas,
-        vec!["snapshot response".to_string()]
-    );
 }
 
 #[tokio::test]

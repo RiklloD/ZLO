@@ -996,6 +996,7 @@ mod tests {
         let recovered = runtime
             .recover_expired_process_leases(crate::RecoverExpiredProcessLeasesRequest {
                 now: chrono::Utc::now() + chrono::Duration::hours(1),
+                ended_workers: Vec::new(),
                 scope_filter: Some(scope.clone()),
                 process_kind_filter: None,
             })
@@ -1081,6 +1082,7 @@ mod tests {
             let recovered = runtime
                 .recover_expired_process_leases(crate::RecoverExpiredProcessLeasesRequest {
                     now: chrono::Utc::now() + chrono::Duration::hours(1 + attempt as i64),
+                    ended_workers: Vec::new(),
                     scope_filter: Some(scope.clone()),
                     process_kind_filter: None,
                 })

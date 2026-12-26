@@ -279,14 +279,6 @@ pub fn parse_product_slash_command(
     if command_slice.contains('@') {
         return Ok(None);
     }
-    validate_command_name(command_slice)
-        .map_err(|error| ProductSlashCommandParseError::InvalidPayload(error.to_string()))?;
-    validate_payload_string(
-        "command arguments",
-        arguments_slice,
-        COMMAND_ARGUMENTS_MAX_BYTES,
-    )
-    .map_err(|error| ProductSlashCommandParseError::InvalidPayload(error.to_string()))?;
 
     let command = command_slice.to_ascii_lowercase();
     let arguments = arguments_slice.to_string();
@@ -612,16 +604,6 @@ impl<'de> Deserialize<'de> for ProjectionSubscriptionPayload {
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ProductControlActionPayload {
     CancelRun { run_id: TurnRunId },
-}
-
-impl ProductControlActionPayload {
-    pub fn cancel_run(run_id: &str) -> Result<Self, ProductAdapterError> {
-        let run_id =
-            TurnRunId::parse(run_id).map_err(|_| ProductAdapterError::MalformedInboundPayload {
-                reason: RedactedString::new("invalid run id"),
-            })?;
-        Ok(Self::CancelRun { run_id })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1081,14 +1063,6 @@ impl ProductRejectionKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InboundRetryDisposition {
-    DoNotRetry,
-    Retry,
-    ReplayPrior,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ProductCommandResultPayload(Value);
@@ -1179,18 +1153,6 @@ impl ProductInboundAck {
             Self::Rejected(rejection) => {
                 rejection.disposition == ProductRejectionDisposition::Permanent
             }
-        }
-    }
-
-    pub fn retry_disposition(&self) -> InboundRetryDisposition {
-        match self {
-            Self::Rejected(rejection)
-                if rejection.disposition == ProductRejectionDisposition::Retryable =>
-            {
-                InboundRetryDisposition::Retry
-            }
-            Self::Duplicate { .. } => InboundRetryDisposition::ReplayPrior,
-            _ => InboundRetryDisposition::DoNotRetry,
         }
     }
 }

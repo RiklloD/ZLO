@@ -7,7 +7,6 @@ use ironclaw_loop_contracts::{
     LoopInlineMessageRole, LoopPromptBundle, LoopPromptBundleRequest, LoopPromptPort,
     LoopRunContext, sanitize_model_visible_text,
 };
-use ironclaw_turns::TurnRunId;
 
 use crate::model_capability_view::intersect_model_capability_view;
 
@@ -255,14 +254,11 @@ fn log_dropped_subagent_prompt_capabilities(dropped_capabilities: &[CapabilityId
     );
 }
 
-pub fn subagent_run_id_from_context(run_context: &LoopRunContext) -> TurnRunId {
-    run_context.run_id
-}
-
 #[cfg(test)]
 mod tests {
     use ironclaw_host_api::ids::CapabilityId;
     use ironclaw_loop_contracts::{LoopInlineMessageRole, LoopModelCapabilityView};
+    use ironclaw_turns::TurnRunId;
     use std::collections::BTreeSet;
     use tracing_test::traced_test;
 
@@ -570,46 +566,6 @@ mod tests {
         .expect("sanitized formatted goal should fit");
 
         assert_eq!(goal.safe_body.as_str(), expected);
-    }
-
-    #[test]
-    fn capability_view_uses_allowlist_ordered_by_capability_id() {
-        let material = SubagentPromptMaterial {
-            direction_markdown: "direction".to_string(),
-            goal: SubagentPromptGoal {
-                task: "task".to_string(),
-                handoff: None,
-            },
-            allowed_capabilities: BTreeSet::from([cap("demo.write"), cap("demo.read")]),
-        };
-        let view = LoopModelCapabilityView {
-            visible_capability_ids: material.allowed_capabilities.into_iter().collect(),
-        };
-
-        assert_eq!(
-            view.visible_capability_ids
-                .iter()
-                .map(CapabilityId::as_str)
-                .collect::<Vec<_>>(),
-            vec!["demo.read", "demo.write"]
-        );
-    }
-
-    #[test]
-    fn capability_view_with_no_existing_surface_returns_full_allowlist() {
-        let view = intersect_model_capability_view(
-            BTreeSet::from([cap("demo.write"), cap("demo.read")]),
-            None,
-        )
-        .view;
-
-        assert_eq!(
-            view.visible_capability_ids
-                .iter()
-                .map(CapabilityId::as_str)
-                .collect::<Vec<_>>(),
-            vec!["demo.read", "demo.write"]
-        );
     }
 
     #[traced_test]

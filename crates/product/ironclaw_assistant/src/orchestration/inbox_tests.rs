@@ -20,6 +20,8 @@ use crate::orchestration::OrchestratedProductSurface;
 struct Inner;
 
 static TASK_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The calls that found no title model, for the "unset" thread.
+static UNSET_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Exchanges about deploys after the first one in the "chat" timeline.
 static LATER_EXCHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// The task model takes its time, so turns can complete during a call.
@@ -38,8 +40,9 @@ impl ProductSurface for Inner {
         let asked: TaskCompletionRequest = serde_json::from_value(request.input).unwrap();
         assert_eq!(asked.task, BackgroundTask::ThreadTitles);
         // The "unset" thread's backend has no title model: no text, as
-        // the operator answers then. Not counted: the other test counts.
+        // the operator answers then. Counted apart: the other test counts.
         if asked.prompt.contains("Harden my fedora box") {
+            UNSET_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return Ok(ProductSurfaceInvokeResponse {
                 output: json!({"text": null}),
             });
@@ -917,7 +920,7 @@ async fn completed_turns_title_a_thread_and_retitle_it_every_three_replies() {
     let hints = Arc::new(hints);
     // Whether a hint reaches the person's stream within a moment.
     let hinted = || async { tokio::time::timeout(moment, stream.next()).await.is_ok() };
-    let titler = title_on_completion(&engine, &surface, Some(hints));
+    let titler = title_on_completion(&engine, &surface, Some(hints), Default::default());
     for _ in 0..300 {
         if calls() == 1 {
             break;
@@ -1027,8 +1030,9 @@ async fn completed_turns_title_a_thread_and_retitle_it_every_three_replies() {
 
 /// Regression: with no "Thread titles" model set (a fresh computer has no
 /// `task_models.json`), a CLI thread stayed "New conversation" for good.
-/// It is named from the first message instead, with no reply count, so the
-/// next reply still asks the model.
+/// It is named from the first message instead, and the next reply still asks
+/// the model. A start does not: it asked again for every such thread, every
+/// time.
 #[tokio::test]
 async fn a_thread_is_named_from_its_first_message_when_no_title_model_answers() {
     let dir = tempfile::tempdir().unwrap();
@@ -1054,27 +1058,59 @@ async fn a_thread_is_named_from_its_first_message_when_no_title_model_answers() 
         None,
     ));
     let surface: Arc<dyn ProductSurface> = orchestrated.clone();
-    let titler = title_on_completion(&engine, &surface, None);
-    engine
-        .turn_finished(
-            &thread,
-            Some("r1".into()),
-            TurnOutcome::completed(None),
-            now_ms(),
-        )
-        .await;
+    let before = UNSET_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    let calls = || UNSET_CALLS.load(std::sync::atomic::Ordering::SeqCst) - before;
     let owner = ProfileOwner::from(&scope);
-    let mut saved = None;
+    // A name from the first words, saved without a count (as older versions
+    // left every thread no model answered for).
+    let named = SavedTitle {
+        title: "Harden my fedora box".into(),
+        replies: None,
+    };
+    let store = engine.store();
+    let saved = store.inbox_set_title(&owner, &thread, &named, None, now_ms());
+    assert!(saved.await.unwrap());
+    let reply = |run: &'static str| {
+        let (engine, thread) = (Arc::clone(&engine), thread.clone());
+        async move {
+            let done = TurnOutcome::completed(None);
+            let run = Some(run.to_string());
+            engine.turn_finished(&thread, run, done, now_ms()).await;
+        }
+    };
+    reply("r1").await;
+
+    // Each start looks once at what no titler saw.
+    let starts = |n: usize| {
+        let (engine, surface) = (Arc::clone(&engine), Arc::clone(&surface));
+        async move {
+            for _ in 0..n {
+                let titler = ThreadTitler::new(
+                    Arc::downgrade(&engine),
+                    Arc::downgrade(&surface),
+                    None, // no hints
+                );
+                Arc::new(titler).scan_recent().await.unwrap();
+            }
+        }
+    };
+    starts(3).await;
+    assert_eq!(calls(), 1, "a start asks once, the next ones do not");
+    let kept = store.inbox_title(&owner, &thread).await.unwrap().unwrap();
+    assert_eq!(kept.title, "Harden my fedora box");
+
+    // The next reply asks again, and that is not repeated at a start either.
+    let titler = title_on_completion(&engine, &surface, None, STARTUP_SCAN_AFTER);
+    reply("r2").await;
     for _ in 0..300 {
-        saved = engine.store().inbox_title(&owner, &thread).await.unwrap();
-        if saved.is_some() && titler.running().is_empty() {
+        if calls() == 2 && titler.running().is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let saved = saved.expect("a title from the first message");
-    assert_eq!(saved.title, "Harden my fedora box");
-    assert_eq!(saved.replies, None, "still due for the model");
+    assert_eq!(calls(), 2, "still due for the model");
+    starts(2).await;
+    assert_eq!(calls(), 2);
     let row = list_of(&orchestrated, "u1")
         .await
         .rows

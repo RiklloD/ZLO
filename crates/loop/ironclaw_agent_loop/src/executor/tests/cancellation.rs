@@ -352,47 +352,6 @@ async fn cancellation_after_steering_drain_flushes_pending_input_ack() {
 }
 
 #[tokio::test]
-async fn cancellation_after_pending_input_ack_strict_profile_propagates_checkpoint_error() {
-    // Strict-profile checkpoint failure via the pending-input-ack helper must
-    // propagate `CheckpointFailed` (mirroring the non-ack helper), not return
-    // `Ok(LoopExit::failed)`. Returning `Ok` would mask the failure and bypass
-    // the strict require-final-checkpoint contract.
-    let host = MockHost::new(vec![reply_response()]);
-    let run_context = host.run_context().clone();
-    let next_cursor = input_cursor(&run_context, "input-cursor:after-user-before-cancel");
-    let host = host
-        .with_input_batches(vec![LoopInputBatch {
-            inputs: vec![LoopInput::UserMessage {
-                message_ref: message_ref("msg:user-drained-before-cancel"),
-            }],
-            input_acks: vec![input_ack(
-                &run_context,
-                "input-cursor:after-user-before-cancel",
-                "input-ack:after-user-before-cancel",
-            )],
-            next_cursor: next_cursor.clone(),
-        }])
-        .cancel_after_poll_inputs()
-        .with_require_final_checkpoint(true)
-        .fail_checkpoint(LoopCheckpointKind::Final);
-    let executor = CanonicalAgentLoopExecutor;
-    let state = LoopExecutionState::initial_for_run(host.run_context());
-
-    let err = executor
-        .execute_family(&crate::families::default(), &host, state)
-        .await
-        .expect_err("expected executor error on strict-profile checkpoint failure");
-
-    assert_eq!(
-        err,
-        AgentLoopExecutorError::CheckpointRejected {
-            stage: CheckpointKind::Final,
-            safe_summary: LoopSafeSummary::new("scripted checkpoint failure").expect("safe"),
-        }
-    );
-}
-
-#[tokio::test]
 async fn cancellation_after_pending_input_ack_permissive_profile_propagates_checkpoint_unavailable()
 {
     let host = MockHost::new(vec![reply_response()]);

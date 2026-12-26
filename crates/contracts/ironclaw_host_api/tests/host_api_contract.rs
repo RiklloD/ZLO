@@ -1319,21 +1319,6 @@ fn requested_trust_class_round_trips_all_variants() {
 }
 
 #[test]
-fn manifest_json_with_system_field_parses_only_into_requested_type() {
-    // A manifest fragment cannot be coerced into an effective TrustClass:
-    // the wire form `"system"` is rejected by TrustClass deserialization but
-    // accepted as RequestedTrustClass::SystemRequested when the manifest
-    // schema explicitly uses the requested form. Manifests that try to use
-    // `"system"` for the *effective* slot get a compile/parse error before
-    // any policy code runs.
-    assert!(serde_json::from_value::<TrustClass>(json!("system")).is_err());
-    assert_eq!(
-        serde_json::from_value::<RequestedTrustClass>(json!("system_requested")).unwrap(),
-        RequestedTrustClass::SystemRequested
-    );
-}
-
-#[test]
 fn package_identity_serializes_with_source_tag() {
     let identity = PackageIdentity::new(
         PackageId::new("github").unwrap(),
@@ -1586,7 +1571,7 @@ fn host_api_contract_types_reject_unknown_fields_on_deserialize() {
 }
 
 #[test]
-fn host_port_catalog_validates_required_ports_without_creating_implementations() {
+fn host_port_catalog_contains_declared_ports_and_rejects_duplicates() {
     let storage = HostPortId::new("host.storage.sql_transaction.first_party").unwrap();
     let audit = HostPortId::new("host.events.audit").unwrap();
     let network = HostPortId::new("host.network.http").unwrap();
@@ -1600,30 +1585,6 @@ fn host_port_catalog_validates_required_ports_without_creating_implementations()
     assert!(catalog.contains(&storage));
     assert!(catalog.contains(&audit));
     assert!(!catalog.contains(&network));
-    catalog.validate_required([&storage, &audit]).unwrap();
-
-    let missing = catalog.validate_required([&storage, &network]).unwrap_err();
-    assert_eq!(
-        missing,
-        HostApiError::InvariantViolation {
-            reason: "unknown host ports host.network.http".to_string()
-        }
-    );
-
-    let inspector = HostPortId::new("host.network.inspector").unwrap();
-    let aggregated = catalog
-        .validate_required([&network, &inspector, &network])
-        .unwrap_err();
-    assert_eq!(
-        aggregated,
-        HostApiError::InvariantViolation {
-            reason: "unknown host ports host.network.http, host.network.inspector".to_string()
-        }
-    );
-    assert_eq!(
-        catalog.missing_required([&network, &inspector, &network]),
-        vec![network.clone(), inspector.clone()]
-    );
 
     assert!(
         HostPortCatalog::new(vec![

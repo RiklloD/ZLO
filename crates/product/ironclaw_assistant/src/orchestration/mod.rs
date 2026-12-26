@@ -112,6 +112,11 @@ use ironclaw_product_contracts::surface::ProductSurface;
 /// `@`-mentions of workspace paths read from; `triage_sessions` is the
 /// backend's triage folder, whose prepared sessions a playbook link brings
 /// inline. Falls back to `inner` when the runtime cannot be built.
+///
+/// Once per engine: every call adds its own listeners and loops, so a second
+/// one asks the task models again for every finished turn. The runtime keeps
+/// what this returns and hands it to all who need a surface
+/// (`RebornRuntime::product_surface`).
 #[expect(
     clippy::too_many_arguments,
     reason = "the composition root hands over each collaborator once; a bundle would only rename them"
@@ -156,7 +161,8 @@ pub fn orchestrate(
             .with_mission_hints(Arc::clone(&mission_hints))
             .with_mission_gate_sources(mission_gates),
     );
-    inbox::title_on_completion(engine, &surface, Some(inbox_hints));
+    let scan_after = inbox::STARTUP_SCAN_AFTER;
+    inbox::title_on_completion(engine, &surface, Some(inbox_hints), scan_after);
     outcomes::outcomes_on_completion(engine, &surface, workspace, Some(mission_hints));
     surface
 }

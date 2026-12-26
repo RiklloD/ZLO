@@ -413,20 +413,6 @@ mod tests {
         }
     }
 
-    /// A malformed gate ref is an unverified claim, not a panic.
-    #[test]
-    fn blocked_kind_rejects_a_gate_ref_the_kernel_cannot_accept() {
-        let gate_ref = LoopGateRef::new("gate:x").expect("gate ref");
-        // A `LoopGateRef` that is not a valid `TurnGateRef` cannot be built here,
-        // so assert the accepting branch and leave the rejecting branch to the
-        // kernel's validation suite, which drives it through `validate_loop_exit`.
-        assert!(
-            LoopBlockedKind::Approval
-                .to_blocked_reason(gate_ref, Vec::new())
-                .is_some()
-        );
-    }
-
     /// Compiler-checked exhaustiveness for the failure-kind category strings.
     /// The strings are a persisted wire vocabulary (`SanitizedFailure`), so a
     /// new variant must choose one deliberately rather than inherit a default.

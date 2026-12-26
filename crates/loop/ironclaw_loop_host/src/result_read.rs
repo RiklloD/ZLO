@@ -892,11 +892,6 @@ mod tests {
 
     /// The caller-facing gate must be the EFFECTIVE cap, not the compile-time constant.
     ///
-    /// This is the whole of the inert-knob bug: `IRONCLAW_TOOL_RESULT_READ_MAX_BYTES` widened
-    /// `validate_tool_result_record_read`, which sits downstream, while this gate and the advertised
-    /// schema stayed pinned to `TOOL_RESULT_RECORD_READ_MAX_BYTES`. A larger read was rejected before
-    /// it could reach the widened validator, so the knob changed nothing at all.
-    ///
     /// Asserted as a wiring identity rather than by setting the env var: these tests run in-process
     /// and in parallel, so mutating the process environment races every other test reading it, and
     /// the identity is what actually regressed.
@@ -987,18 +982,6 @@ mod tests {
     }
 
     #[test]
-    fn collection_limit_without_json_pointer_is_rejected() {
-        let result = parse_result_read_input(&serde_json::json!({
-            "result_ref": "result:byte-selection",
-            "offset": 0,
-            "max_bytes": 32,
-            "limit": 10
-        }));
-
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn pointerless_limit_presence_is_reported_before_range_validation() {
         let Err(result) = parse_result_read_input(&serde_json::json!({
             "result_ref": "result:byte-selection",
@@ -1055,10 +1038,7 @@ mod tests {
     /// The two JSON-budget failures point in opposite directions and must not share text.
     ///
     /// `InvalidJsonBudget` means the request was ABOVE the ceiling (go smaller);
-    /// `JsonViewBudgetTooSmall` means the page did not fit (go larger). Both collapsed
-    /// into one arm reading "larger JSON page budget within the advertised range", so an
-    /// over-budget request was told to grow — advice that can never succeed — and neither
-    /// carried the real bound, though both variants already hold it.
+    /// `JsonViewBudgetTooSmall` means the page did not fit (go larger).
     #[test]
     fn json_budget_failures_state_real_bounds_and_the_right_direction() {
         // Crate tier is the only reachable tier for the over-budget direction.

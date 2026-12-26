@@ -107,7 +107,8 @@ pub fn Share.apps(x: Share) -> Vec<zlo.client.computer_use.ComputerApp> {
     let apps: Vec<zlo.client.computer_use.ComputerApp> = session.apps
     apps.truncate(MAX_CARDS)
     if x.pinned is .Some((window, front)) && !apps.is_empty() && apps[0].window_id == front {
-        if apps.find_index({ a => a.window_id == window }) is .Some(i) {
+        if apps.find_index({ a => a.window_id == window }) is .Some(at) {
+            let i = at
             while i > 0 { apps.swap(i, i - 1); i -= 1 }
         }
     }

@@ -124,7 +124,7 @@ fn bound_surface(
     agent_id: &AgentId,
 ) -> HarnessResult<BoundProductSurface> {
     Ok(BoundProductSurface::new(
-        runtime.product_surface(None)?,
+        runtime.product_surface()?,
         ProductSurfaceCaller::new(
             tenant_id.clone(),
             user_id.clone(),
@@ -735,7 +735,7 @@ async fn replacement_generation_preserves_reservations_and_replaces_cards() -> H
     let generated = generate_initial_suggestions(&fixture, &runtime, &surface).await?;
 
     let failing_surface = BoundProductSurface::new(
-        runtime.product_surface(None)?,
+        runtime.product_surface()?,
         ProductSurfaceCaller::new(
             fixture.tenant_id.clone(),
             fixture.user_id.clone(),

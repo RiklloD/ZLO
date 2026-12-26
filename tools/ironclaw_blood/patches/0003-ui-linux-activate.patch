@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 911b4c7..6ee0670 100644
+index 561412af..68030d88 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -1361,6 +1361,19 @@ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) {
+@@ -2138,6 +2138,19 @@ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) {
      return done;
  }
  
@@ -22,7 +22,7 @@ index 911b4c7..6ee0670 100644
  uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
      if (blocking_len > rects_len) return 0uLL;
      if (rects_len > (uint64_t)UI_OVERLAY_HIT_CAP || (rects_len > 0uLL && !rects)) return 0uLL;
-@@ -1836,6 +1849,7 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
+@@ -2618,6 +2631,7 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
  uint64_t blood_linux_client_frame(uint64_t on) { (void)on; errno = ENOSYS; return 0u; }
  uint64_t blood_linux_app_id(const uint8_t *id, uint64_t len) { (void)id; (void)len; errno = ENOSYS; return 0u; }
  uint64_t blood_linux_window_op(uint64_t host, uint64_t op) { (void)host; (void)op; errno = ENOSYS; return 0u; }
@@ -31,30 +31,30 @@ index 911b4c7..6ee0670 100644
      (void)host; (void)rects; (void)rects_len; (void)blocking_len; errno = ENOSYS; return 0uLL;
  }
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 15e91f8..396c8d6 100644
+index 41830238..730c494d 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -314,6 +314,7 @@ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
+@@ -361,6 +361,7 @@ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_window_op(LinuxShell *s, uint64_t op);
 +UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const char *token);
- UI_LINUX_INTERNAL void     wayland_apply_cursor(LinuxShell *s);
  UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
  UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
-@@ -332,6 +333,7 @@ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
+@@ -381,6 +382,7 @@ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
  UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t x11_window_op(LinuxShell *s, uint64_t op);
 +UI_LINUX_INTERNAL uint64_t x11_activate(LinuxShell *s);
- UI_LINUX_INTERNAL void     x11_apply_cursor(LinuxShell *s);
  UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
  UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index be0a8ab..9431242 100644
+index a773510e..16795cd2 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -1307,6 +1307,48 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, u
+@@ -1614,6 +1614,48 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, u
      return ret;
  }
  
@@ -104,10 +104,10 @@ index be0a8ab..9431242 100644
  typedef int ui_linux_wayland_stub_t;
  #endif
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index 5ee9e4c..b5f875b 100644
+index 238a4ca2..78c35fc5 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -1672,6 +1672,17 @@ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDi
+@@ -1944,6 +1944,17 @@ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDi
      return 1u;
  }
  

@@ -99,9 +99,8 @@ pub use loop_exit::{
     LoopCompletionKind, LoopExit, LoopFailed, LoopFailureKind,
 };
 pub use memory_context::{
-    EmptyMemoryPromptContextService, MemoryPromptContextLoad, MemoryPromptContextRequest,
-    MemoryPromptContextService, MemoryRetrievalDegradation, MemoryRetrievalFailureKind,
-    MemoryRetrievalLane,
+    MemoryPromptContextLoad, MemoryPromptContextRequest, MemoryPromptContextService,
+    MemoryRetrievalDegradation, MemoryRetrievalFailureKind, MemoryRetrievalLane,
 };
 pub use milestones::{
     HookDecisionSummary, HookMilestoneSink, InMemoryHookMilestoneSink,
@@ -144,9 +143,9 @@ pub use runtime_context::{
 };
 pub use skill_context::SkillName;
 pub use skill_context::{
-    InstalledSkillSnapshot, NoopSkillContextSource, SkillActivationState, SkillContextBudget,
-    SkillContextError, SkillContextService, SkillContextSnippet, SkillContextSource,
-    SkillRunSnapshot, SkillTrustLevel, SkillVisibility, is_skill_snippet_model_message_ref,
+    InstalledSkillSnapshot, SkillActivationState, SkillContextBudget, SkillContextError,
+    SkillContextService, SkillContextSnippet, SkillContextSource, SkillRunSnapshot,
+    SkillTrustLevel, SkillVisibility, is_skill_snippet_model_message_ref,
     skill_snippet_model_message_ref,
 };
 pub use snapshot::{PersonalContextPolicy, ResolvedRunProfile};

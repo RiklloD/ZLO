@@ -1,0 +1,300 @@
+/// What a long block of code and a long table cost, and that they look the same whether all of them is drawn or a part.
+namespace zlo.kit.blocks_tests
+
+enum Nothing { Never }
+
+fn look() -> zlo.kit.Look { zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false)) } }
+
+/// Code with all that makes a line special: a comment and a string over several lines, tabs, wide and unbroken words, other scripts.
+fn odd(times: u64) -> str {
+    std.text.join([r##"/* a comment
+   that goes on "not a string"
+*/
+fn naïve(größe: &str) -> String { // 漢字かな交じり文 🙂
+	if tabs { 	"a\tb" }
+
+let long = "word and more words word and more words word and more words word and more words word and more words";
+let unbroken = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+   
+r#"raw
+string"#;"## for _ in 0..times], "\n")
+}
+
+/// What of a document is drawn, in a window 900 high that shows it from `off` on, or all of it.
+struct Page { d: zlo.kit.Doc, width: f32 = 480.0, off: Option<f32> = .None, tall: Vec<zlo.kit.Tall> = [], l: zlo.kit.Look }
+
+fn page(text: str) -> Page { Page { d: zlo.kit.Doc.read(text), l: look() } }
+
+fn draw(p: Page, mut v: ui.View<Nothing>) {
+    let r = zlo.kit.Reader.new(p.l.p)
+    if p.off is .Some(off) { r.room = .Some((off, off + 900.0)); r.tall = p.tall.clone() }
+    r.start(0)
+    zlo.kit.document_in(mut v, p.l, "doc", p.d, p.l.reading(p.width), mut r, { move _ => .Never })
+}
+
+fn window() -> ui.Scene<Nothing> { ui.Scene.open<Nothing>(4096, 900.0, 900.0) }
+
+fn show(mut w: ui.Scene<Nothing>, p: Page) {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(p, mut shell, ui.OutlineText {}, draw)
+}
+
+/// A word as painted: what it says, where, and in which colour.
+@derive(Eq, Show) struct Word { text: str, x: f32, y: f32, w: f32, rgb: [u8; 3] }
+
+fn words(w: ui.Scene<Nothing>) -> Vec<Word> {
+    let d = w.slab.v.decl
+    let out: Vec<Word> = []
+    for t in d.paint_texts {
+        let at = w.slab.shown.presented[t.node.to_u64()]
+        let text = std.text.from_utf8_lossy(d.bytes[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()])
+        // The icon of the button that copies.
+        if t.face == zlo.kit.ICONS { continue }
+        out.push(Word { text, x: at.x + t.x, y: at.y + t.y, w: t.w, rgb: t.rgb })
+    }
+    out
+}
+
+fn block() -> ui.Id { ui.Id.root().child("doc").child("b0").child("k") }
+
+/// Shows `p` whole and then each part of it, and says that every word that is drawn stands where it does in the whole.
+fn parts_fit(whole: Page) {
+    let p = Page { d: whole.d.clone(), width: whole.width, l: whole.l.clone() }
+    let w = window()
+    defer w.close()
+    p.off = .None
+    show(mut w, p)
+    let all = words(w)
+    let .Some(box) = w.rect_of(block()) else { assert false; return }
+    p.tall = [zlo.kit.Tall { id: block().bits, nth: 0, y: 0.0 }]
+    for off in [0.0f32, 700.0, 1_555.0, box.h - 900.0, box.h + 5_000.0] {
+        p.off = .Some(off)
+        show(mut w, p)
+        let some = words(w)
+        assert w.rect_of(block()) == .Some(box)
+        let k: u64 = 0
+        for x in some {
+            while k < all.len() && all[k] != x { k += 1 }
+            assert k < all.len()
+        }
+        // Everything that shows is there, and little else.
+        let shows: u64 = 0
+        for x in all { if x.y + 60.0 > off && x.y < off + 900.0 { shows += 1 } }
+        assert some.len() >= shows
+        let near: u64 = 0
+        for x in all { if x.y + 200.0 > off - zlo.kit.NEAR && x.y < off + 1_100.0 + zlo.kit.NEAR { near += 1 } }
+        assert some.len() <= near
+    }
+}
+
+test "a part of a long block of code looks as it does in the whole" {
+    for lang in ["rust", "js", "python", "html", ""] { parts_fit(page("```$lang\n${odd(20)}\n```")) }
+}
+
+/// The code of `p` laid out and painted as one text, as it was before parts of it were.
+fn draw_one(p: Page, mut v: ui.View<Nothing>) {
+    let spans = p.l.code_spans(source(p.d), "rust", 13.0)
+    let edge = 12.0 + p.l.hair
+    let laid = zlo.kit.lay(mut v, p.l, spans, p.width - 2.0 * edge, 20.0)
+    v.col("all", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("ink", ui.Box { w: .Fixed { pt: p.width }, h: .Fixed { pt: laid.height() + 2.0 * edge } }) { mut v => laid.paint(mut v, spans, zlo.kit.WHITE, [], edge, edge) }
+    }
+}
+
+fn source(d: zlo.kit.Doc) -> str { if d.blocks[0].kind is .Code { text, .. } { text.clone() } else { "" } }
+
+fn height(w: ui.Scene<Nothing>, id: ui.Id) -> f32 { if w.rect_of(id) is .Some(r) { r.h } else { 0.0 } }
+
+test "a long block of code is painted as its lines are when they are laid out as one text" {
+    let p = page("```rust\n${odd(12)}\n```")
+    let (w, one) = (window(), window())
+    defer w.close()
+    defer one.close()
+    show(mut w, p)
+    let shell = ui.FakeShell {}
+    let _ = one.step_with(p, mut shell, ui.OutlineText {}, draw_one)
+    let (got, want) = (words(w), words(one))
+    assert want.len() > 200 && got == want
+    assert height(w, block()) == height(one, ui.Id.root().child("all").child("ink"))
+}
+
+/// A table of `n` rows; every seventh has a cell that wraps.
+fn table(n: u64) -> str {
+    let out = "| Name | Load | *Place* |\n|---|--:|---|\n"
+    for i in 0..n { out.push("| **station $i** | ${i * 37 % 991} | ${if i % 7 == 3 { "words that go on and on until the cell is full and one more line begins" } else { "`B$i`" }} |\n") }
+    out
+}
+
+test "a part of a long table looks as it does in the whole" { parts_fit(page(table(200))) }
+
+/// How many cells the last draw measured, and what else its table keeps.
+fn sizes(w: ui.Scene<Nothing>) -> Vec<u32> {
+    let id = ui.Id.root().child("doc").child("b0").child("k-sizes")
+    for n in w.slab.v.springs.notes { if n.id == id { return n.note.marks.clone() } }
+    []
+}
+
+test "a cell is measured once, and an added row costs its own cells" {
+    let w = window()
+    defer w.close()
+    let p = page(table(300))
+    p.off = .Some(0.0)
+    p.tall = [zlo.kit.Tall { id: block().bits, nth: 0, y: 0.0 }]
+    show(mut w, p)
+    assert sizes(w)[0] == 900
+    show(mut w, p)
+    assert sizes(w)[0] == 0
+    // Another part of it, and another width, need no measure either.
+    p.off = .Some(4_000.0)
+    show(mut w, p)
+    assert sizes(w)[0] == 0
+    p.width = 420.0
+    show(mut w, p)
+    assert sizes(w)[0] == 0
+    p.d = zlo.kit.Doc.read("${table(300)}| new | row | here |\n")
+    show(mut w, p)
+    assert sizes(w)[0] == 3
+    // The same letters, set in another way.
+    p.d = zlo.kit.Doc.read("${table(300)}| new | **row** | here |\n")
+    show(mut w, p)
+    assert sizes(w)[0] == 3
+    // Larger type measures everything anew.
+    p.l.scale = 1.25
+    show(mut w, p)
+    assert sizes(w)[0] == 903
+    // Nothing is kept of what is not drawn any more.
+    p.d = zlo.kit.Doc.read("Gone.")
+    show(mut w, p)
+    assert w.slab.v.springs.notes.is_empty()
+}
+
+test "a changed cell gives a table the widths and heights it has when it is drawn for the first time" {
+    let (a, b) = (window(), window())
+    defer a.close()
+    defer b.close()
+    let p = page(table(120))
+    show(mut a, p)
+    for (from, to) in [("station 5*", "station 5 with a longer name*"), ("station 5 with a longer name*", "x*"), ("| 37 |", "| a cell that is far wider than all of the others in it |")] {
+        let text = table(120).replace(from, to)
+        p.d = zlo.kit.Doc.read(text)
+        show(mut a, p)
+        show(mut b, page("Nothing yet."))
+        show(mut b, p)
+        assert words(a) == words(b) && a.rect_of(block()) == b.rect_of(block())
+    }
+}
+
+fn code(n: u64) -> str { "```rust\n${std.text.join(["    let station_$i = load(\"$i\", ${i * 7}); // the ${i}th" for i in 0..n], "\n")}\n```" }
+
+/// How often the heap was asked for room by one more draw of `p`.
+fn cost(mut w: ui.Scene<Nothing>, p: Page) -> u64 {
+    for _ in 0..3 { show(mut w, p) }
+    let was = std.perf.heap_allocs()
+    show(mut w, p)
+    std.perf.heap_allocs() - was
+}
+
+test "a draw costs what is in view, however long the block is: code" { same_cost(true) }
+test "a draw costs what is in view, however long the block is: a table" { same_cost(false) }
+
+fn same_cost(coded: bool) {
+    let w = window()
+    defer w.close()
+    {
+        let costs: Vec<u64> = []
+        for n in [150u64, 2_000] {
+            let p = page(if coded { code(n) } else { table(n) })
+            p.off = .Some(1_000.0)
+            p.tall = [zlo.kit.Tall { id: block().bits, nth: 0, y: 0.0 }]
+            costs.push(cost(mut w, p))
+        }
+        let (short, long) = (costs[0], costs[1])
+        assert long <= short + 20
+    }
+}
+
+fn coloured(d: zlo.kit.Doc) -> Vec<zlo.kit.Span> {
+    if d.blocks[0].code is .Some(x) && d.blocks[0].kind is .Code { text, .. } { return x.spans(look(), text, 0, x.lines.len(), 13.0) }
+    []
+}
+
+test "a line added to code is the only one that is read" {
+    for lang in ["rust", "js", "python", "html", "diff"] {
+        let whole = odd(15)
+        let d = zlo.kit.Doc.read_open("```$lang\n")
+        d.lex()
+        let at: u64 = 0
+        while at < whole.len() {
+            at = std.text.floor_char_boundary(whole, std.num.min<u64>(at + 9, whole.len()))
+            let next = zlo.kit.Doc.read_open("```$lang\n${whole[..at]}")
+            next.lex_after(d)
+            d = move next
+            // The line that was the last, and the one or two after it.
+            if d.blocks.len() == 1 && d.blocks[0].code is .Some(x) { assert x.read <= 4 || at < 12 }
+        }
+        // It comes to what it is when it is read in one go.
+        let once = zlo.kit.Doc.read("```$lang\n$whole\n```")
+        let (x, y) = (coloured(d), coloured(once))
+        assert x.len() == y.len()
+        for i in 0..x.len() { assert x[i].text == y[i].text && x[i].ink == y[i].ink }
+    }
+}
+
+test "code that was rewritten above its last line is read from its start" {
+    let a = zlo.kit.Lexed.of("one\ntwo\nthree", "rust")
+    assert a.read == 3
+    assert a.after("one\ntwo\nthree", "one\ntwo\nthree\nfour", "rust").read == 2
+    assert a.after("one\ntwo\nthree", "one\n/*\nthree\nfour", "rust").read == 4
+    assert a.after("one\ntwo\nthree", "one", "rust").read == 1
+}
+
+test "a table or code that is being written looks at every step as it does when it is drawn for the first time" {
+    // From its first letter on: a table is only its head for a while, and code only its fence.
+    for whole in ["Here:\n\n${table(48)}\nAfter it.", "```rust\n${odd(6)}\n```\nAfter it.", "| only | a head |\n|---|---|\n"] {
+        let (w, once) = (window(), window())
+        defer w.close()
+        defer once.close()
+        let p = page("")
+        let (at, alike): (u64, u64) = (0, 0)
+        while at < whole.len() {
+            at = std.text.floor_char_boundary(whole, std.num.min<u64>(at + 13, whole.len()))
+            let next = zlo.kit.Doc.read_open(whole[..at])
+            next.lex_after(p.d)
+            p.d = move next
+            show(mut w, p)
+            if at % 5 != 0 && at < whole.len() { continue }
+            show(mut once, page("Nothing yet."))
+            show(mut once, p)
+            assert words(w) == words(once)
+            alike += 1
+        }
+        assert alike > 0
+    }
+}
+
+/// All that a screen reader is told of the document, without what stands between two cells.
+fn heard(w: ui.Scene<Nothing>) -> str {
+    let d = w.slab.v.decl
+    let out = ""
+    for m in d.marks { if m.flags == ui.READ_ONLY { out.push(std.text.from_utf8_lossy(d.bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()])) } }
+    out.replace("\t", "").replace("\n", "")
+}
+
+test "a screen reader hears all of a long block, also what is not drawn" {
+    let w = window()
+    defer w.close()
+    for text in [table(200), "```rust\n${odd(20)}\n```"] {
+        let p = page(text)
+        show(mut w, p)
+        let all = heard(w)
+        let drew = words(w).len()
+        p.tall = [zlo.kit.Tall { id: block().bits, nth: 0, y: 0.0 }]
+        for off in [0.0f32, 2_500.0, 50_000.0] {
+            p.off = .Some(off)
+            show(mut w, p)
+            assert words(w).len() < drew
+            assert all.len() > 2_000 && heard(w) == all
+        }
+    }
+}

@@ -14,8 +14,6 @@
 //!
 //! Sanctioned exceptions are path-scoped, and each path names the exact terms
 //! it may use:
-//! - the one-time forward data migration under `product_auth/durable/`
-//!   legitimately names the retired identities it folds forward;
 //! - the retirement's own regression tests must spell the retired input they
 //!   prove is rejected or absent;
 //! - this test names every term on purpose.
@@ -127,11 +125,6 @@ const RETIRED_IDENTITY_FORMS: &[&str] = &[
 /// neither was visible, because a fragment that matches nothing simply never
 /// sanctions anything.
 const SANCTIONED_PATHS: &[(&str, &[&str])] = &[
-    // One-time forward data migrations name what they fold forward.
-    (
-        "product_auth/durable/",
-        &["\"slack_personal\"", "'slack_personal'"],
-    ),
     // The retirement's own regression tests: each proves `delivery_target_id`
     // is rejected as an input, absent from a tool schema/description, or
     // absent from embedded skill guidance, which cannot be asserted without

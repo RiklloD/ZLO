@@ -192,9 +192,7 @@ impl PluginUiRuntime {
         )
         .await
         .expect("production runtime builds");
-        let surface = runtime
-            .product_surface(None)
-            .expect("product surface builds");
+        let surface = runtime.product_surface().expect("product surface builds");
         Self {
             surface,
             runtime,

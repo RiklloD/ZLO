@@ -89,7 +89,7 @@ Contracts holds the sealed constructors for the `Authorized` witness, the privil
 - **Purpose:** domain-free cross-cutting primitives that carry long-lived, persisted-compatibility guarantees.
 - **Owns:**
   - `identity` — the credential, extension, MCP-server, and external-thread identity newtypes that anchor the workspace's newtype discipline, including the one documented wire-compatibility exception this crate is permitted to carry.
-  - `pkce`, `hashing`, `paths`, `timezone`, `util`, `env_helpers` — small, genuinely domain-free helpers.
+  - `pkce`, `hashing`, `paths`, `util`, `env_helpers` — small, genuinely domain-free helpers.
   - `attachment` — a generic attachment reference and format vocabulary, distinct in name and shape from the channel-facing attachment reference that `ironclaw_extension_contracts` owns for vendor payloads.
 - **Never contains:** wire protocols or event vocabulary, which belong to `product_contracts`; LLM domain data; prompt-construction data; budget-policy constants; or any scaffolding without a live consumer.
 - **Public surface:** the primitives above. This crate is data, not behavior — it defines almost no traits.
@@ -101,13 +101,13 @@ Contracts holds the sealed constructors for the `Authorized` witness, the privil
 ### `ironclaw_prompt_envelope`
 
 - **Purpose:** the one primitive that wraps untrusted, model-visible content with an explicit, closed-vocabulary trust marker before it reaches a model.
-- **Owns:** `wrap_untrusted` and its bounded-length variant; a closed `EnvelopeSource` enumeration (memory, hook, skill); an `EnvelopeTrust` classification (trusted, untrusted); the instruction-hijack marker denylist; and the byte budget that caps a wrapped envelope.
+- **Owns:** `wrap_untrusted` and its bounded-length variant; a closed `EnvelopeSource` enumeration (memory, hook); an `EnvelopeTrust` classification (trusted, untrusted); the instruction-hijack marker denylist; and the byte budget that caps a wrapped envelope.
 - **Never contains:** model routing, policy, free-form source labels, or an additional envelope source without a deliberate, reviewed API change — adding a source is a security-relevant decision, not a routine one.
 - **Public surface:** `wrap_untrusted` and its bounded variant; no traits — pure functions over closed enumerations.
 - **Depends on:** nothing internal.
 - **Never depends on:** any other crate in the workspace, by design — its dependency-free posture is itself part of the guarantee.
 - **Security & authority role:** the prompt-injection fence between untrusted content sources and the model. Any crate that hands untrusted, source-attributed text to a model does so through this envelope.
-- **Why a separate crate:** its consumers each own exactly one `EnvelopeSource` variant (memory, hooks, skills); folding it into a larger safety crate would hand every consumer a much heavier detection and redaction dependency for one small, security-critical function.
+- **Why a separate crate:** its consumers each own exactly one `EnvelopeSource` variant (memory, hooks); folding it into a larger safety crate would hand every consumer a much heavier detection and redaction dependency for one small, security-critical function.
 
 ### `ironclaw_loop_contracts`
 

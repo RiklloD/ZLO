@@ -15,7 +15,6 @@
 //! [`PredicateStateBackend`]: crate::predicate_state::PredicateStateBackend
 
 mod backend;
-mod hashing;
 mod schema;
 
 pub use backend::PostgresPredicateStateBackend;
@@ -30,13 +29,13 @@ pub mod test_support {
     use crate::predicate_state::InvocationKey;
 
     /// `key_hash` bytes for an invocation bucket — see
-    /// `crate::postgres_backend::hashing::invocation_key_hash`.
+    /// `crate::predicate_hash::invocation_key_hash`.
     pub fn invocation_key_hash_bytes(key: &InvocationKey) -> [u8; 32] {
-        crate::postgres_backend::hashing::invocation_key_hash(key)
+        crate::predicate_hash::invocation_key_hash(key)
     }
 
-    /// `scope_hash` bytes for a tenant — see `crate::postgres_backend::hashing::scope_hash`.
+    /// `scope_hash` bytes for a tenant; see `crate::predicate_hash::scope_hash`.
     pub fn scope_hash_bytes(tenant_id: &str) -> [u8; 32] {
-        crate::postgres_backend::hashing::scope_hash(tenant_id)
+        crate::predicate_hash::scope_hash(tenant_id)
     }
 }

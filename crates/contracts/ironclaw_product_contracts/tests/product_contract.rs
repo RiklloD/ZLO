@@ -6,8 +6,14 @@
 
 use serde_json::json;
 
-use ironclaw_host_api::turn::TurnRunId;
-use ironclaw_product_contracts::outbound::{ProductProjectionItem, ProductProjectionState};
+use ironclaw_extension_contracts::external::ExternalConversationRef;
+use ironclaw_host_api::product_adapter::{AdapterInstallationId, ProductAdapterId};
+use ironclaw_host_api::turn::{ReplyTargetBindingRef, TurnRunId};
+use ironclaw_product_contracts::outbound::{
+    ProductOutboundEnvelope, ProductOutboundPayload, ProductOutboundTarget, ProductProjectionItem,
+    ProductProjectionState, ProjectionCursor,
+};
+use ironclaw_product_contracts::projection::ProjectionStreamSubscription;
 use ironclaw_product_contracts::surface::{
     ProductSurfaceEventSubscription, ProductSurfaceStreamResponse,
 };
@@ -189,4 +195,75 @@ fn goal_records_without_a_check_still_deserialize_and_checks_round_trip() {
     .unwrap();
     assert_eq!(act.check_action, Some(GoalCheckAction::StopRetrying));
     assert!(!act.is_clear(), "an action never clears the goal");
+}
+
+/// Of a live text that several waiting events tell, a subscriber that is behind
+/// gets the newest; everything else, and the order, stays.
+#[tokio::test]
+async fn a_late_subscriber_gets_only_the_newest_of_a_waiting_live_text() {
+    let text = |id: &str, body: &str, finalized: bool| ProductProjectionItem::Text {
+        id: id.to_string(),
+        run_id: None,
+        body: body.to_string(),
+        finalized,
+        narration: false,
+    };
+    let thinking = |body: &str| ProductProjectionItem::Thinking {
+        id: "thinking-1".to_string(),
+        run_id: None,
+        body: body.to_string(),
+    };
+    let update = |items: Vec<ProductProjectionItem>| ProductOutboundPayload::ProjectionUpdate {
+        state: ProductProjectionState::new("thread-1", items).expect("state"),
+    };
+    let told = [
+        update(vec![text("a", "one", false)]),
+        update(vec![text("a", "one two", false)]),
+        update(vec![text("a", "one two three", false)]),
+        ProductOutboundPayload::KeepAlive,
+        update(vec![text("a", "one two three four", false)]),
+        update(vec![text("b", "five", false)]),
+        update(vec![thinking("h")]),
+        update(vec![thinking("hm")]),
+        update(vec![text("c", "kept", true)]),
+        update(vec![text("c", "kept", true)]),
+        update(vec![text("b", "x", false), thinking("y")]),
+        update(vec![text("b", "xx", false)]),
+        update(vec![ProductProjectionItem::Text {
+            id: "b".to_string(),
+            run_id: None,
+            body: "xx".to_string(),
+            finalized: false,
+            narration: true,
+        }]),
+    ];
+    let (sender, receiver) = tokio::sync::mpsc::channel(told.len());
+    for (n, payload) in told.iter().enumerate() {
+        sender
+            .send(Ok(ProductOutboundEnvelope::new(
+                ProductAdapterId::new("webui_v2").expect("adapter"),
+                AdapterInstallationId::new("install:alpha").expect("installation"),
+                ProductOutboundTarget::new(
+                    ReplyTargetBindingRef::new("reply:test").expect("reply target"),
+                    ExternalConversationRef::new(None, "conversation:test", None, None)
+                        .expect("conversation"),
+                    None,
+                ),
+                ProjectionCursor::new(format!("cursor:{n}")).expect("cursor"),
+                payload.clone(),
+            )))
+            .await
+            .expect("the receiver is held");
+    }
+    drop(sender);
+    let mut subscription = ProjectionStreamSubscription::new(receiver);
+    let mut got = Vec::new();
+    while let Some(event) = subscription.next().await {
+        let event = event.expect("event");
+        got.push((event.projection_cursor.as_str().to_string(), event.payload));
+    }
+    let kept = [2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+        .map(|n: usize| (format!("cursor:{n}"), told[n].clone()))
+        .to_vec();
+    assert_eq!(got, kept);
 }

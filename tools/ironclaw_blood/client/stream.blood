@@ -52,7 +52,8 @@ pub struct StreamSpec {
 
 /// A frame as it arrived; `id` is the resume point it carries. One larger than
 /// the SSE reader takes (a line of 1 MiB) comes as `too_large` without its data.
-pub struct Frame { pub event: str, pub data: str, pub id: str }
+/// `generation` is the connection it came on.
+pub struct Frame { pub event: str, pub data: str, pub id: str, pub generation: u64 }
 
 @derive(std.Json)
 priv struct StreamErrorFrame {
@@ -220,7 +221,7 @@ priv fn connect_once(
         proven = true
         last_frame = .Some(std.sys.Clock.now())
         if ev.id.len() > 0 { last_id = ev.id.clone() }
-        if !frame(Frame { event: ev.event.clone(), data: ev.data.clone(), id: ev.id.clone() }) { return .Stop(.Superseded) }
+        if !frame(Frame { event: ev.event.clone(), data: ev.data.clone(), id: ev.id.clone(), generation }) { return .Stop(.Superseded) }
     }
     let stable = proven && std.sys.Clock.now() - opened >= STABLE_NS
     // The gateway's own five-minute limit on a stream that worked: resume at once.
