@@ -6,15 +6,7 @@
 //! The product boundary's coarse enums are mapped to/from this module's domain
 //! types here so neither side depends on the other's vocabulary.
 //!
-//! It lives beside the records it gates as of 2026-08-05 (PROPOSAL §6.4.11's
-//! second hop, unblocked by §12.13 D-P and D-Q). The blocker until then was
-//! layering, not design: `trait ProjectService` was declared in
-//! `ironclaw_assistant` (`products`) and this crate is `substrates`, so the
-//! adapter could not name its own port. D-P hoisted the port into
-//! `ironclaw_product_contracts` (`contracts`) and D-Q widened this crate's
-//! armed dependency allowlist by exactly that entry.
-//!
-//! What still does **not** live here, and why: nothing in this file may name a
+//! What does **not** live here, and why: nothing in this file may name a
 //! `products`, `loops`, `kernel` or `app` crate. That is what keeps
 //! `project_create_capability` (which names `ironclaw_loop_host`) and the
 //! composition-resident browse reader out — see §6.10.1.
@@ -121,7 +113,7 @@ impl ProjectService for RebornProjectService {
             };
             projects.push(project_info(record, role));
         }
-        Ok(list_projects_response(
+        Ok(RebornListProjectsResponse::new(
             projects,
             total_projects,
             active_projects,
@@ -392,15 +384,6 @@ fn parse_user_id(value: &str) -> Result<UserId, ProjectServiceError> {
     })
 }
 
-fn list_projects_response(
-    projects: Vec<RebornProjectInfo>,
-    total_projects: usize,
-    active_projects: usize,
-    archived_projects: usize,
-) -> RebornListProjectsResponse {
-    RebornListProjectsResponse::new(projects, total_projects, active_projects, archived_projects)
-}
-
 fn project_info(record: ProjectRecord, role: ProjectRole) -> RebornProjectInfo {
     RebornProjectInfo {
         project_id: record.project_id.into_string(),
@@ -474,12 +457,6 @@ fn map_repo_error(error: ProjectError) -> ProjectServiceError {
             tracing::debug!(error = %reason, "invalid project record");
             ProjectServiceError::InvalidInput {
                 field: "project".to_string(),
-            }
-        }
-        ProjectError::InvalidMember { reason } => {
-            tracing::debug!(error = %reason, "invalid project member record");
-            ProjectServiceError::InvalidInput {
-                field: "member".to_string(),
             }
         }
         ProjectError::Backend { reason } => {

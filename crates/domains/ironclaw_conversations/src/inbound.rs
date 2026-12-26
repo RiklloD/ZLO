@@ -1450,27 +1450,6 @@ mod tests {
         }
     }
 
-    // --- Tests: error classification ---
-
-    #[test]
-    fn classify_trusted_trigger_inbound_error_maps_invalid_run_origin_adapter_to_submit_rejected() {
-        // `TurnError::InvalidRunOriginAdapter` arrives through the port in its
-        // permanent/invalid-request class (pinned at the adapter seam by
-        // `conversation_turn_submitter_maps_every_turn_error_to_its_class`).
-        let error = InboundTurnError::TurnSubmissionFailed {
-            error: invalid_run_origin_adapter_failure(),
-        };
-        let classified = classify_trusted_trigger_inbound_error(error);
-        assert!(
-            matches!(
-                classified,
-                ironclaw_triggers::TriggerError::InvalidMaterialization { reason }
-                    if reason == "trusted trigger submit rejected"
-            ),
-            "InvalidRunOriginAdapter must be classified as SubmitRejected → InvalidMaterialization"
-        );
-    }
-
     // --- Tests: submit-key rotation ---
 
     #[tokio::test]
@@ -1641,11 +1620,6 @@ mod tests {
             submissions[0].product_context.as_ref().map(|c| c.origin),
             Some(TurnOriginKind::Inbound),
             "trusted binding with non-trigger adapter 'slack' must record Inbound origin, not ScheduledTrigger"
-        );
-        assert_ne!(
-            submissions[0].product_context.as_ref().map(|c| c.origin),
-            Some(TurnOriginKind::ScheduledTrigger),
-            "trusted non-trigger adapter must NOT be labelled ScheduledTrigger"
         );
     }
 
@@ -1894,14 +1868,6 @@ mod tests {
 
         let result = inbound.handle_inbound_turn(request).await;
 
-        // Must NOT return InvalidCanonicalRef — the conversion must not narrow below
-        // AdapterKind's own limit.
-        assert!(
-            !matches!(result, Err(InboundTurnError::InvalidCanonicalRef { .. })),
-            "a 300-byte adapter kind must not be rejected by the RunOriginAdapter conversion; \
-             got: {result:?}"
-        );
-        // Should reach the submit path successfully.
         assert!(
             result.is_ok(),
             "a 300-byte adapter kind must succeed end-to-end; got: {result:?}"

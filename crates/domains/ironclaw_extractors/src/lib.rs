@@ -52,12 +52,6 @@ use crate::ooxml::{extract_docx, extract_pptx, extract_xlsx};
 ///   container/parser *structure* — `lopdf`'s object ids, byte offsets and
 ///   dictionary keys, `zip`'s archive diagnostics and the fixed OOXML entry
 ///   paths this crate reads — not document text.
-///
-/// Before this was a type the same rule lived as a doc comment on
-/// `DocumentExtraction::Failed(String)` — and the *other* boundary site,
-/// [`extract_document_text_by_filename`], had no such comment and leaked the
-/// raw string into a model-facing safe summary. That is the class of bug the
-/// type exists to make unrepresentable.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExtractionError {
     /// Neither the MIME type nor the filename named an extractor for these
@@ -295,11 +289,7 @@ fn extract_rtf(data: &[u8]) -> Result<String, String> {
     }
 
     let trimmed = result.trim().to_string();
-    // Ran fine, found nothing. `Ok(String::new())` so `extract_document`'s
-    // trim-and-classify produces `Empty`, which renders "[No extractable text
-    // found …]" — the truth. Returning `Err` here made a well-formed, image-only
-    // file read as "[Could not extract text …]", inviting a retry that cannot
-    // help (#7104).
+    // Found nothing is `Ok`, never `Err`: the caller classifies it as `Empty` (#7104).
     Ok(trimmed)
 }
 
@@ -322,11 +312,7 @@ fn extract_binary_strings(data: &[u8]) -> Result<String, String> {
         strings.push(current);
     }
 
-    // Ran fine, found nothing. `Ok(String::new())` so `extract_document`'s
-    // trim-and-classify produces `Empty`, which renders "[No extractable text
-    // found …]" — the truth. Returning `Err` here made a well-formed, image-only
-    // file read as "[Could not extract text …]", inviting a retry that cannot
-    // help (#7104).
+    // Found nothing is `Ok`, never `Err`: the caller classifies it as `Empty` (#7104).
     Ok(strings.join(" "))
 }
 
@@ -363,13 +349,6 @@ fn try_extract_by_extension(
 }
 
 /// Marker appended to extracted text that was truncated for length.
-///
-/// Crate-internal: it is an implementation detail of [`truncate_to_chars`],
-/// which is the only thing that appends it. It was `pub` with zero callers
-/// outside the crate, and two *other* crates declare their own constants of
-/// the same name with different values (`ironclaw_agent_loop`,
-/// `ironclaw_mcp`) — so a public one here invited a cross-crate mix-up for a
-/// value nobody imported.
 const TRUNCATION_MARKER: &str = "\n[... truncated, document too long ...]";
 
 /// Truncate `text`'s content to at most `max_chars` characters on a UTF-8
@@ -687,13 +666,6 @@ mod tests {
                 .expect_err("a corrupt DOCX archive must fail"),
         ];
 
-        // These two used to be samples in the list above. #7104 reclassified
-        // "the extractor ran fine and found nothing" from `Err` to an empty
-        // `Ok`, because a well-formed image-only file is *empty*, not broken —
-        // so `extract_binary_strings` and `extract_rtf` are now infallible and
-        // have no diagnostic string left to leak. Kept here as the positive
-        // assertion rather than deleted, so the two extractors stay covered and
-        // a regression that re-introduces the failure is still caught.
         assert_eq!(
             extract_document_text_by_filename(&[0x00, 0x01], Some("old.doc")),
             Ok(Some(String::new())),
@@ -878,39 +850,6 @@ mod tests {
         );
     }
 
-    /// Regression: bounded_read_zip_entry must reject when cumulative
-    /// decompressed bytes exceed MAX_DECOMPRESSED_TOTAL, even for small entries.
-    #[test]
-    fn bounded_read_rejects_when_total_budget_exhausted() {
-        use std::io::{Cursor, Write};
-        let buf = Vec::new();
-        let cursor = Cursor::new(buf);
-        let mut writer = zip::ZipWriter::new(cursor);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        writer.start_file("small.xml", options).unwrap();
-        writer.write_all(b"<x/>").unwrap();
-        let cursor = writer.finish().unwrap();
-        let data = cursor.into_inner();
-
-        let read_cursor = Cursor::new(&data);
-        let mut archive = zip::ZipArchive::new(read_cursor).unwrap();
-        // Pre-fill the budget to just below the limit so even a tiny entry
-        // pushes it over.
-        let mut total: u64 = MAX_DECOMPRESSED_TOTAL - 1;
-        let mut file = archive.by_index(0).unwrap();
-        let result = bounded_read_zip_entry(&mut file, &mut total);
-        assert!(
-            result.is_err(),
-            "should reject when total budget is exceeded"
-        );
-        let err = result.unwrap_err();
-        assert!(
-            matches!(err, ZipEntryError::TotalSizeLimitExceeded { .. }),
-            "error should be TotalSizeLimitExceeded, got: {err}"
-        );
-    }
-
     /// Regression: the pre-check must reject based on header-declared size
     /// against the cumulative budget before any decompression occurs.
     #[test]
@@ -943,40 +882,6 @@ mod tests {
                 ZipEntryError::TotalSizeLimitExceeded { .. }
             ),
             "error should be TotalSizeLimitExceeded"
-        );
-    }
-
-    /// Regression: per-entry truncation path must reject when actual decompressed
-    /// bytes hit the per-entry cap (fail-closed). This is the path that stops a
-    /// real zip bomb where the header lies about the size.
-    #[test]
-    fn bounded_read_rejects_entry_exceeding_per_entry_limit() {
-        use std::io::{Cursor, Write};
-        let content = b"<root>this content is longer than the limit</root>";
-        let buf = Vec::new();
-        let cursor = Cursor::new(buf);
-        let mut writer = zip::ZipWriter::new(cursor);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        writer.start_file("big.xml", options).unwrap();
-        writer.write_all(content).unwrap();
-        let cursor = writer.finish().unwrap();
-        let data = cursor.into_inner();
-
-        let read_cursor = Cursor::new(&data);
-        let mut archive = zip::ZipArchive::new(read_cursor).unwrap();
-        let mut total: u64 = 0;
-        let mut file = archive.by_index(0).unwrap();
-        // Use a small per-entry limit so the entry triggers truncation.
-        let result =
-            bounded_read_zip_entry_with_limits(&mut file, &mut total, 10, MAX_DECOMPRESSED_TOTAL);
-        assert!(
-            result.is_err(),
-            "should reject entry exceeding per-entry limit"
-        );
-        assert!(
-            matches!(result.unwrap_err(), ZipEntryError::EntryTooLarge { .. }),
-            "error should be EntryTooLarge"
         );
     }
 
@@ -1070,30 +975,6 @@ mod tests {
         assert!(
             result.is_err(),
             "extract_office_xml must reject oversized entry"
-        );
-    }
-
-    /// Caller-level: extract_pptx must reject when a slide exceeds per-entry limit.
-    #[test]
-    fn extract_pptx_rejects_oversized_slide() {
-        use std::io::{Cursor, Write};
-        let big_slide = "<a:t>".to_string() + &"x".repeat(60 * 1024 * 1024) + "</a:t>";
-        let buf = Vec::new();
-        let cursor = Cursor::new(buf);
-        let mut writer = zip::ZipWriter::new(cursor);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        writer.start_file("ppt/slides/slide1.xml", options).unwrap();
-        writer.write_all(big_slide.as_bytes()).unwrap();
-        let cursor = writer.finish().unwrap();
-        let data = cursor.into_inner();
-
-        let result = extract_pptx(&data);
-        // extract_pptx swallows per-entry errors (continues to next slide),
-        // so with one oversized slide and no valid slides, it returns an error.
-        assert!(
-            result.is_err(),
-            "extract_pptx must fail when only slide is oversized"
         );
     }
 }

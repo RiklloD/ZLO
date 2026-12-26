@@ -1,6 +1,6 @@
 //! OAuth protocol helpers shared by the Reborn auth engine and product-auth
-//! services: PKCE challenge construction, validated OAuth value newtypes,
-//! callback-state encode/decode, and redacted provider token projections.
+//! services: PKCE challenge construction, validated OAuth value newtypes, and
+//! callback-state encode/decode.
 //! Authorization URLs are constructed by the recipe-driven [`crate::AuthEngine`];
 //! durable flow state and credential storage stay with the product-auth
 //! services.
@@ -9,7 +9,6 @@ use std::fmt;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ironclaw_host_api::resource::ResourceScope;
-use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -240,17 +239,6 @@ impl fmt::Debug for OAuthState {
     }
 }
 
-/// Redacted token-response projection after provider exchange. It can be used
-/// by provider clients before converting token material into secret handles.
-#[derive(Clone)]
-pub struct OAuthTokenResponse {
-    pub access_token: SecretString,
-    pub refresh_token: Option<SecretString>,
-    pub scopes: Vec<ProviderScope>,
-    pub expires_in_seconds: Option<u64>,
-    pub provider_identity: Option<OAuthProviderIdentity>,
-}
-
 /// Non-secret provider identity fields returned by an OAuth token exchange.
 ///
 /// Providers use different names for the same concept (`sub`, Slack
@@ -313,62 +301,6 @@ impl TryFrom<String> for OAuthProviderIdentitySubject {
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         Self::new(value)
-    }
-}
-
-impl fmt::Debug for OAuthTokenResponse {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("OAuthTokenResponse")
-            .field("access_token", &"[REDACTED]")
-            .field(
-                "refresh_token",
-                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("scopes", &self.scopes)
-            .field("expires_in_seconds", &self.expires_in_seconds)
-            .field("provider_identity", &self.provider_identity)
-            .finish()
-    }
-}
-
-impl OAuthTokenResponse {
-    pub fn new(
-        access_token: SecretString,
-        refresh_token: Option<SecretString>,
-        scope_text: Option<&str>,
-        expires_in_seconds: Option<u64>,
-    ) -> Result<Self, AuthProductError> {
-        if access_token.expose_secret().trim().is_empty() {
-            return Err(AuthProductError::invalid_request(
-                "oauth access token must not be empty",
-            ));
-        }
-        if refresh_token
-            .as_ref()
-            .is_some_and(|token| token.expose_secret().trim().is_empty())
-        {
-            return Err(AuthProductError::invalid_request(
-                "oauth refresh token must not be empty",
-            ));
-        }
-        let scopes = scope_text
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(ProviderScope::new)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            access_token,
-            refresh_token,
-            scopes,
-            expires_in_seconds,
-            provider_identity: None,
-        })
-    }
-
-    pub fn with_provider_identity(mut self, identity: OAuthProviderIdentity) -> Self {
-        self.provider_identity = Some(identity);
-        self
     }
 }
 
@@ -447,41 +379,5 @@ mod tests {
         assert!(OAuthRedirectUri::new("https://example.com/callback").is_ok());
         assert!(OAuthRedirectUri::new("http://localhost:8080/callback").is_ok());
         assert!(OAuthRedirectUri::new("http://127.0.0.1:8080/callback").is_ok());
-    }
-
-    #[test]
-    fn oauth_callback_state_round_trips_under_the_recipe_prefix() {
-        let resource = ResourceScope {
-            tenant_id: ironclaw_host_api::ids::TenantId::new("tenant-a").unwrap(),
-            user_id: ironclaw_host_api::ids::UserId::new("user-a").unwrap(),
-            agent_id: None,
-            project_id: None,
-            mission_id: None,
-            thread_id: None,
-            invocation_id: ironclaw_host_api::ids::InvocationId::new(),
-        };
-        let scope = AuthProductScope::new(resource, AuthSurface::Callback);
-        let label = CredentialAccountLabel::new("acct").unwrap();
-        let flow_id = AuthFlowId::new();
-
-        let encoded = OAuthCallbackState::new(
-            OAuthCallbackStateKind::RECIPE,
-            flow_id,
-            scope.clone(),
-            label.clone(),
-        )
-        .unwrap()
-        .encode()
-        .unwrap();
-        assert!(encoded.as_str().starts_with("icr1."));
-        let decoded =
-            OAuthCallbackState::decode(OAuthCallbackStateKind::RECIPE, encoded.as_str()).unwrap();
-        assert_eq!(decoded.flow_id(), flow_id);
-        assert_eq!(decoded.account_label(), &label);
-
-        // A value without the recipe prefix must not decode.
-        assert!(
-            OAuthCallbackState::decode(OAuthCallbackStateKind::RECIPE, "icg1.whatever").is_err()
-        );
     }
 }

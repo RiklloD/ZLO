@@ -17,30 +17,6 @@
 //! `tests/project_repository_contract.rs` drives that property through the
 //! public seam in both directions (a revoke and a re-grant are each visible on
 //! the very next call).
-//!
-//! # Why it lives in `ironclaw_identity`
-//!
-//! Merged here from the former standalone `ironclaw_projects` crate (PROPOSAL
-//! §6.4.11 / §12.10, decided 2026-07-30). It is a principal-scoped access
-//! record with a dependency set identical to identity's pinned allowlist
-//! (`{ironclaw_host_api, ironclaw_filesystem}`), riding the same control-plane
-//! substrate as [`RebornIdentityStore`](crate::RebornIdentityStore) — nothing
-//! distinguished it as its own compilation or trust unit.
-//!
-//! The authorization-gating half followed on 2026-08-05:
-//! [`RebornProjectService`] in [`service`] implements
-//! `ironclaw_product_contracts::project_service::ProjectService` over the
-//! repository below it. It could not travel with the records because the port
-//! was a `products`-layer declaration; §12.13 D-P hoisted the port into
-//! `ironclaw_product_contracts` and D-Q widened this crate's armed allowlist to
-//! `{ironclaw_host_api, ironclaw_filesystem, ironclaw_product_contracts}` so
-//! the adapter could name it.
-//!
-//! Still **not** here, and neither is blocked on this crate: the project-create
-//! capability (`ironclaw_assistant::project_create_capability`, which names
-//! `ironclaw_loop_host` — a `loops` crate no `substrates` crate may hold) and
-//! the multi-mount browse reader (`ironclaw_composition`, which names product
-//! helpers and composition-owned mount aliases). See §6.10.1.
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -74,9 +50,6 @@ pub enum ProjectError {
     /// A record failed validation before persistence.
     #[error("invalid project record: {reason}")]
     InvalidRecord { reason: String },
-    /// A membership record failed validation before persistence.
-    #[error("invalid project member record: {reason}")]
-    InvalidMember { reason: String },
     /// A create collided with an existing project id.
     #[error("project already exists")]
     AlreadyExists,
@@ -91,12 +64,6 @@ pub enum ProjectError {
 impl ProjectError {
     fn invalid_record(reason: impl Into<String>) -> Self {
         Self::InvalidRecord {
-            reason: reason.into(),
-        }
-    }
-
-    fn invalid_member(reason: impl Into<String>) -> Self {
-        Self::InvalidMember {
             reason: reason.into(),
         }
     }
@@ -118,25 +85,6 @@ pub enum ProjectState {
     Archived,
 }
 
-impl ProjectState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Archived => "archived",
-        }
-    }
-
-    pub fn parse(value: &str) -> Result<Self, ProjectError> {
-        match value {
-            "active" => Ok(Self::Active),
-            "archived" => Ok(Self::Archived),
-            other => Err(ProjectError::invalid_record(format!(
-                "unknown project state `{other}`"
-            ))),
-        }
-    }
-}
-
 /// Access role a user holds on a project. Ordered: `Viewer < Editor < Owner`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -150,25 +98,6 @@ pub enum ProjectRole {
 }
 
 impl ProjectRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Editor => "editor",
-            Self::Viewer => "viewer",
-        }
-    }
-
-    pub fn parse(value: &str) -> Result<Self, ProjectError> {
-        match value {
-            "owner" => Ok(Self::Owner),
-            "editor" => Ok(Self::Editor),
-            "viewer" => Ok(Self::Viewer),
-            other => Err(ProjectError::invalid_member(format!(
-                "unknown project role `{other}`"
-            ))),
-        }
-    }
-
     /// Higher rank == more privilege.
     fn rank(self) -> u8 {
         match self {
@@ -192,25 +121,6 @@ pub enum ProjectMemberStatus {
     Active,
     /// Grant has been revoked (retained for audit).
     Revoked,
-}
-
-impl ProjectMemberStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Revoked => "revoked",
-        }
-    }
-
-    pub fn parse(value: &str) -> Result<Self, ProjectError> {
-        match value {
-            "active" => Ok(Self::Active),
-            "revoked" => Ok(Self::Revoked),
-            other => Err(ProjectError::invalid_member(format!(
-                "unknown project member status `{other}`"
-            ))),
-        }
-    }
 }
 
 /// A persisted project entity.
@@ -291,20 +201,6 @@ impl ProjectRecord {
         }
         Ok(())
     }
-
-    /// Returns the owner's standing membership grant (owners are always Owner).
-    pub fn owner_membership(&self) -> ProjectMemberRecord {
-        ProjectMemberRecord {
-            tenant_id: self.tenant_id.clone(),
-            project_id: self.project_id.clone(),
-            user_id: self.owner_user_id.clone(),
-            role: ProjectRole::Owner,
-            status: ProjectMemberStatus::Active,
-            granted_by: self.owner_user_id.clone(),
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-        }
-    }
 }
 
 fn validate_presentation(field: &str, value: Option<&str>) -> Result<(), ProjectError> {
@@ -330,14 +226,6 @@ pub struct ProjectMemberRecord {
     pub granted_by: UserId,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-}
-
-impl ProjectMemberRecord {
-    pub fn validate(&self) -> Result<(), ProjectError> {
-        // Identity newtypes are already validated; nothing further today.
-        let _ = self;
-        Ok(())
-    }
 }
 
 /// A bounded project page plus lifecycle counts over the caller's complete

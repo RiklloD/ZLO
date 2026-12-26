@@ -20,8 +20,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{
     AuthContinuationRef, AuthFlowId, AuthFlowOwnerScope, AuthFlowRecord, AuthProductError,
     AuthSessionId, AuthSurface, CredentialAccount, CredentialAccountId,
-    CredentialAccountOwnerScope, CredentialAccountSelectionRequest, CredentialAccountStatus,
-    NewCredentialAccount,
+    CredentialAccountOwnerScope, CredentialAccountStatus, NewCredentialAccount,
 };
 use ironclaw_host_api::path::VirtualPath;
 
@@ -604,44 +603,6 @@ where
         accounts.sort_by_key(|account| account.id);
         accounts.dedup_by_key(|account| account.id);
         Ok(accounts)
-    }
-
-    async fn select_configured_account_for_owner(
-        &self,
-        request: CredentialAccountSelectionRequest,
-    ) -> Result<CredentialAccount, AuthProductError> {
-        let owner = CredentialAccountOwnerScope::from_scope(&request.scope);
-        let mut saw_configured = false;
-        let mut selected = None;
-        for scope in self.account_scopes_for_owner(&owner).await? {
-            for account in self
-                .account_records_under_scope_root_with_limit(
-                    &scope,
-                    Some(MAX_OWNER_RECORDS_PER_ROOT),
-                )
-                .await?
-            {
-                if !owner.matches(&account)
-                    || account.provider != request.provider
-                    || account.status != CredentialAccountStatus::Configured
-                {
-                    continue;
-                }
-                saw_configured = true;
-                if !account.is_authorized_for_requester(request.requester_extension.as_ref()) {
-                    continue;
-                }
-                if selected.is_some() {
-                    return Err(AuthProductError::AccountSelectionRequired);
-                }
-                selected = Some(account);
-            }
-        }
-        match (selected, saw_configured) {
-            (Some(account), _) => Ok(account),
-            (None, true) => Err(AuthProductError::CrossScopeDenied),
-            (None, false) => Err(AuthProductError::CredentialMissing),
-        }
     }
 
     /// Enumerate all durable credential accounts across all tenants, users,

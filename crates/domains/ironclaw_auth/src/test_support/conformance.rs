@@ -27,11 +27,11 @@
 use chrono::{Duration, Utc};
 
 use crate::{
-    AuthChallenge, AuthContinuationRef, AuthFlowId, AuthFlowKind, AuthFlowManager, AuthFlowRecord,
-    AuthFlowStatus, AuthFlowStepAdvanceInput, AuthProductError, AuthProductScope, AuthProviderId,
-    AuthorizationCodeHash, CredentialAccountLabel, NewAuthFlow, OAuthAuthorizationUrl,
-    OAuthCallbackInput, OAuthProviderExchange, OpaqueStateHash, PkceVerifierHash,
-    ProviderCallbackOutcome,
+    AuthChallenge, AuthContinuationRef, AuthErrorCode, AuthFlowId, AuthFlowKind, AuthFlowManager,
+    AuthFlowRecord, AuthFlowStatus, AuthFlowStepAdvanceInput, AuthProductError, AuthProductScope,
+    AuthProviderId, AuthorizationCodeHash, CredentialAccountLabel, NewAuthFlow,
+    OAuthAuthorizationUrl, OAuthCallbackInput, OAuthProviderExchange, OpaqueStateHash,
+    PkceVerifierHash, ProviderCallbackOutcome,
 };
 use ironclaw_extension_contracts::device_link::{
     DeviceLinkMode, DeviceLinkStep, DeviceLinkStepKind,
@@ -608,6 +608,11 @@ async fn expired_flow_rejects_and_marks_expired(
         AuthFlowStatus::Expired,
         "[{CASE}] the record is marked terminal Expired (write-back), not left pending"
     );
+    assert_eq!(
+        record.error,
+        Some(AuthErrorCode::UnknownOrExpiredFlow),
+        "[{CASE}] the record carries the expiry error code"
+    );
 }
 
 /// A canceled flow rejects completion with the cancel-specific error, and
@@ -628,10 +633,15 @@ async fn canceled_flow_rejects_completion_as_canceled(
         ))
         .await
         .unwrap_or_else(|error| panic!("[{CASE}] create_flow: {error:?}"));
-    flows
+    let canceled = flows
         .cancel_flow(scope, flow.id)
         .await
         .unwrap_or_else(|error| panic!("[{CASE}] cancel_flow: {error:?}"));
+    assert_eq!(
+        canceled.status,
+        AuthFlowStatus::Canceled,
+        "[{CASE}] cancel returns the canceled record"
+    );
 
     let error = flows
         .complete_oauth_callback(

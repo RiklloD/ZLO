@@ -516,27 +516,6 @@ async fn adopt_migrated_identity_does_not_clobber_a_live_record() {
     );
 }
 
-// The five `bind`/`lookup` tests that stood here were deleted with the surface
-// they covered (#5618): `lookup_unbound_actor_returns_none`,
-// `bind_then_lookup_returns_bound_user`, `rebind_repoints_to_new_user`,
-// `bind_is_scoped_per_tenant`, and
-// `concurrent_rebind_converges_and_a_later_bind_repoints`. Every one drove code
-// with no production caller. Two are worth naming rather than silently losing:
-//
-//   * `rebind_repoints_to_new_user` pinned an *upsert* re-point. The store that
-//     actually binds channel identities in production asserts the OPPOSITE and
-//     fails closed with `ProviderIdentityAlreadyBound`
-//     (`ironclaw_extension_host::channel_identity_store`), which
-//     `channel_pairing` maps to `AlreadyBoundToOtherUser`. The retired
-//     semantic was contrary to the shipped contract, not a gap in it.
-//   * `bind_is_scoped_per_tenant` was the only per-call multi-tenant *binding*
-//     test. Tenant keying of this store is still covered through
-//     `resolve_or_create` (see the cross-tenant verified-email test above);
-//     what went with it is an implementation that took the tenant per call,
-//     where the channel identity store fixes one tenant per instance. If
-//     multi-tenant channel binding is ever needed, that is the shape to
-//     revisit — the retired implementation is in git history.
-
 #[tokio::test]
 async fn empty_verified_email_does_not_index_or_link() {
     // A verified but EMPTY email must not create a verified-email index — that

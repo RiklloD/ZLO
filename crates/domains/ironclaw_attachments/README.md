@@ -18,7 +18,7 @@ used to reimplement across three crates.
 
 ## Public surface
 
-- `land_inbound_attachments` / `land_attachment` — the landing routine, with
+- `land_inbound_attachments`: the landing routine, with
   `AttachmentLanding`, `AttachmentLandingError`, and the scoped-path helpers
   (`attachment_scoped_path`, `attachment_batch_scoped_path`,
   `ATTACHMENTS_DIR`, `WORKSPACE_ALIAS`).

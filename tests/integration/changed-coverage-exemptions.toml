@@ -702,7 +702,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/domains/ironclaw_auth/src/engine/mod.rs"
-branch_lines = [576]
+branch_lines = [572]
 owner = "@nearai/reborn"
 reason = "The `|| name == recipe.scope_param()` short-circuit arm of a reserved-parameter check. The line changed only because RESERVED_AUTHORIZE_PARAMS is now addressed through ironclaw_extension_contracts::recipe; the untaken arm predates this PR."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
