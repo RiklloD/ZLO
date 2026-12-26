@@ -52,6 +52,11 @@ one).
 - **Bomb caps fail closed:** every ZIP-based format goes through
   `bounded_read_zip_entry` (`src/ooxml.rs`) — per-entry (50 MB) and cumulative (100 MB)
   decompressed bounds, actual-bytes-read tracking because headers can lie.
+- **Office text keeps its characters:** XML entity and character references
+  (`&amp;`, `&#39;`, `&#x20AC;`) are decoded in one place, and an unknown or
+  invalid one stays in the text as written, because extraction is best effort.
+  Decoding never makes text longer, so the caps above still bound it. Shared
+  strings are indexed per `<si>` item, without phonetic guides.
 - Pure leaf: no async, no I/O — enforced by charter and by the layer matrix.
 
 ## Tests

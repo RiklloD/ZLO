@@ -18,7 +18,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::DocumentError;
-use crate::ooxml::{EventAction, OoxmlPackage, local_name, transform_xml};
+use crate::ooxml::{
+    EventAction, OoxmlPackage, attribute_text, local_name, reference_text, transform_xml,
+};
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 
 const WORKBOOK_PART: &str = "xl/workbook.xml";
@@ -172,6 +174,10 @@ fn read_shared_strings(package: &OoxmlPackage) -> Result<Vec<String>, DocumentEr
                 b"rPh" if phonetic_depth > 0 => phonetic_depth -= 1,
                 _ => {}
             },
+            // A self-closing `<si/>` has no End but still takes an index.
+            Event::Empty(tag) if local_name(tag.name().as_ref()) == b"si" => {
+                strings.push(String::new());
+            }
             // A shared string can be split across several `<r>` rich-text runs;
             // concatenating every text event inside `<si>` handles both shapes.
             Event::Text(text) if in_item && phonetic_depth == 0 => {
@@ -183,6 +189,9 @@ fn read_shared_strings(package: &OoxmlPackage) -> Result<Vec<String>, DocumentEr
                             detail: error.to_string(),
                         })?,
                 );
+            }
+            Event::GeneralRef(reference) if in_item && phonetic_depth == 0 => {
+                current.push_str(&reference_text(reference, SHARED_STRINGS_PART)?);
             }
             _ => {}
         }
@@ -208,9 +217,12 @@ fn sheet_parts(package: &OoxmlPackage) -> Result<Vec<(String, String)>, Document
             Event::Eof => break,
             Event::Start(tag) | Event::Empty(tag) => {
                 if local_name(tag.name().as_ref()) == b"sheet"
-                    && let Some(name) = attribute(tag, b"name")
+                    && let Some(name) = attribute(tag, b"name", WORKBOOK_PART)?
                 {
-                    names.push((name, attribute(tag, b"id").unwrap_or_default()));
+                    names.push((
+                        name,
+                        attribute(tag, b"id", WORKBOOK_PART)?.unwrap_or_default(),
+                    ));
                 }
             }
             _ => {}
@@ -298,9 +310,10 @@ fn parse_cells(xml: &str, shared: &[String]) -> Result<Vec<Cell>, DocumentError>
             // leave it set and misattribute every later text event.
             Event::Start(tag) => match local_name(tag.name().as_ref()) {
                 b"c" => {
-                    reference = attribute(tag, b"r").unwrap_or_default();
-                    is_shared = attribute(tag, b"t").as_deref() == Some("s");
-                    is_inline = attribute(tag, b"t").as_deref() == Some("inlineStr");
+                    reference = attribute(tag, b"r", "worksheet")?.unwrap_or_default();
+                    let cell_type = attribute(tag, b"t", "worksheet")?;
+                    is_shared = cell_type.as_deref() == Some("s");
+                    is_inline = cell_type.as_deref() == Some("inlineStr");
                     value.clear();
                     formula.clear();
                     open = true;
@@ -370,6 +383,12 @@ fn parse_cells(xml: &str, shared: &[String]) -> Result<Vec<Cell>, DocumentError>
                     formula.push_str(&decoded);
                 }
             }
+            Event::GeneralRef(reference) if in_value || in_inline_text => {
+                value.push_str(&reference_text(reference, "worksheet")?);
+            }
+            Event::GeneralRef(reference) if in_formula => {
+                formula.push_str(&reference_text(reference, "worksheet")?);
+            }
             _ => {}
         }
     }
@@ -411,7 +430,8 @@ fn set_cell_formula(xml: &str, target: &str, formula: &str) -> Result<String, Do
                         // a fresh row for the same index would give Excel two
                         // rows with the same `r`, which it repairs by dropping
                         // content.
-                        let row_number = attribute(tag, b"r").and_then(|r| r.parse::<u32>().ok());
+                        let row_number =
+                            attribute(tag, b"r", "worksheet")?.and_then(|r| r.parse::<u32>().ok());
                         if !wrote && row_number == Some(target_row) {
                             wrote = true;
                             return Ok(EventAction::Replace(new_row(target_row, &target, formula)));
@@ -429,7 +449,8 @@ fn set_cell_formula(xml: &str, target: &str, formula: &str) -> Result<String, Do
                         Ok(EventAction::Keep)
                     }
                     b"row" => {
-                        let row_number = attribute(tag, b"r").and_then(|r| r.parse::<u32>().ok());
+                        let row_number =
+                            attribute(tag, b"r", "worksheet")?.and_then(|r| r.parse::<u32>().ok());
                         in_target_row = row_number == Some(target_row);
                         if in_target_row {
                             row_seen = true;
@@ -449,7 +470,7 @@ fn set_cell_formula(xml: &str, target: &str, formula: &str) -> Result<String, Do
                         Ok(EventAction::Keep)
                     }
                     b"c" if in_target_row && !wrote => {
-                        let reference = attribute(tag, b"r").unwrap_or_default();
+                        let reference = attribute(tag, b"r", "worksheet")?.unwrap_or_default();
                         let Some(column) = column_of(&reference) else {
                             return Ok(EventAction::Keep);
                         };
@@ -469,7 +490,7 @@ fn set_cell_formula(xml: &str, target: &str, formula: &str) -> Result<String, Do
                             if matches!(event, Event::Start(_)) {
                                 dropping = 1;
                             }
-                            let style = attribute(tag, b"s");
+                            let style = attribute(tag, b"s", "worksheet")?;
                             return Ok(EventAction::Replace(formula_cell(
                                 &target,
                                 formula,
@@ -630,8 +651,10 @@ fn relationship_targets(
             Event::Eof => break,
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 if local_name(tag.name().as_ref()) == b"Relationship"
-                    && let (Some(id), Some(target)) =
-                        (attribute(tag, b"Id"), attribute(tag, b"Target"))
+                    && let (Some(id), Some(target)) = (
+                        attribute(tag, b"Id", WORKBOOK_RELS_PART)?,
+                        attribute(tag, b"Target", WORKBOOK_RELS_PART)?,
+                    )
                     && out.insert(id.clone(), target).is_some()
                 {
                     return Err(DocumentError::MalformedPart {
@@ -679,7 +702,7 @@ fn reject_grouped_formula_target(xml: &str, target: &str) -> Result<(), Document
         match event {
             Event::Eof => return Ok(()),
             Event::Start(ref tag) if local_name(tag.name().as_ref()) == b"c" => {
-                in_target = attribute(tag, b"r").as_deref() == Some(target);
+                in_target = attribute(tag, b"r", "worksheet")?.as_deref() == Some(target);
             }
             Event::End(ref tag) if local_name(tag.name().as_ref()) == b"c" => {
                 in_target = false;
@@ -687,7 +710,7 @@ fn reject_grouped_formula_target(xml: &str, target: &str) -> Result<(), Document
             Event::Start(ref tag) | Event::Empty(ref tag)
                 if in_target && local_name(tag.name().as_ref()) == b"f" =>
             {
-                if let Some(kind) = attribute(tag, b"t")
+                if let Some(kind) = attribute(tag, b"t", "worksheet")?
                     && matches!(kind.as_str(), "shared" | "array" | "dataTable")
                 {
                     return Err(DocumentError::InapplicableEdit {
@@ -701,11 +724,16 @@ fn reject_grouped_formula_target(xml: &str, target: &str) -> Result<(), Document
     }
 }
 
-fn attribute(tag: &BytesStart<'_>, name: &[u8]) -> Option<String> {
-    tag.attributes().flatten().find_map(|attribute| {
-        (local_name(attribute.key.as_ref()) == name)
-            .then(|| String::from_utf8_lossy(&attribute.value).into_owned())
-    })
+fn attribute(
+    tag: &BytesStart<'_>,
+    name: &[u8],
+    part: &str,
+) -> Result<Option<String>, DocumentError> {
+    tag.attributes()
+        .flatten()
+        .find(|attribute| local_name(attribute.key.as_ref()) == name)
+        .map(|attribute| attribute_text(tag, &attribute, part))
+        .transpose()
 }
 
 fn clone_event(event: &Event<'_>) -> Event<'static> {
@@ -1093,6 +1121,88 @@ mod review_regressions {
         )]))
         .unwrap();
         assert_eq!(read_shared_strings(&package).unwrap(), vec!["Amount"]);
+    }
+
+    #[test]
+    fn an_empty_shared_string_item_keeps_later_indexes_aligned() {
+        let shared = concat!(
+            r#"<sst><si/><si></si><si><t/></si>"#,
+            r#"<si><r><t>R&amp;</t></r><r><t>D</t></r></si></sst>"#,
+        );
+        let package = OoxmlPackage::read(&crate::test_fixtures::package(&[(
+            SHARED_STRINGS_PART,
+            shared.as_bytes().to_vec(),
+        )]))
+        .unwrap();
+        assert_eq!(
+            read_shared_strings(&package).unwrap(),
+            vec!["", "", "", "R&D"]
+        );
+    }
+
+    #[test]
+    fn references_are_read_as_characters_and_survive_an_edit() {
+        let mut package = OoxmlPackage::read(&expenses_xlsx()).unwrap();
+        for (part, from, to) in [
+            (
+                WORKBOOK_PART,
+                r#"name="Expenses""#,
+                r#"name="R&amp;D &#39;26""#,
+            ),
+            (
+                SHARED_STRINGS_PART,
+                "<t>Item</t>",
+                "<t>AT&amp;T &gt; it&#39;s &#x20AC;5</t>",
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                "<v>1200</v>",
+                "<f>IF(A1&gt;5,&quot;a&quot;&amp;&#39;R&#x26;D&#39;!B1,0)</f><v>a&amp;b &gt; it&#39;s &#x20AC;</v>",
+            ),
+        ] {
+            let xml = package.part_str(part).unwrap();
+            assert!(xml.contains(from), "{part} must contain {from}");
+            package
+                .replace_part(part, xml.replace(from, to).into_bytes())
+                .unwrap();
+        }
+        let formula = "IF(C2>5,\"<a>\"&'R&D'!B1,0)";
+        let edited = edit_xlsx(
+            &package.write().unwrap(),
+            &[XlsxEdit::SetCellFormula {
+                sheet: "R&D '26".to_string(),
+                cell: "C5".to_string(),
+                formula: formula.to_string(),
+            }],
+        )
+        .unwrap();
+
+        let sheets = read_xlsx(&edited).unwrap();
+        assert_eq!(sheets[0].name, "R&D '26");
+        let cell = |reference: &str| {
+            sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.reference == reference)
+                .unwrap()
+        };
+        assert_eq!(cell("A1").value.as_deref(), Some("AT&T > it's \u{20AC}5"));
+        assert_eq!(cell("C2").value.as_deref(), Some("a&b > it's \u{20AC}"));
+        assert_eq!(
+            cell("C2").formula.as_deref(),
+            Some("IF(A1>5,\"a\"&'R&D'!B1,0)")
+        );
+        assert_eq!(cell("C5").formula.as_deref(), Some(formula));
+    }
+
+    #[test]
+    fn inline_string_references_are_read_as_characters() {
+        let cells = parse_cells(
+            r#"<worksheet><c r="A1" t="inlineStr"><is><t>R&amp;D</t></is></c></worksheet>"#,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(cells[0].value.as_deref(), Some("R&D"));
     }
 
     #[test]

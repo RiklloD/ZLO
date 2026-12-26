@@ -376,6 +376,19 @@ mod tests {
     use super::*;
     use crate::ooxml::*;
 
+    fn zip_with_entries(entries: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, xml) in entries {
+            writer.start_file(*name, options).expect("start entry");
+            writer.write_all(xml.as_bytes()).expect("write entry");
+        }
+        writer.finish().expect("finish zip").into_inner()
+    }
+
     #[test]
     fn strip_xml_basic() {
         let xml = "<root><p>Hello</p><p>World</p></root>";
@@ -403,6 +416,117 @@ mod tests {
     fn strip_xml_entities() {
         let xml = "<t>A &amp; B &lt; C</t>";
         assert_eq!(strip_xml_tags(xml), "A & B < C");
+
+        let xml = "<t>AT&amp;T &gt; it&#39;s &#x20AC;5 &quot;q&quot; &apos;a&apos;</t>";
+        assert_eq!(strip_xml_tags(xml), "AT&T > it's \u{20AC}5 \"q\" 'a'");
+
+        // Decoded once: an escaped reference is text, not another reference.
+        assert_eq!(strip_xml_tags("<t>&amp;lt; &amp;#39;</t>"), "&lt; &#39;");
+    }
+
+    /// The decompression caps bound the XML, so they bound the extracted text
+    /// only while decoding never makes it longer.
+    #[test]
+    fn unknown_or_invalid_references_are_kept_and_decoding_never_grows_the_text() {
+        for text in [
+            "a&nbsp;b",
+            "a&b",
+            "a&&amp",
+            "a&;b",
+            "&#0;",
+            "&#xD800;",
+            "&#x110000;",
+            "&#+39;",
+            "&#zz;",
+        ] {
+            assert_eq!(strip_xml_tags(&format!("<t>{text}</t>")), text);
+        }
+        for reference in ["&lt;", "&#9731;", "&#x20AC;", "&#x1F600;", "&#128512;"] {
+            let decoded = strip_xml_tags(&format!("<t>{reference}</t>"));
+            assert_eq!(decoded.chars().count(), 1, "{reference}");
+            assert!(decoded.len() <= reference.len(), "{reference}");
+        }
+    }
+
+    /// Driven through `extract_document`, so a format that stops using the
+    /// shared decoder fails here.
+    #[test]
+    fn office_formats_extract_references_as_characters() {
+        let docx = zip_with_entries(&[(
+            "word/document.xml",
+            "<w:document><w:t>AT&amp;T &gt; it&#39;s &#x20AC;5</w:t></w:document>",
+        )]);
+        assert_eq!(
+            extract_document(
+                &docx,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                Some("a.docx"),
+            ),
+            DocumentExtraction::Text("AT&T > it's \u{20AC}5".to_string())
+        );
+
+        let pptx = zip_with_entries(&[(
+            "ppt/slides/slide1.xml",
+            "<p:sld><a:t>AT&amp;T &gt; it&#39;s &#x20AC;5</a:t></p:sld>",
+        )]);
+        assert_eq!(
+            extract_document(
+                &pptx,
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                Some("a.pptx"),
+            ),
+            DocumentExtraction::Text("AT&T > it's \u{20AC}5".to_string())
+        );
+    }
+
+    /// Cells name a shared string by the position of its `<si>`: empty items
+    /// take a position, and rich text or a phonetic guide does not add any.
+    #[test]
+    fn xlsx_cells_resolve_past_empty_rich_text_and_phonetic_items() {
+        let shared = concat!(
+            r#"<sst><si/><si><t/></si>"#,
+            r#"<si><r><rPr><b/></rPr><t>AT&amp;</t></r><r><t xml:space="preserve">T &gt; it&#39;s</t></r>"#,
+            r#"<rPh sb="0" eb="1"><t>kana</t></rPh><phoneticPr fontId="1"/></si>"#,
+            r#"<si><t>&#x20AC;5</t></si></sst>"#,
+        );
+        let sheet = concat!(
+            r#"<worksheet><sheetData><row r="1">"#,
+            r#"<c r="A1" t="s"><v>2</v></c><c r="B1" t="s"><v>0</v></c>"#,
+            r#"<c r="C1" t="s"><v>1</v></c><c r="D1" t="s"><v>3</v></c>"#,
+            r#"<c r="E1" t="str"><f>A1&amp;"x"</f><v>R&amp;D &gt; it&#39;s &#x20AC;</v></c>"#,
+            r#"</row></sheetData></worksheet>"#,
+        );
+        let workbook = zip_with_entries(&[
+            ("xl/sharedStrings.xml", shared),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ]);
+        assert_eq!(
+            extract_document(
+                &workbook,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Some("a.xlsx"),
+            ),
+            DocumentExtraction::Text("AT&T > it's\t\t\t\u{20AC}5\tR&D > it's \u{20AC}".to_string())
+        );
+    }
+
+    /// Empty shared strings hold a position but no text, so they must not turn
+    /// a sheet refused by the size guard into "no text found".
+    #[test]
+    fn empty_shared_strings_do_not_hide_a_refused_sheet() {
+        let bomb = "x".repeat(MAX_DECOMPRESSED_ENTRY as usize + 1);
+        let workbook = zip_with_entries(&[
+            ("xl/sharedStrings.xml", "<sst><si/><si><t/></si></sst>"),
+            ("xl/worksheets/sheet1.xml", &bomb),
+        ]);
+        assert!(matches!(
+            extract_document(
+                &workbook,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Some("bomb.xlsx"),
+            ),
+            DocumentExtraction::Failed(_)
+        ));
     }
 
     #[test]
@@ -464,19 +588,6 @@ mod tests {
     /// the wrong return value into the wrong model-facing text.
     #[test]
     fn text_free_but_valid_documents_classify_as_empty_not_failed() {
-        use std::io::{Cursor, Write};
-
-        fn zip_with_entries(entries: &[(&str, &str)]) -> Vec<u8> {
-            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            for (name, xml) in entries {
-                writer.start_file(*name, options).expect("start entry");
-                writer.write_all(xml.as_bytes()).expect("write entry");
-            }
-            writer.finish().expect("finish zip").into_inner()
-        }
-
         fn pptx_with_slides(slides: &[&str]) -> Vec<u8> {
             let entries = slides
                 .iter()

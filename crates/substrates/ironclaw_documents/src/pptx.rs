@@ -24,7 +24,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::DocumentError;
-use crate::ooxml::{EventAction, OoxmlPackage, local_name, transform_xml};
+use crate::ooxml::{
+    EventAction, OoxmlPackage, attribute_text, local_name, reference_text, transform_xml,
+};
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 
 const PRESENTATION_PART: &str = "ppt/presentation.xml";
@@ -206,6 +208,9 @@ fn slide_text(xml: &str) -> Result<Vec<String>, DocumentError> {
                         })?,
                 );
             }
+            Event::GeneralRef(reference) if in_text => {
+                current.push_str(&reference_text(reference, "slide")?);
+            }
             _ => {}
         }
     }
@@ -341,7 +346,8 @@ fn replace_slide_text(xml: &str, text: &[String]) -> Result<String, DocumentErro
                 Event::End(BytesEnd::new(name)),
             ]))
         }
-        Event::Text(_) if in_text => {
+        // A reference such as `&amp;` splits a run's text into several events.
+        Event::Text(_) | Event::GeneralRef(_) if in_text => {
             if wrote_for_current {
                 // Later text events of the same run are folded into the first.
                 return Ok(EventAction::Drop);
@@ -380,12 +386,7 @@ fn xml_attribute(
             detail: error.to_string(),
         })?;
         if local_name(attribute.key.as_ref()) == name {
-            return String::from_utf8(attribute.value.into_owned())
-                .map(Some)
-                .map_err(|error| DocumentError::MalformedPart {
-                    part: part.to_string(),
-                    detail: error.to_string(),
-                });
+            return attribute_text(tag, &attribute, part).map(Some);
         }
     }
     Ok(None)
@@ -402,12 +403,7 @@ fn relationship_id_attribute(
         })?;
         let key = attribute.key.as_ref();
         if key.contains(&b':') && local_name(key) == b"id" {
-            return String::from_utf8(attribute.value.into_owned())
-                .map(Some)
-                .map_err(|error| DocumentError::MalformedPart {
-                    part: part.to_string(),
-                    detail: error.to_string(),
-                });
+            return attribute_text(tag, &attribute, part).map(Some);
         }
     }
     Ok(None)
@@ -856,6 +852,55 @@ mod tests {
             read_pptx(&edited).unwrap()[1].text,
             vec!["new title", "", "new body"]
         );
+    }
+
+    #[test]
+    fn references_are_read_as_characters_and_do_not_leak_into_a_clone() {
+        // The second run starts with a reference, so no text event precedes it.
+        let slide = r#"<p:sld xmlns:p="p" xmlns:a="a"><a:t>AT&amp;T &gt; it&#39;s</a:t><a:t>&#x20AC;5 &amp; up</a:t></p:sld>"#;
+        let deck = presentation_with(
+            &[("rId1", "slides/slide1.xml")],
+            &[("ppt/slides/slide1.xml", slide)],
+            true,
+        );
+        assert_eq!(
+            read_pptx(&deck).unwrap()[0].text,
+            vec!["AT&T > it's", "\u{20AC}5 & up"]
+        );
+
+        let text = vec!["R&D <new>".to_string(), "it's \"5\" &amp;".to_string()];
+        let edited = edit_pptx(
+            &deck,
+            &[
+                PptxEdit::CloneSlide {
+                    source: 1,
+                    text: text.clone(),
+                },
+                PptxEdit::CloneSlide {
+                    source: 1,
+                    text: Vec::new(),
+                },
+            ],
+        )
+        .unwrap();
+        let slides = read_pptx(&edited).unwrap();
+        assert_eq!(slides[1].text, text, "written text must read back");
+        assert_eq!(
+            slides[2].text,
+            vec!["", ""],
+            "emptied runs must keep nothing of the source"
+        );
+    }
+
+    #[test]
+    fn references_in_relationship_targets_resolve_to_the_part_name() {
+        let slide = r#"<p:sld xmlns:p="p" xmlns:a="a"><a:t>one</a:t></p:sld>"#;
+        let deck = presentation_with(
+            &[("rId1", "slides/r&amp;d.xml")],
+            &[("ppt/slides/r&d.xml", slide)],
+            false,
+        );
+        assert_eq!(read_pptx(&deck).unwrap()[0].text, vec!["one"]);
     }
 
     #[test]

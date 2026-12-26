@@ -213,9 +213,17 @@ pub(crate) fn extract_xlsx(data: &[u8]) -> Result<String, String> {
         }
     }
 
-    if all_text.is_empty() && !shared_strings.is_empty() {
-        // Fallback: just return shared strings
-        return Ok(shared_strings.join("\n"));
+    if all_text.is_empty() {
+        // Fallback: just return shared strings. Empty items hold an index but no
+        // text, so they must not hide a refused sheet below.
+        let texts: Vec<&str> = shared_strings
+            .iter()
+            .map(String::as_str)
+            .filter(|text| !text.is_empty())
+            .collect();
+        if !texts.is_empty() {
+            return Ok(texts.join("\n"));
+        }
     }
 
     // …but "no text" is only the truth when nothing was *refused*. Entries that
@@ -249,6 +257,57 @@ pub(crate) fn extract_office_xml(data: &[u8], content_path: &str) -> Result<Stri
     let text = strip_xml_tags(&xml);
     // Found nothing is `Ok`, never `Err`: the caller classifies it as `Empty` (#7104).
     Ok(text)
+}
+
+/// Replace the XML entities and character references in `text` with the
+/// characters they stand for, in one pass so `&amp;lt;` reads as `&lt;`.
+///
+/// Extraction is best effort, so an unknown or invalid reference is kept
+/// literally. The result is never longer than `text`, so the decompression
+/// caps also bound the decoded text.
+fn decode_references(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, reference)) = rest.split_once('&') {
+        decoded.push_str(before);
+        // Scanning stops at the first character no reference name can hold, so
+        // a run of bare `&` stays linear.
+        let name_len = reference
+            .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '#')
+            .unwrap_or(reference.len());
+        let (name, after) = reference.split_at(name_len);
+        match (resolve_reference(name), after.strip_prefix(';')) {
+            (Some(ch), Some(after)) => {
+                decoded.push(ch);
+                rest = after;
+            }
+            _ => {
+                decoded.push('&');
+                rest = reference;
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+fn resolve_reference(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let code = match number.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16),
+                None => number.parse(),
+            };
+            // XML forbids U+0000 even as a reference.
+            code.ok().and_then(char::from_u32).filter(|ch| *ch != '\0')
+        }
+    }
 }
 
 /// Strip XML tags and return just the text content.
@@ -285,22 +344,19 @@ pub(crate) fn strip_xml_tags(xml: &str) -> String {
         }
     }
 
-    // Decode common XML entities
-    result
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .trim()
-        .to_string()
+    decode_references(&result).trim().to_string()
 }
 
 /// Parse XLSX shared strings XML into a Vec of strings.
+///
+/// Cells reference strings by the position of their `<si>` item, so every item
+/// yields exactly one entry: an empty one yields `""`, and a rich-text one
+/// (`<si><r><t>a</t></r><r><t>b</t></r></si>`) joins its runs. Phonetic guides
+/// (`<rPh>`) are not part of the displayed text.
 pub(crate) fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
-    // Shared strings are in <si><t>text</t></si> elements
     let mut strings = Vec::new();
     let mut in_t = false;
+    let mut in_phonetic = false;
     let mut current = String::new();
     let mut in_tag = false;
     let mut tag_name = String::new();
@@ -313,15 +369,25 @@ pub(crate) fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
             }
             '>' => {
                 in_tag = false;
-                let tag = tag_name.trim().to_string();
-                if tag == "t" || tag.starts_with("t ") {
-                    in_t = true;
-                    current.clear();
-                } else if tag == "/t" {
-                    in_t = false;
-                    strings.push(std::mem::take(&mut current));
-                } else if tag == "/si" {
-                    in_t = false;
+                let self_closing = tag_name.ends_with('/');
+                let name = tag_name
+                    .trim_end_matches('/')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default();
+                match name {
+                    "si" if self_closing => strings.push(String::new()),
+                    "si" => current.clear(),
+                    "/si" => {
+                        in_t = false;
+                        strings.push(decode_references(&current));
+                        current.clear();
+                    }
+                    "rPh" => in_phonetic = !self_closing,
+                    "/rPh" => in_phonetic = false,
+                    "t" => in_t = !self_closing && !in_phonetic,
+                    "/t" => in_t = false,
+                    _ => {}
                 }
             }
             _ if in_tag => {
@@ -381,6 +447,7 @@ pub(crate) fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> String {
                     current_val.clear();
                 } else if tag == "/v" {
                     in_v = false;
+                    let current_val = decode_references(&current_val);
                     let val = if cell_type == "s" {
                         // Shared string reference
                         current_val
@@ -391,7 +458,7 @@ pub(crate) fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> String {
                             .cloned()
                             .unwrap_or_default()
                     } else {
-                        current_val.clone()
+                        current_val
                     };
                     current_row.push(val);
                 } else if tag == "/c" {
