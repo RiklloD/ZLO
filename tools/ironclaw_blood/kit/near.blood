@@ -1,0 +1,134 @@
+/// The rows of a long list that lies in a page of its own scrolling (`v.scroll`), between headings and other things: the
+/// ones near the window are laid out, and those further off leave exactly the room they take. How far the page is
+/// scrolled, its rubber and the way of the Tab key through it stay the toolkit's.
+///
+/// A row that was never measured is laid out wherever it would push what is on screen, so nothing ever moves by a guess.
+/// Only what lies under the window is guessed at, and at the least a row takes: the page never claims to go on where it
+/// does not. The first and the last row and those round the one with the keyboard are always there, so Tab gets in from
+/// both sides and on from where it is.
+namespace zlo.kit
+
+pub struct Near {
+    /// How far the page was scrolled when its rows were last chosen, and how tall its window is.
+    pub off: f32 = 0.0
+    pub view: f32 = 0.0
+    /// The row that has the keyboard.
+    pub held: Option<str> = .None
+    /// What the heights hold for: how wide the rows are, and how large their type is.
+    priv wide: f32 = 0.0
+    priv type_scale: f32 = 0.0
+    priv heights: Map<str, f32> = Map.new()
+    /// The room over each group's rows, from the end of the rows before it.
+    priv leads: Map<str, f32> = Map.new()
+}
+
+pub fn Near.new() -> Near { Near {} }
+
+/// Rows are there this far outside the window, and chosen anew once it moved this much.
+priv const FAR_OUT: f32 = 500.0
+priv const MOVED: f32 = 200.0
+/// Rows on each side of the one that has the keyboard.
+priv const ROUND: u64 = 12
+/// Heights kept beyond the rows there are.
+priv const MORE: u64 = 2_000
+
+/// What stands in a group's place, from its top: a row, or the room of `count` that are not laid out.
+@derive(Copy, Eq, Show)
+pub enum Stretch {
+    /// `seen` is false for one well outside the window: it neither comes nor goes for the person.
+    Row { at: u64, seen: bool }
+    Room { tall: f32, count: u64 }
+}
+
+/// What stands in one group's place, and where that ends.
+pub struct Chosen { pub stretches: Vec<Stretch>, pub end: f32 }
+
+priv fn Near.knows(n: Near, wide: f32, type_scale: f32) -> bool { n.wide == wide && n.type_scale == type_scale }
+
+/// Where the rows of `group` begin, when those before it end at `end`.
+pub fn Near.top(n: Near, group: str, end: f32) -> f32 { end + (n.leads.lookup(group) ?? 0.0) }
+
+/// Which rows of a group that begins at `top` to lay out. `least` is what a row takes at the least, `window` how tall the
+/// page can be before it was ever seen.
+pub fn Near.choose(n: Near, keys: [str], top: f32, wide: f32, type_scale: f32, least: f32, window: f32) -> Chosen {
+    let known = n.knows(wide, type_scale)
+    let view = if n.view > 0.0 { n.view } else { window }
+    let (from, to) = (n.off - FAR_OUT, n.off + view + FAR_OUT)
+    let (near, off) = (n.off - MOVED, n.off + view + MOVED)
+    let (first, last) = n.round(keys)
+    let stretches: Vec<Stretch> = []
+    let (y, tall, count): (f32, f32, u64) = (top, 0.0, 0)
+    for i in 0..keys.len() {
+        let h: Option<f32> = if known { n.heights.lookup(keys[i]) } else { .None }
+        let end = y + (h ?? least)
+        // One that was never measured is let be only where it moves nothing: under the window.
+        let there = y < to && (end > from || h is .None) || i == 0 || i + 1 == keys.len() || i >= first && i < last
+        if there {
+            if count > 0 { stretches.push(.Room { tall, count }); tall = 0.0; count = 0 }
+            stretches.push(.Row { at: i, seen: end > near && y < off })
+        } else { tall += h ?? least; count += 1 }
+        y = end
+    }
+    Chosen { stretches, end: y }
+}
+
+/// The rows round the one that has the keyboard.
+priv fn Near.round(n: Near, keys: [str]) -> (u64, u64) {
+    let .Some(key) = n.held else { return (0, 0) }
+    for i in 0..keys.len() { if keys[i] == key { return (i.saturating_sub(ROUND), i + ROUND + 1) } }
+    (0, 0)
+}
+
+/// A row says something else now: it is measured again before it is let be.
+pub fn Near.changed(mut n: Near, key: str) { let _ = n.heights.remove(key) }
+
+/// After a layout at `wide` and `type_scale`: what was measured before at another size no longer holds.
+pub fn Near.at(mut n: Near, wide: f32, type_scale: f32) {
+    if n.knows(wide, type_scale) { return }
+    n.wide = wide
+    n.type_scale = type_scale
+    n.heights = Map.new()
+}
+
+/// Rows that went are forgotten once there are many of them.
+pub fn Near.tidy(mut n: Near, rows: u64, here: |str| -> bool) { if n.heights.len() > 2 * rows + MORE { n.heights.retain { k, _ => here(k) } } }
+
+/// What a layout made of a group: where its rows end, how many there are, and the one that has the keyboard.
+pub struct Read { pub end: f32, pub laid: u64 = 0, pub held: Option<str> = .None }
+
+/// Reads back what the last layout made of a group: `rows` is the container of its rows, `keys` the ones chosen for it, in
+/// their order, `end` where the rows before it ended.
+pub fn Near.measure<M>(mut n: Near, scene: ui.Scene<M>, group: str, rows: ui.Id, keys: [str], end: f32) -> Read {
+    let d = scene.slab.v.decl
+    let .Some(node) = d.find(rows) else { return Read { end } }
+    let box = scene.slab.laid.target[node.to_u64()]
+    let lead = box.y - end
+    if n.leads.lookup(group) != .Some(lead) { n.leads.insert(group.clone(), lead) }
+    let typed: u64 = if scene.focused().is_none() { 0 } else { (d.find(scene.focused()) ?? 0u32).to_u64() }
+    let out = Read { end: box.y + box.h }
+    let (at, last) = (node.to_u64() + 1, d.end[node.to_u64()].to_u64())
+    for k in keys {
+        let id = rows.child(k)
+        // Between two rows there may be the room of others.
+        while at < last && d.id[at] != id { at = d.end[at].to_u64() }
+        if at >= last { break }
+        let h = scene.slab.laid.target[at].h
+        if n.heights.lookup(k) != .Some(h) { n.heights.insert(k.clone(), h) }
+        out.laid += 1
+        if typed > at && typed < d.end[at].to_u64() { out.held = .Some(k.clone()) }
+        at = d.end[at].to_u64()
+    }
+    out
+}
+
+/// Takes where the page `page` stands now. True when rows are to be chosen anew: it moved far enough, or its window is
+/// another size.
+pub fn Near.moved<M>(mut n: Near, scene: ui.Scene<M>, page: ui.Id) -> bool {
+    let .Some(node) = scene.slab.v.decl.find(page) else { return false }
+    let view = scene.slab.laid.target[node.to_u64()].h
+    let off = scene.scroll_of(page)
+    if view == n.view && (off - n.off).abs() <= MOVED { return false }
+    n.off = off
+    n.view = view
+    true
+}
