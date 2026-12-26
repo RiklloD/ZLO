@@ -1299,6 +1299,18 @@ where
     /// synchronous writes on reserve/reconcile/release. As soon as any finite
     /// limit is present in the durable snapshot, new reservations use the
     /// durable path again.
+    ///
+    /// # Security warning
+    ///
+    /// This is an **explicit single-process opt-in**. When enabled,
+    /// reservation bookkeeping is kept in a process-local mutex and is NOT
+    /// written durably on every mutation. Two `PersistentResourceGovernor`
+    /// instances sharing the same store can therefore double-reserve against
+    /// each other: each tracks its own local view and neither sees the other's
+    /// active reservations. Callers that require cross-instance reservation
+    /// safety must NOT enable this path — the default (`false`) always
+    /// persists through the store. Only enable this when exactly one governor
+    /// instance will ever touch the store.
     pub fn with_unlimited_fast_path(mut self) -> Self {
         self.unlimited_fast_path = true;
         self

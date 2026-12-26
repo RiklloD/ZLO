@@ -61,8 +61,8 @@ use crate::{
     EventCursor, GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse, RetryTurnRequest,
     RetryTurnResponse, RunProfileId, RunProfileRequest, SYSTEM_WAKE_STREAK_CAP,
     SYSTEM_WAKE_WINDOW_OVERFETCH, SubmitChildRunRequest, SubmitTurnRequest, SubmitTurnResponse,
-    TurnCapacityResource, TurnError, TurnOriginKind, TurnRunId, TurnRunState, TurnScope,
-    TurnStatus, process_projection::AgentTurnProcessRuntime, system_wake_admitted,
+    TurnCapacityResource, TurnError, TurnOriginKind, TurnRunId, TurnRunRecord, TurnRunState,
+    TurnScope, TurnStatus, process_projection::AgentTurnProcessRuntime, system_wake_admitted,
 };
 use ironclaw_host_api::prepared_context::{
     PreparedContextSource, PreparedTurnDeclarations, TurnLimits,
@@ -695,35 +695,77 @@ where
             // reads as "streak not established" and admits — which silently
             // disabled this cap on exactly the interleaved human-free
             // sequences it exists to bound. The window query is
-            // provenance-blind, so the exclusion is done by over-fetching and
-            // truncating to the cap.
-            let fetch_limit = SYSTEM_WAKE_STREAK_CAP.saturating_mul(SYSTEM_WAKE_WINDOW_OVERFETCH);
-            let raw = self
-                .store
-                .recent_runs_for_thread(&request.scope, fetch_limit)
-                .await?;
-            // A retry of an already-accepted activation must reach
-            // `submit_turn`'s durable idempotency replay, not be refused by
-            // the run it created on its first attempt. Excluding the caller's
-            // own accepted message keeps `activate()`'s advertised
-            // "ordinary submission idempotency" true at the cap boundary.
-            let recent = raw
-                .iter()
-                .filter(|record| record.accepted_message_ref != request.accepted_message_ref)
-                .filter(|record| {
-                    record.subagent_activation_provenance != Some(ActivationProvenance::ParentAgent)
-                })
-                .take(SYSTEM_WAKE_STREAK_CAP as usize)
-                .cloned()
-                .collect::<Vec<_>>();
-            // Fail closed when the window could not be established. The store
-            // returns fewer rows than asked only when history ran out, so a
-            // *full* fetch that still cannot yield a cap-sized non-ParentAgent
-            // window means the streak is unknown, not absent — admitting there
-            // is the fail-open hole the over-fetch alone left behind. A
-            // genuinely short fetch is a young thread and still admits.
-            let window_crowded_out = u32::try_from(raw.len()).unwrap_or(u32::MAX) >= fetch_limit
-                && (recent.len() as u32) < SYSTEM_WAKE_STREAK_CAP;
+            // provenance-blind, so the exclusion is done by iteratively
+            // expanding the fetch window until either:
+            //   - a cap-sized non-ParentAgent window is established,
+            //   - a Human/untagged run is seen (which breaks the streak), or
+            //   - the fetch hits its safe ceiling without either condition.
+            // Hitting the ceiling without establishing the window fails
+            // closed: the streak is unknown, not absent.
+            const MAX_WAKE_WINDOW_FETCH: u32 = SYSTEM_WAKE_STREAK_CAP
+                .saturating_mul(SYSTEM_WAKE_WINDOW_OVERFETCH)
+                .saturating_mul(4);
+            // Start at the original over-fetch window so young threads (fewer
+            // total records than the window) are not mistaken for crowded
+            // ones. Expand only when a full fetch cannot yield a cap-sized
+            // non-ParentAgent window.
+            let mut fetch_limit =
+                SYSTEM_WAKE_STREAK_CAP.saturating_mul(SYSTEM_WAKE_WINDOW_OVERFETCH);
+            let mut ever_saw_full_fetch = false;
+            let (recent, window_established) = loop {
+                let raw = self
+                    .store
+                    .recent_runs_for_thread(&request.scope, fetch_limit)
+                    .await?;
+                let raw_len = u32::try_from(raw.len()).unwrap_or(u32::MAX);
+                let fetch_was_full = raw_len >= fetch_limit;
+                ever_saw_full_fetch = ever_saw_full_fetch || fetch_was_full;
+                // A retry of an already-accepted activation must reach
+                // `submit_turn`'s durable idempotency replay, not be refused
+                // by the run it created on its first attempt. Excluding the
+                // caller's own accepted message keeps `activate()`'s
+                // advertised "ordinary submission idempotency" true at the
+                // cap boundary.
+                let filtered: Vec<TurnRunRecord> = raw
+                    .iter()
+                    .filter(|record| record.accepted_message_ref != request.accepted_message_ref)
+                    .filter(|record| {
+                        record.subagent_activation_provenance
+                            != Some(ActivationProvenance::ParentAgent)
+                    })
+                    .take(SYSTEM_WAKE_STREAK_CAP as usize)
+                    .cloned()
+                    .collect();
+                // A Human or untagged run anywhere in the filtered window
+                // breaks the streak — the window is established (we can see
+                // the breaking run) and `system_wake_admitted` will admit.
+                let saw_streak_breaker = filtered.iter().any(|record| {
+                    record.subagent_activation_provenance != Some(ActivationProvenance::System)
+                });
+                // The window is established when:
+                //   - we can see a cap-sized non-ParentAgent window, or
+                //   - we saw a streak breaker (Human/untagged), or
+                //   - NO fetch was ever full: a genuinely short fetch on the
+                //     first attempt means a young thread, which admits.
+                // If any fetch was full but expansion ran out of history
+                // (all records were ParentAgent), the window is crowded out,
+                // not young — it must fail closed.
+                let established = filtered.len() >= SYSTEM_WAKE_STREAK_CAP as usize
+                    || saw_streak_breaker
+                    || !ever_saw_full_fetch;
+                if established || fetch_limit >= MAX_WAKE_WINDOW_FETCH {
+                    break (filtered, established);
+                }
+                // The raw fetch was full but ParentAgent runs crowded out the
+                // non-ParentAgent window. Expand and retry, up to the ceiling.
+                fetch_limit = (fetch_limit.saturating_mul(2)).min(MAX_WAKE_WINDOW_FETCH);
+            };
+            // Fail closed when the window could not be established: the
+            // fetch hit its ceiling and still cannot yield a cap-sized
+            // non-ParentAgent window without a streak breaker. Admitting
+            // there is the fail-open hole the single over-fetch left behind.
+            let window_crowded_out =
+                !window_established && recent.len() < SYSTEM_WAKE_STREAK_CAP as usize;
             if window_crowded_out || !system_wake_admitted(&recent) {
                 debug!(
                     thread_id = %request.scope.thread_id,

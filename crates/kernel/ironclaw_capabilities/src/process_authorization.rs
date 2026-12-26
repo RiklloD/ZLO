@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::Duration;
 use ironclaw_host_api::{
-    Timestamp,
     authorized::{Authorized, CapabilityAuthorizer},
     ids::{CapabilityId, ProcessId},
     invocation::Invocation,
@@ -12,6 +12,15 @@ use ironclaw_processes::{
     ProcessRuntimePort, ProcessStatus, process_record_from_snapshot,
 };
 use thiserror::Error;
+
+/// Maximum lifetime of a re-minted process authorization witness.
+///
+/// Detached process continuations must never seal with `Timestamp::MAX_UTC`:
+/// an unbounded witness outlives every fact it was derived from (approval
+/// leases, credential staging, resource reservations). The deadline is
+/// bounded by the process record's `created_at` plus this TTL, and remint
+/// fails closed once the process has outlived it.
+const MAX_PROCESS_REMINT_TTL: Duration = Duration::hours(24);
 
 /// Kernel-owned re-minting surface for detached process continuations.
 ///
@@ -42,6 +51,8 @@ pub enum ProcessAuthorizationRemintError {
     ProcessNotRunning { process_id: ProcessId },
     #[error("process authorization record mismatch for {field}")]
     RecordMismatch { field: &'static str },
+    #[error("process authorization for {process_id} has expired")]
+    AuthorizationExpired { process_id: ProcessId },
 }
 
 impl ProcessAuthorizationRemintError {
@@ -52,6 +63,7 @@ impl ProcessAuthorizationRemintError {
             Self::UnknownProcess { .. } => "unknown_process",
             Self::ProcessNotRunning { .. } => "process_not_running",
             Self::RecordMismatch { .. } => "process_authorization_mismatch",
+            Self::AuthorizationExpired { .. } => "process_authorization_expired",
         }
     }
 }
@@ -88,6 +100,12 @@ impl ProcessAuthorizationRemintPort for ProcessAuthorizationReminter {
             })
             .await
             .map_err(|error| process_lookup_error(request.process_id, error))?;
+        // Capture the process creation time before the snapshot is consumed
+        // by `process_record_from_snapshot`. The remint deadline is bounded
+        // by `created_at + MAX_PROCESS_REMINT_TTL` — never `Timestamp::MAX_UTC`
+        // — so a detached continuation cannot outlive every fact it was
+        // derived from.
+        let created_at = snapshot.created_at;
         let record = process_record_from_snapshot(snapshot).map_err(|error| {
             ProcessAuthorizationRemintError::ProcessLookup {
                 process_id: request.process_id,
@@ -97,6 +115,16 @@ impl ProcessAuthorizationRemintPort for ProcessAuthorizationReminter {
 
         if record.status != ProcessStatus::Running {
             return Err(ProcessAuthorizationRemintError::ProcessNotRunning {
+                process_id: request.process_id,
+            });
+        }
+
+        // Fail closed once the process has outlived the remint TTL. A
+        // detached continuation whose authorization record is older than
+        // `MAX_PROCESS_REMINT_TTL` must not be re-sealed.
+        let deadline = created_at + MAX_PROCESS_REMINT_TTL;
+        if chrono::Utc::now() > deadline {
+            return Err(ProcessAuthorizationRemintError::AuthorizationExpired {
                 process_id: request.process_id,
             });
         }
@@ -200,7 +228,7 @@ impl ProcessAuthorizationRemintPort for ProcessAuthorizationReminter {
             lane,
             mounts,
             resource_reservation,
-            Timestamp::MAX_UTC,
+            deadline,
         )
         .map_err(|_| ProcessAuthorizationRemintError::RecordMismatch {
             field: "continuation.descriptor.capability",
@@ -232,5 +260,47 @@ fn ensure_eq<T: PartialEq>(
         Ok(())
     } else {
         Err(ProcessAuthorizationRemintError::RecordMismatch { field })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironclaw_host_api::ids::ProcessId;
+
+    #[test]
+    fn authorization_expired_error_carries_process_id_and_kind() {
+        let process_id = ProcessId::new();
+        let error = ProcessAuthorizationRemintError::AuthorizationExpired { process_id };
+        assert_eq!(error.kind(), "process_authorization_expired");
+        assert!(matches!(
+            error,
+            ProcessAuthorizationRemintError::AuthorizationExpired { .. }
+        ));
+    }
+
+    #[test]
+    fn remint_ttl_is_bounded_and_never_max_utc() {
+        // The remint deadline must be a finite, bounded duration — never
+        // `Timestamp::MAX_UTC` — so a detached continuation cannot outlive
+        // every fact it was derived from.
+        let created_at = chrono::Utc::now() - Duration::hours(25);
+        let deadline = created_at + MAX_PROCESS_REMINT_TTL;
+        assert!(
+            deadline < chrono::DateTime::<chrono::Utc>::MAX_UTC,
+            "remint deadline must never be Timestamp::MAX_UTC"
+        );
+        // A process older than the TTL has an already-expired deadline.
+        assert!(
+            chrono::Utc::now() > deadline,
+            "a process created 25h ago must have an expired remint deadline"
+        );
+        // A freshly created process has a future deadline.
+        let fresh = chrono::Utc::now();
+        let fresh_deadline = fresh + MAX_PROCESS_REMINT_TTL;
+        assert!(
+            chrono::Utc::now() < fresh_deadline,
+            "a freshly created process must have a valid remint deadline"
+        );
     }
 }

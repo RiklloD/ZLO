@@ -3031,3 +3031,47 @@ fn thresholds_validation_rejects_pause_below_warn() {
         .is_err()
     );
 }
+
+/// KERN-09: The default `PersistentResourceGovernor::new` must ALWAYS track
+/// reservations durably. The `unlimited_fast_path` (process-local bookkeeping
+/// that skips durable writes) is OFF by default and requires explicit opt-in
+/// via `with_unlimited_fast_path()`. This test pins that fail-closed default:
+/// a reservation through the default governor must create the durable
+/// snapshot file, proving cross-instance reservation safety.
+#[test]
+fn default_governor_always_persists_reservations_durably() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("resource-governor.json");
+    let scope = sample_scope("tenant1", "user1", Some("project1"));
+
+    // Default constructor — NO `with_unlimited_fast_path()`.
+    let governor = PersistentResourceGovernor::new(JsonFileResourceGovernorStore::new(&path));
+    let reservation = governor
+        .reserve(
+            scope.clone(),
+            ResourceEstimate::default()
+                .set_usd(dec!(0.20))
+                .set_concurrency_slots(1),
+        )
+        .unwrap();
+
+    assert!(
+        path.exists(),
+        "default governor must persist the reservation durably; \
+         unlimited_fast_path must be OFF by default"
+    );
+
+    // Verify the durable snapshot contains reservation data.
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let reservations = snapshot["state"]["reservations"]
+        .as_array()
+        .expect("reservations array");
+    assert!(
+        !reservations.is_empty(),
+        "durable snapshot must contain reservation data; \
+         default governor must persist through the store"
+    );
+
+    governor.release(reservation.id).unwrap();
+}

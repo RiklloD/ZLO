@@ -343,6 +343,14 @@ where
 {
     filesystem: Arc<ScopedFilesystem<F>>,
     mutation_locks: Mutex<HashMap<CapabilityLeaseOwnerKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// When `true`, a backend that rejects `CasExpectation::Version(_)` with
+    /// `Unsupported` falls back to `CasExpectation::Any`, carrying the
+    /// ordering safety invariant via the per-owner `mutation_lock` instead.
+    /// This is an explicit single-process local-disk opt-in: the default
+    /// `new` fails closed on non-CAS backends for `Version` expectations,
+    /// because a backend that cannot compare-and-swap cannot safely
+    /// serialize multi-writer lease transitions.
+    allow_unsupported_cas_fallback: bool,
 }
 
 impl<F> CapabilityLeaseStore<F>
@@ -353,17 +361,44 @@ where
         Self {
             filesystem,
             mutation_locks: Mutex::new(HashMap::new()),
+            allow_unsupported_cas_fallback: false,
         }
     }
 
-    fn mutation_lock(&self, scope: &ResourceScope) -> Arc<tokio::sync::Mutex<()>> {
+    /// Construct a store for explicit single-process local-disk use.
+    ///
+    /// Backends such as `DiskFilesystem` do not track per-row versions and
+    /// reject `CasExpectation::Version(_)` with `Unsupported`. This
+    /// constructor opts into the `CasExpectation::Any` fallback for those
+    /// backends, carrying the ordering safety invariant via the per-owner
+    /// `mutation_lock`. The default [`CapabilityLeaseStore::new`] fails
+    /// closed on non-CAS backends for `Version` expectations instead.
+    pub fn new_local_single_process(filesystem: Arc<ScopedFilesystem<F>>) -> Self {
+        Self {
+            filesystem,
+            mutation_locks: Mutex::new(HashMap::new()),
+            allow_unsupported_cas_fallback: true,
+        }
+    }
+
+    fn mutation_lock(
+        &self,
+        scope: &ResourceScope,
+    ) -> Result<Arc<tokio::sync::Mutex<()>>, CapabilityLeaseError> {
         let key = CapabilityLeaseOwnerKey::new(scope);
-        self.mutation_locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        // Fail closed on poisoning: a poisoned mutation-lock registry means
+        // the in-process serialization invariant can no longer be trusted,
+        // so every mutation must be refused rather than silently recovered.
+        let mut locks =
+            self.mutation_locks
+                .lock()
+                .map_err(|_| CapabilityLeaseError::Persistence {
+                    reason: "capability lease mutation-lock registry poisoned".to_string(),
+                })?;
+        Ok(locks
             .entry(key)
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
+            .clone())
     }
 
     async fn read_lease(
@@ -441,12 +476,24 @@ where
         )
         .await?;
         // Byte-only backends (DiskFilesystem) reject BOTH non-`Any` CAS
-        // AND entries with a populated `indexed` projection in a single
-        // `Unsupported` response. Strip the projection and downgrade CAS
-        // to `Any` so byte-only mounts stay writeable — the per-owner
-        // `mutation_lock` carries the ordering safety invariant on the
-        // fallback path, and the dropped tenant projection is best-effort
-        // (path-prefix scoping is the primary isolation boundary).
+        // AND entries with a populated `indexed` projection. The fallback
+        // is staged so each retry addresses a distinct unsupported feature:
+        //
+        // 1. First retry strips the `indexed` projection but keeps the SAME
+        //    CAS `expectation` — some backends support CAS versions but not
+        //    indexed fields.
+        // 2. Only if that also fails with `Unsupported` do we consider
+        //    downgrading to `CasExpectation::Any`:
+        //    - When the original expectation was already `Any` (the
+        //      fresh-ID `issue` path), the downgrade is a no-op retry with
+        //      the same expectation — safe because a fresh lease id cannot
+        //      collide.
+        //    - When the original expectation was `Version(_)`, the
+        //      downgrade is only permitted when the store was explicitly
+        //      constructed via `new_local_single_process`; the default
+        //      `new` fails closed because a backend that cannot
+        //      compare-and-swap cannot safely serialize multi-writer lease
+        //      transitions.
         match self
             .filesystem
             .put(&lease.scope, &path, entry.clone(), expectation)
@@ -455,12 +502,39 @@ where
             Ok(_) => Ok(()),
             Err(FilesystemError::Unsupported { .. }) => {
                 let opaque = Entry::bytes(entry.body).with_content_type(entry.content_type);
+                // Retry 1: strip the indexed projection, keep the SAME CAS
+                // expectation. A backend that supports CAS versions but not
+                // indexed fields succeeds here.
                 match self
                     .filesystem
-                    .put(&lease.scope, &path, opaque, CasExpectation::Any)
+                    .put(&lease.scope, &path, opaque.clone(), expectation)
                     .await
                 {
                     Ok(_) => Ok(()),
+                    Err(FilesystemError::Unsupported { .. }) => {
+                        // Retry 2: the backend rejects both the indexed
+                        // projection AND the CAS expectation. Downgrade to
+                        // `Any` only when the original expectation was
+                        // already `Any`, or when the store opted into the
+                        // single-process local-disk fallback.
+                        let can_downgrade = matches!(expectation, CasExpectation::Any)
+                            || self.allow_unsupported_cas_fallback;
+                        if can_downgrade {
+                            self.filesystem
+                                .put(&lease.scope, &path, opaque, CasExpectation::Any)
+                                .await
+                                .map(|_| ())
+                                .map_err(lease_persistence_error)
+                        } else {
+                            Err(CapabilityLeaseError::Persistence {
+                                reason: format!(
+                                    "backend does not support CAS version expectations; \
+                                     refusing to downgrade to CasExpectation::Any without \
+                                     explicit single-process local-disk opt-in: {expectation:?}"
+                                ),
+                            })
+                        }
+                    }
                     Err(error) => Err(lease_persistence_error(error)),
                 }
             }
@@ -679,7 +753,7 @@ where
     F: RootFilesystem,
 {
     async fn issue(&self, lease: CapabilityLease) -> Result<CapabilityLease, CapabilityLeaseError> {
-        let lock = self.mutation_lock(&lease.scope);
+        let lock = self.mutation_lock(&lease.scope)?;
         let _guard = lock.lock().await;
         self.index_lease_path(&lease.scope, lease_path(&lease.scope, lease.grant.id)?)
             .await?;
@@ -692,7 +766,7 @@ where
         scope: &ResourceScope,
         lease_id: CapabilityGrantId,
     ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        let lock = self.mutation_lock(scope);
+        let lock = self.mutation_lock(scope)?;
         let _guard = lock.lock().await;
         // CAS-Version retry: a concurrent claim/consume from another process
         // must not be clobbered. Idempotent on already-Revoked leases.
@@ -717,7 +791,7 @@ where
         lease_id: CapabilityGrantId,
         invocation_fingerprint: &InvocationFingerprint,
     ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        let lock = self.mutation_lock(scope);
+        let lock = self.mutation_lock(scope)?;
         let _guard = lock.lock().await;
         // CAS-Version retry: a concurrent claim/consume/revoke must not
         // race past `ensure_claimable`. Re-validate inside the loop so a
@@ -736,7 +810,7 @@ where
         scope: &ResourceScope,
         lease_id: CapabilityGrantId,
     ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        let lock = self.mutation_lock(scope);
+        let lock = self.mutation_lock(scope)?;
         let _guard = lock.lock().await;
         // CAS-Version retry: one-shot fingerprinted leases MUST NOT be
         // consumable twice. Without CAS, two processes can both read
@@ -775,7 +849,7 @@ where
         lease_id: CapabilityGrantId,
         invocation_fingerprint: &InvocationFingerprint,
     ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        let lock = self.mutation_lock(scope);
+        let lock = self.mutation_lock(scope)?;
         let _guard = lock.lock().await;
         let fingerprint = invocation_fingerprint.clone();
         self.update_lease_cas(scope, lease_id, |lease| {
@@ -789,7 +863,7 @@ where
         scope: &ResourceScope,
         lease_id: CapabilityGrantId,
     ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        let lock = self.mutation_lock(scope);
+        let lock = self.mutation_lock(scope)?;
         let _guard = lock.lock().await;
         self.update_lease_cas(scope, lease_id, |lease| {
             apply_abort_dispatch_claimed_transition(lease)
@@ -1677,5 +1751,69 @@ where
         Ok(()) => Ok(()),
         Err(FilesystemError::Unsupported { .. }) => Ok(()),
         Err(error) => Err(lease_persistence_error(error)),
+    }
+}
+
+#[cfg(test)]
+mod security_regression_tests {
+    use super::*;
+    use ironclaw_filesystem::InMemoryBackend;
+    use ironclaw_host_api::{
+        ids::{TenantId, UserId},
+        resource::ResourceScope,
+    };
+    use std::sync::Arc;
+
+    fn test_scope() -> ResourceScope {
+        ResourceScope {
+            tenant_id: TenantId::new("tenant-test").expect("tenant"),
+            user_id: UserId::new("user-test").expect("user"),
+            agent_id: None,
+            project_id: None,
+            mission_id: None,
+            thread_id: None,
+            invocation_id: ironclaw_host_api::ids::InvocationId::new(),
+        }
+    }
+
+    fn in_memory_store() -> CapabilityLeaseStore<InMemoryBackend> {
+        let mounts = ironclaw_host_api::mount::MountView::new(vec![
+            ironclaw_host_api::mount::MountGrant::new(
+                ironclaw_host_api::path::MountAlias::new("/authorization").expect("alias"),
+                ironclaw_host_api::path::VirtualPath::new(
+                    "/engine/tenants/test/users/test/authorization",
+                )
+                .expect("target"),
+                ironclaw_host_api::mount::MountPermissions::read_write_list_delete(),
+            ),
+        ])
+        .expect("mount view");
+        CapabilityLeaseStore::new(Arc::new(ScopedFilesystem::with_fixed_view(
+            Arc::new(InMemoryBackend::new()),
+            mounts,
+        )))
+    }
+
+    /// KERN-08: A poisoned `mutation_locks` registry must fail closed with
+    /// `CapabilityLeaseError::Persistence`, not silently recover via
+    /// `poisoned.into_inner()`.
+    #[tokio::test]
+    async fn poisoned_mutation_lock_registry_fails_closed() {
+        let store = in_memory_store();
+        let scope = test_scope();
+
+        // Poison the mutation_locks mutex by panicking while holding the lock.
+        let poison_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = store.mutation_locks.lock().expect("lock");
+            panic!("intentional poison");
+        }));
+        assert!(poison_result.is_err(), "panic should have occurred");
+
+        // Subsequent mutation must fail closed with Persistence error.
+        let result = store.mutation_lock(&scope);
+        assert!(
+            matches!(result, Err(CapabilityLeaseError::Persistence { .. })),
+            "poisoned mutation lock registry must fail closed, got: {result:?}"
+        );
     }
 }
