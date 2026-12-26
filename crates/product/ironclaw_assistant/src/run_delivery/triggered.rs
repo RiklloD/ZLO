@@ -16,7 +16,7 @@ use chrono::Utc;
 use ironclaw_extension_contracts::channel_adapter::OutboundPart;
 use ironclaw_host_api::execution_policy::ResultDeliveryPolicy;
 use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category;
-use ironclaw_host_api::ids::{AgentId, TenantId, UserId};
+use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_notifications::NotificationKind;
 use ironclaw_outbound::{
     CommunicationDeliveryIntent, CommunicationDeliveryResolutionRequest, CommunicationModality,
@@ -26,7 +26,6 @@ use ironclaw_outbound::{
     TriggeredFireFailureDeliveryRequest, TriggeredRunDelivery, TriggeredRunDeliveryOutcomeKind,
     TriggeredRunDeliveryRecord, TriggeredRunDeliveryRequest, TriggeredRunDeliveryStore,
 };
-use ironclaw_threads::ThreadScope;
 use ironclaw_turns::{
     GetRunStateRequest, ReplyTargetBindingRef, TurnActor, TurnCoordinator, TurnExecutionOutcome,
     TurnRunId, TurnRunState, TurnScope, TurnStatus,
@@ -49,18 +48,6 @@ use crate::model_channel_delivery::CodecChannelTargetResolver;
 use ironclaw_extension_contracts::preference_target::{
     ActivePreferenceTargetCodecs, PreferenceTargetCodec,
 };
-
-// The codec contract lives in `ironclaw_extension_contracts` — the vendor
-// half is implemented by the channel packages, which must never depend on
-// this crate. Consumers import it from there; this module deliberately keeps
-// no second import path for it (PROPOSAL §11.2.4).
-
-// `TriggeredRunDeliveryRequest` and the `TriggeredRunDelivery` port it crosses
-// live in `ironclaw_outbound` (PROPOSAL §12.11 D-A): the generic post-submit
-// hook that drives this driver sits *below* product, so the contract had to be
-// declared where its vocabulary already lives. Every field is either outbound's
-// own triggered-delivery vocabulary or `ironclaw_host_api` turn vocabulary, so
-// the move cost no type weakening.
 
 /// Bounded grace period after the actionable-state wait backstop: the run
 /// may have crossed into a terminal state during the final wait (cancellation
@@ -160,7 +147,6 @@ struct TriggeredNotificationPlan {
 /// triggered run.
 struct TriggeredNotificationContext<'a> {
     scope: &'a TurnScope,
-    thread_scope: &'a ThreadScope,
     actor: &'a TurnActor,
     run_id: TurnRunId,
     authority: &'a TriggeredReplyTargetAuthority,
@@ -196,9 +182,6 @@ pub struct TriggeredRunDeliveryDriver {
     /// Overflow is recorded as `Skipped` without spawning.
     pending_permits: Arc<Semaphore>,
     delivery_store: Arc<dyn TriggeredRunDeliveryStore>,
-    /// Fallback agent used to derive the project-filesystem authority scope
-    /// when a run scope carries no agent id.
-    fallback_agent_id: AgentId,
     /// LIVE view of every active channel extension's preference-target codec.
     /// A notification set legitimately spans extensions — the user picks
     /// catalog entries from every connected channel — so the notifier decodes
@@ -220,14 +203,12 @@ impl TriggeredRunDeliveryDriver {
         services: RunDeliveryServices,
         delivery_store: Arc<dyn TriggeredRunDeliveryStore>,
         target_codecs: Arc<dyn ActivePreferenceTargetCodecs>,
-        fallback_agent_id: AgentId,
     ) -> Self {
         Self::with_settings(
             services,
             triggered_run_delivery_settings(),
             delivery_store,
             target_codecs,
-            fallback_agent_id,
         )
     }
 
@@ -236,7 +217,6 @@ impl TriggeredRunDeliveryDriver {
         settings: RunDeliverySettings,
         delivery_store: Arc<dyn TriggeredRunDeliveryStore>,
         target_codecs: Arc<dyn ActivePreferenceTargetCodecs>,
-        fallback_agent_id: AgentId,
     ) -> Self {
         let delivery_permits = Arc::new(Semaphore::new(settings.max_concurrent_deliveries.get()));
         let pending_permits = Arc::new(Semaphore::new(settings.max_pending_deliveries.get()));
@@ -246,7 +226,6 @@ impl TriggeredRunDeliveryDriver {
             delivery_permits,
             pending_permits,
             delivery_store,
-            fallback_agent_id,
             target_codecs,
             unattended_gates: Default::default(),
         }
@@ -321,7 +300,6 @@ impl TriggeredRunDeliveryDriver {
         let settings = self.settings;
         let delivery_store = Arc::clone(&self.delivery_store);
         let target_codecs = Arc::clone(&self.target_codecs);
-        let fallback_agent_id = self.fallback_agent_id.clone();
         let unattended_gates = self.unattended_gates.clone();
 
         tokio::spawn(async move {
@@ -351,7 +329,6 @@ impl TriggeredRunDeliveryDriver {
                 request,
                 &*delivery_store,
                 target_codecs.as_ref(),
-                &fallback_agent_id,
                 &unattended_gates,
             )
             .await;
@@ -390,7 +367,6 @@ impl TriggeredRunDeliveryDriver {
         let permits = Arc::clone(&self.delivery_permits);
         let services = self.services.clone();
         let target_codecs = Arc::clone(&self.target_codecs);
-        let fallback_agent_id = self.fallback_agent_id.clone();
         tokio::spawn(async move {
             let _pending_permit = pending_permit;
             let Ok(_permit) = permits.acquire_owned().await else {
@@ -401,13 +377,7 @@ impl TriggeredRunDeliveryDriver {
                 );
                 return;
             };
-            notify_pre_submit_failure(
-                &services,
-                request,
-                target_codecs.as_ref(),
-                &fallback_agent_id,
-            )
-            .await;
+            notify_pre_submit_failure(&services, request, target_codecs.as_ref()).await;
         });
     }
 }
@@ -432,7 +402,6 @@ async fn notify_pre_submit_failure(
     services: &RunDeliveryServices,
     request: TriggeredFireFailureDeliveryRequest,
     target_codecs: &dyn ActivePreferenceTargetCodecs,
-    fallback_agent_id: &AgentId,
 ) {
     let TriggeredFireFailureDeliveryRequest {
         scope,
@@ -442,16 +411,6 @@ async fn notify_pre_submit_failure(
         failure_ref,
     } = request;
     let actor = TurnActor::new(creator_user_id.clone());
-    let thread_scope = ThreadScope {
-        tenant_id: scope.tenant_id.clone(),
-        agent_id: scope
-            .agent_id
-            .clone()
-            .unwrap_or_else(|| fallback_agent_id.clone()),
-        project_id: scope.project_id.clone(),
-        owner_user_id: scope.explicit_owner_user_id().cloned(),
-        mission_id: None,
-    };
     let codecs = target_codecs.active_preference_target_codecs();
     let Ok(resolved) = resolve_notification_targets(
         services,
@@ -485,7 +444,6 @@ async fn notify_pre_submit_failure(
     let delivery_context = PreSubmitFailureDeliveryContext {
         services,
         scope: &scope,
-        thread_scope: &thread_scope,
         actor: &actor,
         authority: &authority,
         target_resolver: &target_resolver,
@@ -508,7 +466,6 @@ async fn notify_pre_submit_failure(
 struct PreSubmitFailureDeliveryContext<'a> {
     services: &'a RunDeliveryServices,
     scope: &'a TurnScope,
-    thread_scope: &'a ThreadScope,
     actor: &'a TurnActor,
     authority: &'a TriggeredReplyTargetAuthority,
     /// Shared codec-scan resolver: decodes the binding and enforces the DM rule.
@@ -526,7 +483,6 @@ async fn notify_background_run(
     request: TriggeredRunDeliveryRequest,
     delivery_store: &dyn TriggeredRunDeliveryStore,
     target_codecs: &dyn ActivePreferenceTargetCodecs,
-    fallback_agent_id: &AgentId,
     unattended_gates: &super::unattended_gates::UnattendedGateDecline,
 ) -> TriggeredRunDeliveryOutcomeKind {
     let TriggeredRunDeliveryRequest {
@@ -538,19 +494,6 @@ async fn notify_background_run(
         result_delivery,
     } = request;
     let actor = TurnActor::new(creator_user_id.clone());
-    // Canonical project-filesystem authority scope for workspace-reference
-    // materialization. Notices never carry attachments, but the coordinator
-    // contract requires the authority scope on every request.
-    let thread_scope = ThreadScope {
-        tenant_id: scope.tenant_id.clone(),
-        agent_id: scope
-            .agent_id
-            .clone()
-            .unwrap_or_else(|| fallback_agent_id.clone()),
-        project_id: scope.project_id.clone(),
-        owner_user_id: scope.explicit_owner_user_id().cloned(),
-        mission_id: None,
-    };
 
     // Read the ACTIVE codec set for THIS fire. Never hoist this out of the
     // per-fire path: a channel activated since the last fire must be able to
@@ -628,7 +571,6 @@ async fn notify_background_run(
     );
     let notification_context = TriggeredNotificationContext {
         scope: &scope,
-        thread_scope: &thread_scope,
         actor: &actor,
         run_id,
         authority: &authority,
@@ -1340,7 +1282,6 @@ async fn deliver_pre_submit_failure_to_target(
                 thread_anchor: None,
                 require_direct_message_target: false,
                 extension_id: &target.extension_id,
-                thread_scope: context.thread_scope,
             },
         )
         .await
@@ -1486,7 +1427,6 @@ async fn deliver_notification_to_target(
     // driver decides WHEN and WHAT; the facade + adapter own HOW.
     let facade_context = super::notifications::ChannelNotificationContext {
         scope: context.scope,
-        thread_scope: context.thread_scope,
         actor: context.actor,
         run_id: context.run_id,
         reply_target_authority: context.authority,

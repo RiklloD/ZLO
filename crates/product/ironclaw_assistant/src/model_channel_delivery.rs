@@ -28,7 +28,7 @@ use ironclaw_conversations::{
 };
 use ironclaw_extension_contracts::channel_adapter::OutboundPart;
 use ironclaw_extension_contracts::preference_target::PreferenceTargetCodec;
-use ironclaw_host_api::ids::{AgentId, RunId};
+use ironclaw_host_api::ids::RunId;
 use ironclaw_host_api::turn::{ReplyTargetBindingRef, TurnActor, TurnRunId, TurnScope};
 use ironclaw_outbound::{
     CommunicationDeliveryIntent, CommunicationDeliveryResolutionRequest, CommunicationModality,
@@ -40,7 +40,6 @@ use ironclaw_outbound::{
     ReplyTargetBindingValidator, ReplyTargetValidationRequest, RunNotificationContext,
     RunNotificationEventKind, RunNotificationOrigin, ValidatedReplyTargetBinding,
 };
-use ironclaw_threads::ThreadScope;
 
 /// Tracing target shared by every log line in this module.
 const TRACE_TARGET: &str = "ironclaw::reborn::model_channel_delivery";
@@ -78,9 +77,6 @@ pub struct ModelChannelDeliveryDeps {
     /// target bound to the calling run's own thread is rejected as the
     /// origin conversation.
     pub binding_service: Arc<dyn ConversationBindingService>,
-    /// Fallback agent used to derive the project-filesystem authority scope
-    /// when the calling run's scope carries no agent id.
-    pub fallback_agent_id: AgentId,
 }
 
 /// Per-run delivery counters, FIFO-bounded to [`MODEL_DELIVERY_TRACKED_RUNS_CAP`]
@@ -305,20 +301,6 @@ impl ModelChannelDelivery for CoordinatedModelChannelDelivery {
             attempted_at: Utc::now(),
         };
 
-        // Canonical project-filesystem authority scope. Model deliveries
-        // never carry attachments, so nothing materializes through it; the
-        // coordinator contract requires the scope on every request.
-        let thread_scope = ThreadScope {
-            tenant_id: request.scope.tenant_id.clone(),
-            agent_id: request
-                .scope
-                .agent_id
-                .clone()
-                .unwrap_or_else(|| self.deps.fallback_agent_id.clone()),
-            project_id: request.scope.project_id.clone(),
-            owner_user_id: Some(request.authenticated_actor_user_id.clone()),
-            mission_id: None,
-        };
         let outcome = self
             .deps
             .coordinator
@@ -332,7 +314,6 @@ impl ModelChannelDelivery for CoordinatedModelChannelDelivery {
                     thread_anchor: None,
                     require_direct_message_target: false,
                     extension_id: entry.summary.channel.as_str(),
-                    thread_scope: &thread_scope,
                 },
             )
             .await;

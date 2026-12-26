@@ -1,8 +1,4 @@
 //! Unit tests for the model-called channel delivery port.
-//!
-//! Split out of `model_channel_delivery.rs` verbatim (crate precedent:
-//! `channel_host/e2e_tests.rs`) so the production module stays reviewable;
-//! behavior is unchanged.
 
 use super::*;
 use crate::{DeliveryRetryPolicy, NoReplyContext};
@@ -457,8 +453,6 @@ fn build_harness_with_parts(
     let binding_service: Arc<dyn ironclaw_conversations::ConversationBindingService> =
         Arc::new(ScriptedBindingService { lookup });
     let deliverer = CoordinatedModelChannelDelivery::new(ModelChannelDeliveryDeps {
-        fallback_agent_id: ironclaw_host_api::ids::AgentId::new("model-delivery-test")
-            .expect("agent id"),
         registry,
         coordinator,
         outbound_store: Arc::clone(&outbound_store),

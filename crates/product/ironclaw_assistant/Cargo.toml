@@ -101,19 +101,14 @@ ironclaw_outbound = { path = "../../domains/ironclaw_outbound", version = "0.1.0
 ironclaw_approvals = { path = "../../kernel/ironclaw_approvals", features = ["test-support"] }
 # Enables the in-memory-backed capability-lease store constructor for tests only.
 ironclaw_authorization = { path = "../../kernel/ironclaw_authorization", features = ["test-support"] }
-# Enables the in-memory-backed run-state/approval store constructors for tests only.
 # FaultInjecting decorator: test store fault paths through the real store
 ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem", features = ["test-support"] }
-# The mutation-response contract is asserted against the real durable store,
-# so the caller-level test builds one rather than trusting a hand-written double.
-ironclaw_notifications = { path = "../../domains/ironclaw_notifications", version = "0.1.0" }
 # ProductLive planned-loop harness builds a `FilesystemReplayPayloadStore` over
 # an in-memory filesystem so approval/auth resumes reconstitute their replay
 # input (mirrors production's capability-store wiring).
 ironclaw_capabilities = { path = "../../kernel/ironclaw_capabilities", version = "0.1.0" }
 ironclaw_host_runtime = { path = "../../kernel/ironclaw_host_runtime" }
 ironclaw_loop_host = { path = "../../loop/ironclaw_loop_host", features = ["test-support"] }
-ironclaw_event_projections = { path = "../../events/ironclaw_event_projections" }
 ironclaw_composition = { path = "../../app/ironclaw_composition", features = ["test-support"] }
 # Test-only: this crate's harnesses build a full turn stack (CAS-backed
 # fixtures, planned-driver factories, await-edge stores) to drive product

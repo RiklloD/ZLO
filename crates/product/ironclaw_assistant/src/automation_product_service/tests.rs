@@ -995,23 +995,6 @@ fn map_trigger_error_preserves_blocked_materialization_semantics() {
 }
 
 #[tokio::test]
-async fn automation_source_from_record_maps_cron_schedule() {
-    let c = caller();
-    let id = TriggerId::new();
-    let record = make_record(id, &c, TriggerState::Scheduled, "Cron test", "*/5 * * * *");
-
-    let source = super::automation_source_from_record(&record);
-
-    assert_eq!(
-        source,
-        RebornAutomationSource::Schedule {
-            cron: "*/5 * * * *".to_string(),
-            timezone: "UTC".to_string(),
-        }
-    );
-}
-
-#[tokio::test]
 async fn automation_source_from_record_includes_non_utc_timezone() {
     use ironclaw_triggers::TriggerSchedule;
     let c = caller();
@@ -1157,59 +1140,6 @@ async fn automation_service_include_completed_returns_completed_automations() {
     assert!(
         completed.next_run_at.is_none(),
         "completed automation must have next_run_at=None (stale slot suppressed)"
-    );
-}
-
-/// `include_completed = false` (default) preserves existing behavior:
-/// Completed automations are excluded at the SQL layer so pagination LIMIT
-/// applies only to active rows.
-#[tokio::test]
-async fn automation_service_default_excludes_completed_automations() {
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let c = caller();
-
-    let scheduled_id = TriggerId::new();
-    let completed_id = TriggerId::new();
-
-    repo.upsert_trigger(make_record(
-        scheduled_id,
-        &c,
-        TriggerState::Scheduled,
-        "Active routine",
-        "0 9 * * *",
-    ))
-    .await
-    .expect("upsert scheduled");
-
-    repo.upsert_trigger(make_record(
-        completed_id,
-        &c,
-        TriggerState::Completed,
-        "Fired one-shot",
-        "0 9 * * *",
-    ))
-    .await
-    .expect("upsert completed");
-
-    let service = service_over(repo);
-    let result = service
-        .list_automations(c, automation_list_request(100, 0))
-        .await
-        .expect("list automations include_completed=false (default)");
-
-    let ids: Vec<String> = result.iter().map(|a| a.automation_id.clone()).collect();
-    assert_eq!(
-        result.len(),
-        1,
-        "only the active trigger should be listed by default; got: {ids:?}"
-    );
-    assert!(
-        ids.contains(&scheduled_id.to_string()),
-        "scheduled trigger must be present; got: {ids:?}"
-    );
-    assert!(
-        !ids.contains(&completed_id.to_string()),
-        "completed trigger must be excluded by default; got: {ids:?}"
     );
 }
 

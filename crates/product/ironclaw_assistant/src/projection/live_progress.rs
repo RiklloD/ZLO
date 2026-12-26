@@ -20,9 +20,9 @@ use ironclaw_host_api::{
 use ironclaw_loop_contracts::sanitize_model_visible_text;
 use ironclaw_loop_host::{SkillActivationObservedEvent, SkillActivationObserver};
 use ironclaw_product_contracts::outbound::{
-    CapabilityActivityStatusView, CapabilityActivityView, CapabilityActivityViewInput,
-    PROJECTION_SKILL_ACTIVATION_MAX_ITEMS, PROJECTION_SKILL_FEEDBACK_MAX_BYTES,
-    PROJECTION_SKILL_NAME_MAX_BYTES, ProductProjectionItem, ProductWorkSummaryPhase,
+    CapabilityActivityView, CapabilityActivityViewInput, PROJECTION_SKILL_ACTIVATION_MAX_ITEMS,
+    PROJECTION_SKILL_FEEDBACK_MAX_BYTES, PROJECTION_SKILL_NAME_MAX_BYTES, ProductProjectionItem,
+    ProductWorkSummaryPhase,
 };
 use ironclaw_turns::{TurnRunId, TurnScope};
 
@@ -239,7 +239,7 @@ pub(super) fn product_items_for_live_update(
                     turn_run_id: Some(*run_id),
                     thread_id: Some(update.thread_id.clone()),
                     capability_id: capability_id.clone(),
-                    status: live_capability_activity_status(*status),
+                    status: super::capability_activity_status_wire(*status),
                     provider: provider.clone(),
                     runtime: *runtime,
                     process_id: None,
@@ -340,18 +340,6 @@ impl SkillActivationObserver for LiveSkillActivationObserver {
                 feedback,
             },
         );
-    }
-}
-
-fn live_capability_activity_status(
-    status: CapabilityActivityStatus,
-) -> CapabilityActivityStatusView {
-    match status {
-        CapabilityActivityStatus::Started => CapabilityActivityStatusView::Started,
-        CapabilityActivityStatus::Running => CapabilityActivityStatusView::Running,
-        CapabilityActivityStatus::Completed => CapabilityActivityStatusView::Completed,
-        CapabilityActivityStatus::Failed => CapabilityActivityStatusView::Failed,
-        CapabilityActivityStatus::Killed => CapabilityActivityStatusView::Killed,
     }
 }
 

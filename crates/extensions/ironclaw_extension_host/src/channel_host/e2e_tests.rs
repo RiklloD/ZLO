@@ -1820,7 +1820,6 @@ async fn triggered_approval_prompt_route_resolves_dm_approve_on_foreign_scope() 
             as Arc<
                 dyn ironclaw_extension_contracts::preference_target::ActivePreferenceTargetCodecs,
             >,
-        AgentId::new(AGENT).expect("agent"), // safety: static test agent id is valid.
     );
 
     // Fire the trigger. creator == USER so the recorded route keys to the same
@@ -2107,7 +2106,6 @@ async fn triggered_auth_prompt_route_delivers_dm_setup_link_on_foreign_scope() {
             as Arc<
                 dyn ironclaw_extension_contracts::preference_target::ActivePreferenceTargetCodecs,
             >,
-        AgentId::new(AGENT).expect("agent"), // safety: static test agent id is valid.
     );
 
     let fire = TriggerFire {
@@ -2244,7 +2242,6 @@ async fn triggered_auth_prompt_to_non_dm_channel_redacts_the_link_and_parks_the_
             as Arc<
                 dyn ironclaw_extension_contracts::preference_target::ActivePreferenceTargetCodecs,
             >,
-        AgentId::new(AGENT).expect("agent"), // safety: static test agent id is valid.
     );
 
     let fire = TriggerFire {
@@ -3919,7 +3916,7 @@ impl RecordingTurnCoordinator {
     async fn fail_active_run(&self) -> Result<(), ProductSurfaceFailure> {
         let run_id =
             self.active_run_id()
-                .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
+                .ok_or_else(|| ProductSurfaceFailure::TurnSubmissionRejected {
                     reason: "missing active run".into(),
                 })?;
         let (scope, actor, accepted_message_ref) = {
@@ -3928,14 +3925,14 @@ impl RecordingTurnCoordinator {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let run = state.runs.get(&run_id).ok_or_else(|| {
-                ProductSurfaceFailure::TurnResumeRejected {
+                ProductSurfaceFailure::TurnSubmissionRejected {
                     reason: "missing run state".into(),
                 }
             })?;
             let actor =
                 run.actor
                     .clone()
-                    .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
+                    .ok_or_else(|| ProductSurfaceFailure::TurnSubmissionRejected {
                         reason: "missing run actor".into(),
                     })?;
             (run.scope.clone(), actor, run.accepted_message_ref.clone())
@@ -4038,11 +4035,11 @@ impl RecordingTurnCoordinator {
         let run_id =
             state
                 .blocked_run_id
-                .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
+                .ok_or_else(|| ProductSurfaceFailure::TurnSubmissionRejected {
                     reason: "missing blocked run".into(),
                 })?;
         let run = state.runs.get_mut(&run_id).ok_or_else(|| {
-            ProductSurfaceFailure::TurnResumeRejected {
+            ProductSurfaceFailure::TurnSubmissionRejected {
                 reason: "missing blocked run state".into(),
             }
         })?;
@@ -4091,7 +4088,7 @@ impl RecordingTurnCoordinator {
     async fn complete_active_run(&self, text: &str) -> Result<(), ProductSurfaceFailure> {
         let run_id =
             self.active_run_id()
-                .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
+                .ok_or_else(|| ProductSurfaceFailure::TurnSubmissionRejected {
                     reason: "missing active run".into(),
                 })?;
         self.complete_existing_run(run_id, text).await
@@ -4108,14 +4105,14 @@ impl RecordingTurnCoordinator {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let run = state.runs.get(&run_id).ok_or_else(|| {
-                ProductSurfaceFailure::TurnResumeRejected {
+                ProductSurfaceFailure::TurnSubmissionRejected {
                     reason: "missing run state".into(),
                 }
             })?;
             let actor =
                 run.actor
                     .clone()
-                    .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
+                    .ok_or_else(|| ProductSurfaceFailure::TurnSubmissionRejected {
                         reason: "missing run actor".into(),
                     })?;
             (run.scope.clone(), actor)
@@ -4129,14 +4126,13 @@ impl RecordingTurnCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let run_id =
-                state
-                    .blocked_run_id
-                    .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
-                        reason: "missing blocked run".into(),
-                    })?;
+            let run_id = state.blocked_run_id.ok_or_else(|| {
+                ProductSurfaceFailure::TurnSubmissionRejected {
+                    reason: "missing blocked run".into(),
+                }
+            })?;
             let run = state.runs.get_mut(&run_id).ok_or_else(|| {
-                ProductSurfaceFailure::TurnResumeRejected {
+                ProductSurfaceFailure::TurnSubmissionRejected {
                     reason: "missing blocked run state".into(),
                 }
             })?;
@@ -4184,21 +4180,20 @@ impl RecordingTurnCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let run_id =
-                state
-                    .blocked_run_id
-                    .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
-                        reason: "missing blocked run".into(),
-                    })?;
+            let run_id = state.blocked_run_id.ok_or_else(|| {
+                ProductSurfaceFailure::TurnSubmissionRejected {
+                    reason: "missing blocked run".into(),
+                }
+            })?;
             let run = state.runs.get(&run_id).ok_or_else(|| {
-                ProductSurfaceFailure::TurnResumeRejected {
+                ProductSurfaceFailure::TurnSubmissionRejected {
                     reason: "missing blocked run state".into(),
                 }
             })?;
             let actor =
                 run.actor
                     .clone()
-                    .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
+                    .ok_or_else(|| ProductSurfaceFailure::TurnSubmissionRejected {
                         reason: "missing run actor".into(),
                     })?;
             (run.scope.clone(), actor, run_id)
@@ -4565,7 +4560,7 @@ impl ApprovalInteractionService for RecordingApprovalInteractionService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(request.clone());
         let run_id = self.coordinator.blocked_run_id().ok_or_else(|| {
-            ProductSurfaceFailure::TurnResumeRejected {
+            ProductSurfaceFailure::TurnSubmissionRejected {
                 reason: "missing blocked run".into(),
             }
         })?;
@@ -4581,7 +4576,7 @@ impl ApprovalInteractionService for RecordingApprovalInteractionService {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let run = state.runs.get_mut(&run_id).ok_or_else(|| {
-                    ProductSurfaceFailure::TurnResumeRejected {
+                    ProductSurfaceFailure::TurnSubmissionRejected {
                         reason: "missing blocked run state".into(),
                     }
                 })?;

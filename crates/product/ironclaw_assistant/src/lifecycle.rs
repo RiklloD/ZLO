@@ -10,7 +10,7 @@ use ironclaw_extension_contracts::state::InstallationState;
 use ironclaw_product_contracts::lifecycle_service::{
     LifecycleProductContext, LifecycleProductService,
 };
-use ironclaw_product_contracts::surface::{ProductSurfaceError, ProductSurfaceErrorCode};
+use ironclaw_product_contracts::surface::ProductSurfaceError;
 
 pub use ironclaw_extension_contracts::lifecycle_id::{LifecycleBlockerRef, LifecyclePackageId};
 pub use ironclaw_product_contracts::package_lifecycle::{
@@ -24,33 +24,13 @@ pub use ironclaw_product_contracts::package_lifecycle::{
     public_lifecycle_response_json,
 };
 
-const LIFECYCLE_REF_MAX_BYTES: usize = 512;
-
 #[derive(Debug, Clone)]
 pub struct UnsupportedLifecycleProductService {
     runtime_ref: String,
 }
 
 impl UnsupportedLifecycleProductService {
-    pub fn new(runtime_ref: impl Into<String>) -> Result<Self, ProductSurfaceError> {
-        Ok(Self {
-            runtime_ref: validate_lifecycle_string(
-                runtime_ref.into(),
-                "unsupported lifecycle runtime ref",
-                LIFECYCLE_REF_MAX_BYTES,
-            )?,
-        })
-    }
-
     pub fn new_static(runtime_ref: &'static str) -> Self {
-        debug_assert!(
-            validate_lifecycle_string(
-                runtime_ref.to_string(),
-                "unsupported lifecycle runtime ref",
-                LIFECYCLE_REF_MAX_BYTES,
-            )
-            .is_ok()
-        );
         Self {
             runtime_ref: runtime_ref.to_string(),
         }
@@ -88,29 +68,4 @@ impl LifecycleProductService for UnsupportedLifecycleProductService {
     ) -> Result<LifecycleProductResponse, ProductSurfaceError> {
         self.unsupported_projection(Some(package_ref))
     }
-}
-
-/// Validates a lifecycle string: non-empty, within byte limit, with optional
-/// control-character filtering.
-fn validate_lifecycle_string(
-    value: String,
-    label: &'static str,
-    max_bytes: usize,
-) -> Result<String, ProductSurfaceError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(lifecycle_invalid_request(label));
-    }
-    if value.len() > max_bytes {
-        return Err(lifecycle_invalid_request(label));
-    }
-    if trimmed.chars().any(|c| c == '\0' || c.is_control()) {
-        return Err(lifecycle_invalid_request(label));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn lifecycle_invalid_request(label: &'static str) -> ProductSurfaceError {
-    tracing::debug!(field = label, "invalid lifecycle value");
-    ProductSurfaceError::from_status(ProductSurfaceErrorCode::InvalidRequest, 400, false)
 }

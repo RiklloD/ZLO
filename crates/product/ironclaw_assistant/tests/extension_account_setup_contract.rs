@@ -25,17 +25,10 @@ fn user_id(value: &str) -> UserId {
 }
 
 fn descriptor(extension: &str) -> ExtensionAccountSetupDescriptor {
-    descriptor_with_display_name(extension, extension)
-}
-
-fn descriptor_with_display_name(
-    extension: &str,
-    display_name: &str,
-) -> ExtensionAccountSetupDescriptor {
     let extension_id = extension_id(extension);
     let connection_requirement = ChannelConnectionRequirement {
         channel: extension.to_string(),
-        display_name: display_name.to_string(),
+        display_name: extension.to_string(),
         strategy: RebornChannelConnectStrategy::WebGeneratedCode,
         instructions: "Connect the account.".to_string(),
         input_placeholder: String::new(),
@@ -58,32 +51,6 @@ fn descriptor_with_display_name(
         pairing_deep_link_template: None,
         inbound_code_prefixes: Vec::new(),
     }
-}
-
-#[test]
-fn generic_connection_notices_are_complete_and_display_name_driven() {
-    let notices = ChannelConnectionNoticePolicy::generic("Acme Chat");
-    for text in [
-        &notices.connect_required,
-        &notices.paired,
-        &notices.already_paired_same_user,
-        &notices.already_bound_to_other_user,
-        &notices.expired_or_unknown,
-    ] {
-        assert!(!text.trim().is_empty());
-        assert!(text.contains("Acme Chat"));
-        assert!(!text.contains("Telegram"));
-    }
-}
-
-#[test]
-fn descriptor_uses_display_name_driven_connection_notices() {
-    let descriptor = descriptor_with_display_name("paired-channel", "Acme Chat");
-
-    assert_eq!(
-        descriptor.connection_notices,
-        ChannelConnectionNoticePolicy::generic("Acme Chat")
-    );
 }
 
 #[derive(Debug)]

@@ -805,8 +805,6 @@ fn observation_for(
     }
 }
 
-/// Accepts every command (a thread its caller owns), else like
-/// [`NotFoundSurface`].
 /// Accepts every command; a cancel answers whether the run had already
 /// finished.
 struct AcceptsCommands {

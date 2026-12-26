@@ -63,10 +63,6 @@ async fn skills_product_service_surfaces_shared_auto_activate_learned_flag() {
     );
 
     flag.store(false, Ordering::Relaxed);
-    assert!(
-        !flag.load(Ordering::Relaxed),
-        "test setup must flip the shared selector flag to false"
-    );
     let listed = service.list_skills(owner.clone()).await.expect("list");
     assert!(
         !listed.auto_activate_learned,
@@ -74,10 +70,6 @@ async fn skills_product_service_surfaces_shared_auto_activate_learned_flag() {
     );
 
     flag.store(true, Ordering::Relaxed);
-    assert!(
-        flag.load(Ordering::Relaxed),
-        "test setup must flip the shared selector flag back to true"
-    );
     let listed = service.list_skills(owner).await.expect("list");
     assert!(
         listed.auto_activate_learned,

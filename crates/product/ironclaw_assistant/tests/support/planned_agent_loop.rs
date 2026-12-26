@@ -421,11 +421,12 @@ impl ProductLiveAgentLoopHarness {
                             dyn ironclaw_turn_runner::loop_exit_applier::AwaitDependentRunEvidenceStore,
                         >,
                     thread_scope.clone(),
-                )
-                .with_cancellation_factory(cancellation_factory.clone()),
+                ),
             ),
             config: DefaultPlannedRuntimeConfig::default(),
             model_route_resolver: Some(model_route_resolver),
+            // Product-live composition must bind the applier evidence to the
+            // runtime cancellation source even if the supplied evidence is not.
             cancellation_factory: Some(cancellation_factory.clone()),
             skill_context_source: None,
             input_queue: Some(Arc::new(EmptyInputQueue)),

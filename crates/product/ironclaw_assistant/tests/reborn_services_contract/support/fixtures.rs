@@ -297,14 +297,6 @@ pub(crate) fn trigger_run_thread_scope_for(caller: &ProductSurfaceCaller) -> Tri
     }
 }
 
-// Regression tests for the automation-trigger gate/approval interaction
-// fallback.  Bug: `resolve_gate`, `cancel_run`, `get_run_state`, and
-// `stream_events` all called `resolve_webui_thread_metadata` (user-scoped
-// probe only) rather than `resolve_thread_access_for_caller` (user-scoped
-// probe + automation fallback). Any gate-approval or auth-submit action on a
-// trigger-fired thread therefore returned 404, even when the caller owned the
-// automation that produced the thread.
-
 pub(crate) fn automation_service_with_trigger_thread(
     trigger_thread_id: ThreadId,
     caller: &ProductSurfaceCaller,
@@ -540,17 +532,6 @@ pub(crate) fn assert_setup_validation(
     assert_eq!(err.field.as_deref(), Some(field));
     assert_eq!(err.validation_code, Some(code));
 }
-
-// ---------------------------------------------------------------------------
-// Admin user management: service authorization + last-admin protection.
-//
-// Drives the service methods through a fake `AdminUserService` port so the
-// load-bearing NEW logic — role-based authorization (read every request),
-// operator bypass, and last-admin protection — is tested through the caller.
-// The composition adapter over the real identity store is thin mapping;
-// crate-tier is the reachable tier here because the integration harness does
-// not wire the admin service (no token minter in-harness).
-// ---------------------------------------------------------------------------
 
 pub(crate) fn admin_record(
     user_id: &str,

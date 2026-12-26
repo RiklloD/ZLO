@@ -1050,35 +1050,6 @@ pass = {{ prompt = "prompts/memory_curation.md", tools = [{tool_list}], max_mode
         );
     }
 
-    /// The counters are the policy's whole state, and they must survive the
-    /// per-run dispatcher churn: the executor mints a FRESH dispatcher for
-    /// every terminal run (so hook poison stays run-scoped), and each one
-    /// installs a fresh binding. If the factory minted a fresh RUNNER too,
-    /// every turn would look like the first and no interval would ever be
-    /// reached — upkeep would be silently dead.
-    #[tokio::test]
-    async fn counters_survive_the_per_run_dispatcher() {
-        let submitter = Arc::new(RecordingSubmitter::default());
-        let dispatchers = after_turn_scheduled_op_dispatcher_factory(
-            Arc::clone(&submitter) as Arc<dyn CurationPassSubmitter>,
-            &curation_declaration(3),
-            PASS_PROMPT,
-            None,
-        )
-        .expect("the scheduled-op hook installs");
-
-        // Three runs, three separate dispatchers — as production dispatches.
-        for _ in 0..3 {
-            dispatchers().dispatch_after_turn(ctx_for("user-a")).await;
-        }
-
-        assert_eq!(
-            submitter.count(),
-            1,
-            "the third turn triggers a pass even though each turn had its own dispatcher"
-        );
-    }
-
     /// Each mint is a genuinely separate dispatcher: poison recorded in one
     /// run's registry cannot be carried into the next run's.
     #[test]

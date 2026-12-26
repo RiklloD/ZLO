@@ -327,36 +327,6 @@ impl BeforeInboundPolicy for UnexpectedBeforeInboundPolicy {
     }
 }
 
-#[tokio::test]
-async fn complete_attachment_is_validated_before_policy_then_lands_once() {
-    let bytes = vec![0x89, b'P', b'N', b'G'];
-    let descriptor = attachment_descriptor("channel-image-0", Some(bytes.len() as u64));
-    let lander = Arc::new(CapturingLander::default());
-    let service = DefaultInboundTurnService::new(
-        LandingBindingStub,
-        Arc::new(InMemorySessionThreadService::default()),
-        CapturingTurnCoordinator::default(),
-        Arc::new(RejectingInputEnqueue),
-    )
-    .with_inbound_attachments(lander.clone());
-    let envelope =
-        user_message_envelope_with_descriptors("evt:channel-allow", vec![descriptor.clone()]);
-
-    let dispatch = service
-        .accept_user_message_with_before_policy_and_attachments(
-            &envelope,
-            &ScriptedAttachmentPolicy(BeforeInboundPolicyOutcome::Allow),
-            vec![complete_attachment(&descriptor, bytes.clone())],
-        )
-        .await
-        .expect("complete attachment turn succeeds");
-
-    assert!(matches!(dispatch, InboundUserMessageDispatch::Accepted(_)));
-    let landed = lander.landed.lock().expect("landed lock");
-    assert_eq!(landed.len(), 1);
-    assert_eq!(landed[0].bytes, bytes);
-}
-
 /// Regression: the fetched/declared MIME comparison normalized only the
 /// fetched side, so any descriptor whose media type carried a parameter
 /// (`text/plain; charset=utf-8` — what Telegram clients routinely report

@@ -105,8 +105,6 @@ async fn a_child_approval_suspension_reaches_the_owner_inbox_through_the_observe
         Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
         thread_service as Arc<dyn ironclaw_threads::SessionThreadService>,
     ));
-    // Subscribe through the real registry trait — the exact seam the finding
-    // says no test exercises.
     ProcessJournalObserverRegistry::subscribe_process_observer(&store, observer)
         .expect("subscribe run-outcome observer on the real registry");
 
@@ -177,12 +175,8 @@ async fn a_child_approval_suspension_reaches_the_owner_inbox_through_the_observe
 
     // Claim-then-suspend is the route that is guaranteed to emit a
     // `ProcessJournalKind::Suspended` journal row. `submit_process_at_edge`
-    // was considered and ruled out: it is hard-restricted to standalone
-    // `CapabilityInvocationState` bookkeeping processes and rejects any
-    // submission with `parent_process_id` set
-    // (`apply_submit_at_edge`, crates/kernel/ironclaw_processes/src/journal_store/state.rs:495-506),
-    // so it cannot represent a child `AgentTurn` at all, let alone drive one
-    // to `Suspended`.
+    // cannot stand in for it: `apply_submit_at_edge` rejects any submission with
+    // `parent_process_id` set or a kind other than `CapabilityInvocationState`.
     let worker_id = ProcessWorkerId::from_trusted("child-gate-worker");
     let claimed = store
         .claim_next_processes(ClaimProcessesRequest {

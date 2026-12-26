@@ -111,10 +111,6 @@ fn upload_slots(local: &[PathAttachment]) -> impl Iterator<Item = usize> {
     (0..).filter(move |slot| !taken.contains(slot))
 }
 
-/// IronClaw's own loop: small supported files join `body` inline (they get
-/// text extraction); the others are copied and named in the text. Anchors of
-/// inline files become a short reference, since the loop shows the file
-/// itself. `root` is needed only when `local` is not empty.
 /// A prompt with its attachment lines: `text` holds the typed words with
 /// each anchored file in place, `tail` the lines added after them
 /// (unanchored files, captured-window text). Kept apart so @-mention context

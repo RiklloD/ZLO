@@ -10,8 +10,6 @@
 //! per-consumer mapping (wire DTO rows vs. delivery targets) and the
 //! per-consumer *failure* policy stay at each call site.
 
-use std::sync::Arc;
-
 use ironclaw_outbound::{
     CommunicationPreferenceKey, CommunicationPreferenceRepository, OutboundDeliveryTargetEntry,
     OutboundDeliveryTargetId, OutboundDeliveryTargetProvider, OutboundDeliveryTargetScope,
@@ -115,22 +113,4 @@ pub(crate) async fn resolve_effective_notification_channels(
         }
     }
     Ok(NotificationChannelResolution { channels, skipped })
-}
-
-/// `dyn`-friendly adapter: both consumers hold `Arc<dyn …>` handles.
-pub(crate) async fn resolve_effective_notification_channels_arc(
-    preferences: &Arc<dyn CommunicationPreferenceRepository>,
-    targets: &Arc<dyn OutboundDeliveryTargetProvider>,
-    scope: &OutboundDeliveryTargetScope,
-    key: CommunicationPreferenceKey,
-    lookup_errors: LookupErrorPolicy,
-) -> Result<NotificationChannelResolution, OutboundError> {
-    resolve_effective_notification_channels(
-        preferences.as_ref(),
-        targets.as_ref(),
-        scope,
-        key,
-        lookup_errors,
-    )
-    .await
 }
