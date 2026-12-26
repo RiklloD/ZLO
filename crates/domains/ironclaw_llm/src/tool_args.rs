@@ -21,17 +21,12 @@ pub(crate) fn parse_tool_call_args(raw: &str) -> Result<Value, ArgsParseError> {
     })
 }
 
-/// Migration helper: silent-`{}` fallback with error capture.
+/// Silent-`{}` fallback with error capture.
 ///
 /// Returns `(parsed, None)` on success and `(empty object, Some(reason))` on
 /// failure. An empty string is treated as a parse failure.
 ///
-/// **Doc-only deprecation notice:** This function is a migration bridge.
-/// It preserves the current silent-`{}` behavior at existing call sites
-/// while populating `ToolCall.arguments_parse_error` for future gateway
-/// surfacing. Remove once every provider migrates to [`parse_tool_call_args`]
-/// AND the gateway reads the `arguments_parse_error` field.
-/// Do not rely on this function in new code.
+/// Strict callers should use [`parse_tool_call_args`], which fails instead.
 pub(crate) fn parse_tool_call_args_lossy(raw: &str) -> (Value, Option<String>) {
     if raw.is_empty() {
         return (

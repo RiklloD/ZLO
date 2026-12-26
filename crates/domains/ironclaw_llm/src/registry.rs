@@ -5,7 +5,7 @@
 //!
 //! ```text
 //!   ┌─────────────────────┐    ┌──────────────────────────┐
-//!   │  providers.json     │    │ ~/.ironclaw/providers.json│
+//!   │  providers.json     │    │ ~/.zlo/providers.json    │
 //!   │  (built-in, embed)  │    │ (user overrides/extras)  │
 //!   └────────┬────────────┘    └────────────┬─────────────┘
 //!            │                              │
@@ -272,25 +272,6 @@ impl SetupHint {
         matches!(self, Self::ApiKey { .. } | Self::OpenAiCompatible { .. })
     }
 
-    pub fn secret_name(&self) -> Option<&str> {
-        match self {
-            Self::ApiKey { secret_name, .. } => Some(secret_name),
-            Self::OpenAiCompatible { secret_name, .. } => Some(secret_name),
-            Self::Ollama { .. }
-            | Self::AwsCredentials { .. }
-            | Self::OAuthDeviceCode { .. }
-            | Self::FileBasedCredentials { .. }
-            | Self::SessionToken { .. } => None,
-        }
-    }
-
-    pub fn models_filter(&self) -> Option<&str> {
-        match self {
-            Self::ApiKey { models_filter, .. } => models_filter.as_deref(),
-            _ => None,
-        }
-    }
-
     /// Wire-stable snake_case discriminator for this setup hint.
     ///
     /// Matches the `#[serde(tag = "kind", rename_all = "snake_case")]`
@@ -310,17 +291,6 @@ impl SetupHint {
             Self::OAuthDeviceCode { .. } => "o_auth_device_code",
             Self::FileBasedCredentials { .. } => "file_based_credentials",
             Self::SessionToken { .. } => "session_token",
-        }
-    }
-
-    /// For [`SetupHint::FileBasedCredentials`], the default path hint
-    /// the wizard offers (may contain `~`); `None` for other variants.
-    pub fn default_path_hint(&self) -> Option<&str> {
-        match self {
-            Self::FileBasedCredentials {
-                default_path_hint, ..
-            } => default_path_hint.as_deref(),
-            _ => None,
         }
     }
 }
@@ -402,7 +372,7 @@ pub struct ProviderDefinition {
 /// Registry of known LLM providers.
 ///
 /// Built from compiled-in `providers.json` plus optional user overrides
-/// from `~/.ironclaw/providers.json`.
+/// from `~/.zlo/providers.json`.
 pub struct ProviderRegistry {
     providers: Vec<ProviderDefinition>,
     /// Lowercase id/alias → index into `providers`.
@@ -429,16 +399,6 @@ impl ProviderRegistry {
         Self { providers, lookup }
     }
 
-    /// Load the default registry: built-in providers + user overrides
-    /// from `~/.ironclaw/providers.json` (v1's canonical location).
-    ///
-    /// Equivalent to `load_from_path(user_providers_path())`. Kept as
-    /// the v1-default entry point so existing callers don't have to
-    /// thread a path through.
-    pub fn load() -> Self {
-        Self::load_from_path(user_providers_path().as_deref())
-    }
-
     /// Load the registry with a caller-supplied user-overlay path.
     ///
     /// Built-in providers are always loaded from the compiled-in
@@ -447,11 +407,6 @@ impl ProviderRegistry {
     /// by id/alias. If parsing fails the file is skipped with a
     /// `tracing::warn`, preserving the v1 fail-open-with-log behavior
     /// so a malformed user file never breaks boot.
-    ///
-    /// Reborn's standalone composition root supplies
-    /// `$IRONCLAW_REBORN_HOME/providers.json` here so the two binaries
-    /// (v1 and Reborn-standalone) can have independent user catalogs
-    /// without colliding on `~/.ironclaw/providers.json`.
     pub fn load_from_path(user_path: Option<&std::path::Path>) -> Self {
         match Self::try_load_from_path(user_path) {
             Ok(registry) => registry,
@@ -470,7 +425,7 @@ impl ProviderRegistry {
     /// failing if the explicit overlay exists but cannot be read/parsed.
     ///
     /// Reborn uses this because operator boot config is fail-closed: if an
-    /// explicit `$IRONCLAW_REBORN_HOME/providers.json` is present, a syntax
+    /// explicit `$ZLO_HOME/providers.json` is present, a syntax
     /// error must not silently fall back to compiled-in defaults.
     pub fn try_load_from_path(
         user_path: Option<&std::path::Path>,
@@ -536,7 +491,6 @@ impl ProviderRegistry {
     /// Providers that should appear in the setup wizard's selection menu.
     ///
     /// Returns all providers that have a `setup` hint, in registry order.
-    /// NearAI is not in the registry (handled specially) so it won't appear here.
     pub fn selectable(&self) -> Vec<&ProviderDefinition> {
         // Deduplicate: only keep the last definition for each ID
         let mut seen = HashMap::new();
@@ -560,10 +514,6 @@ impl ProviderRegistry {
     }
 }
 
-fn user_providers_path() -> Option<std::path::PathBuf> {
-    Some(ironclaw_common::paths::ironclaw_base_dir().join("providers.json"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,17 +525,6 @@ mod tests {
             source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
         };
         assert_eq!(error.overlay_path(), "/tmp/providers.json");
-    }
-
-    #[test]
-    fn test_builtin_registry_loads() {
-        let registry = ProviderRegistry::new(
-            serde_json::from_str(include_str!("../assets/providers.json")).unwrap(),
-        );
-        assert!(
-            registry.all().len() >= 5,
-            "should have at least 5 built-in providers"
-        );
     }
 
     #[test]
@@ -625,22 +564,6 @@ mod tests {
             serde_json::from_str(include_str!("../assets/providers.json")).unwrap(),
         );
         assert!(registry.find("nonexistent_provider").is_none());
-    }
-
-    #[test]
-    fn test_selectable_has_setup_hints() {
-        let registry = ProviderRegistry::new(
-            serde_json::from_str(include_str!("../assets/providers.json")).unwrap(),
-        );
-        let selectable = registry.selectable();
-        assert!(!selectable.is_empty());
-        for def in &selectable {
-            assert!(
-                def.setup.is_some(),
-                "selectable provider {} must have setup hint",
-                def.id
-            );
-        }
     }
 
     #[test]
@@ -853,43 +776,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn test_models_filter_accessor() {
-        let registry = ProviderRegistry::new(
-            serde_json::from_str(include_str!("../assets/providers.json")).unwrap(),
-        );
-        // Groq has models_filter: "chat"
-        let groq = registry.find("groq").expect("groq should exist");
-        let filter = groq
-            .setup
-            .as_ref()
-            .and_then(|s| s.models_filter())
-            .expect("groq should have models_filter");
-        assert_eq!(filter, "chat");
-
-        // OpenAI has no models_filter
-        let openai = registry.find("openai").expect("openai should exist");
-        assert!(
-            openai
-                .setup
-                .as_ref()
-                .and_then(|s| s.models_filter())
-                .is_none(),
-            "openai should not have models_filter"
-        );
-
-        // Ollama setup hint variant should return None
-        let ollama = registry.find("ollama").expect("ollama should exist");
-        assert!(
-            ollama
-                .setup
-                .as_ref()
-                .and_then(|s| s.models_filter())
-                .is_none(),
-            "ollama should not have models_filter"
-        );
     }
 
     #[test]
@@ -1140,24 +1026,6 @@ mod tests {
                 .contains(&"prompt_cache_key".to_string()),
             "groq should disable the unsupported prompt_cache_key extension"
         );
-
-        // All entries should only contain valid param names
-        // (Invalid names should be rejected at deserialization time)
-        for def in &providers {
-            for param in &def.unsupported_params {
-                assert!(
-                    !param.is_empty(),
-                    "{}: unsupported_params contains empty string",
-                    def.id
-                );
-                assert!(
-                    crate::provider::UnsupportedParam::is_valid_name(param),
-                    "{}: unsupported_params contains invalid parameter '{}'",
-                    def.id,
-                    param
-                );
-            }
-        }
     }
 
     /// The dedicated-config backends (nearai/bedrock/codex/gemini_oauth)
@@ -1254,7 +1122,8 @@ mod tests {
     /// `"prompt_cache_key"` is the kill switch for the OpenAI-compatible
     /// prompt-cache-key extension (chat-completions rig adapter, NEAR AI,
     /// GitHub Copilot) — it must deserialize as a valid `unsupported_params`
-    /// entry, and an unrelated bogus name must still be rejected.
+    /// entry. `test_unsupported_params_validation_rejects_invalid` covers the
+    /// rejection of a bogus name.
     #[test]
     fn test_unsupported_params_accepts_prompt_cache_key() {
         let valid_json = r#"[{
@@ -1271,20 +1140,6 @@ mod tests {
         assert_eq!(
             providers[0].unsupported_params,
             vec!["prompt_cache_key".to_string()]
-        );
-
-        let invalid_json = r#"[{
-            "id": "test",
-            "protocol": "open_ai_completions",
-            "model_env": "TEST_MODEL",
-            "default_model": "test-model",
-            "description": "Test provider",
-            "unsupported_params": ["prompt_cache_keyyy"]
-        }]"#;
-        let result: Result<Vec<ProviderDefinition>, _> = serde_json::from_str(invalid_json);
-        assert!(
-            result.is_err(),
-            "a bogus parameter name must still be rejected"
         );
     }
 

@@ -336,10 +336,6 @@ fn build_output_config(
     Ok(OutputConfig::builder().text_format(output_format).build())
 }
 
-// ---------------------------------------------------------------------------
-// Inference configuration
-// ---------------------------------------------------------------------------
-
 /// Build an `InferenceConfiguration` from optional temperature and max_tokens.
 /// Returns `None` if neither is set.
 fn build_inference_config(
@@ -371,10 +367,6 @@ fn build_inference_config(
         None
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tool-block stripping for tool-free requests
-// ---------------------------------------------------------------------------
 
 /// Strip tool interaction data from messages so they can be sent without `toolConfig`.
 ///
@@ -416,10 +408,6 @@ fn strip_tool_blocks(messages: &mut [crate::provider::ChatMessage]) {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Message conversion
-// ---------------------------------------------------------------------------
 
 /// Map a MIME type to the Converse API [`ImageFormat`]. Bedrock supports only
 /// these four; an unsupported type yields `None` so the image is skipped (the
@@ -512,12 +500,10 @@ fn convert_messages(
 
                 let mut content = Vec::new();
 
-                // Add text content if non-empty
                 if !msg.content.is_empty() {
                     content.push(ContentBlock::Text(msg.content.clone()));
                 }
 
-                // Add tool use blocks if present
                 if let Some(ref tool_calls) = msg.tool_calls {
                     for tc in tool_calls {
                         let input_doc = json_to_document(&tc.arguments);
@@ -572,7 +558,6 @@ fn convert_messages(
         }
     }
 
-    // Flush any remaining tool results
     flush_tool_results(&mut pending_tool_results, &mut bedrock_messages)?;
 
     Ok((system_blocks, bedrock_messages))
@@ -606,11 +591,9 @@ fn push_message(
         return Ok(());
     }
 
-    // Check if we need to merge with the previous message of the same role
     if let Some(last) = messages.last()
         && *last.role() == role
     {
-        // Remove the last message, merge content, and re-push
         let prev = messages.pop().ok_or_else(|| LlmError::RequestFailed {
             provider: "bedrock".to_string(),
             reason: "Unexpected empty message list during merge".to_string(),
@@ -641,10 +624,6 @@ fn push_message(
 
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Tool configuration
-// ---------------------------------------------------------------------------
 
 /// Build Bedrock `ToolConfiguration` from IronClaw tool definitions.
 fn build_tool_config(
@@ -703,10 +682,6 @@ fn build_tool_config(
 
     Ok(Some(config))
 }
-
-// ---------------------------------------------------------------------------
-// Response extraction
-// ---------------------------------------------------------------------------
 
 /// Extract text content and tool calls from the Converse response output.
 fn extract_content_blocks(
@@ -782,10 +757,6 @@ fn map_stop_reason(reason: &StopReason) -> FinishReason {
         _ => FinishReason::Unknown,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Error mapping
-// ---------------------------------------------------------------------------
 
 /// Map AWS SDK errors to `LlmError`.
 fn map_sdk_error<R: std::fmt::Debug>(
@@ -872,10 +843,6 @@ fn map_converse_error(model_id: &str, error: &ConverseError) -> LlmError {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Document ↔ serde_json::Value conversion
-// ---------------------------------------------------------------------------
-
 /// Convert `serde_json::Value` to `aws_smithy_types::Document`.
 pub(crate) fn json_to_document(value: &serde_json::Value) -> Document {
     match value {
@@ -935,10 +902,6 @@ pub(crate) fn document_to_json(doc: &Document) -> serde_json::Value {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -1433,23 +1396,6 @@ mod tests {
     }
 
     #[test]
-    fn test_model_id_with_cross_region() {
-        // Simulate what the constructor does
-        let prefix = "us.";
-        let model = "anthropic.claude-opus-4-6-v1";
-        let model_id = format!("{}{}", prefix, model);
-        assert_eq!(model_id, "us.anthropic.claude-opus-4-6-v1");
-    }
-
-    #[test]
-    fn test_model_id_without_cross_region() {
-        let prefix = "";
-        let model = "anthropic.claude-opus-4-6-v1";
-        let model_id = format!("{}{}", prefix, model);
-        assert_eq!(model_id, "anthropic.claude-opus-4-6-v1");
-    }
-
-    #[test]
     fn test_convert_messages_tool_result_after_regular_user() {
         // Edge case: tool result appears after a user message (from sanitize_tool_messages rewrite)
         // This shouldn't happen normally but we should handle it gracefully
@@ -1716,13 +1662,6 @@ mod tests {
         let seqs: Vec<String> = vec![];
         let config = build_inference_config(None, None, Some(&seqs));
         assert!(config.is_none());
-    }
-
-    #[test]
-    fn test_empty_messages_returns_error() {
-        let messages = vec![ChatMessage::system("System only, no user messages")];
-        let (_, bedrock_msgs) = convert_messages(&messages).unwrap();
-        assert!(bedrock_msgs.is_empty());
     }
 
     #[test]

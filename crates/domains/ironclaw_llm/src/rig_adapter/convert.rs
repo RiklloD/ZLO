@@ -467,63 +467,6 @@ pub(super) fn extract_response(
     (text, tool_calls, finish, reasoning, typed_reasoning)
 }
 
-#[derive(Default)]
-pub(super) struct StreamedReasoningAccumulator {
-    pub(super) parts: Vec<String>,
-    pub(super) details: Vec<IronReasoningDetail>,
-    pub(super) id: Option<String>,
-}
-
-impl StreamedReasoningAccumulator {
-    pub(super) fn push_reasoning(&mut self, reasoning: &rig::message::Reasoning) {
-        if self.id.is_none() {
-            self.id = reasoning.id.clone();
-        }
-        if let Some(details) = rig_reasoning_to_iron(reasoning) {
-            if let Some(display_text) = details.display_text() {
-                self.parts.push(display_text);
-            }
-            self.details.extend(details.content);
-        }
-    }
-
-    pub(super) fn push_delta(&mut self, id: Option<String>, reasoning: String) {
-        if self.id.is_none() {
-            self.id = id;
-        }
-        if !reasoning.trim().is_empty() {
-            self.parts.push(reasoning);
-        }
-    }
-
-    pub(super) fn finish(self) -> (Option<String>, Option<IronReasoningDetails>) {
-        let reasoning = if self.parts.is_empty() {
-            None
-        } else {
-            Some(self.parts.join("\n"))
-        };
-        let details = if self.details.is_empty() {
-            None
-        } else {
-            Some(IronReasoningDetails {
-                id: self.id,
-                content: self.details,
-            })
-        };
-        (reasoning, details)
-    }
-}
-
-pub(super) struct DrainedStreamingResponse {
-    pub(super) text: Option<String>,
-    pub(super) tool_calls: Vec<IronToolCall>,
-    pub(super) finish: FinishReason,
-    pub(super) reasoning: Option<String>,
-    pub(super) reasoning_details: Option<IronReasoningDetails>,
-    pub(super) usage: RigUsage,
-    pub(super) cache_creation_input_tokens: u32,
-}
-
 /// Saturate u64 to u32 for token counts.
 pub(super) fn saturate_u32(val: u64) -> u32 {
     val.min(u32::MAX as u64) as u32

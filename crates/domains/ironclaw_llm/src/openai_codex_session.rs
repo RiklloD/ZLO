@@ -767,26 +767,44 @@ mod tests {
         assert!(mgr.needs_refresh().await);
     }
 
-    #[test]
-    fn device_code_parse_error_redacts_body() {
-        // Regression: the parse error used to include raw body_text which could
-        // contain sensitive auth data. Now it only shows byte count.
-        let body_text = r#"{"secret_token":"sk-12345","error":"unexpected"}"#;
-        let err: Result<UserCodeResponse, _> = serde_json::from_str(body_text);
-        assert!(err.is_err());
-        let e = err.unwrap_err();
-        let error_msg = format!(
-            "Failed to parse device code response: {} ({} bytes)",
-            e,
-            body_text.len()
+    /// The device code reply can carry auth data, so one that does not parse is
+    /// reported by its size and never by its body.
+    #[tokio::test]
+    async fn device_code_parse_error_redacts_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dir = tempdir().unwrap();
+        let mut config = test_config(dir.path().join("session.json"));
+        config.auth_endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let read = socket.read(&mut request).await.unwrap();
+            assert!(read > 0, "the client sends a request");
+            let body = r#"{"secret_token":"sk-12345","error":"unexpected"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            // Read what is left of the request, so closing does not reset it.
+            while socket.read(&mut request).await.is_ok_and(|n| n > 0) {}
+        });
+
+        let mgr = OpenAiCodexSessionManager::new(config).unwrap();
+        let error = mgr.initiate_device_code().await.unwrap_err().to_string();
+        assert!(
+            error.contains("Failed to parse device code response"),
+            "unexpected error: {error}"
         );
         assert!(
-            !error_msg.contains("sk-12345"),
-            "error message must not contain raw body: {error_msg}"
+            !error.contains("sk-12345"),
+            "error message must not contain raw body: {error}"
         );
         assert!(
-            error_msg.contains("bytes"),
-            "error message should show byte count"
+            error.contains("bytes"),
+            "error message should show byte count: {error}"
         );
     }
 

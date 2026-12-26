@@ -32,18 +32,6 @@ use crate::provider::{
 use crate::tool_schema::{ToolSchemaPolicy, shape_tool_schema};
 use ironclaw_common::llm_costs as costs;
 
-/// Map an HTTP error status + response body to a context-length error when it
-/// indicates the prompt exceeded the model's context window.
-///
-/// Returns `Some(LlmError::ContextLengthExceeded { .. })` for HTTP 413 or for
-/// an HTTP 400 whose body matches a context-overflow pattern, and `None`
-/// otherwise. Delegates to the shared `crate::error::context_length_error`
-/// helper so detection stays consistent across direct-HTTP providers.
-#[cfg(test)]
-fn context_length_error_for_status(status_code: u16, response_text: &str) -> Option<LlmError> {
-    crate::error::context_length_error(status_code, response_text)
-}
-
 /// GitHub Copilot provider with automatic token exchange.
 pub(crate) struct GithubCopilotProvider {
     client: Client,

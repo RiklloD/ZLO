@@ -244,10 +244,6 @@ impl LlmProvider for MetricsLlmProvider {
         self.inner.set_model(model)
     }
 
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         self.inner.cache_write_multiplier()
     }

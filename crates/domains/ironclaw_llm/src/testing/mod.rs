@@ -30,15 +30,8 @@ pub fn nearai_test_config(model: impl Into<String>) -> crate::config::LlmConfig 
             base_url: "https://api.near.ai".to_string(),
             api_key: None,
             fallback_model: None,
-            max_retries: 0,
-            circuit_breaker_threshold: None,
-            circuit_breaker_recovery_secs: 30,
-            response_cache_enabled: false,
-            response_cache_ttl_secs: 3600,
-            response_cache_max_entries: 1000,
             failover_cooldown_secs: 300,
             failover_cooldown_threshold: 3,
-            smart_routing_cascade: true,
             unsupported_params: Vec::new(),
         },
         provider: None,
@@ -104,12 +97,6 @@ use crate::provider::{
 
 /// Generic session token for persistence tests.
 pub const TEST_SESSION_TOKEN: &str = "test_token_123";
-
-/// NEAR AI session token variant A.
-pub const TEST_SESSION_NEARAI_ABC: &str = "sess_abc123";
-
-/// NEAR AI session token variant B.
-pub const TEST_SESSION_NEARAI_XYZ: &str = "sess_xyz789";
 
 // ── StubLlm ─────────────────────────────────────────────────────────────
 

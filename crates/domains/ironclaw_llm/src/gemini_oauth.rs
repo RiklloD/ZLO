@@ -224,37 +224,13 @@ impl std::fmt::Debug for OAuthCredential {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct GoogleTokenRefreshResponse {
     pub access_token: String,
     pub token_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_in: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
-}
-
-impl std::fmt::Debug for GoogleTokenRefreshResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GoogleTokenRefreshResponse")
-            .field("access_token", &"[REDACTED]")
-            .field("token_type", &self.token_type)
-            .field("expires_in", &self.expires_in)
-            .field(
-                "refresh_token",
-                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("scope", &self.scope)
-            .field("id_token", &self.id_token.as_ref().map(|_| "[REDACTED]"))
-            .field("project_id", &self.project_id)
-            .finish()
-    }
 }
 
 #[derive(Debug)]
@@ -525,18 +501,15 @@ impl CredentialManager {
     }
 
     async fn perform_oauth_login(&self) -> Result<OAuthCredential> {
-        // 1. Get an available port
         let listener =
             TcpListener::bind("127.0.0.1:0").context("Failed to bind to available port")?;
         let port = listener.local_addr()?.port();
         let redirect_uri = format!("http://127.0.0.1:{}/auth/callback", port);
 
-        // 2. Generate PKCE params
         let pkce = generate_pkce_params();
         let client_id = oauth_client_id();
         let client_secret = oauth_client_secret();
 
-        // 3. Build Auth URL
         let auth_url = Url::parse_with_params(
             "https://accounts.google.com/o/oauth2/v2/auth",
             &[
@@ -571,7 +544,7 @@ impl CredentialManager {
              paste the full redirect URL here and press Enter:"
         );
 
-        // 4. Wait for redirect — race TCP callback vs manual stdin input
+        // Wait for redirect — race TCP callback vs manual stdin input
         listener.set_nonblocking(true)?;
         let tokio_listener = tokio::net::TcpListener::from_std(listener)?;
 
@@ -625,7 +598,6 @@ impl CredentialManager {
             return Err(anyhow!("Invalid 'state' parameter. Possible CSRF attack."));
         }
 
-        // 5. Exchange code for tokens
         let response = self
             .client
             .post("https://oauth2.googleapis.com/token")
@@ -651,7 +623,6 @@ impl CredentialManager {
 
         let token_resp: GoogleTokenRefreshResponse = response.json().await?;
 
-        // 6. Discover project ID
         println!("Discovering Google Cloud Code Assist Project...");
 
         let client_metadata = serde_json::json!({
@@ -660,7 +631,7 @@ impl CredentialManager {
             "pluginType": "GEMINI",
         });
 
-        // 6a. Try loadCodeAssist first
+        // Try loadCodeAssist first
         let load_resp = self
             .client
             .post("https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist")
@@ -691,7 +662,7 @@ impl CredentialManager {
             }
         }
 
-        // 6b. If no project found, we must onboard the user to provision a free-tier project
+        // If no project found, we must onboard the user to provision a free-tier project
         if project_id.is_none() {
             println!("Provisioning new Cloud Code Assist project (this may take a moment)...");
             let onboard_resp = self
@@ -885,7 +856,6 @@ pub(crate) struct GeminiOauthProvider {
     config: GeminiOauthConfig,
     cred_manager: CredentialManager,
     http_client: Client,
-    /// Latest response metadata (updated after each request).
     /// Captured thought signatures keyed by tool-call ID. Gemini 3.x models
     /// require these echoed back on `functionCall` parts when replaying history.
     /// Populated from responses, consumed when building the next request.
@@ -1755,7 +1725,6 @@ impl GeminiOauthProvider {
                 None => continue,
             };
 
-            // Content extraction
             if let Some(candidates) = resp.get("candidates").and_then(|c| c.as_array())
                 && let Some(first) = candidates.first()
             {
@@ -1866,7 +1835,6 @@ impl GeminiOauthProvider {
         })
     }
 
-    /// Parsed Gemini response: (completion, tool_calls, thought_signatures_by_call_id).
     fn from_gemini_response(body: serde_json::Value) -> Result<GeminiParsedResponse, LlmError> {
         let usage = body.get("usageMetadata");
         let input_tokens = usage

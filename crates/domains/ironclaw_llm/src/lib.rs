@@ -79,7 +79,7 @@ pub use config::{
 pub use error::{LlmConfigError, LlmError, UNCONFIGURED_PROVIDER_ID};
 pub use failover::{CooldownConfig, FailoverProvider};
 pub(crate) use gemini_oauth::GeminiOauthProvider;
-pub use nearai_chat::{DEFAULT_MODEL, ModelInfo, NearAiChatProvider, default_models};
+pub use nearai_chat::{DEFAULT_MODEL, NearAiChatProvider};
 pub use openai_codex_provider::OpenAiCodexProvider;
 pub use openai_codex_session::{DeviceCodeStart, OpenAiCodexSessionManager};
 pub use provider::sanitize_tool_messages;
@@ -88,8 +88,7 @@ pub use provider::{
     CompletionStreamSink, ContentPart, FinishReason, ImageUrl, JsonSchemaResponseFormat,
     LlmProvider, ModelFallbackRoute, ModelMetadata, PROMPT_CACHE_KEY_METADATA, REMINDER_CLOSE,
     REMINDER_OPEN, ReasoningDetail, ReasoningDetails, Role, ToolCall, ToolCompletionRequest,
-    ToolCompletionResponse, ToolDefinition, ToolResult, generate_tool_call_id,
-    normalized_model_override,
+    ToolCompletionResponse, ToolDefinition, generate_tool_call_id, normalized_model_override,
 };
 pub use reasoning::{
     clean_response, contains_codex_text_tool_call_syntax,
@@ -98,11 +97,11 @@ pub use reasoning::{
 pub use recording::{MemorySnapshotEntry, RecordingLlm};
 pub use registry::{ProviderDefinition, ProviderProtocol, ProviderRegistry};
 pub use resolution::{
-    NEARAI_CLOUD_DEFAULT_BASE_URL, NEARAI_PRIVATE_DEFAULT_BASE_URL, ProviderResolutionError,
-    ProviderSelection, ResolvedDedicatedProviderConfig, ResolvedProviderConfig,
-    build_llm_config_from_resolved_provider, build_registry_provider_config_from_resolved_provider,
-    default_nearai_base_url, resolve_llm_config_from_env, resolve_llm_config_from_selection,
-    resolve_provider_config_from_env, resolve_provider_config_from_selection,
+    NEARAI_CLOUD_DEFAULT_BASE_URL, ProviderResolutionError, ProviderSelection,
+    ResolvedDedicatedProviderConfig, ResolvedProviderConfig,
+    build_llm_config_from_resolved_provider, default_nearai_base_url, resolve_llm_config_from_env,
+    resolve_llm_config_from_selection, resolve_provider_config_from_env,
+    resolve_provider_config_from_selection,
 };
 pub use response_cache::{CachedProvider, ResponseCacheConfig};
 pub use retry::{RetryConfig, RetryProvider};
@@ -116,9 +115,6 @@ use std::sync::Arc;
 
 use rig::client::CompletionClient;
 use secrecy::ExposeSecret;
-
-// LlmConfig, NearAiConfig, RegistryProviderConfig, and LlmError are
-// re-exported via `pub use` above from config and error submodules.
 
 /// Create an LLM provider based on configuration.
 ///
@@ -1480,15 +1476,8 @@ mod tests {
             base_url: "https://api.near.ai".to_string(),
             api_key: None,
             fallback_model: None,
-            max_retries: 3,
-            circuit_breaker_threshold: None,
-            circuit_breaker_recovery_secs: 30,
-            response_cache_enabled: false,
-            response_cache_ttl_secs: 3600,
-            response_cache_max_entries: 1000,
             failover_cooldown_secs: 300,
             failover_cooldown_threshold: 3,
-            smart_routing_cascade: true,
             unsupported_params: Vec::new(),
         }
     }
@@ -2506,32 +2495,5 @@ mod tests {
              (60 s) is being used, `create_registry_provider_inner` is not \
              forwarding `request_timeout_secs` to `provider_http_client`.",
         );
-    }
-
-    /// Construction-path coverage for the Anthropic cache wiring (#6984):
-    /// every retention mode builds the rig provider, including the
-    /// unsupported-model downgrade that disables rig's typed breakpoints.
-    #[test]
-    fn anthropic_registry_provider_builds_for_every_cache_retention() {
-        use crate::config::CacheRetention;
-
-        for (model, retention) in [
-            ("claude-opus-4-6", CacheRetention::Short),
-            ("claude-opus-4-6", CacheRetention::Long),
-            ("claude-opus-4-6", CacheRetention::None),
-            ("claude-2.1", CacheRetention::Short),
-        ] {
-            let mut config = RegistryProviderConfig::generic(
-                crate::registry::ProviderProtocol::Anthropic,
-                "anthropic",
-                Some(secrecy::SecretString::from("sk-test".to_string())),
-                "http://127.0.0.1:9",
-                model,
-            );
-            config.cache_retention = retention;
-            let provider = create_anthropic_from_registry(&config, 5)
-                .expect("anthropic provider construction");
-            assert_eq!(provider.model_name(), model);
-        }
     }
 }

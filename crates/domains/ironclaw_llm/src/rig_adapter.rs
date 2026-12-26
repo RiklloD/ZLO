@@ -5,10 +5,9 @@
 
 use crate::config::CacheRetention;
 use async_trait::async_trait;
-use futures::StreamExt;
 use rig::OneOrMany;
 use rig::completion::{
-    AssistantContent, CompletionModel, CompletionRequest as RigRequest, GetTokenUsage,
+    AssistantContent, CompletionModel, CompletionRequest as RigRequest,
     ToolDefinition as RigToolDefinition, Usage as RigUsage,
 };
 use rig::message::{
@@ -16,7 +15,6 @@ use rig::message::{
     ToolChoice as RigToolChoice, ToolFunction, ToolResult as RigToolResult, ToolResultContent,
     UserContent,
 };
-use rig::streaming::{StreamedAssistantContent, StreamingCompletionResponse};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::Serialize;
@@ -106,9 +104,6 @@ pub struct RigAdapter<M: CompletionModel> {
     /// Anthropic requires this field on every request; other rig-backed
     /// providers preserve their existing omission semantics by leaving it unset.
     default_max_tokens: Option<u32>,
-    /// Whether rig-core's own stream is used: off, it loses the finish reason
-    /// ([`live`] shows the answer instead).
-    native_streaming: bool,
     /// Whether its HTTP client can have a call answered live ([`live`]): the
     /// answer is shown as it is written, and read as a whole one.
     answers_live: bool,
@@ -172,7 +167,6 @@ impl<M: CompletionModel> RigAdapter<M> {
             unsupported_params: HashSet::new(),
             default_additional_params: None,
             default_max_tokens: None,
-            native_streaming: false,
             answers_live: false,
             buffered_timeout: std::time::Duration::from_secs(
                 crate::config::BUFFERED_COMPLETION_TIMEOUT_SECS,
@@ -448,76 +442,5 @@ impl<M: CompletionModel> RigAdapter<M> {
             });
         }
         Ok(())
-    }
-
-    async fn drain_streaming_response(
-        &self,
-        mut stream: StreamingCompletionResponse<M::StreamingResponse>,
-        sink: std::sync::Arc<dyn CompletionStreamSink>,
-    ) -> Result<DrainedStreamingResponse, LlmError> {
-        let mut streamed_reasoning = StreamedReasoningAccumulator::default();
-        while let Some(chunk) = stream.next().await {
-            match chunk.map_err(|e| map_rig_error_for(&self.provider_id, &self.model_name, e))? {
-                StreamedAssistantContent::Text(text) if !text.text.is_empty() => {
-                    sink.text_delta(text.text).await;
-                }
-                StreamedAssistantContent::Reasoning(reasoning) => {
-                    streamed_reasoning.push_reasoning(&reasoning);
-                }
-                StreamedAssistantContent::ReasoningDelta { id, reasoning } => {
-                    sink.reasoning_delta(reasoning.clone()).await;
-                    streamed_reasoning.push_delta(id, reasoning);
-                }
-                StreamedAssistantContent::ToolCallDelta { .. } => sink.progress().await,
-                _ => {}
-            }
-        }
-
-        // rig-core sets `stream.response` only when the provider yields its
-        // terminal frame. Its absence means the stream simply stopped
-        // producing items — a dropped connection or an aborted generation —
-        // which is the crate's established incomplete-stream condition, not a
-        // completed call. Raising it here, before a response object exists,
-        // is what lets retry and failover see a failure instead of a success.
-        //
-        // What this actually detects, in rig-core 0.36: **Ollama only**. Its
-        // stream yields `FinalResponse` solely inside `if response.done`, so a
-        // stream that stops early genuinely leaves `stream.response` unset.
-        // Anthropic and Gemini, plus the shared OpenAI-compatible stream driver
-        // used by OpenAI, OpenRouter, and DeepSeek, all yield a usage-only
-        // `FinalResponse` after the SSE loop — including after the plain
-        // `Err(StreamEnded) => break` arm. On those five a server that closes
-        // mid-answer still sets `stream.response` and this check does not fire.
-        // Catching that needs a terminal-observed signal rig-core does not
-        // carry; it is a known limitation of this adapter, not a claim it makes.
-        let Some(terminal_frame) = stream.response.as_ref() else {
-            return Err(LlmError::StreamInterrupted {
-                provider: self.model_name.clone(),
-                reason: "stream ended before the provider's terminal frame".to_string(),
-            });
-        };
-        let usage = terminal_frame.token_usage().unwrap_or_default();
-        let raw_terminal_frame = serialize_raw_response(terminal_frame);
-        let cache_creation_input_tokens = extract_cache_creation(raw_terminal_frame.as_ref());
-        let provider_finish = extract_finish_reason(raw_terminal_frame.as_ref());
-        // Note: in rig-core 0.36 only Ollama's terminal frame still carries a
-        // finish reason (`done_reason`). The other five define
-        // `StreamingResponse` as usage-only, so their per-chunk
-        // `finish_reason`/`stop_reason` is dropped before it reaches this
-        // adapter and `provider_finish` is `None` — shape inference is the
-        // documented fallback there.
-        let (text, tool_calls, finish, reasoning, reasoning_details) =
-            extract_response(&stream.choice, &usage, provider_finish);
-        let (streamed_reasoning, streamed_reasoning_details) = streamed_reasoning.finish();
-
-        Ok(DrainedStreamingResponse {
-            text,
-            tool_calls,
-            finish,
-            reasoning: reasoning.or(streamed_reasoning),
-            reasoning_details: reasoning_details.or(streamed_reasoning_details),
-            usage,
-            cache_creation_input_tokens,
-        })
     }
 }
