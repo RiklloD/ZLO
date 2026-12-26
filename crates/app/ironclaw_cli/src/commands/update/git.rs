@@ -50,6 +50,8 @@ pub(crate) enum GitRefusal {
         "Branch `{0}` has no remote to update from (add one with `git remote add origin <url>`, or set the branch's with `git branch -u`)."
     )]
     NoUpstream(String),
+    #[error("The update remote `{remote}` has an unsafe URL: {reason}")]
+    InvalidRemoteUrl { remote: String, reason: String },
     #[error("The checkout has local changes ({0}). Commit or stash them, then update again.")]
     Dirty(String),
     #[error(
@@ -251,12 +253,17 @@ impl Checkout {
             return Err(GitRefusal::NoUpstream(checked_out));
         }
         // A checkout with nowhere to fetch from can never update.
-        if self
-            .git(&["remote", "get-url", &remote], LOCAL_TIMEOUT)
-            .is_err()
-        {
-            return Err(GitRefusal::NoUpstream(checked_out));
-        }
+        let url = match self.git(&["remote", "get-url", &remote], LOCAL_TIMEOUT) {
+            Ok(output) => remote_url_from_output(output),
+            Err(error) => {
+                tracing::debug!(reason = %error.reason(), "update: could not read remote URL");
+                return Err(GitRefusal::NoUpstream(checked_out));
+            }
+        };
+        validate_remote_url(&url).map_err(|reason| GitRefusal::InvalidRemoteUrl {
+            remote: remote.clone(),
+            reason,
+        })?;
         Ok(Tracking {
             branch: checked_out,
             remote,
@@ -265,6 +272,19 @@ impl Checkout {
 
     /// Fetch the branch into its remote-tracking ref (and nothing else).
     pub(crate) fn fetch(&self, tracking: &Tracking) -> Result<String, GitRefusal> {
+        // A Tracking value can also be constructed by another updater module,
+        // so validate the URL here as well as in `tracking`.
+        let url = self
+            .git(&["remote", "get-url", &tracking.remote], LOCAL_TIMEOUT)
+            .map(remote_url_from_output)
+            .map_err(|error| GitRefusal::FetchFailed {
+                upstream: tracking.upstream_name(),
+                reason: error.reason(),
+            })?;
+        validate_remote_url(&url).map_err(|reason| GitRefusal::InvalidRemoteUrl {
+            remote: tracking.remote.clone(),
+            reason,
+        })?;
         let refspec = format!(
             "+refs/heads/{}:{}",
             tracking.branch,
@@ -624,6 +644,12 @@ impl Checkout {
                 "core.hooksPath=/dev/null",
                 "-c",
                 "core.fsmonitor=false",
+                // A repository-controlled remote URL must not be able to
+                // select Git's command-executing remote helpers.
+                "-c",
+                "protocol.ext.allow=never",
+                "-c",
+                "protocol.fd.allow=never",
             ])
             .args(args)
             .env("GIT_ASKPASS", "")
@@ -639,6 +665,41 @@ impl Checkout {
         }
         run_bounded(command, timeout)
     }
+}
+
+/// Remove only git's LF output delimiter. In particular, do not `trim` or
+/// strip `\r`: on the supported Unix updater platforms a malicious trailing
+/// carriage return must remain visible to validation.
+fn remote_url_from_output(output: String) -> String {
+    if let Some(without_lf) = output.strip_suffix('\n') {
+        without_lf.to_string()
+    } else {
+        output
+    }
+}
+
+/// Reject URLs that can select a Git remote helper or be parsed as options.
+/// Standard network URLs, scp-like `git@host:path` URLs, `file://`, and local
+/// filesystem paths remain valid for source updates and their local tests.
+fn validate_remote_url(url: &str) -> Result<(), String> {
+    if url.trim().is_empty() {
+        return Err("remote URL is empty".into());
+    }
+    if url.chars().any(|c| c.is_control()) {
+        return Err("remote URL contains control characters".into());
+    }
+    let trimmed = url.trim_start();
+    if trimmed.starts_with('-') {
+        return Err("remote URL starts with an option".into());
+    }
+    let lowercase = trimmed.to_ascii_lowercase();
+    if lowercase.starts_with("ext::")
+        || lowercase.starts_with("fd::")
+        || lowercase.starts_with("remote-")
+    {
+        return Err("remote URL uses a disabled git remote helper".into());
+    }
+    Ok(())
 }
 
 /// A full lowercase 40- or 64-character hex hash.

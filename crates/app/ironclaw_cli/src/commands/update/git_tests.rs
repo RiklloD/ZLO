@@ -521,6 +521,82 @@ fn a_timeout_kills_helpers_that_hold_the_pipes() {
 }
 
 #[test]
+fn remote_urls_reject_helpers_options_and_controls() {
+    for url in [
+        "",
+        " \t",
+        "-oProxyCommand=id",
+        "ext::sh -c id",
+        "EXT::sh -c id",
+        "fd::0",
+        "FD::0",
+        "remote-evil::sh -c id",
+        "REMOTE-evil::sh -c id",
+        "remote-evil",
+        "https://example.com/repo.git\n-oProxyCommand=id",
+        "https://example.com/repo.git\0",
+    ] {
+        assert!(validate_remote_url(url).is_err(), "accepted {url:?}");
+    }
+    for url in [
+        "https://github.com/RiklloD/ZLO.git",
+        "ssh://git@github.com/RiklloD/ZLO.git",
+        "git@github.com:RiklloD/ZLO.git",
+        "git://github.com/RiklloD/ZLO.git",
+        "file:///tmp/ZLO.git",
+        "/tmp/ZLO.git",
+        "./ZLO.git",
+        "../ZLO.git",
+        "./remote-repo",
+    ] {
+        assert!(validate_remote_url(url).is_ok(), "rejected {url:?}");
+    }
+    assert_eq!(
+        remote_url_from_output("https://github.com/RiklloD/ZLO.git\n".into()),
+        "https://github.com/RiklloD/ZLO.git"
+    );
+    assert!(
+        validate_remote_url(&remote_url_from_output(
+            "https://github.com/RiklloD/ZLO.git\r\n".into()
+        ))
+        .is_err()
+    );
+    assert!(
+        validate_remote_url(&remote_url_from_output(
+            "https://github.com/RiklloD/ZLO.git\n\n".into()
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn dangerous_remotes_are_rejected_before_fetch() {
+    let r = repos();
+    let marker = r._root.path().join("remote-helper-ran");
+    let checkout = Checkout::open(&r.checkout).expect("opens");
+    let tracking = Tracking {
+        branch: "main".into(),
+        remote: "origin".into(),
+    };
+    let urls = vec![
+        format!("ext::sh -c 'touch {}'", marker.display()),
+        "fd::0".to_string(),
+        "-oProxyCommand=touch remote-helper-ran".to_string(),
+    ];
+    for url in urls {
+        sh(&r.checkout, &["config", "remote.origin.url", &url]);
+        let error = checkout
+            .fetch(&tracking)
+            .expect_err("unsafe remote must be refused before fetch");
+        assert!(
+            matches!(error, GitRefusal::InvalidRemoteUrl { .. }),
+            "unexpected refusal for {url:?}: {error:?}"
+        );
+    }
+    assert!(!marker.exists(), "the ext helper must never run");
+}
+
+#[test]
 fn an_unreachable_remote_is_a_fetch_failure() {
     let r = repos();
     let gone = r.checkout.join("no-such-origin.git");

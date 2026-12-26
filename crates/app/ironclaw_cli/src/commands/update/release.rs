@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -23,6 +23,10 @@ use super::job::InstallKind;
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(20);
 const ARTIFACT_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_MANIFEST_BYTES: usize = 512 * 1024;
+/// Bound the text produced by the two archive-listing passes. Release
+/// archives contain a small tree of binaries and assets, not an unbounded
+/// directory listing.
+const MAX_TAR_LISTING_BYTES: usize = 32 * 1024 * 1024;
 const USER_AGENT: &str = concat!("zlo-updater/", env!("CARGO_PKG_VERSION"));
 
 /// Hosts an artifact URL in `manifest.json` may point to in production.
@@ -98,18 +102,22 @@ fn is_valid_sha256_hex(raw: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn validate_artifact_url(raw: &str, allow_local_http: bool) -> anyhow::Result<reqwest::Url> {
+fn parse_artifact_url(raw: &str) -> anyhow::Result<reqwest::Url> {
     let url = reqwest::Url::parse(raw)
         .with_context(|| format!("invalid artifact URL in release manifest: {raw}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        anyhow::bail!("artifact URL must not contain userinfo");
+    }
+    if url.host_str().is_none() {
+        anyhow::bail!("artifact URL has no host: {raw}");
+    }
+    Ok(url)
+}
+
+fn validate_https_artifact_url(url: reqwest::Url, raw: &str) -> anyhow::Result<reqwest::Url> {
     let host = url
         .host_str()
         .ok_or_else(|| anyhow::anyhow!("artifact URL has no host: {raw}"))?;
-    if allow_local_http
-        && url.scheme() == "http"
-        && matches!(host, "127.0.0.1" | "localhost" | "::1")
-    {
-        return Ok(url);
-    }
     if url.scheme() != "https" {
         anyhow::bail!("refusing non-HTTPS release artifact URL: {raw}");
     }
@@ -117,6 +125,26 @@ fn validate_artifact_url(raw: &str, allow_local_http: bool) -> anyhow::Result<re
         anyhow::bail!("refusing release artifact from untrusted host {host}");
     }
     Ok(url)
+}
+
+fn validate_artifact_url(raw: &str) -> anyhow::Result<reqwest::Url> {
+    validate_https_artifact_url(parse_artifact_url(raw)?, raw)
+}
+
+/// Loopback HTTP is useful only for the hermetic download tests. Keeping this
+/// alternative behind `cfg(test)` means a production build has no URL policy
+/// that can authorize an HTTP artifact.
+#[cfg(test)]
+fn validate_artifact_url_for_test(raw: &str) -> anyhow::Result<reqwest::Url> {
+    let url = parse_artifact_url(raw)?;
+    if url.scheme() == "http"
+        && url
+            .host_str()
+            .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "::1"))
+    {
+        return Ok(url);
+    }
+    validate_https_artifact_url(url, raw)
 }
 
 fn build_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
@@ -255,15 +283,43 @@ pub(crate) fn download_and_stage(
     staging: &Path,
     log: &std::fs::File,
 ) -> anyhow::Result<()> {
-    download_and_stage_inner(manifest, install, staging, log, false)
+    download_and_stage_inner(manifest, install, staging, log)
 }
 
+#[cfg(not(test))]
 fn download_and_stage_inner(
     manifest: &ReleaseManifest,
     install: &InstallKind,
     staging: &Path,
     log: &std::fs::File,
-    allow_local_http: bool,
+) -> anyhow::Result<()> {
+    download_and_stage_with_validator(manifest, install, staging, log, validate_artifact_url)
+}
+
+/// The test build may serve artifacts over loopback HTTP. Production builds
+/// compile only the strict validator above.
+#[cfg(test)]
+fn download_and_stage_inner(
+    manifest: &ReleaseManifest,
+    install: &InstallKind,
+    staging: &Path,
+    log: &std::fs::File,
+) -> anyhow::Result<()> {
+    download_and_stage_with_validator(
+        manifest,
+        install,
+        staging,
+        log,
+        validate_artifact_url_for_test,
+    )
+}
+
+fn download_and_stage_with_validator(
+    manifest: &ReleaseManifest,
+    install: &InstallKind,
+    staging: &Path,
+    log: &std::fs::File,
+    validate_url: fn(&str) -> anyhow::Result<reqwest::Url>,
 ) -> anyhow::Result<()> {
     let key = current_artifact_key(install)?;
     let artifact = manifest.artifacts.get(key).ok_or_else(|| {
@@ -275,7 +331,7 @@ fn download_and_stage_inner(
     if !is_valid_sha256_hex(&artifact.sha256) {
         anyhow::bail!("Release artifact {key} has an invalid SHA-256 checksum in manifest.json");
     }
-    let url = validate_artifact_url(&artifact.url, allow_local_http)?;
+    let url = validate_url(&artifact.url)?;
     let archive_path = staging.join("release.tar.gz");
     let client = build_client(ARTIFACT_TIMEOUT)?;
     let expected_sha = artifact.sha256.clone();
@@ -322,11 +378,20 @@ fn download_and_stage_inner(
     } else {
         "tar"
     };
+    if let Err(error) = validate_tar_archive(tar_bin, &archive_path) {
+        if let Err(cleanup_error) = std::fs::remove_file(&archive_path) {
+            tracing::debug!(%cleanup_error, "update: could not remove rejected release archive");
+        }
+        return Err(error);
+    }
     let mut cmd = Command::new(tar_bin);
     cmd.arg("-xzf")
         .arg(&archive_path)
         .arg("-C")
         .arg(staging)
+        .env("LC_ALL", "C")
+        .env_remove("TAR_OPTIONS")
+        .env_remove("GZIP")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?);
@@ -346,30 +411,161 @@ fn download_and_stage_inner(
     verify_staged_layout(install, staging)
 }
 
+/// Read one of tar's listing formats without allowing environment-supplied
+/// tar options to change what the command does. Both GNU tar and BSD tar
+/// support these two listing options; their verbose path columns differ, so
+/// paths come from the non-verbose listing and only the type byte is taken
+/// from the verbose listing.
+fn tar_listing(tar_bin: &str, archive_path: &Path, verbose: bool) -> anyhow::Result<String> {
+    let option = if verbose { "-tvzf" } else { "-tzf" };
+    let output = Command::new(tar_bin)
+        .arg(option)
+        .arg(archive_path)
+        .env("LC_ALL", "C")
+        .env_remove("TAR_OPTIONS")
+        .env_remove("GZIP")
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("list release archive {}", archive_path.display()))?;
+    anyhow::ensure!(
+        output.status.success(),
+        "tar {option} failed for {}: {}",
+        archive_path.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    anyhow::ensure!(
+        output.stdout.len() <= MAX_TAR_LISTING_BYTES,
+        "release archive listing exceeds {MAX_TAR_LISTING_BYTES} bytes"
+    );
+    String::from_utf8(output.stdout).context("release archive listing is not UTF-8")
+}
+
+fn validate_archive_entry_name(name: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !name.is_empty(),
+        "release archive contains an empty entry name"
+    );
+    anyhow::ensure!(
+        !name.chars().any(|c| c.is_control()),
+        "release archive entry name contains control characters: {name:?}"
+    );
+    anyhow::ensure!(
+        !name.contains('\\'),
+        "release archive entry name contains a backslash: {name:?}"
+    );
+    let bytes = name.as_bytes();
+    let has_drive_prefix = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    anyhow::ensure!(
+        !has_drive_prefix,
+        "release archive entry has a drive-qualified path: {name:?}"
+    );
+    let path = Path::new(name);
+    anyhow::ensure!(
+        !path.is_absolute() && !path.has_root(),
+        "release archive entry is an absolute path: {name:?}"
+    );
+    anyhow::ensure!(
+        !path.components().any(|component| matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )),
+        "release archive entry escapes the staging directory: {name:?}"
+    );
+    Ok(())
+}
+
+/// Inspect the archive before tar is allowed to create anything. Release
+/// inputs are built from regular files and directories only; rejecting every
+/// link and special node avoids having to trust either GNU or BSD tar's
+/// symlink-target rendering. The non-verbose listing supplies complete entry
+/// names (including spaces), while the verbose listing supplies entry types.
+fn validate_tar_archive(tar_bin: &str, archive_path: &Path) -> anyhow::Result<()> {
+    let verbose = tar_listing(tar_bin, archive_path, true)?;
+    let listing = tar_listing(tar_bin, archive_path, false)?;
+    // Split only on LF. `str::lines()` also strips CR from CRLF, which could
+    // hide a carriage return at the end of a malicious entry name.
+    let verbose_entries: Vec<&str> = verbose.split_terminator('\n').collect();
+    let entries: Vec<&str> = listing.split_terminator('\n').collect();
+    anyhow::ensure!(!entries.is_empty(), "release archive contains no entries");
+    anyhow::ensure!(
+        verbose_entries.len() == entries.len(),
+        "tar listings disagree about the release archive entries"
+    );
+    for (name, verbose_entry) in entries.into_iter().zip(verbose_entries) {
+        validate_archive_entry_name(name)?;
+        let Some(kind) = verbose_entry.chars().next() else {
+            anyhow::bail!("tar returned an empty verbose entry for {name:?}");
+        };
+        anyhow::ensure!(
+            matches!(kind, '-' | 'd'),
+            "release archive entry {name:?} has disallowed type {kind:?}"
+        );
+        anyhow::ensure!(
+            !verbose_entry.contains(" -> ") && !verbose_entry.contains(" link to "),
+            "release archive entry {name:?} is a link"
+        );
+        anyhow::ensure!(
+            !verbose_entry.chars().any(|c| c.is_control()),
+            "tar verbose listing contains control characters for {name:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Check a staged path without following links. Every parent must be a real
+/// directory and the final component must be a real regular file; `Path::is_file`
+/// alone would follow a symlink and accept one pointing outside staging.
+fn require_staged_file(staging: &Path, relative: &str) -> anyhow::Result<()> {
+    let mut current = staging.to_path_buf();
+    let relative_path = Path::new(relative);
+    let mut components = relative_path.components().peekable();
+    anyhow::ensure!(components.peek().is_some(), "release staging path is empty");
+    while let Some(component) = components.next() {
+        let Component::Normal(part) = component else {
+            anyhow::bail!("invalid staged path {}", relative_path.display());
+        };
+        current.push(part);
+        let metadata = std::fs::symlink_metadata(&current)
+            .with_context(|| format!("inspect staged path {relative}"))?;
+        if components.peek().is_some() {
+            anyhow::ensure!(
+                metadata.is_dir(),
+                "staged path parent is not a real directory: {relative}"
+            );
+        } else {
+            anyhow::ensure!(
+                metadata.file_type().is_file(),
+                "staged path is not a regular file: {relative}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn verify_staged_layout(install: &InstallKind, staging: &Path) -> anyhow::Result<()> {
-    match install {
-        InstallKind::Zlo { .. } => {
-            if !staging.join("ZLO.app/Contents/MacOS/zlo").is_file()
-                || !staging.join("ZLO.app/Contents/MacOS/zlo-backend").is_file()
-                || !staging.join("ZLO.app/Contents/Info.plist").is_file()
-            {
-                anyhow::bail!(
-                    "Downloaded macOS release is missing its window, backend or Info.plist"
-                );
-            }
-        }
-        InstallKind::LinuxApp { .. } => {
-            if !staging.join("zlo-backend").is_file() || !staging.join("window/zlo").is_file() {
-                anyhow::bail!(
-                    "Downloaded Linux desktop release did not contain zlo-backend and window/zlo"
-                );
-            }
-        }
-        InstallKind::Binary { .. } => {
-            if !staging.join("zlo").is_file() {
-                anyhow::bail!("Downloaded backend release did not contain zlo");
-            }
-        }
+    let staging_metadata =
+        std::fs::symlink_metadata(staging).context("inspect release staging directory")?;
+    anyhow::ensure!(
+        staging_metadata.is_dir(),
+        "staging path is not a real directory"
+    );
+    let (files, message): (&[&str], &str) = match install {
+        InstallKind::Zlo { .. } => (
+            &[
+                "ZLO.app/Contents/MacOS/zlo",
+                "ZLO.app/Contents/MacOS/zlo-backend",
+                "ZLO.app/Contents/Info.plist",
+            ],
+            "Downloaded macOS release is missing its window, backend or Info.plist",
+        ),
+        InstallKind::LinuxApp { .. } => (
+            &["zlo-backend", "window/zlo"],
+            "Downloaded Linux desktop release did not contain zlo-backend and window/zlo",
+        ),
+        InstallKind::Binary { .. } => (&["zlo"], "Downloaded backend release did not contain zlo"),
+    };
+    for file in files {
+        require_staged_file(staging, file).with_context(|| message)?;
     }
     Ok(())
 }
@@ -391,6 +587,79 @@ mod tests {
         assert!(status.success(), "tar failed");
         let bytes = std::fs::read(out_path).expect("read tar");
         hex::encode(Sha256::digest(&bytes))
+    }
+
+    struct TestTarEntry<'a> {
+        name: &'a str,
+        kind: u8,
+        link: &'a str,
+        data: &'a [u8],
+    }
+
+    fn write_tar_bytes(field: &mut [u8], bytes: &[u8]) {
+        assert!(bytes.len() <= field.len(), "tar string field overflow");
+        field.fill(0);
+        field[..bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn write_tar_octal(field: &mut [u8], value: u64) {
+        let text = format!("{:0width$o}", value, width = field.len() - 1);
+        assert!(text.len() < field.len(), "tar numeric field overflow");
+        field.fill(0);
+        field[..text.len()].copy_from_slice(text.as_bytes());
+    }
+
+    /// Build a small ustar archive directly. This keeps malicious-name tests
+    /// independent of the host tar's creation-time path sanitization.
+    fn test_tar_header(entry: &TestTarEntry<'_>) -> [u8; 512] {
+        let mut header = [0u8; 512];
+        write_tar_bytes(&mut header[0..100], entry.name.as_bytes());
+        write_tar_octal(&mut header[100..108], 0o755);
+        write_tar_octal(&mut header[108..116], 0);
+        write_tar_octal(&mut header[116..124], 0);
+        write_tar_octal(&mut header[124..136], entry.data.len() as u64);
+        write_tar_octal(&mut header[136..148], 0);
+        header[148..156].fill(b' ');
+        header[156] = entry.kind;
+        write_tar_bytes(&mut header[157..257], entry.link.as_bytes());
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        write_tar_bytes(&mut header[265..297], b"root");
+        write_tar_bytes(&mut header[297..329], b"root");
+        write_tar_octal(&mut header[329..337], 0);
+        write_tar_octal(&mut header[337..345], 0);
+        let checksum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
+        let checksum_text = format!("{checksum:06o}");
+        assert!(checksum_text.len() <= 6, "tar checksum overflow");
+        header[148..154].copy_from_slice(checksum_text.as_bytes());
+        header[154] = 0;
+        header[155] = b' ';
+        header
+    }
+
+    fn make_raw_tar_gz(entries: &[TestTarEntry<'_>], out_path: &Path) {
+        let mut raw = Vec::new();
+        for entry in entries {
+            raw.extend_from_slice(&test_tar_header(entry));
+            raw.extend_from_slice(entry.data);
+            let padding = (512 - entry.data.len() % 512) % 512;
+            raw.resize(raw.len() + padding, 0);
+        }
+        raw.resize(raw.len() + 1024, 0);
+        let raw_path = out_path.with_extension("tar");
+        std::fs::write(&raw_path, raw).expect("write raw tar");
+        let output = Command::new("gzip")
+            .arg("-c")
+            .arg(&raw_path)
+            .output()
+            .expect("gzip");
+        assert!(
+            output.status.success(),
+            "gzip failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::write(out_path, output.stdout).expect("write tar.gz");
+        std::fs::remove_file(raw_path).expect("remove raw tar");
     }
 
     #[test]
@@ -427,19 +696,189 @@ mod tests {
     fn untrusted_artifact_hosts_are_rejected() {
         assert!(
             validate_artifact_url(
-                "https://github.com/RiklloD/ZLO/releases/download/zlo-latest/a.tar.gz",
-                false
+                "https://github.com/RiklloD/ZLO/releases/download/zlo-latest/a.tar.gz"
             )
             .is_ok()
         );
-        assert!(validate_artifact_url("https://evil.example.com/a.tar.gz", false).is_err());
+        assert!(validate_artifact_url("https://evil.example.com/a.tar.gz").is_err());
         assert!(
             validate_artifact_url(
-                "http://github.com/RiklloD/ZLO/releases/download/zlo-latest/a.tar.gz",
-                false
+                "http://github.com/RiklloD/ZLO/releases/download/zlo-latest/a.tar.gz"
             )
             .is_err()
         );
+        assert!(
+            validate_artifact_url(
+                "https://user:pass@github.com/RiklloD/ZLO/releases/download/zlo-latest/a.tar.gz"
+            )
+            .is_err(),
+            "embedded credentials must not be accepted"
+        );
+        assert!(
+            validate_artifact_url("http://127.0.0.1/artifact.tar.gz").is_err(),
+            "production URL validation never allows loopback HTTP"
+        );
+    }
+
+    #[test]
+    fn tar_archive_rejects_traversal_links_and_special_entries() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cases = [
+            (
+                "parent traversal",
+                TestTarEntry {
+                    name: "../escape",
+                    kind: b'0',
+                    link: "",
+                    data: b"x",
+                },
+            ),
+            (
+                "absolute path",
+                TestTarEntry {
+                    name: "/tmp/escape",
+                    kind: b'0',
+                    link: "",
+                    data: b"x",
+                },
+            ),
+            (
+                "drive-qualified path",
+                TestTarEntry {
+                    name: "C:/escape",
+                    kind: b'0',
+                    link: "",
+                    data: b"x",
+                },
+            ),
+            (
+                "backslash",
+                TestTarEntry {
+                    name: "bad\\name",
+                    kind: b'0',
+                    link: "",
+                    data: b"x",
+                },
+            ),
+            (
+                "control character",
+                TestTarEntry {
+                    name: "bad\nname",
+                    kind: b'0',
+                    link: "",
+                    data: b"x",
+                },
+            ),
+            (
+                "trailing carriage return",
+                TestTarEntry {
+                    name: "bad\r",
+                    kind: b'0',
+                    link: "",
+                    data: b"x",
+                },
+            ),
+            (
+                "symlink",
+                TestTarEntry {
+                    name: "link",
+                    kind: b'2',
+                    link: "/tmp",
+                    data: b"",
+                },
+            ),
+            (
+                "hardlink",
+                TestTarEntry {
+                    name: "hard",
+                    kind: b'1',
+                    link: "zlo",
+                    data: b"",
+                },
+            ),
+            (
+                "fifo",
+                TestTarEntry {
+                    name: "fifo",
+                    kind: b'6',
+                    link: "",
+                    data: b"",
+                },
+            ),
+        ];
+        for (label, entry) in cases {
+            let archive = tmp
+                .path()
+                .join(format!("{}.tar.gz", label.replace(' ', "-")));
+            make_raw_tar_gz(std::slice::from_ref(&entry), &archive);
+            let result = validate_tar_archive("tar", &archive);
+            assert!(result.is_err(), "{label} was accepted: {result:?}");
+        }
+        assert!(!tmp.path().join("escape").exists());
+    }
+
+    #[test]
+    fn tar_archive_accepts_regular_files_and_directories() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let archive = tmp.path().join("valid.tar.gz");
+        make_raw_tar_gz(
+            &[
+                TestTarEntry {
+                    name: "zlo",
+                    kind: b'0',
+                    link: "",
+                    data: b"binary",
+                },
+                TestTarEntry {
+                    name: "window/",
+                    kind: b'5',
+                    link: "",
+                    data: b"",
+                },
+                TestTarEntry {
+                    name: "window/zlo",
+                    kind: b'0',
+                    link: "",
+                    data: b"binary",
+                },
+                TestTarEntry {
+                    name: "space name",
+                    kind: b'0',
+                    link: "",
+                    data: b"asset",
+                },
+            ],
+            &archive,
+        );
+        validate_tar_archive("tar", &archive).expect("valid release archive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_layout_rejects_symlinked_files_and_parents() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside_file = tmp.path().join("outside-zlo");
+        std::fs::write(&outside_file, b"outside").expect("write outside");
+        let staging = tmp.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("mkdir staging");
+        std::os::unix::fs::symlink(&outside_file, staging.join("zlo")).expect("symlink file");
+        let binary = InstallKind::Binary {
+            target: tmp.path().join("installed-zlo"),
+        };
+        assert!(verify_staged_layout(&binary, &staging).is_err());
+
+        let outside_dir = tmp.path().join("outside-window");
+        std::fs::create_dir_all(&outside_dir).expect("mkdir outside");
+        std::fs::write(outside_dir.join("zlo"), b"outside").expect("write outside window");
+        let linux_staging = tmp.path().join("linux-staging");
+        std::fs::create_dir_all(&linux_staging).expect("mkdir linux staging");
+        std::fs::write(linux_staging.join("zlo-backend"), b"backend").expect("write backend");
+        std::os::unix::fs::symlink(&outside_dir, linux_staging.join("window"))
+            .expect("symlink parent");
+        let linux = InstallKind::LinuxApp {
+            dir: tmp.path().join("installed-app"),
+        };
+        assert!(verify_staged_layout(&linux, &linux_staging).is_err());
     }
 
     #[test]
@@ -451,6 +890,18 @@ mod tests {
         let archive = tmp.path().join("artifact.tar.gz");
         let sha = make_tar_gz(&src, "zlo", &archive);
         let archive_bytes = std::fs::read(&archive).expect("read");
+        let escape_archive = tmp.path().join("escape.tar.gz");
+        make_raw_tar_gz(
+            &[TestTarEntry {
+                name: "../escape",
+                kind: b'0',
+                link: "",
+                data: b"escape",
+            }],
+            &escape_archive,
+        );
+        let escape_bytes = std::fs::read(&escape_archive).expect("read escape tar");
+        let escape_sha = hex::encode(Sha256::digest(&escape_bytes));
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -458,13 +909,22 @@ mod tests {
             .expect("rt");
         let (addr, server_handle) = rt.block_on(async {
             let bytes = archive_bytes.clone();
-            let app = axum::Router::new().route(
-                "/artifact.tar.gz",
-                axum::routing::get(move || {
-                    let bytes = bytes.clone();
-                    async move { bytes }
-                }),
-            );
+            let escape_bytes = escape_bytes.clone();
+            let app = axum::Router::new()
+                .route(
+                    "/artifact.tar.gz",
+                    axum::routing::get(move || {
+                        let bytes = bytes.clone();
+                        async move { bytes }
+                    }),
+                )
+                .route(
+                    "/escape.tar.gz",
+                    axum::routing::get(move || {
+                        let bytes = escape_bytes.clone();
+                        async move { bytes }
+                    }),
+                );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
@@ -510,13 +970,44 @@ mod tests {
         let log_ok = log.try_clone().expect("clone log");
         let res = rt.block_on(async move {
             tokio::task::spawn_blocking(move || {
-                download_and_stage_inner(&manifest_ok, &install_ok, &staging_ok, &log_ok, true)
+                download_and_stage_inner(&manifest_ok, &install_ok, &staging_ok, &log_ok)
             })
             .await
             .expect("join")
         });
         assert!(res.is_ok(), "download should succeed: {res:?}");
         assert!(staging.join("zlo").is_file());
+
+        // The same caller must reject a traversal archive before extraction.
+        let mut escape_manifest = manifest.clone();
+        if let Some(a) = escape_manifest.artifacts.get_mut(key) {
+            a.url = format!("http://{addr}/escape.tar.gz");
+            a.sha256 = escape_sha;
+        }
+        let escape_staging = tmp.path().join("escape-staging");
+        std::fs::create_dir_all(&escape_staging).expect("mkdir escape staging");
+        let escape_manifest_ok = escape_manifest;
+        let install_escape = install.clone();
+        let staging_escape = escape_staging.clone();
+        let log_escape = log.try_clone().expect("clone escape log");
+        let escape_res = rt.block_on(async move {
+            tokio::task::spawn_blocking(move || {
+                download_and_stage_inner(
+                    &escape_manifest_ok,
+                    &install_escape,
+                    &staging_escape,
+                    &log_escape,
+                )
+            })
+            .await
+            .expect("join")
+        });
+        assert!(
+            escape_res.is_err(),
+            "traversal archive should fail: {escape_res:?}"
+        );
+        assert!(!escape_staging.join("escape").exists());
+        assert!(!tmp.path().join("escape").exists());
 
         // Corrupted checksum must fail closed.
         let mut bad_manifest = manifest;
@@ -528,7 +1019,7 @@ mod tests {
         let bad_staging_c = bad_staging.clone();
         let bad_res = rt.block_on(async move {
             tokio::task::spawn_blocking(move || {
-                download_and_stage_inner(&bad_manifest, &install, &bad_staging_c, &log, true)
+                download_and_stage_inner(&bad_manifest, &install, &bad_staging_c, &log)
             })
             .await
             .expect("join")
