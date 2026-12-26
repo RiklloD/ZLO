@@ -73,20 +73,6 @@ const RETIRED_MAPPERS: &[&str] = &[
     "exhausted_capability_failure_kind",
 ];
 
-/// Blank out comment spans so prose about the retired vocabulary stays legal
-/// while code that names it does not, preserving line numbers for reporting.
-///
-/// Handles `//` line comments and `/* … */` block comments, including the
-/// `/** … */` doc form and **nested** blocks (Rust permits `/* /* … */ … */`),
-/// because the module contract above promises comments are exempt — a promise
-/// the earlier line-only version did not keep. Covered by `strip_comments_*`
-/// tests below.
-///
-/// Deliberately conservative about string literals: a `//` or `/*` inside one
-/// blanks the rest of that span, which can only ever *hide* a hit, never
-/// invent one. A retired type name inside a string literal would be
-/// stringly-typed handling of the exact domain this collapse made typed, so
-/// the blind spot is not worth a real parser.
 /// Scan one directory tree, failing loudly on anything unreadable.
 ///
 /// A gate that silently skips a path it cannot read is a gate that passes

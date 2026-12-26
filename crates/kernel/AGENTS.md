@@ -155,9 +155,9 @@ change: `cargo test -p ironclaw_architecture_tests`.
   named only by their owners, the retired `host-auth-mint` feature pinned
   absent across every manifest, script, and workflow.
 - **Kernel never reaches the assembly root.**
-  `reborn_composition_boundaries.rs::no_substrate_crate_depends_on_composition_root`
-  lists eight of the nine kernel crates (`ironclaw_runtime_policy` is absent
-  from that list too — measured; the layer matrix still forbids the edge).
+  `reborn_dependency_boundaries.rs::reborn_workspace_crates_declare_layers_and_follow_layer_matrix`
+  walks every workspace package, so all nine kernel crates are covered:
+  `ironclaw_composition` is `app`, which only `app` may depend on.
 - **Driver custody.** `reborn_persistence_driver_boundary.rs` — DB drivers
   allowlisted per crate, shrink-only; `ironclaw_host_runtime` is named
   residue (a standing narrowing target), not charter.

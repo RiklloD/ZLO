@@ -59,9 +59,7 @@ mod ratchet_support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use ratchet_support::{
-    cfg_test_only_files, find_workspace_root, strip_cfg_test_blocks, workspace_root,
-};
+use ratchet_support::{cfg_test_only_files, strip_cfg_test_blocks, workspace_root};
 
 /// Registration-pipeline vocabulary. Naming any of these outside the owning
 /// files below means a registration concept has entered generic code.
@@ -584,37 +582,6 @@ fn ownership_follows_the_crate_inventory_at_any_depth() {
             "the architecture crate must be excluded at family depth {family:?}"
         );
     }
-}
-
-/// The fixed-depth root walk resolved to `crates/` under a family move, which
-/// is why the scan went dark. The search form finds the real root instead.
-#[test]
-fn workspace_root_search_survives_a_family_move() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path();
-    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("workspace manifest");
-    let nested = "crates/substrates/ironclaw_architecture_tests";
-    write_crate(root, nested, &[]);
-
-    let found = find_workspace_root(&root.join(nested)).expect("root found");
-    assert_eq!(
-        found.canonicalize().ok(),
-        root.canonicalize().ok(),
-        "the search must find the workspace root from a family-nested crate"
-    );
-
-    // The retired rule: two levels up from the nested crate is `crates/`, and
-    // `crates/crates` does not exist — so the old scan found no directory.
-    let retired = root
-        .join(nested)
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf);
-    assert_eq!(retired, Some(root.join("crates")));
-    assert!(
-        !root.join("crates/crates").is_dir(),
-        "the retired fixed-depth root made the scan target a directory that cannot exist"
-    );
 }
 
 /// Discovery below the floor is an error, not an empty answer.

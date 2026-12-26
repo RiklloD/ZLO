@@ -14,14 +14,9 @@
 //! separate integration-test binaries, so a `#[test]` there would be collected
 //! and run 37 times and would report a helper regression 37 times over.
 //!
-//! (An earlier version of this comment claimed the `reborn_*` FILE name puts
-//! this binary in `code_style.yml`'s `cargo test -p ironclaw_architecture_tests
-//! reborn` smoke lane. It does not: that argument is a TEST-NAME filter — the
-//! sibling `reborn_contracts_vendor_census.rs` documents the measurement — and
-//! none of this file's `#[test]` fns carries the substring, so the smoke lane
-//! runs 0 of them. These fixtures run in the reborn-tests full plan, which is
-//! the lane that matters; noted here so nobody trusts the file name for lane
-//! coverage again.)
+//! No test name here contains `reborn`, the test-name filter of
+//! `code_style.yml`'s smoke lane, so that lane runs none of them: they run in the
+//! full architecture-test run.
 //!
 //! **Two `#[cfg(test)]` strippers, deliberately.** The measurement that
 //! motivated splitting them is in `ratchet_support`'s own module comment; what
@@ -450,6 +445,8 @@ fn single_line_gated_declaration_is_test_only() {
                 "lib.rs",
                 "#[cfg(test)] mod one_tests;\n\
                  #[cfg(test)] pub(crate) mod helper;\n\
+                 #[cfg(test)] pub(super) mod gated_super;\n\
+                 #[cfg(test)] pub(in crate::a) mod gated_in_path;\n\
                  #[allow(dead_code)] #[cfg(all(test, unix))] mod stacked;\n\
                  #[cfg(test)] // a trailing note\nmod noted;\n\
                  #[cfg(not(test))] mod shipped_tests;\n\
@@ -458,6 +455,8 @@ fn single_line_gated_declaration_is_test_only() {
             ),
             ("one_tests.rs", "pub fn t() {}\n"),
             ("helper.rs", "pub fn h() {}\n"),
+            ("gated_super.rs", "pub fn g() {}\n"),
+            ("gated_in_path.rs", "pub fn i() {}\n"),
             ("stacked.rs", "pub fn s() {}\n"),
             ("noted.rs", "pub fn n() {}\n"),
             ("shipped_tests.rs", "pub fn shipped() {}\n"),
@@ -467,7 +466,14 @@ fn single_line_gated_declaration_is_test_only() {
     );
     let test_only = cfg_test_only_files(&src);
     let production = production_rust_files(&src);
-    for gated in ["one_tests.rs", "helper.rs", "stacked.rs", "noted.rs"] {
+    for gated in [
+        "one_tests.rs",
+        "helper.rs",
+        "gated_super.rs",
+        "gated_in_path.rs",
+        "stacked.rs",
+        "noted.rs",
+    ] {
         assert!(
             test_only.contains(&src.join(gated)) && !production.contains(&src.join(gated)),
             "{gated} is declared only behind a same-line test-only cfg: test-only \

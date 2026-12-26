@@ -86,7 +86,7 @@ owns the concept.
   ratchet. One-directional: re-ratchet down in the same PR as any eviction;
   raising needs a one-line PR rationale.
 - **Nothing depends on `app`.** No substrate reaches the composition root
-  (`reborn_composition_boundaries.rs::no_substrate_crate_depends_on_composition_root`),
+  (`reborn_dependency_boundaries.rs::reborn_workspace_crates_declare_layers_and_follow_layer_matrix`),
   and the CLI's dependency set is asserted *exactly*
   (`assert_workspace_deps_exactly` for package `ironclaw`, in
   `reborn_dependency_boundaries.rs` — which also pins

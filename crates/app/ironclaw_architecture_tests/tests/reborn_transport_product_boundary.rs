@@ -222,11 +222,6 @@ const PRODUCT_SYMBOLS_OPENAI_COMPAT_STILL_NAMES: &[(&str, &str)] = &[
 ];
 
 /// Ceilings on the two residues. Only ever move down.
-// 102 when the WS5 transport inversion landed; **100** after the WS5
-// `attachments widened` row moved `ProductAttachmentCapabilities` /
-// `product_attachment_capabilities` to `ironclaw_attachments` as
-// `AttachmentCapabilities` / `attachment_capabilities` — the two symbols this
-// list called out by name as that row's to own. Shrink-only.
 // 104 -> 106 (ZLO skill manager, 2026-11-21): `SKILL_LISTING_VIEW` and
 // `SKILL_LISTING_PIN_SET_CAPABILITY`, two new `inventory` constants (§6.1.3
 // keeps concrete operation constants in product), the same shape as every

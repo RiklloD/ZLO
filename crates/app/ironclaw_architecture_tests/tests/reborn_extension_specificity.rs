@@ -257,15 +257,6 @@ const PATH_TERM_COLLISIONS: &[(&str, &str, &str)] = &[
         "oauth2.googleapis.com",
         "WebUI browser-login SSO (OIDC) endpoints, not the extensions vendor",
     ),
-    // WS3 removed two carve-outs that used to live here — the skill-URL
-    // installer's `github` and `api.github.com` entries. The installer moved to
-    // `ironclaw_extension_support::skills::url_install`, and that crate is in
-    // `SANCTIONED_SCAN_EXEMPT_CRATES` (it is the sanctioned vendor-name home),
-    // so the scanner no longer reaches those files at all. Its two siblings
-    // survive further down because their subjects stayed in `host_runtime`:
-    // `first_party_tools/skill_management.rs` (the tool manifest description)
-    // and `first_party_tools/schemas.rs` (the input schema) are host-owned
-    // capability *declarations*, not the executor.
     (
         "crates/ironclaw_sandbox/src/sandbox_process/network_allowlist.rs",
         "github",
@@ -693,20 +684,6 @@ const PATH_TERM_COLLISIONS: &[(&str, &str, &str)] = &[
         "private.near.ai",
         "WebUI browser-login SSO provider origin validation, not the extensions vendor",
     ),
-];
-
-/// Path fragments allowed to reference concrete extension identities for a
-/// structural reason, mirroring `reborn_retired_taxonomy.rs`: the one-time
-/// forward data migrations name what they fold forward.
-const SANCTIONED_PATHS: &[&str] = &[
-    // One-release legacy webhook-path aliases (MIG-5): the compatibility
-    // table names the concrete legacy paths it forwards; each entry carries
-    // its own removal note.
-    // (A second fragment, `extension_host/extension_installation_store.rs`,
-    // sat here after #6430 deleted that file — matching nothing. Unlike the
-    // taxonomy twin, this list has no staleness check, so keep it pruned by
-    // hand when the named files go away.)
-    "product_auth/durable/",
 ];
 
 /// Derive the forbidden term set from every `manifest.toml` under the given
@@ -1184,19 +1161,7 @@ fn collect_workspace_hits(root: &Path, terms: &BTreeSet<String>) -> BTreeSet<(St
         scan_dir(root, &frontend_scripts, terms, &mut hits);
     }
 
-    // Resolved through the inventory: these fragments are matched against
-    // paths discovered on disk, so a crate that moved makes every fragment
-    // naming it stop carving - in the direction that ADDS violations.
-    let sanctioned: Vec<String> = SANCTIONED_PATHS
-        .iter()
-        .map(|fragment| resolve_listed_path(root, fragment))
-        .collect();
     hits.into_iter()
-        .filter(|(path, _)| {
-            !sanctioned
-                .iter()
-                .any(|fragment| path.contains(fragment.as_str()))
-        })
         .flat_map(|(path, terms)| {
             terms
                 .into_iter()
@@ -1277,12 +1242,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "crates/ironclaw_webui/frontend/src/pages/chat/components/auth-oauth-card.tsx",
         "github",
     ),
-    // The inline-secret guard's vendor token prefixes moved OUT of this list
-    // 2026-08-05 and into `PATH_TERM_COLLISIONS`, where the trace-redaction
-    // classifier already sits. They are a safety denylist, not extension
-    // routing, and CHECKLIST WS5's "slack/telegram token heuristics → the
-    // packages that own them" clause is refuted rather than owed — see the
-    // carve-out's own reason text for the measurement.
     (
         "crates/ironclaw_host_api/src/product_adapter/identity.rs",
         "slack",
@@ -1310,23 +1269,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "crates/ironclaw_extension_contracts/src/auth_prompt.rs",
         "telegram",
     ),
-    // `conversation_binding.rs` was carved for a vendor example in
-    // `ProductConversationRouteKey`'s doc. WS2.2 moved that type to
-    // `ironclaw_product_contracts::subject_route` (today's
-    // `shared_admission`, after the subject retirement), where a vendor name
-    // is forbidden outright, so the example was rewritten generically rather
-    // than re-carved. The entry is deleted, not repointed — the allowlist
-    // shrinks.
     ("crates/ironclaw_assistant/src/lib.rs", "telegram"),
-    // WS5 port inversion: these three wire-DTO sites moved to the contracts
-    // crate with their code (`NearAiAuthProvider`'s OAuth identity providers and
-    // the project-metadata doc example). Same terms, same debt, new file.
-    //
-    // Repointed, not deleted and not added: the two entries moved with the
-    // `LlmConfigService` port from `ironclaw_assistant` to
-    // `ironclaw_product_contracts::operator_llm` (WS5 operator row). Same two
-    // terms, same count — the baseline is untouched.
-    //
     // The terms are `NearAiAuthProvider::{Github, Google}`, the two SSO
     // identity providers NEAR AI accepts, whose `as_path()` builds
     // `/v1/auth/github` and `/v1/auth/google`. They are not extension package
@@ -1403,11 +1346,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
     // patched from LLM-admin bootstrap config; it now lives with the generic
     // available-extension catalog in ironclaw_extension_host.
     //
-    // The `nearai-mcp` *asset-directory* carve-out for this file is gone (WS2
-    // include_str kills): the package's embeds moved to the inventory module
-    // `ironclaw_extension_support::packages::nearai`, which is a sanctioned
-    // scan-exempt crate, so this file no longer names the directory. The
-    // `nearai_mcp` / `nearaimcp` entries below stay — the endpoint patch and
+    // The `nearai_mcp` / `nearaimcp` entries below stay: the endpoint patch and
     // the `nearai_mcp` module it reads are still here, by §6.8.2 (the fork is
     // what prevents an `extension_host -> operator` upward edge).
     (
@@ -1459,11 +1398,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "crates/ironclaw_operator/src/llm_admin/mod.rs",
         "nearai_mcp",
     ),
-    // ✎ 2026-11-30: was `ironclaw_composition/src/llm_admin/nearai_mcp.rs`.
-    // The first-boot bootstrap moved verbatim to the manager (which already
-    // names the host's NEAR AI MCP fork); a 1-for-1 repoint following the
-    // file, not a new carve-out. The composition `llm_admin/mod.rs` row went
-    // with it (its only hit was the deleted `mod nearai_mcp;`).
     (
         "crates/ironclaw_extension_manager/src/nearai_bootstrap.rs",
         "nearai_mcp",
@@ -1484,15 +1418,10 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "crates/ironclaw_auth/src/product_auth/api/auth.rs",
         "nearai_mcp",
     ),
-    // ✎ 2026-11-11: was `src/runtime.rs`. The runtime.rs split moved
-    // `assemble_runtime` and the two NEAR AI MCP bootstrap helpers it calls,
-    // verbatim, into `runtime/assembly.rs`; runtime.rs no longer names the
-    // term. A 1-for-1 repoint following the file, not a new carve-out.
     (
         "crates/ironclaw_composition/src/runtime/assembly.rs",
         "nearai_mcp",
     ),
-    // lane-4: migration — one-time forward-migration call sites naming the v1 vocabulary they fold forward — correct-by-design (same pattern the retired-taxonomy gate sanctions); would become a SANCTIONED_PATHS carve if the sites move into a dedicated migration module
     // lane-4: doc-str — incidental doc-comment / error-string / tool-description examples that NAME an extension but branch on nothing — the code routes by a manifest field (display_name/provider/effects); reword or leave (Ben's call)
     (
         "crates/ironclaw_extension_contracts/src/surface.rs",
@@ -1502,9 +1431,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
     ("crates/ironclaw_host_api/src/capability.rs", "slack"),
     ("crates/ironclaw_host_api/src/http.rs", "slack"),
     ("crates/ironclaw_host_api/src/ids.rs", "github"),
-    // ✎ 2026-11-11: was `crates/ironclaw_loop_host/src/capability_port.rs`; the
-    // doc-comment moved with the runtime-outcome helpers when that file became
-    // a module directory. A 1-for-1 repoint, same `lane-4: doc-str` row.
     (
         "crates/ironclaw_loop_host/src/capability_port/outcome.rs",
         "gmail",
@@ -1513,11 +1439,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "crates/ironclaw_outbound/src/delivered_gate_routes.rs",
         "slack",
     ),
-    // ✎ 2026-08-05: was `crates/ironclaw_projects/src/lib.rs`. The crate merged
-    // into `ironclaw_identity` as its `projects` module (WS10 / PROPOSAL
-    // §12.10), so the same doc-comment hit moved with the file. A 1-for-1
-    // repoint: the count is unchanged and this stays a `lane-4: doc-str` row
-    // awaiting the owner's reword-or-leave call, not a new debt.
     ("crates/domains/ironclaw_identity/src/projects.rs", "github"),
     (
         "crates/ironclaw_assistant/src/blocked_auth_resume.rs",
@@ -1540,6 +1461,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "google",
     ),
     ("crates/ironclaw_composition/src/lib.rs", "google"),
+    // lane-4: doc, NEAR AI login copy names its upstream SSO providers.
     (
         "crates/ironclaw_operator/src/llm_admin/nearai_login_serve.rs",
         "github",
@@ -1584,11 +1506,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "crates/ironclaw_operator/src/llm_admin/provider_admin.rs",
         "github",
     ),
-    // lane-4: doc — NEAR AI login copy names its upstream SSO providers.
-    (
-        "crates/ironclaw_operator/src/llm_admin/nearai_login_serve.rs",
-        "github",
-    ),
     // Sixth-fold debt: the second-channel host PR's frontend surface
     // (pairing/setup panels, setup API clients, chat/configure wiring, and
     // localized pairing copy). Consumed by the generic descriptor-driven
@@ -1621,172 +1538,12 @@ const ALLOWLIST: &[(&str, &str)] = &[
 /// epic #3773, workstream #6920): the number of `(path, term)` pairs measured
 /// **on this checkout**, not copied from the design docs.
 ///
-/// Measured 2026-07-30 against `origin/main` @ `ae0989c37` by counting the
-/// entries of `ALLOWLIST` above (`ALLOWLIST.len()`, printed by the ratchet
-/// below on failure).
-///
-/// Re-measured 2026-08-04 during the Wave 4 consolidation, and **lowered
-/// 125 → 124**. The vendor-config retirement removes two net entries, which
-/// against the `origin/main` this branch was first cut from (`1e2a294083`,
-/// `ALLOWLIST` = 127) gave 125. #7094 then deleted a further entry on `main`
-/// (127 → 126), so the same two removals now land on **124**. The count is
-/// read off the ratchet's own failure message with this constant temporarily
-/// set to `0`, never counted by eye — a plain paren count over the literal
-/// answers 142, because the entries' comments contain parentheses too.
-///
 /// PROPOSAL §11.2.8 shrinks this list to the §8.1 rule-4 set and CHECKLIST
 /// WS12 wants it empty. The staleness half of that discipline already lives in
 /// the gate above (an entry that no longer matches fails); this ceiling is the
 /// other half — the list cannot *grow* untracked either. Lower it in the same
 /// PR that deletes entries so the new floor is locked in.
-///
-/// ✎ **129 → 125, and the gate below is now an equality (2026-08-04).**
-/// Two branches found the same defect independently and this is their union;
-/// the count was **recounted on the merged tree**, not taken from either side.
-///
-/// - **#7143 deleted an entry** — `("…/lifecycle_restore.rs", "slack")`, made
-///   stale by the retired-identity branch deletion — and lowered the ceiling in
-///   the same PR, which is exactly what the sentence above requires. Shipping
-///   without that would have banked the deletion as slack rather than as a
-///   floor.
-/// - **#7147 found the ceiling was already carrying 3 entries of slack before
-///   either branch.** The list held **126** pairs against a constant of 129, so
-///   three earlier deletions lowered the list without lowering the ceiling —
-///   silent, because a `<=` ratchet says nothing when the constant sits *above*
-///   the list. Three new vendor carve-outs could have been added green.
-/// - **#7147 also closed the mechanism, not just the number:** the gate below
-///   is an **equality**. Slack now fails with its own message, so this cannot
-///   recur — a deletion that forgets to lower the constant is a red build
-///   instead of a fresh budget for the next carve-out.
-///
-/// Counted with a script over the entries between `const ALLOWLIST` and its
-/// closing `];`, ignoring comment lines, on the **pushed ref** — not by eye and
-/// not with `grep`, which also matches prose. Tracked as #7147; whichever of
-/// the concurrent branches touching this list merges last must recount the
-/// union rather than trusting any single branch's number.
-///
-/// ✎ **125 → 123 (2026-08-04, #7139 — the Wave 4 consolidation).** Neither
-/// side of this merge was right for the union, so it was recounted rather than
-/// picked. #7143 set **125** measuring its own branch; this branch had **124**
-/// measuring its own. #7143 additionally *deleted* an entry
-/// (`lifecycle_restore.rs`/`slack`) that this branch never saw, so the merged
-/// list is lower than either: 126 on `main` after #7094, minus this branch's
-/// two net vendor-config removals, minus #7143's one, is **123**.
-///
-/// Read off the ratchet's own failure message with this constant temporarily
-/// set to `0` (`ALLOWLIST grew to 123 entries`) — never counted by eye, and
-/// never with `grep`, which also matches prose (a paren count over the literal
-/// once answered 142 because the entries' comments contain parentheses).
-///
-/// ⚠ **#7141 and #7152 are still open and both touch this list** (#7147).
-/// Whichever merges last must recount the union the same way rather than
-/// inheriting 123, 124 or 125 from any single branch.
-///
-/// ✎ **Union recount, 2026-08-04 (WS3/WS4 consolidation — the merge-last
-/// recount #7147 asks for): the answer is 125.** Both branches lowered this
-/// constant independently and each was right about its own tree — #7143
-/// measured **125** after deleting the `lifecycle_restore.rs`/slack pair, and
-/// the WS3/WS4 consolidation measured **126** after finding a slot of
-/// pre-existing slack (129 → 127, then 126). Merging them, the union is
-/// **125**: #7143's deletion is the only entry either branch removed, and the
-/// WS3/WS4 work (the catalog-defaults move to `host_api`/`extensions`, the
-/// `capabilities/host.rs` split) relocates code without naming a vendor, so it
-/// removes no pair. The prediction going in was 124 — that both branches would
-/// each contribute a deletion — and it was WRONG; the compiler said 125, which
-/// is exactly why this is measured rather than reasoned. Read back the way the
-/// paragraph above requires: baseline set to `0`, the ratchet's own failure
-/// message reporting the length, never by eye and never with `grep` (which
-/// matches prose, and once answered 142 where the truth was 124).///
-/// ✎ **Union-of-unions recount, 2026-08-04 (#7139 merged to main, then main
-/// merged into #7141):** per the ⚠ note above, recounted by the ratchet's own
-/// failure message with the baseline set to 0 — never inherited from either
-/// side (#7141's own-tree 125, #7139's 123). The ratchet reported **123**
-/// — #7139's removals and #7141's repoints do not overlap on any entry.
-/// The number is read off the **compiler** — set the constant to `0`, run the
-/// gate, and the panic prints `ALLOWLIST.len()` — never by counting parens or
-/// `grep`-ing the file, both of which also match the entry comments and the
-/// prose above.
-///
-/// ⚠ **#7139 and #7141 also touch this list.** Whichever merges next must
-/// recount on *its* merged tree and set this constant to that number in the
-/// merge commit. The equality turns a stale union into a red build rather than
-/// into new silent slack — which is the point — but it makes the recount
-/// mandatory rather than optional.///
-/// ✎ **Batch union recount, 2026-08-04 (Waves 0–4 batch: #7141+#7160+#7159+
-/// #7161+#7156).** Recounted on the batch's merged tree per the mandate
-/// above, by the ratchet's own failure message with the constant set to 0:
-/// the batch union is **123** — #7161's conversions repoint entries in place
-/// and add none.
-///
-/// ✎ **Union recount, 2026-08-05 (WS6 renames #7152 refreshed onto the
-/// Waves 0–4 batch + the D-A factory port).** The merge-last recount the ⚠
-/// notes above make mandatory. #7152 measured **125** on its own tree and the
-/// incoming batch measured **122**; neither is evidence for the union, so the
-/// constant was set to `0` and the true length read out of the ratchet's own
-/// panic on the merged tree. Never by eye and never with `grep` — both also
-/// match the entry comments and this prose. The ratchet answered **122**: the
-/// batch's three vendor-pair removals (the `adapter_registry` pair repointed
-/// onto `extension_registry::host_api::product_adapter`, and the
-/// `config_file.rs` slack/telegram pair moved to `retired_sections.rs`) are the
-/// only entries either side removed, and this branch's renames repoint entries
-/// in place without adding any. So the union is the batch's number, not ours —
-/// which is exactly why it is measured rather than reasoned.
-///
-/// **122 → 119, 2026-08-05 (WS5 `product` narrows, token-heuristics clause).**
-/// The three `ironclaw_extension_registry/src/host_api/product_adapter.rs`
-/// rows left the allowlist and became `PATH_TERM_COLLISIONS` carve-outs with
-/// reasons. That is a re-classification, not a payment: allowlist entries are
-/// *debt* — vendor names that ought to leave — and the measurement on that row
-/// showed these three never can, because the guard they belong to is a safety
-/// denylist that is a superset of the package inventory and the move its clause
-/// named is layer-illegal besides. Keeping them in the debt column would have
-/// left a permanent entry the shrink ratchet can never retire; the carve-out
-/// list is where the trace-redaction classifier already records the identical
-/// disposition. Net vendor-name surface is unchanged: three rows moved list,
-/// zero terms appeared or vanished.
-///
-/// **119 → 118, 2026-08-06 (channel-generic trigger settlement delivery).**
-/// The trigger-poller bridge now describes its owner as the channel delivery
-/// hook instead of naming one concrete extension. The stale `slack` exception
-/// was removed after the specificity scan proved the production file no
-/// longer contains that vendor term.
-// 118 -> 117 (2026-08-09, ephemeral-per-ping remodel): the
-// `loop_driver_host.rs`/"slack" carve-out was retired when the channel-context
-// forwarding it described was reworked, so its now-stale allowlist entry was
-// deleted — the ratchet only ever shrinks.
-// 112 -> 110 (retire lane-named DispatchError variants, PR 4 stage 1): the
-// `ironclaw_host_api/src/dispatch.rs`/"slack" and
-// `ironclaw_host_runtime/src/services/wasm_execution.rs`/"slack" carve-outs
-// named doc-comment examples on the retired `DispatchError::Wasm` variant;
-// deleting the variant deleted the examples, so the now-stale allowlist
-// entries were deleted too.
-// 117 -> 115 (generic staged process credentials): provider selection, the
-// `GH_TOKEN` placeholder, and the exact `api.github.com` audience remain in the
-// explicit shell adapter. The staging port and service composition consume
-// authorized binding descriptors without naming GitHub, retiring their three
-// pilot carve-outs while adding the adapter's audience pair.
-// 115 -> 110 (2026-08-23, #7825 stages 1-2): direct process credential
-// mediation now selects manifest-declared placeholder/executable bindings and
-// exact header targets. The authorization fold, shell adapter, and direct-argv
-// parser no longer name GitHub or its API audience, retiring all five #7732
-// pilot carve-outs.
-// 110 -> 111 (2026-10-24, desktop Usage page): Antigravity's plan quota is
-// read from Google's API hosts in `ironclaw_usage/src/antigravity.rs`; Google
-// is the plan vendor there, not the google extensions vendor.
-// 100 -> 98 (2026-11-11, PROPOSAL §6.10.3): the Google remediation copy left
-// `ironclaw_config/src/capability_remediation.rs` for the package-support
-// crate (`ironclaw_extension_support::gsuite::remediation`, scan-exempt as the
-// sanctioned vendor home), retiring its "gmail" and "google" carve-outs.
-// 98 -> 97 (upstream #8102): `google_oauth_configured` left `factory.rs` when
-// provider-instance readiness became a live port.
-// 97 -> 96 (2026-11-24, workspace dep centralization): `ironclaw_assistant`'s
-// unused `ironclaw_telegram_extension` dev-dependency was pruned, retiring the
-// manifest's "telegram" carve-out.
-// 96 -> 95 (2026-11-30, composition eviction): the first-boot NEAR AI MCP
-// bootstrap left `ironclaw_composition/src/llm_admin/` for
-// `ironclaw_extension_manager/src/nearai_bootstrap.rs`; its two rows were
-// repointed 1-for-1 and the `llm_admin/mod.rs` row retired with the module.
-const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 94;
+const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 93;
 
 /// §11.2.8 vendor-scope shrink, armed at the WS0 baseline.
 ///
