@@ -479,6 +479,7 @@ impl ServeCommand {
         }
         seed_default_config_file_if_missing(&context.boot_config().home().config_file_path())
             .map_err(anyhow::Error::from)?;
+        crate::malloc::give_back_in_background();
         let mut rt_builder = tokio::runtime::Builder::new_multi_thread();
         rt_builder.enable_all();
         // Single-user standalone `zlo serve` does not benefit from spawning
