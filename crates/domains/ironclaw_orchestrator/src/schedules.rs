@@ -1,4 +1,6 @@
-//! `t3_schedule`: scheduled prompts that post into an orchestrated thread,
+//! `t3_schedule`: automations. One carries a prompt or a script. A script
+//! (`crate::scripts`) runs by itself, off the tick, and costs no tokens; the
+//! rest of this page is about prompts, that post into an orchestrated thread,
 //! even when no turn is active. A fire is a durable queue item authored by
 //! `schedule`, so it waits while the thread is busy or held by a user Stop
 //! and drains on the same tick when the thread is idle.
@@ -17,6 +19,7 @@
 //! `bind_to_current_thread=false`) into a fresh thread per run on the same
 //! engine, profile and model. `{type:'webhook'}` schedules have no clock:
 //! they fire per request to their loopback URL (`crate::schedule_webhooks`).
+//! `manual` and `event` schedules have none either (`crate::schedule_kinds`).
 
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use libsql::Value as Sql;
@@ -26,7 +29,11 @@ use serde_json::{Value, json};
 use crate::engine::{CallContext, Engine, Result};
 use crate::error::OrchestratorError;
 use crate::model::*;
-use crate::store::{Cols, s};
+use crate::schedule_kinds::{
+    clock_trigger, describe, event_thread, is_webhook, next_slot, normalize_spec, short_interval,
+};
+use crate::scripts::{Fire, Program};
+use crate::store::{Cols, json_opt, opt, s};
 
 pub(crate) const SCHEDULES_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_schedules (
@@ -53,7 +60,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS orch_schedules_request ON orch_schedules(threa
 "#;
 
 /// Columns added after the table first shipped, with their definitions.
-const ADDED_COLUMNS: [(&str, &str); 7] = [
+const ADDED_COLUMNS: [(&str, &str); 11] = [
     ("new_thread", "INTEGER NOT NULL DEFAULT 0"),
     ("webhook_token", "TEXT"),
     ("signature", "TEXT"),
@@ -61,6 +68,10 @@ const ADDED_COLUMNS: [(&str, &str); 7] = [
     ("last_delivery_at", "INTEGER"),
     ("last_delivery_status", "TEXT"),
     ("computer_use_reads", "TEXT"),
+    ("script", "TEXT"),
+    ("uses", "TEXT"),
+    ("input", "TEXT"),
+    ("script_failures", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// Bring an existing `orch_schedules` up to the current columns.
@@ -85,18 +96,13 @@ pub(crate) async fn upgrade_schema(store: &crate::store::Store) -> Result<()> {
     Ok(())
 }
 
-/// The webhook spec: no clock, one fire per request.
-pub(crate) fn is_webhook(spec: &Value) -> bool {
-    spec.get("type").and_then(Value::as_str) == Some("webhook")
-}
-
 const MAX_PROMPT_BYTES: usize = 32 * 1024;
 const MAX_TITLE_CHARS: usize = 120;
 /// Due rows fired per tick; the rest wait for the next tick.
 const FIRES_PER_TICK: u32 = 32;
 
 /// The message a run of the schedule `title` starts its thread with.
-fn run_words(title: &str, prompt: &str) -> String {
+pub(crate) fn run_words(title: &str, prompt: &str) -> String {
     format!("[Scheduled: {title}]\n\n{prompt}")
 }
 
@@ -157,12 +163,21 @@ pub struct ScheduleRecord {
     /// The computer-use reading tools its runs may use with nobody present
     /// (`crate::schedule_reads`); empty: none.
     pub computer_use_reads: Vec<String>,
+    /// The program it runs in place of a prompt (`crate::scripts`); `prompt`
+    /// is then empty.
+    pub script: Option<String>,
+    /// What the program may reach (`crate::scripts::Uses`).
+    pub uses: Vec<String>,
+    /// What every run of the program is given as `args`.
+    pub input: Option<Value>,
+    /// Runs of the program that failed in a row.
+    pub script_failures: i64,
 }
 
 pub(crate) const COLS: &str = "id, tenant_id, user_id, thread_id, title, prompt, spec, enabled, next_run_at, \
                     last_run_at, run_count, last_error, created_at, new_thread, webhook_token, \
                     signature, last_run_thread_id, last_delivery_at, last_delivery_status, \
-                    computer_use_reads";
+                    computer_use_reads, script, uses, input, script_failures";
 
 pub(crate) fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
     let mut c = Cols::new(row);
@@ -190,17 +205,21 @@ pub(crate) fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
         last_delivery_at: c.oint()?,
         last_delivery_status: c.otext()?,
         computer_use_reads: crate::schedule_reads::decode(c.otext()?)?,
+        script: c.otext()?.filter(|source| !source.is_empty()),
+        uses: c.ojson()?.unwrap_or_default(),
+        input: c.ojson()?,
+        script_failures: c.int()?,
     })
 }
 
 impl crate::store::Store {
     /// Whether an enabled schedule posts into `thread` itself (not into a
-    /// fresh thread per run).
+    /// fresh thread per run), or runs a script as it.
     pub(crate) async fn posting_schedule(&self, thread: &ThreadId) -> Result<bool> {
         Ok(self
             .row(
                 "SELECT 1 FROM orch_schedules WHERE thread_id = ?1 AND enabled = 1 \
-                 AND new_thread = 0 LIMIT 1",
+                 AND (new_thread = 0 OR script IS NOT NULL) LIMIT 1",
                 vec![s(thread.as_str())],
                 |_| Ok(()),
             )
@@ -230,6 +249,33 @@ pub(crate) struct ScheduleArgs {
     /// Computer-use reading tools the runs may use (`computer_use.<engine>.<tool>`).
     /// Absent keeps the stored list on update; `[]` clears it.
     computer_use_reads: Option<Vec<String>>,
+    /// A program in place of `prompt` (`crate::scripts`).
+    script: Option<String>,
+    /// What it may reach beyond what its text spells out.
+    uses: Option<Vec<String>>,
+    /// What its runs are given. Absent keeps the stored one; `null` removes it.
+    #[serde(deserialize_with = "present")]
+    input: Option<Option<Value>>,
+}
+
+impl ScheduleArgs {
+    /// Whether it says something only a script has: uses or an input.
+    fn script_parts(&self) -> bool {
+        self.uses.as_ref().is_some_and(|uses| !uses.is_empty())
+            || self.input.as_ref().is_some_and(Option::is_some)
+    }
+
+    /// The program given, if any; refused beside a prompt.
+    fn program(&self) -> Result<Option<&str>> {
+        let given = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
+        match (given(&self.script), given(&self.prompt)) {
+            (true, true) => Err(OrchestratorError::invalid(
+                "give a script or a prompt, not both",
+            )),
+            (true, false) => Ok(self.script.as_deref()),
+            (false, _) => Ok(None),
+        }
+    }
 }
 
 /// Keeps a JSON `null` apart from an absent key (`Some(None)` vs `None`).
@@ -282,7 +328,12 @@ impl Engine {
         }
         match a.action.as_str() {
             "list" => self.schedule_list(ctx).await,
-            "create" => self.schedule_create(ctx, a).await,
+            "create" => {
+                if a.script.is_some() {
+                    self.refuse_unattended_script(ctx, authority)?;
+                }
+                self.schedule_create(ctx, a).await
+            }
             "update" | "delete" | "run_now" => {
                 let id =
                     a.id.as_deref()
@@ -302,6 +353,10 @@ impl Engine {
                         crate::schedule_reads::UNATTENDED_REFUSED,
                     ));
                 }
+                // A program was read and approved by somebody who was there.
+                if a.action != "delete" && (record.script.is_some() || a.script.is_some()) {
+                    self.refuse_unattended_script(ctx, authority)?;
+                }
                 match a.action.as_str() {
                     "update" => self.schedule_update(record, a, authority).await,
                     "delete" => self.schedule_delete(record).await,
@@ -312,6 +367,30 @@ impl Engine {
                 "action must be create, list, update, delete or run_now",
             )),
         }
+    }
+
+    fn refuse_unattended_script(
+        &self,
+        ctx: &CallContext,
+        authority: ScheduleAuthority,
+    ) -> Result<()> {
+        if authority == ScheduleAuthority::Model && self.caller_unattended(ctx) {
+            return Err(OrchestratorError::request(
+                "script_unattended",
+                "Nobody started this run by hand, so it cannot make, change, switch on or run an \
+                 automation with a script. Tell the person what you would change; once they \
+                 answer you can do it.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// An event schedule may name only a thread of the same person.
+    async fn check_event_thread(&self, scope: &ThreadScope, spec: &Value) -> Result<()> {
+        if let Some(thread) = event_thread(spec) {
+            self.owned_thread(&ThreadId::new(thread)?, scope).await?;
+        }
+        Ok(())
     }
 
     /// A schedule synced from another computer belongs to a thread that
@@ -353,14 +432,7 @@ impl Engine {
     /// `reveal_url`: the URL carries the webhook's token, so the desktop
     /// list shows a masked one and reveals it on request.
     fn schedule_view(&self, r: &ScheduleRecord, reveal_url: bool) -> Value {
-        let describe = if is_webhook(&r.spec) {
-            "on each webhook request".to_string()
-        } else {
-            self.schedule_planner
-                .get()
-                .map(|p| p.describe(&r.spec))
-                .unwrap_or_default()
-        };
+        let describe = describe(self.schedule_planner.get().map(|p| &**p), &r.spec);
         let mut view = json!({
             "id": r.id.as_str(), "title": r.title, "prompt": r.prompt, "schedule": r.spec,
             "describe": describe, "enabled": r.enabled, "threadId": r.thread_id.as_str(),
@@ -372,6 +444,9 @@ impl Engine {
                 json!({"status": status, "at": r.last_delivery_at})
             }),
             "computerUseReads": r.computer_use_reads,
+            "kind": if r.script.is_some() { "script" } else { "prompt" },
+            "script": r.script, "uses": r.uses, "input": r.input,
+            "scriptFailures": r.script_failures, "lastRun": Value::Null,
         });
         if is_webhook(&r.spec) {
             if reveal_url {
@@ -387,18 +462,31 @@ impl Engine {
         view
     }
 
+    /// [`Self::schedule_view`] with the latest run of its script.
+    async fn schedule_view_with_run(&self, r: &ScheduleRecord, reveal_url: bool) -> Result<Value> {
+        let mut view = self.schedule_view(r, reveal_url);
+        if r.script.is_some() {
+            view["lastRun"] = self.store.last_script_run(&r.id).await?;
+        }
+        Ok(view)
+    }
+
     /// Read the row back so the tool reports the stored definition.
     async fn schedule_readback(&self, id: &ScheduleId) -> Result<Value> {
         let record = self
             .schedule(id)
             .await?
             .ok_or_else(|| OrchestratorError::Store("schedule row vanished after write".into()))?;
-        Ok(json!({"ok": true, "schedule": self.schedule_view(&record, true)}))
+        let view = self.schedule_view_with_run(&record, true).await?;
+        Ok(json!({"ok": true, "schedule": view}))
     }
 
     async fn schedule_list(&self, ctx: &CallContext) -> Result<Value> {
         let rows = self.owned_schedules(&ctx.scope).await?;
-        let views: Vec<Value> = rows.iter().map(|r| self.schedule_view(r, true)).collect();
+        let mut views = Vec::with_capacity(rows.len());
+        for r in &rows {
+            views.push(self.schedule_view_with_run(r, true).await?);
+        }
         Ok(json!({"ok": true, "schedules": views}))
     }
 
@@ -431,12 +519,26 @@ impl Engine {
 
     async fn schedule_create(&self, ctx: &CallContext, a: ScheduleArgs) -> Result<Value> {
         let planner = self.planner()?;
-        let prompt = Self::check_schedule_text(&*planner, a.prompt.as_deref().unwrap_or(""))?;
+        let source = a.program()?;
+        let prompt = match source {
+            Some(_) => String::new(),
+            None if a.script_parts() => {
+                return Err(OrchestratorError::invalid(
+                    "uses and input belong to a script; give script in place of prompt",
+                ));
+            }
+            None => Self::check_schedule_text(&*planner, a.prompt.as_deref().unwrap_or(""))?,
+        };
         let raw = a
             .schedule
             .as_ref()
             .ok_or_else(|| OrchestratorError::invalid("schedule is required"))?;
-        let spec = normalize_spec(&*planner, raw)?;
+        let spec = normalize_spec(&*planner, raw, source.is_some())?;
+        self.check_event_thread(&ctx.scope, &spec).await?;
+        let input = a.input.clone().flatten();
+        if let Some(input) = &input {
+            crate::scripts::check_args(input)?;
+        }
         let signature = crate::schedule_webhooks::check_signature(
             &spec,
             a.signature.clone().flatten().as_ref(),
@@ -444,6 +546,7 @@ impl Engine {
         let reads =
             crate::schedule_reads::normalize(a.computer_use_reads.as_deref().unwrap_or(&[]))?;
         crate::schedule_reads::refuse_on_webhook(&spec, &reads)?;
+        refuse_reads_of_script(source.is_some(), &reads)?;
         self.check_declared_reads(&reads)?;
         let enabled = a.enabled.unwrap_or(true);
         let request = a
@@ -463,6 +566,17 @@ impl Engine {
         {
             return self.schedule_readback(&ScheduleId::new(existing)?).await;
         }
+        let program = match source {
+            None => None,
+            Some(source) => {
+                let thread = self.owned_thread(&ctx.thread_id, &ctx.scope).await?;
+                crate::scripts::refuse_closed_thread(&thread)?;
+                match self.checked_program(source, a.uses.as_deref()).await? {
+                    Ok(program) => Some(program),
+                    Err(answer) => return Ok(answer),
+                }
+            }
+        };
         let now = now_ms();
         let next = next_slot(&*planner, &spec, None, now)?;
         let token = is_webhook(&spec).then(crate::schedule_webhooks::new_token);
@@ -472,14 +586,18 @@ impl Engine {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(|v| v.chars().take(MAX_TITLE_CHARS).collect::<String>())
-            .unwrap_or_else(|| prompt.chars().take(60).collect());
+            .unwrap_or_else(|| match &program {
+                Some(program) => script_title(&program.source),
+                None => prompt.chars().take(60).collect(),
+            });
         let id = ScheduleId::generate();
         self.store
             .exec(
                 "INSERT INTO orch_schedules (id, tenant_id, user_id, thread_id, title, prompt, spec, \
                  enabled, next_run_at, client_request_id, created_at, updated_at, new_thread, \
-                 webhook_token, signature, computer_use_reads) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?15)",
+                 webhook_token, signature, computer_use_reads, script, uses, input) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?15, \
+                 ?16, ?17, ?18)",
                 vec![
                     s(id.as_str()),
                     s(ctx.scope.tenant_id.as_str()),
@@ -496,6 +614,9 @@ impl Engine {
                     opt_json(signature.as_ref())?,
                     i64::from(enabled).into(),
                     crate::schedule_reads::encode(&reads)?,
+                    opt(program.as_ref().map(|p| p.source.clone())),
+                    json_opt(program.as_ref().map(|p| &p.uses))?,
+                    json_opt(input.as_ref())?,
                 ],
             )
             .await?;
@@ -509,14 +630,47 @@ impl Engine {
         authority: ScheduleAuthority,
     ) -> Result<Value> {
         let planner = self.planner()?;
-        let prompt = match a.prompt.as_deref() {
-            Some(p) => Self::check_schedule_text(&*planner, p)?,
-            None => r.prompt.clone(),
+        // A script given makes it a script automation, a prompt given a
+        // prompt one; neither keeps what it is.
+        let source = a.program()?;
+        let prompted = a.prompt.as_deref().filter(|p| !p.trim().is_empty());
+        let runs_script = source.is_some() || (r.script.is_some() && prompted.is_none());
+        let prompt = match (runs_script, a.prompt.as_deref()) {
+            (true, _) => String::new(),
+            (false, Some(p)) => Self::check_schedule_text(&*planner, p)?,
+            (false, None) => r.prompt.clone(),
         };
+        if !runs_script && a.script_parts() {
+            return Err(OrchestratorError::invalid(
+                "uses and input belong to a script; give script in place of prompt",
+            ));
+        }
         let spec = match &a.schedule {
-            Some(raw) => normalize_spec(&*planner, raw)?,
+            Some(raw) => normalize_spec(&*planner, raw, runs_script)?,
             None => r.spec.clone(),
         };
+        if a.schedule.is_some() {
+            let scope = ThreadScope {
+                tenant_id: r.tenant_id.clone(),
+                user_id: r.user_id.clone(),
+                agent_id: None,
+                project_id: None,
+            };
+            self.check_event_thread(&scope, &spec).await?;
+        }
+        if !runs_script && short_interval(&spec).is_some() {
+            return Err(OrchestratorError::invalid(
+                "a prompt's interval is at least 60000 ms; give a new schedule with it",
+            ));
+        }
+        let input = match &a.input {
+            _ if !runs_script => None,
+            Some(given) => given.clone(),
+            None => r.input.clone(),
+        };
+        if let Some(input) = &input {
+            crate::scripts::check_args(input)?;
+        }
         // `signature` absent keeps the stored one; `null` removes it. An
         // existing secret is the owner's to change, never the model's.
         if authority == ScheduleAuthority::Model && a.signature.is_some() && r.signature.is_some() {
@@ -542,17 +696,21 @@ impl Engine {
         // it runs, when, or where, the person must turn it on again.
         let model_changed_run = authority == ScheduleAuthority::Model
             && (prompt != r.prompt || spec != r.spec || new_thread != r.new_thread);
+        // A script reads outside text and never gets the screen: a stored
+        // permission ends with the prompt it was given for.
+        let script_took_over = runs_script && r.script.is_none();
         let reads = match a.computer_use_reads.as_deref() {
             Some(raw) => {
                 let reads = crate::schedule_reads::normalize(raw)?;
                 self.check_declared_reads(&reads)?;
                 reads
             }
-            None if model_changed_run => Vec::new(),
+            None if model_changed_run || script_took_over => Vec::new(),
             None => r.computer_use_reads.clone(),
         };
         let reads_cleared = !r.computer_use_reads.is_empty() && reads.is_empty();
         crate::schedule_reads::refuse_on_webhook(&spec, &reads)?;
+        refuse_reads_of_script(runs_script, &reads)?;
         let enabled = a.enabled.unwrap_or(r.enabled);
         if enabled && !r.enabled {
             self.schedule_thread_is_here(&r).await?;
@@ -564,20 +722,62 @@ impl Engine {
             .filter(|v| !v.is_empty())
             .map(|v| v.chars().take(MAX_TITLE_CHARS).collect::<String>())
             .unwrap_or_else(|| r.title.clone());
+        // Compiled last, once nothing else can refuse the change. `uses`
+        // alone is read against the program as it is stored.
+        let program = match (source, &r.script) {
+            _ if !runs_script => None,
+            (Some(source), stored) => {
+                if let Some(thread) = self.store.thread(&r.thread_id).await? {
+                    crate::scripts::refuse_closed_thread(&thread)?;
+                }
+                if stored.as_deref() == Some(source) && a.uses.is_none() {
+                    Some(Program {
+                        source: source.to_string(),
+                        uses: r.uses.clone(),
+                    })
+                } else {
+                    match self.checked_program(source, a.uses.as_deref()).await? {
+                        Ok(program) => Some(program),
+                        Err(answer) => return Ok(answer),
+                    }
+                }
+            }
+            (None, Some(stored)) => Some(Program {
+                source: stored.clone(),
+                uses: match a.uses.as_deref() {
+                    Some(given) => crate::scripts::Uses::of(stored, Some(given))?.list(),
+                    None => r.uses.clone(),
+                },
+            }),
+            (None, None) => None,
+        };
+        // Compiling takes a while: the tick may have moved the slot since, or
+        // the script switched itself off. What is not changed here stays.
+        let current = self.schedule(&r.id).await?.ok_or_else(|| {
+            OrchestratorError::not_found("schedule_not_found", "This schedule was deleted.")
+        })?;
+        let enabled = a.enabled.unwrap_or(current.enabled);
+        // A corrected script and one switched on again start counting anew.
+        let failures = if source.is_some() || (enabled && !current.enabled) {
+            0
+        } else {
+            current.script_failures
+        };
         // A new grammar or a re-enable starts from now; otherwise keep the slot.
         // One that is off has no next run.
         let next = if !enabled {
             None
-        } else if a.schedule.is_some() || !r.enabled {
+        } else if a.schedule.is_some() || !current.enabled {
             next_slot(&*planner, &spec, None, now_ms())?
         } else {
-            r.next_run_at
+            current.next_run_at
         };
         self.store
             .exec(
                 "UPDATE orch_schedules SET title = ?2, prompt = ?3, spec = ?4, enabled = ?5, \
                  next_run_at = ?6, updated_at = ?7, new_thread = ?8, webhook_token = ?9, \
-                 signature = ?10, computer_use_reads = ?11 WHERE id = ?1",
+                 signature = ?10, computer_use_reads = ?11, script = ?12, uses = ?13, \
+                 input = ?14, script_failures = ?15 WHERE id = ?1",
                 vec![
                     s(r.id.as_str()),
                     s(&title),
@@ -590,6 +790,10 @@ impl Engine {
                     token.map_or(Sql::Null, s),
                     opt_json(signature.as_ref())?,
                     crate::schedule_reads::encode(&reads)?,
+                    opt(program.as_ref().map(|p| p.source.clone())),
+                    json_opt(program.as_ref().map(|p| &p.uses))?,
+                    json_opt(input.as_ref())?,
+                    failures.into(),
                 ],
             )
             .await?;
@@ -600,6 +804,7 @@ impl Engine {
         Ok(view)
     }
 
+    /// The runs of its script stay (`orch_script_runs`): they are what it did.
     async fn schedule_delete(&self, r: ScheduleRecord) -> Result<Value> {
         self.store
             .exec(
@@ -612,6 +817,17 @@ impl Engine {
 
     async fn schedule_run_now(&self, r: ScheduleRecord) -> Result<Value> {
         self.schedule_thread_is_here(&r).await?;
+        if r.script.is_some() {
+            let Some(run) = self.start_script(&r, Fire::by_hand()).await? else {
+                return Err(OrchestratorError::request(
+                    "script_running",
+                    "Its last run still works. Run it again once that one is done.",
+                ));
+            };
+            let mut view = self.schedule_readback(&r.id).await?;
+            view["runId"] = json!(run.to_string());
+            return Ok(view);
+        }
         let (queued, thread) = self.post_schedule(&r, &r.prompt, now_ms()).await?;
         let mut view = self.schedule_readback(&r.id).await?;
         view["queuedId"] = json!(queued.as_str());
@@ -622,6 +838,25 @@ impl Engine {
     /// Queue one run of `r` with `prompt` (the stored prompt, or a
     /// webhook's rendering of it): into its thread, or a fresh one.
     pub(crate) async fn post_schedule(
+        &self,
+        r: &ScheduleRecord,
+        prompt: &str,
+        now: Millis,
+    ) -> Result<(QueueItemId, ThreadId)> {
+        let (id, target) = self.queue_run(r, prompt, now).await?;
+        self.store
+            .exec(
+                "UPDATE orch_schedules SET last_run_at = ?2, run_count = run_count + 1, \
+                 last_error = NULL, last_run_thread_id = ?3 WHERE id = ?1",
+                vec![s(r.id.as_str()), now.into(), s(target.as_str())],
+            )
+            .await?;
+        Ok((id, target))
+    }
+
+    /// [`Self::post_schedule`] without counting it as a run of `r` (its
+    /// script's run was counted when it started).
+    pub(crate) async fn queue_run(
         &self,
         r: &ScheduleRecord,
         prompt: &str,
@@ -642,13 +877,6 @@ impl Engine {
         let id = self
             .store
             .queue_add_scheduled(&target, &text, &r.computer_use_reads)
-            .await?;
-        self.store
-            .exec(
-                "UPDATE orch_schedules SET last_run_at = ?2, run_count = run_count + 1, \
-                 last_error = NULL, last_run_thread_id = ?3 WHERE id = ?1",
-                vec![s(r.id.as_str()), now.into(), s(target.as_str())],
-            )
             .await?;
         Ok((id, target))
     }
@@ -700,10 +928,14 @@ impl Engine {
             )
             .await?;
         for r in due {
-            let (next, error) = match planner.next_after(&r.spec, r.next_run_at, now) {
+            let (next, error) = match next_slot(&*planner, &r.spec, r.next_run_at, now) {
                 Ok(next) => (next, None),
                 Err(e) => (None, Some(e.to_string())),
             };
+            // Why a script failed stays until a run of it works.
+            let said = error
+                .clone()
+                .or_else(|| r.last_error.clone().filter(|_| r.script.is_some()));
             // Claim the slot; a lost race means another writer fired it.
             let claimed = self
                 .store
@@ -714,7 +946,7 @@ impl Engine {
                         s(r.id.as_str()),
                         opt_int(r.next_run_at),
                         opt_int(next),
-                        error.clone().map_or(Sql::Null, s),
+                        opt(said),
                         now.into(),
                     ],
                 )
@@ -734,15 +966,20 @@ impl Engine {
             }
             // The slot is claimed: a failed post is recorded on its
             // schedule and the other due schedules still fire.
-            if let Err(error) = self.post_schedule(&r, &r.prompt, now).await {
+            let fired = if r.script.is_some() {
+                // `None`: its last run still works, and this slot is let go.
+                self.start_script(&r, Fire::clock(clock_trigger(&r.spec)))
+                    .await
+                    .map(|_| ())
+            } else {
+                self.post_schedule(&r, &r.prompt, now).await.map(|_| ())
+            };
+            if let Err(error) = fired {
                 // debug!: a background tick (REPL/TUI rule), and a stale
                 // schedule hits this every interval; `last_error` shows it.
                 tracing::debug!(schedule = %r.id, %error, "scheduled run could not be posted");
                 self.store
-                    .exec(
-                        "UPDATE orch_schedules SET last_error = ?2 WHERE id = ?1",
-                        vec![s(r.id.as_str()), s(clip(&error.to_string(), 500))],
-                    )
+                    .set_schedule_error(&r.id, Some(clip(&error.to_string(), 500)))
                     .await?;
             }
         }
@@ -770,7 +1007,7 @@ impl Engine {
         let rows = self.owned_schedules(scope).await?;
         let mut views = Vec::with_capacity(rows.len());
         for r in &rows {
-            let mut view = self.schedule_view(r, false);
+            let mut view = self.schedule_view_with_run(r, false).await?;
             // The run's profile and model live on the schedule's thread.
             if let Some(thread) = self.store.thread(&r.thread_id).await? {
                 view["profileId"] = json!(thread.profile_id.as_ref().map(|p| p.as_str()));
@@ -788,34 +1025,30 @@ impl Engine {
 
     /// Validate a schedule (and optionally its prompt) without storing
     /// anything: the canonical spec, its label and the next fire times.
+    /// Without a prompt it is a script's ([`Self::script_check`] reads the
+    /// program itself), which may run more often.
     pub fn schedule_preview(&self, raw: &Value, prompt: Option<&str>) -> Result<Value> {
         let planner = self.planner()?;
         if let Some(prompt) = prompt {
             Self::check_schedule_text(&*planner, prompt)?;
         }
-        let spec = normalize_spec(&*planner, raw)?;
+        let spec = normalize_spec(&*planner, raw, prompt.is_none())?;
         let mut runs = Vec::new();
-        if !is_webhook(&spec) {
-            let mut at = now_ms();
-            let mut last = None;
-            while runs.len() < PREVIEW_RUNS {
-                let Some(next) = planner.next_after(&spec, last, at)? else {
-                    break;
-                };
-                runs.push(next);
-                last = Some(next);
-                at = next;
-            }
+        let mut at = now_ms();
+        let mut last = None;
+        while runs.len() < PREVIEW_RUNS {
+            let Some(next) = next_slot(&*planner, &spec, last, at)? else {
+                break;
+            };
+            runs.push(next);
+            last = Some(next);
+            at = next;
         }
-        let describe = if is_webhook(&spec) {
-            "on each webhook request".to_string()
-        } else {
-            planner.describe(&spec)
-        };
+        let describe = describe(Some(&*planner), &spec);
         Ok(json!({"ok": true, "schedule": spec, "describe": describe, "nextRuns": runs}))
     }
 
-    async fn schedule_owned_by(
+    pub(crate) async fn schedule_owned_by(
         &self,
         scope: &ThreadScope,
         id: &ScheduleId,
@@ -879,27 +1112,28 @@ impl Engine {
     }
 }
 
-/// The canonical spec: webhooks are ours, every clock goes to the planner.
-pub(crate) fn normalize_spec(planner: &dyn SchedulePlanner, raw: &Value) -> Result<Value> {
-    if is_webhook(raw) {
-        Ok(json!({"type": "webhook"}))
-    } else {
-        planner.normalize(raw)
+/// A script's wake carries outside text, as a webhook's prompt does: it never
+/// comes with the screen.
+fn refuse_reads_of_script(script: bool, reads: &[String]) -> Result<()> {
+    if !script || reads.is_empty() {
+        return Ok(());
     }
+    Err(OrchestratorError::request(
+        "computer_use_reads_script",
+        "An automation with a script cannot read the screen. Turn off \"Allow reading the \
+         screen\", or give it a prompt.",
+    ))
 }
 
-/// Next clock slot; a webhook has none.
-pub(crate) fn next_slot(
-    planner: &dyn SchedulePlanner,
-    spec: &Value,
-    last: Option<Millis>,
-    now: Millis,
-) -> Result<Option<Millis>> {
-    if is_webhook(spec) {
-        Ok(None)
-    } else {
-        planner.next_after(spec, last, now)
-    }
+/// A script automation's name when none was given: its first words, which
+/// are most often a comment that says what it does.
+fn script_title(source: &str) -> String {
+    let first = source
+        .lines()
+        .map(|line| line.trim().trim_start_matches('/').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or("Script");
+    first.chars().take(60).collect()
 }
 
 fn opt_json(v: Option<&Value>) -> Result<Sql> {

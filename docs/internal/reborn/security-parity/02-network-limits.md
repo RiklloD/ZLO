@@ -39,7 +39,7 @@ default.
 **This PR** —
 `crates/product/ironclaw_webui/tests/network_limits_contract.rs`:
 
-- `sso_login_enforces_per_ip_rate_limit` — `/auth/login/{provider}` →
+- `sso_login_per_ip_budgets_are_independent` — `/auth/login/{provider}` →
   60× 307 then 429 (row 6, PerIp scope).
 - `sso_session_exchange_enforces_body_limit` — oversized
   `POST /auth/session/exchange` → 413 (row 5).
@@ -52,8 +52,7 @@ default.
   allow + reject-disallowed-origin; body-limit 413 on `create_thread`
   and NoBody-on-read; rate-limit 429 after the 60/60s budget +
   per-caller independence; static security headers (rows 1, 5, 6).
-- `ironclaw_webui/tests/google_oauth_routes.rs` /
-  `github_oauth_routes.rs`: CSRF state single-use replay, cross-provider
+- `ironclaw_webui/tests/google_oauth_routes.rs`: CSRF state single-use replay, cross-provider
   replay (`provider_mismatch`), open-redirect fallback (rows 3, 4).
 - `ironclaw_webui/src/auth/pending.rs::tests`: state TTL,
   1024-entry eviction, single-use, redirect/CRLF/fragment sanitization

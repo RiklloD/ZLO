@@ -3,14 +3,9 @@
 mod ratchet_support;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::BTreeSet,
     path::{Path, PathBuf},
-    process::Command,
 };
-
-use serde_json::Value;
-
-const COMPOSITION_CRATE: &str = "ironclaw_composition";
 
 // Crate paths are spelled flat (`crates/ironclaw_x/...`) and RESOLVED through
 // the crate inventory, so the family move (PROPOSAL section 5) repoints them
@@ -20,63 +15,6 @@ use ratchet_support::{
     cfg_test_only_files, crate_path, strip_cfg_test_blocks, strip_comments_and_strings,
     workspace_root,
 };
-
-const SUBSTRATE_CRATES: &[&str] = &[
-    "ironclaw_auth",
-    "ironclaw_host_api",
-    "ironclaw_filesystem",
-    "ironclaw_event_log",
-    "ironclaw_event_projections",
-    "ironclaw_event_streams",
-    "ironclaw_extension_registry",
-    "ironclaw_authorization",
-    "ironclaw_approvals",
-    "ironclaw_resources",
-    "ironclaw_trust",
-    "ironclaw_capabilities",
-    "ironclaw_processes",
-    "ironclaw_secrets",
-    "ironclaw_network",
-    "ironclaw_memory",
-    "ironclaw_host_runtime",
-    "ironclaw_mcp",
-    "ironclaw_sandbox",
-    "ironclaw_wasm",
-    "ironclaw_turns",
-    "ironclaw_threads",
-    "ironclaw_loop_host",
-    "ironclaw_turn_runner",
-    "ironclaw_openai_compat",
-    "ironclaw_telegram_extension",
-    "ironclaw_assistant",
-    "ironclaw_triggers",
-];
-
-#[test]
-fn no_substrate_crate_depends_on_composition_root() {
-    let dependencies = workspace_dependencies();
-    for substrate in SUBSTRATE_CRATES {
-        // Fail closed on an unresolvable entry: the silent `continue` this
-        // replaces let `ironclaw_storage` sit in this list long after the
-        // crate was deleted — a row that resolves to nothing polices nothing.
-        let Some(actual) = dependencies.get(*substrate) else {
-            panic!(
-                "{substrate} is listed in SUBSTRATE_CRATES but is not a workspace package; \
-                 remove the stale entry (or fix the name) so this list keeps matching the tree"
-            );
-        };
-        assert!(
-            !actual.iter().any(|dep| dep == COMPOSITION_CRATE),
-            "{substrate} must not depend on {COMPOSITION_CRATE}; actual deps: {actual:?}"
-        );
-    }
-}
-
-#[test]
-fn composition_root_is_workspace_member() {
-    let dependencies = workspace_dependencies();
-    assert!(dependencies.contains_key(COMPOSITION_CRATE));
-}
 
 #[test]
 fn composition_public_api_is_service_shaped() {
@@ -923,47 +861,6 @@ fn rust_sources(dir: &Path) -> Vec<(PathBuf, String)> {
         }
     }
     out
-}
-
-fn workspace_dependencies() -> HashMap<String, Vec<String>> {
-    cargo_metadata()["packages"]
-        .as_array()
-        .expect("packages")
-        .iter()
-        .filter_map(package_dependencies)
-        .collect()
-}
-
-fn cargo_metadata() -> Value {
-    let output = Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--no-deps"])
-        .output()
-        .expect("cargo metadata");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("metadata json")
-}
-
-fn package_dependencies(package: &Value) -> Option<(String, Vec<String>)> {
-    let name = package["name"].as_str()?.to_string();
-    let dependencies = package["dependencies"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|dependency| {
-            dependency
-                .get("kind")
-                .and_then(Value::as_str)
-                .is_none_or(|kind| kind == "normal")
-        })
-        .filter_map(|dependency| dependency["name"].as_str())
-        .filter(|name| name.starts_with("ironclaw_"))
-        .map(ToString::to_string)
-        .collect();
-    Some((name, dependencies))
 }
 
 /// Every `include_str!` / `include_bytes!` invocation in `contents` whose

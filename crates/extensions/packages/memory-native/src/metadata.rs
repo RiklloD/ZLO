@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
-use ironclaw_filesystem::FilesystemError;
+use ironclaw_filesystem::{FilesystemError, FilesystemOperation};
 
+use crate::path::{memory_error, valid_memory_path};
 use crate::repo::MemoryDocumentRepository;
 use ironclaw_memory::MemoryDocumentPath;
 use ironclaw_memory::{CONFIG_FILE_NAME, DocumentMetadata};
@@ -46,39 +47,61 @@ where
         .read_document_metadata(path)
         .await?
         .unwrap_or_else(|| serde_json::json!({}));
-    let configs = repository.list_documents(path.scope()).await?;
-    let mut config_metadata = HashMap::<String, serde_json::Value>::new();
-    for config_path in configs
-        .into_iter()
-        .filter(|candidate| is_config_path(candidate.relative_path()))
-    {
-        if let Some(metadata) = repository.read_document_metadata(&config_path).await? {
-            config_metadata.insert(config_path.relative_path().to_string(), metadata);
-        }
-    }
-    let base = find_nearest_config(path.relative_path(), &config_metadata)
+    let base = read_nearest_config(repository, path)
+        .await?
         .unwrap_or_else(|| serde_json::json!({}));
     Ok(DocumentMetadata::from_value(&DocumentMetadata::merge(
         &base, &doc_meta,
     )))
 }
 
+/// The metadata of the nearest `.config` above `path`. Asks for the few
+/// places that can hold one, never for the scope's documents: this runs
+/// several times on every write, and an account keeps one document per prompt.
+async fn read_nearest_config<R>(
+    repository: &R,
+    path: &MemoryDocumentPath,
+) -> Result<Option<serde_json::Value>, FilesystemError>
+where
+    R: MemoryDocumentRepository + ?Sized,
+{
+    for candidate in config_candidates(path.relative_path()) {
+        let config =
+            MemoryDocumentPath::from_scope(path.scope().clone(), candidate).map_err(|error| {
+                memory_error(
+                    valid_memory_path(),
+                    FilesystemOperation::ReadFile,
+                    error.to_string(),
+                )
+            })?;
+        let metadata = repository.read_document_metadata(&config).await;
+        if matches!(metadata, Ok(None)) {
+            continue;
+        }
+        // A metadata sidecar counts, or fails the write when it cannot be
+        // read, only while its `.config` document exists.
+        if repository.contains_document(&config).await? {
+            return metadata;
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn is_config_path(path: &str) -> bool {
     path.rsplit('/').next().unwrap_or(path) == CONFIG_FILE_NAME
+}
+
+/// Every `.config` that applies to `path`, nearest first.
+fn config_candidates(path: &str) -> impl Iterator<Item = String> + '_ {
+    path.rmatch_indices('/')
+        .filter_map(|(at, _)| path.get(..at))
+        .map(|folder| format!("{folder}/{CONFIG_FILE_NAME}"))
+        .chain(std::iter::once(CONFIG_FILE_NAME.to_string()))
 }
 
 pub(crate) fn find_nearest_config(
     path: &str,
     configs: &HashMap<String, serde_json::Value>,
 ) -> Option<serde_json::Value> {
-    let mut current = path;
-    while let Some(slash_pos) = current.rfind('/') {
-        let parent = current.get(..slash_pos)?;
-        let config_path = format!("{parent}/{CONFIG_FILE_NAME}");
-        if let Some(metadata) = configs.get(config_path.as_str()) {
-            return Some(metadata.clone());
-        }
-        current = parent;
-    }
-    configs.get(CONFIG_FILE_NAME).cloned()
+    config_candidates(path).find_map(|candidate| configs.get(&candidate).cloned())
 }

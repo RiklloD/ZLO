@@ -1,0 +1,77 @@
+/// Many calls at once: ZLO runs them side by side and answers in order.
+namespace zlo
+
+pub struct Batch { priv calls: Vec<Call> }
+
+/// A call that a batch makes. ZLO reads what a script may do from the names
+/// `zlo.sh_call` and `zlo.tool_call`: keep them in the script itself.
+pub struct Call {
+    priv op: str
+    priv args: Json
+}
+
+/// What one call of a batch came to: `value`, or `code` and `message` when it
+/// failed.
+@derive(std.Eq)
+pub struct Got {
+    pub value: Json
+    pub code: str
+    pub message: str
+}
+
+pub fn Got.ok(g: Got) -> bool { g.code.is_empty() }
+
+/// The body of an HTTP answer as JSON; null when it is none.
+pub fn Got.body_json(g: Got) -> Json { parse(g.value.str("body")) ?? null() }
+
+/// A command; its `value` has `code`, `stdout`, `stderr` and `timed_out`.
+pub fn sh_call(command: str) -> Call { Call { op: "sh", args: obj().set("command", command) } }
+
+/// A tool; its `value` is the tool's answer.
+pub fn tool_call<T: std.Json>(name: str, input: T) -> Call {
+    Call { op: "tool", args: obj().set("name", name).set("input", input) }
+}
+
+/// A page; its `value` has `status`, `headers` and `body`.
+pub fn get_call(url: str) -> Call { Call { op: "http", args: obj().set("url", url) } }
+
+/// Any request, as for `zlo.http`.
+pub fn http_call(request: Json) -> Call { Call { op: "http", args: ready(request) } }
+
+/// `let b = zlo.batch()`, then `b.add(zlo.get_call(url))` for each, then
+/// `b.run()?`.
+pub fn batch() -> Batch {
+    let calls: Vec<Call> = []
+    Batch { calls }
+}
+
+pub fn Batch.add(mut b: Batch, call: Call) { b.calls.push(call.clone()) }
+
+pub fn Batch.len(b: Batch) -> u64 { b.calls.len() }
+
+/// Runs every call and answers in the order they were added. One that fails
+/// does not stop the others: ask each `ok()`.
+pub fn Batch.run(b: Batch) -> Vec<Got> needs { Host } fails { Failed } {
+    let all: Vec<Got> = []
+    let size: u64 = b.calls.len()
+    let from: u64 = 0
+    while from < size {
+        let end: u64 = std.num.min<u64>(from + 64, size)
+        let part = list()
+        for i in from..end {
+            part.push(obj().set("op", b.calls[i].op).set("args", b.calls[i].args))
+        }
+        let answers = Host.call("batch", obj().set("calls", part))?
+        for a in answers.items() {
+            let e = a.at("err")
+            if e.is_null() {
+                all.push(Got { value: a.at("ok"), code: "", message: "" })
+            } else {
+                let code = if e.has("code") { e.str("code") } else { "failed" }
+                all.push(Got { value: null(), code, message: e.str("message") })
+            }
+        }
+        from = end
+    }
+    all
+}

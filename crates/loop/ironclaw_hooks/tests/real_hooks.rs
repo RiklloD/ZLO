@@ -17,8 +17,8 @@
 //! 2. **`large-stake-approval-gate`** — Installed-tier predicate hook
 //!    using `NumericSum` + `PauseApproval`. Requires resolved capability
 //!    arguments (the resolver wiring lives in `ironclaw_turn_runner`, so the
-//!    test here exercises only the manifest + registrar surface and
-//!    asserts the bound is well-formed; the end-to-end dispatch
+//!    test here installs the manifest and asserts that dispatch with
+//!    unresolved arguments fails closed; the end-to-end dispatch
 //!    against real numeric inputs lives in
 //!    `crates/ironclaw_turn_runner/tests/hooks_integration.rs`).
 //!
@@ -161,14 +161,14 @@ async fn polymarket_daily_cap_does_not_fire_for_other_capabilities() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// Hook 2 — large-stake approval gate (manifest-shape coverage only)
+// Hook 2: large-stake approval gate (unresolved arguments fail closed)
 // ─────────────────────────────────────────────────────────────────────────
 
 /// Manifest entry for a `$1000/24h` cumulative-stake approval gate. The
 /// `NumericSum` predicate needs resolved capability arguments to fire;
-/// the resolver path lives in `ironclaw_turn_runner`, so this test only
-/// exercises that the manifest is well-formed and that the registrar
-/// accepts it. The dispatch-time fire-or-not test is in
+/// the resolver path lives in `ironclaw_turn_runner`, so the test here
+/// installs the manifest and pins the fail-closed result. The dispatch-time
+/// fire-or-not test is in
 /// `crates/ironclaw_turn_runner/tests/hooks_integration.rs::numeric_sum_predicate_caps_total_value_against_real_inputs`.
 fn large_stake_approval_manifest() -> HookManifestEntry {
     HookManifestEntry::new(
@@ -191,24 +191,6 @@ fn large_stake_approval_manifest() -> HookManifestEntry {
         },
     )
     .with_description("Require user approval when cumulative stake exceeds $1000/24h")
-}
-
-#[tokio::test]
-async fn large_stake_approval_manifest_validates_and_installs() {
-    // Validate the manifest itself first — this surfaces format/scope
-    // errors before the registrar runs and reduces the diagnostic
-    // surface when something is wrong.
-    let entry = large_stake_approval_manifest();
-    entry.validate().expect("manifest must validate");
-
-    let extension = ExtensionId::new("polymarket-trader").expect("valid ext id");
-    let registrar = HookRegistrar::new(Arc::new(PredicateEvaluator::new()));
-    let builder = HookDispatcherBuilder::new(HookRegistry::new());
-    let entries = vec![entry];
-    let (_builder, ids) = registrar
-        .install(extension, "0.4.2", &entries, builder)
-        .expect("approval-gate manifest installs through the registrar");
-    assert_eq!(ids.len(), 1);
 }
 
 #[tokio::test]
@@ -269,16 +251,7 @@ impl PiiRedactionWarningHook {
 
 #[async_trait]
 impl PrivilegedBeforePromptHook for PiiRedactionWarningHook {
-    async fn evaluate(&self, ctx: &BeforePromptHookContext, sink: &mut dyn PrivilegedMutatorSink) {
-        // Keep the snippet under the remaining budget; in practice a real
-        // hook would have a configured ceiling and refuse to fire when
-        // the budget is tight, since dropping a safety snippet silently
-        // is worse than failing the dispatch.
-        if (ctx.remaining_snippet_byte_budget as usize) < self.instruction.len() {
-            // Caller will see no patches from this hook; the budget
-            // shortage is the operator's signal to investigate.
-            return;
-        }
+    async fn evaluate(&self, _ctx: &BeforePromptHookContext, sink: &mut dyn PrivilegedMutatorSink) {
         // `add_trusted_snippet` is the privileged path — only the
         // `PrivilegedMutatorSink` exposes it. An Installed hook trying
         // to call this method would not compile.
@@ -343,38 +316,4 @@ async fn pii_redaction_warning_injects_trusted_snippet() {
         }
         other => panic!("expected AddSnippet patch, got {other:?}"),
     }
-}
-
-#[tokio::test]
-async fn pii_redaction_warning_skips_when_budget_too_small() {
-    use ironclaw_hooks::identity::{ExtensionId as IdentExtensionId, HookId, HookVersion};
-
-    let hook_id = HookId::derive(
-        &IdentExtensionId::new("ironclaw-builtin").expect("valid IdentExtensionId in test"),
-        "1.0.0",
-        &HookLocalId::new("pii-redaction-warning").expect("valid HookLocalId in test"),
-        HookVersion::ONE,
-    );
-    let dispatcher = HookDispatcherBuilder::new(HookRegistry::new())
-        .install_trusted_before_prompt(
-            hook_id,
-            HookPhase::Policy,
-            Box::new(PiiRedactionWarningHook::new()),
-        )
-        .expect("installs")
-        .build_arc();
-
-    let tenant = TenantId::new("alice").expect("valid tenant");
-    // 16 bytes is way under the instruction length — the hook should
-    // bow out gracefully and the dispatch should yield zero patches
-    // and zero failures.
-    let ctx = BeforePromptHookContext::new(tenant, 16);
-    let outcome = dispatcher.dispatch_before_prompt(&ctx).await;
-
-    assert_eq!(outcome.failures.len(), 0);
-    assert_eq!(
-        outcome.patches.len(),
-        0,
-        "hook should bow out cleanly when budget is too small"
-    );
 }

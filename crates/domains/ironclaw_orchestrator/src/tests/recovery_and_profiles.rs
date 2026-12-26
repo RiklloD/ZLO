@@ -555,6 +555,107 @@ async fn profiles_own_threads_for_life_and_steer_delegation() {
     assert_eq!(protected.code(), "profile_protected");
 }
 
+/// Reading profiles is what the app does most, so it must not queue behind
+/// a turn's writes: only the read that finds no default profile writes one.
+#[tokio::test]
+async fn profile_reads_do_not_wait_for_a_writer() {
+    use crate::profiles::ProfileOwner;
+
+    let h = harness().await;
+    let store = h.engine.store();
+    let owner = ProfileOwner::from(&scope());
+
+    // Nobody has a profile yet: every first reader sees the one default.
+    let first = tokio::join!(
+        store.profiles(&owner),
+        store.profiles(&owner),
+        store.ensure_default_profile(&owner),
+        store.list_profiles_for_sync(&owner),
+    );
+    assert_eq!(first.0.unwrap().len(), 1);
+    assert_eq!(first.1.unwrap().len(), 1);
+    first.2.unwrap();
+    assert_eq!(first.3.unwrap().len(), 1);
+    let nova = store.ensure_nova_profile(&owner).await.unwrap();
+
+    let writer = h.db.connect().unwrap();
+    writer.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+    // A read that wants the writer fails here once its busy timeout is over.
+    assert_eq!(store.profiles(&owner).await.unwrap().len(), 1);
+    store.ensure_default_profile(&owner).await.unwrap();
+    assert_eq!(store.list_profiles_for_sync(&owner).await.unwrap().len(), 2);
+    assert_eq!(store.ensure_nova_profile(&owner).await.unwrap(), nova);
+    writer.execute("ROLLBACK", ()).await.unwrap();
+}
+
+/// Last use and thread count of every profile come from one walk over the
+/// person's threads, however many profiles there are.
+#[tokio::test]
+async fn profiles_count_their_threads_in_one_walk() {
+    use crate::profiles::{ProfileOwner, profile_select};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+
+    let h = harness().await;
+    let store = h.engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let named = |name: &str| ProfileSettings {
+        display_name: name.into(),
+        ..ProfileSettings::default()
+    };
+    for name in ["work", "unused"] {
+        let id = ProfileId::new(name).unwrap();
+        let made = store.create_profile(&owner, &id, &named(name)).await;
+        made.unwrap();
+    }
+    // (thread, user, profile, last user activity, created)
+    for (thread, user, profile, last_user, created) in [
+        ("w1", "u1", Some("work"), Some(50), 1),
+        ("w2", "u1", Some("work"), None, 70),
+        ("d1", "u1", None, Some(20), 2),
+        ("d2", "u1", Some("default"), None, 30),
+        ("x1", "someone-else", Some("work"), Some(900), 900),
+        ("x2", "someone-else", None, Some(900), 900),
+    ] {
+        let mut record = ThreadRecord::new(tid(thread), scope(), RuntimeId::new("fake").unwrap());
+        record.scope.user_id = UserId::new(user).unwrap();
+        record.profile_id = profile.map(|p| ProfileId::new(p).unwrap());
+        record.last_user_at = last_user;
+        record.created_at = created;
+        store.ensure_thread(&record).await.unwrap();
+    }
+    let list = store.profiles(&owner).await.unwrap();
+    let seen: Vec<_> = list
+        .iter()
+        .map(|p| (p.profile_id.as_str(), p.last_used_at, p.thread_count))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("work", Some(70), 2),
+            ("default", Some(30), 2),
+            ("unused", None, 0)
+        ]
+    );
+    for listed in &list {
+        let one = store.profile(&owner, &listed.profile_id, false).await;
+        assert_eq!(one.unwrap().as_ref(), Some(listed));
+    }
+
+    let conn = h.db.connect().unwrap();
+    for one in [false, true] {
+        let sql = format!("EXPLAIN QUERY PLAN {}", profile_select(one));
+        let params = ["t1", "u1", "work"][..if one { 3 } else { 2 }].to_vec();
+        let mut rows = conn.query(&sql, params).await.unwrap();
+        let mut plan = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            plan.push(row.get::<String>(3).unwrap());
+        }
+        let walks = plan.iter().filter(|l| l.contains("orch_threads")).count();
+        assert_eq!(walks, 1, "{plan:?}");
+        assert!(!plan.iter().any(|l| l.contains("CORRELATED")), "{plan:?}");
+    }
+}
+
 #[tokio::test]
 async fn peer_operate_subagent_inherits_default_profile_full_access() {
     use crate::peer::LinkOrigin;

@@ -31,7 +31,8 @@
 //! `ratchet_support::production_rust_files`, which subtracts `#[cfg(test)] mod`
 //! chains as well as test-shaped filenames), comments and string literals
 //! stripped **before** `#[cfg(test)]` blocks (the reverse order swallows
-//! production code — see the ordering guard below), every I/O error fatal, and
+//! production code: see the ordering fixture in
+//! `reborn_ratchet_support_scanners.rs`), every I/O error fatal, and
 //! non-vacuity asserted so a broken walk can never read as a clean tree.
 
 #![deny(clippy::let_underscore_must_use)]
@@ -43,7 +44,8 @@ use std::process::Command;
 mod ratchet_support;
 
 use ratchet_support::{
-    production_rust_files, strip_cfg_test_blocks, strip_comments_and_strings, workspace_root,
+    crate_dir, production_rust_files, strip_cfg_test_blocks, strip_comments_and_strings,
+    workspace_root,
 };
 
 const RUNNER: &str = "ironclaw_turn_runner";
@@ -143,7 +145,7 @@ const RUNNER_RESIDUE: &[(&str, &str)] = &[
 // ---------------------------------------------------------------------------
 
 fn crate_src(root: &Path, crate_name: &str) -> PathBuf {
-    let directory = crate_directory(root, crate_name);
+    let directory = crate_dir(root, crate_name);
     let src = directory.join("src");
     assert!(
         src.is_dir(),
@@ -153,45 +155,11 @@ fn crate_src(root: &Path, crate_name: &str) -> PathBuf {
     src
 }
 
-/// Resolve a crate name to its directory through the manifest tree rather than
-/// `crates/<name>`, so the WS7 family move (`crates/loop/ironclaw_turn_runner`)
-/// relocates this gate's inputs instead of emptying them.
-fn crate_directory(root: &Path, crate_name: &str) -> PathBuf {
-    let mut found: Vec<PathBuf> = Vec::new();
-    collect_manifest_dirs(&root.join("crates"), crate_name, &mut found);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected exactly one crate directory named {crate_name} under crates/, found {found:?}. \
-         Zero means this gate would scan nothing; more than one means it would scan the wrong tree."
-    );
-    found.remove(0)
-}
-
-fn collect_manifest_dirs(dir: &Path, crate_name: &str, out: &mut Vec<PathBuf>) {
-    let entries = std::fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
-    for entry in entries {
-        let entry = entry.unwrap_or_else(|error| panic!("cannot read a dir entry: {error}"));
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let name = path.file_name().and_then(|name| name.to_str());
-        if matches!(name, Some("target" | ".git" | "node_modules")) {
-            continue;
-        }
-        if path.join("Cargo.toml").is_file() && name == Some(crate_name) {
-            out.push(path.clone());
-        }
-        collect_manifest_dirs(&path, crate_name, out);
-    }
-}
-
 /// Production `.rs` files of a crate, paired with their source **already
 /// stripped of comments/strings and then of `#[cfg(test)]` blocks** — in that
 /// order. Reversing it silently deletes production code (see the ordering
-/// guard test), which is the worse failure: it makes the scan vacuous.
+/// fixture in `reborn_ratchet_support_scanners.rs`), which is the worse failure:
+/// it makes the scan vacuous.
 fn production_sources(root: &Path, crate_name: &str) -> Vec<(PathBuf, String)> {
     let src = crate_src(root, crate_name);
     let files = production_rust_files(&src);
@@ -429,8 +397,7 @@ fn reborn_runner_residue_of_the_shed_clusters_is_enumerated_and_shrink_only() {
     let root = workspace_root();
     let runner = production_sources(&root, RUNNER);
     let identifiers = moved_identifiers();
-    // Loop-invariant: resolving the crate directory walks all of `crates/`.
-    let crate_dir = crate_directory(&root, RUNNER);
+    let runner_dir = crate_dir(&root, RUNNER);
 
     let mut found: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     for (path, cleaned) in &runner {
@@ -444,7 +411,7 @@ fn reborn_runner_residue_of_the_shed_clusters_is_enumerated_and_shrink_only() {
             }
         }
         if !named.is_empty() {
-            found.insert(relative(path, &crate_dir), named);
+            found.insert(relative(path, &runner_dir), named);
         }
     }
 
@@ -564,60 +531,6 @@ fn reborn_runner_sheds_definition_scanner_reads_real_definition_shapes() {
          present"
     );
     assert!(!defines(&cleaned, "struct ", "ModelRouteProviderKey"));
-}
-
-#[test]
-fn reborn_runner_sheds_cfg_test_stripping_runs_after_comment_and_string_stripping() {
-    // The trap is an *opening* brace hidden in a comment and a string literal
-    // inside the gated block. Under the naive order those inflate the depth
-    // counter, the block's real `}` never brings it back to zero, and the
-    // stripper runs off the end — discarding every production item that follows.
-    let source = r##"
-        pub struct ProductionGateway;
-        #[cfg(test)]
-        mod tests {
-            // an opening brace in a comment: {
-            let literal = "another opening brace: {";
-            pub struct TestOnlyGateway;
-        }
-        pub struct SecondProductionGateway;
-        fn later() { }
-        pub struct ThirdProductionGateway;
-    "##;
-
-    let correct = strip_cfg_test_blocks(&strip_comments_and_strings(source));
-    assert!(defines(&correct, "struct ", "ProductionGateway"));
-    assert!(defines(&correct, "struct ", "SecondProductionGateway"));
-    assert!(defines(&correct, "struct ", "ThirdProductionGateway"));
-    assert!(
-        !defines(&correct, "struct ", "TestOnlyGateway"),
-        "a `#[cfg(test)]` definition must never satisfy a production pin"
-    );
-
-    // The ordering guard is pointless if the naive order happens to work. Pin
-    // the direction of the failure: stripping cfg(test) first desynchronises on
-    // the braces hidden in the comment and the string literal, and eats the
-    // production item that follows. Silent vacuity is the worse failure mode,
-    // which is why the order is fixed rather than merely documented.
-    let naive = strip_cfg_test_blocks(source);
-    assert!(
-        !defines(&naive, "struct ", "SecondProductionGateway")
-            && !defines(&naive, "struct ", "ThirdProductionGateway"),
-        "the ordering guard no longer demonstrates the hazard — if this fires, the brace trap \
-         changed shape and the doc above needs rewriting, not deleting"
-    );
-    assert!(
-        defines(&naive, "struct ", "ProductionGateway"),
-        "the naive order should lose only what follows the gated block; losing everything would \
-         mean this fixture proves something other than the ordering hazard"
-    );
-
-    // Out-of-line `#[cfg(test)] mod x;` has no block and must not eat the rest.
-    let out_of_line = strip_cfg_test_blocks(&strip_comments_and_strings(
-        "pub struct A;\n#[cfg(test)]\nmod tests;\npub struct B;\n",
-    ));
-    assert!(defines(&out_of_line, "struct ", "A"));
-    assert!(defines(&out_of_line, "struct ", "B"));
 }
 
 #[test]

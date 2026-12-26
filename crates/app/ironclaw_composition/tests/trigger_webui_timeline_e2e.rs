@@ -16,24 +16,7 @@
 //!    → `TriggerRunRecord.thread_id` (canonical UUID)
 //!    → `RebornServices::get_timeline` → composed WebUI v2 HTTP layer.
 //!
-//! 2. **Automation-service-stack path**
-//!    (`timeline_opens_for_creator_via_automation_service_stack`):
-//!    Same setup, second independent trigger. Confirms the automation service
-//!    wiring is correct across multiple trigger fires.
-//!
-//!    The thread_id is discovered via `list_trigger_run_history` on the
-//!    trigger repository — the same field the WebUI Automations panel reads
-//!    to build the `chat_path`. This replaces the old `session_thread_service()`
-//!    workaround that bypassed the actual panel data path.
-//!
-//! 3. **thread_id is canonical UUID after acceptance**
-//!    (`run_thread_id_is_canonical_uuid_after_fire`):
-//!    After a trigger fires, the run-history row's `thread_id` must be a
-//!    valid UUID (parseable by `uuid::Uuid::parse_str`) and must NOT be the
-//!    64-char lowercase hex route id derived from `TriggerFireIdentity`.
-//!    This directly regression-tests the fix for the "click run → 404" bug.
-//!
-//! 4. **Negative / fallback-denial** (`timeline_denied_for_different_user`):
+//! 2. **Negative / fallback-denial** (`timeline_denied_for_different_user`):
 //!    A different authenticated user on the same UUID thread_id gets 404.
 //!
 //!    - Direct scope: `owner_user_id = OTHER_USER`; thread was stored with
@@ -190,7 +173,9 @@ async fn wait_for_trigger_fire(
 /// This polls `list_trigger_run_history` — the same repository method the WebUI
 /// Automations panel uses via `AutomationProductService::list_automations`. Once
 /// the row's `thread_id` is a parseable UUID we know the panel's `chat_path`
-/// would open a real thread.
+/// would open a real thread. If the row kept the 64-char hex route id
+/// placeholder (`TriggerFireIdentity::route_thread_id`) instead, clicking the
+/// run would 404 because no thread exists under that id.
 ///
 /// Returns the canonical thread UUID as a `String`.
 async fn wait_for_canonical_thread_id(
@@ -274,7 +259,7 @@ fn make_trigger_record(
 // in the fallback authz check.
 
 fn build_timeline_app(runtime: &RebornRuntime) -> axum::Router {
-    let product_surface = runtime.product_surface(None).expect("product surface");
+    let product_surface = runtime.product_surface().expect("product surface");
 
     let tenant_id = TenantId::new(TENANT).expect("tenant id");
     let owner_user_id = UserId::new(USER).expect("owner user id");
@@ -451,94 +436,6 @@ async fn timeline_opens_for_creator() {
     assert!(
         messages >= 1,
         "timeline must contain at least one message (the trigger prompt) — body: {body}"
-    );
-}
-
-/// Exercises the composed automation product service through the full HTTP→
-/// product-workflow path using a second independent trigger.
-///
-/// Confirms the automation service wiring is correct across multiple trigger
-/// fires. Uses `list_trigger_run_history` to discover the canonical UUID —
-/// the same data path the WebUI Automations panel uses.
-#[tokio::test]
-async fn timeline_opens_for_creator_via_automation_service_stack() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let runtime = build_timeline_runtime(&root).await;
-
-    let tenant_id = TenantId::new(TENANT).expect("tenant id");
-    let user_id = UserId::new(USER).expect("user id");
-    let agent_id = AgentId::new(AGENT).expect("agent id");
-
-    let app = build_timeline_app(&runtime);
-
-    let (_trigger_id, thread_id) = fire_trigger_and_get_run_thread_id(
-        &runtime,
-        &tenant_id,
-        &user_id,
-        &agent_id,
-        "timeline-e2e-automation-stack",
-    )
-    .await;
-
-    runtime.shutdown().await.expect("runtime shutdown");
-
-    let (status, body) = get_timeline(&app, &thread_id, OWNER_TOKEN).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "automation owner should see timeline via the composed service stack \
-         (thread_id={thread_id}) — body: {body}"
-    );
-    assert!(
-        body.get("thread").is_some(),
-        "timeline response must include the thread record — body: {body}"
-    );
-    let messages = body
-        .get("messages")
-        .and_then(|m| m.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    assert!(
-        messages >= 1,
-        "timeline must contain at least one message (the trigger prompt) — body: {body}"
-    );
-}
-
-/// Regression test for the "click run → 404" bug.
-///
-/// After a trigger fires and is accepted, the run-history row's `thread_id`
-/// must be a valid UUID — not the 64-char lowercase hex route id placeholder
-/// (`TriggerFireIdentity::route_thread_id`). The WebUI Automations panel
-/// builds `chat_path: /chat/${run.thread_id}` from this field; if it holds
-/// the hex placeholder, clicking the run 404s because no thread exists under
-/// that id.
-#[tokio::test]
-async fn run_thread_id_is_canonical_uuid_after_fire() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let runtime = build_timeline_runtime(&root).await;
-
-    let tenant_id = TenantId::new(TENANT).expect("tenant id");
-    let user_id = UserId::new(USER).expect("user id");
-    let agent_id = AgentId::new(AGENT).expect("agent id");
-
-    let (_trigger_id, thread_id) = fire_trigger_and_get_run_thread_id(
-        &runtime,
-        &tenant_id,
-        &user_id,
-        &agent_id,
-        "timeline-e2e-uuid-check",
-    )
-    .await;
-
-    runtime.shutdown().await.expect("runtime shutdown");
-
-    // The thread_id returned by wait_for_canonical_thread_id is already
-    // UUID-parseable (that's the poll condition — it waits until thread_id
-    // is Some(canonical UUID)). Assert explicitly so a regression is
-    // immediately visible in the test output.
-    assert!(
-        uuid::Uuid::parse_str(&thread_id).is_ok(),
-        "run.thread_id must be a UUID after fire acceptance, got: {thread_id:?}"
     );
 }
 

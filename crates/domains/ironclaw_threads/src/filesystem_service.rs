@@ -33,6 +33,7 @@
 //! `replay_accepted_inbound_message` recomputes that key from its scoped
 //! request and performs one exact read.
 
+mod history_page;
 mod history_search_index;
 mod history_search_query;
 mod message_lookup_index;
@@ -92,10 +93,10 @@ use crate::{
     PutToolResultRecordRequest, ReadStructuredFinalizationRequest, ReadToolResultRecordRequest,
     RedactMessageRequest, ReplayAcceptedInboundMessageRequest, SessionThreadError,
     SessionThreadRecord, SessionThreadService, StructuredFinalizationRecord, SummaryArtifact,
-    ThreadHistory, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange,
-    ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope, ToolResultRecordRead,
-    ToolResultReferenceEnvelope, UpdateAssistantDraftRequest, UpdateToolResultRecordRequest,
-    UpdateToolResultReferenceRequest,
+    ThreadHistory, ThreadHistoryPage, ThreadHistoryPageRequest, ThreadHistoryRequest,
+    ThreadMessageId, ThreadMessageRange, ThreadMessageRangeRequest, ThreadMessageRecord,
+    ThreadScope, ToolResultRecordRead, ToolResultReferenceEnvelope, UpdateAssistantDraftRequest,
+    UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
 };
 use message_lookup_index::MessageLookupIndexStore;
 use message_read::{MessageReadBudget, MessageReadResult};
@@ -3805,6 +3806,13 @@ where
             summary_artifacts: history_summary_artifacts(&messages, summaries),
             messages: history_messages(&messages),
         })
+    }
+
+    async fn list_thread_history_page(
+        &self,
+        request: ThreadHistoryPageRequest,
+    ) -> Result<ThreadHistoryPage, SessionThreadError> {
+        self.read_history_page(request).await
     }
 
     async fn list_thread_messages_bounded(

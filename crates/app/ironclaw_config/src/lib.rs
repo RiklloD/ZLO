@@ -37,6 +37,7 @@ mod profile;
 mod remote;
 mod retired_sections;
 mod secrets_guard;
+mod settable;
 mod update;
 mod zlo_env;
 
@@ -88,6 +89,10 @@ pub use remote::{
 };
 pub use retired_sections::{RetiredSectionError, RetiredSections, retired_config_key_guidance};
 pub use secrets_guard::{InlineSecretError, reject_inline_secret};
+pub use settable::{
+    SETTABLE_FIELDS, SettableError, SettableField, SettableKind, SettableValue,
+    read_settable_fields, update_settable_field,
+};
 pub use update::{
     SourceUpdateSettings, UpdateMethodSetting, UpdateSection, is_safe_branch_name,
     write_update_section,

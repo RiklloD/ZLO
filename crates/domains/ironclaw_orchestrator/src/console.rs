@@ -230,6 +230,12 @@ impl Consoles {
         self.runner.get().is_some()
     }
 
+    /// What runs commands here, for the scripts of `crate::scripts`: they get
+    /// a shell exactly where the console and the agent do.
+    pub(crate) fn runner(&self) -> Option<Arc<dyn HostCommandRunner>> {
+        self.runner.get().cloned()
+    }
+
     /// Stop every running command (backend shutdown). Dropping a command's
     /// process also kills its tree, should the pump never run again.
     pub(crate) fn stop_all(&self) {

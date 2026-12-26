@@ -216,9 +216,6 @@ impl HostRuntimeLoopCapabilityPort {
                     "auth denial",
                 )?;
             }
-            // Chain-boxing: each port delegation is boxed so the stacked
-            // decorator chain never compiles into a single oversized poll
-            // frame (see reborn_integration_model_recovery stack-overflow).
             return Box::pin(self.invoke_auth_decline_dispatch(request, requested_invocation_id))
                 .await;
         }
@@ -292,9 +289,6 @@ impl HostRuntimeLoopCapabilityPort {
         let resume_payload = match &resume_mode {
             ResolvedResumeMode::Approval { invocation_id, .. }
             | ResolvedResumeMode::Auth { invocation_id, .. } => {
-                // Chain-boxing: each port delegation is boxed so the stacked
-                // decorator chain never compiles into a single oversized poll
-                // frame (see reborn_integration_model_recovery stack-overflow).
                 Some(Box::pin(self.replay_payload_for_resume(*invocation_id)).await?)
             }
             ResolvedResumeMode::None => Option::None,
@@ -600,9 +594,6 @@ impl HostRuntimeLoopCapabilityPort {
             effective_input_ref,
         );
         let capability_activity_id = CapabilityActivityId::from_uuid(invocation_id.as_uuid());
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(
             self.emit_capability_milestone(LoopHostMilestoneKind::CapabilityInvoked {
                 activity_id: capability_activity_id,
@@ -617,9 +608,6 @@ impl HostRuntimeLoopCapabilityPort {
         let is_fresh_dispatch = matches!(resume_mode, ResolvedResumeMode::None);
         let outcome = match resume_mode {
             ResolvedResumeMode::Approval { resume, .. } => {
-                // Chain-boxing: each port delegation is boxed so the stacked
-                // decorator chain never compiles into a single oversized poll
-                // frame (see reborn_integration_model_recovery stack-overflow).
                 Box::pin(dispatch_runtime_capability_resume(
                     self.runtime.as_ref(),
                     invocation_context,
@@ -644,9 +632,6 @@ impl HostRuntimeLoopCapabilityPort {
                     approval_request_id = prior_approval_id.map(|id| id.to_string()).as_deref().unwrap_or("none"),
                     "capability auth-resume re-dispatch with preserved invocation identity"
                 );
-                // Chain-boxing: each port delegation is boxed so the stacked
-                // decorator chain never compiles into a single oversized poll
-                // frame (see reborn_integration_model_recovery stack-overflow).
                 Box::pin(dispatch_runtime_capability_auth_resume(
                     self.runtime.as_ref(),
                     invocation_context,
@@ -658,9 +643,6 @@ impl HostRuntimeLoopCapabilityPort {
                 .await
             }
             ResolvedResumeMode::None => {
-                // Chain-boxing: each port delegation is boxed so the stacked
-                // decorator chain never compiles into a single oversized poll
-                // frame (see reborn_integration_model_recovery stack-overflow).
                 Box::pin(dispatch_runtime_capability(
                     self.runtime.as_ref(),
                     invocation_context,

@@ -80,7 +80,7 @@ use ironclaw_product_contracts::surface::{
 };
 use ironclaw_threads::{
     EnsureThreadRequest, SessionThreadError, SessionThreadRecord, SessionThreadService,
-    ThreadHistory, ThreadHistoryRequest, ThreadMessageId, ThreadScope,
+    ThreadHistory, ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageId, ThreadScope,
 };
 use ironclaw_triggers::{AutomationName, AutomationNameError};
 use ironclaw_turns::{
@@ -377,7 +377,7 @@ use ironclaw_product_contracts::notification_inbox::{
     ProductListNotificationsRequest, ProductListNotificationsResponse,
     ProductMarkAllNotificationsReadRequest, ProductNotification, ProductNotificationAction,
     ProductNotificationKind, ProductNotificationMutationRequest,
-    ProductNotificationMutationResponse, ProductNotificationSeverity,
+    ProductNotificationMutationResponse, ProductNotificationNote, ProductNotificationSeverity,
 };
 pub use ironclaw_product_contracts::package_lifecycle::ChannelConnectStrategy as RebornChannelConnectStrategy;
 pub use ironclaw_product_contracts::product_wire::{
@@ -386,19 +386,19 @@ pub use ironclaw_product_contracts::product_wire::{
     RebornAutomationMutationResponse, RebornAutomationRecentRunInfo,
     RebornAutomationRecentRunStatus, RebornAutomationRequest, RebornAutomationRunMutationResult,
     RebornAutomationRunMutationStatus, RebornAutomationRunStatus, RebornAutomationSource,
-    RebornAutomationState, RebornCancelRunResponse, RebornChannelConnectAction,
-    RebornCommandRejection, RebornDeleteThreadRequest, RebornDeleteThreadResponse,
-    RebornExecuteProductCommandRequest, RebornExtensionActionResponse,
-    RebornExtensionCredentialSetup, RebornExtensionOnboardingPayload,
-    RebornExtensionOnboardingState, RebornExtensionRegistryEntry, RebornExtensionRegistryResponse,
-    RebornExtensionSetupField, RebornExtensionSetupSecret, RebornExtensionSurface,
-    RebornGetRunStateRequest, RebornGlobalAutoApproveRequest, RebornGlobalAutoApproveResponse,
-    RebornListAutomationsResponse, RebornLogEntry, RebornLogQueryRequest, RebornLogQueryResponse,
-    RebornNotificationChannel, RebornNotificationChannelsResponse,
-    RebornNotificationSetupMutationRequest, RebornNotificationSetupRequest,
-    RebornNotificationSetupStatusResponse, RebornOperatorArea, RebornOperatorCommandPlaneResponse,
-    RebornOperatorConfigDiagnostic, RebornOperatorConfigDiagnosticSeverity,
-    RebornOperatorConfigEntry, RebornOperatorConfigGetResponse, RebornOperatorConfigListResponse,
+    RebornAutomationState, RebornCancelRunResponse, RebornCommandRejection,
+    RebornDeleteThreadRequest, RebornDeleteThreadResponse, RebornExecuteProductCommandRequest,
+    RebornExtensionActionResponse, RebornExtensionCredentialSetup,
+    RebornExtensionOnboardingPayload, RebornExtensionOnboardingState, RebornExtensionRegistryEntry,
+    RebornExtensionRegistryResponse, RebornExtensionSetupField, RebornExtensionSetupSecret,
+    RebornExtensionSurface, RebornGetRunStateRequest, RebornGlobalAutoApproveRequest,
+    RebornGlobalAutoApproveResponse, RebornListAutomationsResponse, RebornLogEntry,
+    RebornLogQueryRequest, RebornLogQueryResponse, RebornNotificationChannel,
+    RebornNotificationChannelsResponse, RebornNotificationSetupMutationRequest,
+    RebornNotificationSetupRequest, RebornNotificationSetupStatusResponse, RebornOperatorArea,
+    RebornOperatorCommandPlaneResponse, RebornOperatorConfigDiagnostic,
+    RebornOperatorConfigDiagnosticSeverity, RebornOperatorConfigEntry,
+    RebornOperatorConfigGetResponse, RebornOperatorConfigListResponse,
     RebornOperatorConfigSetProductRequest, RebornOperatorConfigSetRequest,
     RebornOperatorConfigValidateRequest, RebornOperatorConfigValidateResponse,
     RebornOperatorLogsQuery, RebornOperatorServiceLifecycleAction,

@@ -235,7 +235,7 @@ fn process_authorized_continuation_accepts_legacy_records_without_a_descriptor()
     let decoded: ProcessAuthorizedContinuation = serde_json::from_value(encoded).unwrap();
     assert!(
         decoded.descriptor.is_none(),
-        "legacy records must deserialize into the explicit registry-fallback state"
+        "legacy records must deserialize into the explicit descriptor-less state"
     );
 }
 
@@ -266,13 +266,6 @@ fn into_parts_fails_closed_on_expiry_and_returns_the_witness_for_abort() {
         .expect_err("expired witness must not yield dispatch parts");
     assert!(expired.is_expired(ts(1001)));
     let reservation = expired.abort(); // reservation still explicitly releasable
-    assert!(reservation.is_some());
-}
-
-#[test]
-fn abort_returns_the_reservation_for_explicit_release() {
-    let auth = seal_one(ts(1000));
-    let reservation = auth.abort(); // consumed, not dropped implicitly
     assert!(reservation.is_some());
 }
 

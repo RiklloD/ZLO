@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use ironclaw_event_log::AuditSink;
 use ironclaw_filesystem::{
     BackendCapabilities, CasExpectation, DirEntry, Entry, EventRecord, FileStat, FilesystemError,
-    FilesystemOperation, Filter, IndexSpec, Page, RecordVersion, RootFilesystem, SeqNo, StorageTxn,
-    VersionedEntry,
+    FilesystemOperation, Filter, IndexSpec, Page, RecordKind, RecordVersion, RootFilesystem, SeqNo,
+    StorageTxn, VersionedEntry,
 };
 use ironclaw_host_api::{
     dispatch::RuntimeDispatchErrorKind,
@@ -542,6 +542,15 @@ impl RootFilesystem for MountScopedRootFilesystem {
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
         let path = self.resolve(path, FilesystemOperation::Query)?;
         self.root.query(&path, filter, page).await
+    }
+
+    async fn record_paths(
+        &self,
+        path: &VirtualPath,
+        kind: &RecordKind,
+    ) -> Result<Vec<VirtualPath>, FilesystemError> {
+        let path = self.resolve(path, FilesystemOperation::Query)?;
+        self.root.record_paths(&path, kind).await
     }
 
     async fn ensure_index(

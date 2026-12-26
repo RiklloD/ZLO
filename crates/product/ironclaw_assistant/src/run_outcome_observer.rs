@@ -1,3 +1,4 @@
+// arch-exempt: large_file, one field per notice literal; the outcome observer stays with the pending run_delivery split, plan #6175
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -69,6 +70,7 @@ impl RunOutcomeProcessCommitObserver {
             .ok_or_else(|| "eligible run outcome has no owner".to_string())?;
         let severity = match kind {
             NotificationKind::RunCompleted => NotificationSeverity::Success,
+            NotificationKind::AutomationNote => NotificationSeverity::Info,
             NotificationKind::RunFailed | NotificationKind::DeliveryFailed => {
                 NotificationSeverity::Error
             }
@@ -93,6 +95,7 @@ impl RunOutcomeProcessCommitObserver {
                     credential_providers: Vec::new(),
                 },
                 action: NotificationAction::OpenThread { thread_id },
+                note: None,
                 initial_state: NotificationInitialState::Resolved,
                 occurred_at,
             })
@@ -178,6 +181,7 @@ impl RunOutcomeProcessCommitObserver {
                     },
                 },
                 action: NotificationAction::OpenThread { thread_id },
+                note: None,
                 initial_state: NotificationInitialState::Open,
                 occurred_at,
             })
@@ -473,6 +477,7 @@ impl RunOutcomeProcessCommitObserver {
                     credential_providers: Vec::new(),
                 },
                 action: NotificationAction::OpenThread { thread_id },
+                note: None,
                 initial_state: NotificationInitialState::Open,
                 occurred_at,
             })
@@ -1208,6 +1213,15 @@ mod tests {
             panic!("journal paging is not used by the current-state test")
         }
 
+        async fn read_process_journal_tail(
+            &self,
+            _scope: &ResourceScope,
+            _owner_user_id: Option<&UserId>,
+            _limit: usize,
+        ) -> Result<ProcessJournalPage, Self::Error> {
+            panic!("the journal tail is not used by the run outcome observer")
+        }
+
         async fn read_process_journal_log_after(
             &self,
             _after: Option<ProcessJournalCursor>,
@@ -1268,6 +1282,15 @@ mod tests {
                 truncated: false,
                 rebase_required: None,
             })
+        }
+
+        async fn read_process_journal_tail(
+            &self,
+            _scope: &ResourceScope,
+            _owner_user_id: Option<&UserId>,
+            _limit: usize,
+        ) -> Result<ProcessJournalPage, Self::Error> {
+            panic!("the journal tail is not used by the run outcome observer")
         }
 
         async fn read_process_journal_log_after(
@@ -2204,6 +2227,7 @@ mod tests {
                     action: NotificationAction::OpenThread {
                         thread_id: thread(),
                     },
+                    note: None,
                     initial_state: NotificationInitialState::Open,
                     occurred_at: Utc::now(),
                 })
@@ -2232,6 +2256,7 @@ mod tests {
                     action: NotificationAction::OpenThread {
                         thread_id: thread(),
                     },
+                    note: None,
                     initial_state: NotificationInitialState::Open,
                     occurred_at: Utc::now(),
                 })

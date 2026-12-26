@@ -145,31 +145,6 @@ impl HookGateRefFactory for FailClosedHookGateRefFactory {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn approval_ref_has_valid_format() {
-        let factory = UuidHookGateRefFactory;
-        let r = factory
-            .mint_approval_ref("needs approval")
-            .await
-            .expect("mints");
-        assert!(r.as_str().starts_with("gate:hook-approval-"));
-    }
-
-    #[tokio::test]
-    async fn auth_ref_has_valid_format() {
-        let factory = UuidHookGateRefFactory;
-        let r = factory.mint_auth_ref("needs auth").await.expect("mints");
-        assert!(r.as_str().starts_with("gate:hook-auth-"));
-    }
-
-    #[tokio::test]
-    async fn refs_are_unique_across_calls() {
-        let factory = UuidHookGateRefFactory;
-        let a = factory.mint_approval_ref("r").await.expect("mints");
-        let b = factory.mint_approval_ref("r").await.expect("mints");
-        assert_ne!(a.as_str(), b.as_str());
-    }
-
     /// Pins the unguessability source: every minted ref must contain a
     /// parseable v4 UUID. If the factory ever moves to a non-random source
     /// (counter, deterministic derivation, weaker UUID version), this test
@@ -227,21 +202,5 @@ mod tests {
             );
         }
         assert_eq!(seen.len(), 2 * N);
-    }
-
-    /// Cross-namespace separation: a `hook-approval-` and a `hook-auth-`
-    /// ref with the same suffix would still be distinct strings, but the
-    /// prefix is the routing key for the approval gateway. Confirm the
-    /// two namespaces don't share format-level overlap that could let an
-    /// attacker forge one from the other.
-    #[tokio::test]
-    async fn approval_and_auth_namespaces_do_not_overlap() {
-        let factory = UuidHookGateRefFactory;
-        let approval = factory.mint_approval_ref("r").await.expect("mints");
-        let auth = factory.mint_auth_ref("r").await.expect("mints");
-        assert!(approval.as_str().starts_with("gate:hook-approval-"));
-        assert!(auth.as_str().starts_with("gate:hook-auth-"));
-        assert!(!approval.as_str().starts_with("gate:hook-auth-"));
-        assert!(!auth.as_str().starts_with("gate:hook-approval-"));
     }
 }

@@ -17,7 +17,30 @@ pub struct Part {
     pub settled: Vec<Settled> = []
     /// How much was settled when it was read.
     count: Option<u64> = .None
+    /// Counts what changed `settled`.
+    reads: u64 = 0
+    /// What was done lately as it was gathered last, for as long as what it was made of stays.
+    kept: Option<Kept> = .None
 }
+
+struct Kept { of: Of, all: Vec<Done> }
+
+/// What the list hangs on: the map, what was read of settled work, and the minute, for what grows too old.
+@derive(Copy, Eq)
+struct Of { turn: u64, reads: u64, minute: i64 }
+
+fn of_now(s: zlo.State) -> Of { Of { turn: s.mission.store.turn, reads: s.mission.desk.lately.reads, minute: s.wall_ms / 60_000 } }
+
+/// After a turn: gathers it again where something it hangs on changed.
+pub fn keep(mut s: zlo.State) {
+    let of = of_now(s)
+    if s.mission.desk.lately.kept is .Some(k) && k.of == of { return }
+    let all = all(s)
+    s.mission.desk.lately.kept = .Some(Kept { of, all })
+}
+
+/// The list to draw.
+pub fn now(s: zlo.State) -> Vec<Done> { if s.mission.desk.lately.kept is .Some(k) && k.of == of_now(s) { [d.clone() for d in k.all] } else { all(s) } }
 
 /// Where a line leads: a thing in the garden, or something settled.
 @derive(std.Eq) pub enum Way { Node(zlo.mission.model.NodeId), Past(zlo.client.mission.MissionLedgerRow) }
@@ -51,6 +74,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             let threads: Vec<str> = [r.thread_id.clone() for r in rows]
             let who = if key == s.link.computer { "" } else { key.clone() }
             zlo.mission.live.remember(mut s, who, threads)
+            s.mission.desk.lately.reads += 1
             match s.mission.desk.lately.settled.find_index({ x => x.key == key }) {
                 .Some(i) => s.mission.desk.lately.settled[i].rows = move rows
                 .None => s.mission.desk.lately.settled.push(Settled { key, rows })
@@ -70,6 +94,7 @@ fn settled_in_all(s: zlo.State) -> u64 {
 pub fn load(mut s: zlo.State) {
     s.mission.desk.lately.count = .Some(settled_in_all(s))
     let keys: Vec<str> = [m.key.clone() for m in zlo.mission.desk.fleet.all(s) if m.answers()]
+    s.mission.desk.lately.reads += 1
     s.mission.desk.lately.settled.retain { x => keys.contains(x.key) }
     for key in keys { s.run("desk-lately-$key", .Mission(.Desk(.Lately(.Read { on: zlo.mission.desk.fleet.way(s, key), key: key.clone() })))) }
 }
@@ -94,37 +119,79 @@ pub fn came(said: str, src: Option<zlo.client.Maybe<zlo.client.mission.OutcomeSo
     if src is .Some(.Known(.Error)) { zlo.mission.words.told(said).0 } else { zlo.mission.words.gist(said) }
 }
 
+/// Something read and done that may be listed, before a word of it was looked at: a project's own result where `task` is
+/// none.
+@derive(Copy)
+struct Maybe { at: i64, task: Option<u64> }
+
+/// What of `p` may be the last that was done in it and is not too old, the newest first; of two at once the later task.
+fn candidates(p: zlo.client.mission.MapProject, now: i64) -> Vec<Maybe> {
+    let out: Vec<Maybe> = []
+    // One with something new is listed above, as that.
+    if p.state is .Known(.CompleteRead) { out.push(Maybe { at: p.last_ended_at ?? p.last_activity_at, task: .None }) }
+    for i in 0..p.tasks.len() { if p.tasks[i].state is .Known(.Done) { out.push(Maybe { at: p.tasks[i].last_activity_at, task: .Some(i) }) } }
+    out.retain { m => now - m.at < SPAN_MS }
+    if out.len() > 1 { out.reverse(); out.sort_by { a, b => b.at.cmp(a.at) } }
+    out
+}
+
+/// The newest of `some` that left a word about itself.
+fn told_of(f: zlo.client.mission.MapProfile, p: zlo.client.mission.MapProject, some: [Maybe]) -> Option<Done> {
+    for m in some {
+        if m.task is .Some(i) {
+            let t = p.tasks[i]
+            let said = came(t.outcome ?? "", t.outcome_source)
+            if !said.is_empty() { return .Some(Done { thread: t.thread_id.clone(), profile_id: f.profile_id.clone(), title: t.title.clone(), said, at: m.at, made: t.made.clone(), changed: t.changed, way: .Node(.Task(t.thread_id.clone())) }) }
+        } else {
+            let said = came(p.outcome ?? "", p.outcome_source)
+            if !said.is_empty() { return .Some(Done { thread: p.lead_thread_id.clone(), profile_id: f.profile_id.clone(), title: p.title.clone(), said, at: m.at, made: p.made.clone(), changed: p.changed, way: .Node(.Project(p.project_id.clone())) }) }
+        }
+    }
+    .None
+}
+
+/// A project's place in the map, and when the newest thing in it that may be listed was done.
+@derive(Copy)
+struct Spot { at: i64, profile: u64, project: u64 }
+
+fn told_at(s: zlo.State, x: Spot, now: i64) -> Option<Done> {
+    let f = s.mission.store.map.profiles[x.profile]
+    let p = f.projects[x.project]
+    told_of(f, p, candidates(p, now))
+}
+
 /// What was done lately, the newest first: the newest result of each project, where it left a word
-/// about itself.
+/// about itself. Its words are looked at last, and only of the few that are listed: cleaning every result there is
+/// takes far longer than drawing six.
 pub fn all(s: zlo.State) -> Vec<Done> {
+    let now = s.wall_ms
+    let spots: Vec<Spot> = []
+    for i in 0..s.mission.store.map.profiles.len() {
+        for j in 0..s.mission.store.map.profiles[i].projects.len() {
+            let some = candidates(s.mission.store.map.profiles[i].projects[j], now)
+            if !some.is_empty() { spots.push(Spot { at: some[0].at, profile: i, project: j }) }
+        }
+    }
+    spots.sort_by { a, b => b.at.cmp(a.at) }
     let out: Vec<Done> = []
-    for f in s.mission.store.map.profiles {
-        for p in f.projects {
-            let best: Option<Done> = .None
-            // One with something new is listed above, as that.
-            if p.state is .Known(.CompleteRead) {
-                let said = came(p.outcome ?? "", p.outcome_source)
-                if !said.is_empty() {
-                    best = .Some(Done { thread: p.lead_thread_id.clone(), profile_id: f.profile_id.clone(), title: p.title.clone(), said, at: p.last_ended_at ?? p.last_activity_at, made: p.made.clone(), changed: p.changed, way: .Node(.Project(p.project_id.clone())) })
-                }
-            }
-            for t in p.tasks {
-                if !(t.state is .Known(.Done)) { continue }
-                let said = came(t.outcome ?? "", t.outcome_source)
-                if said.is_empty() || best is .Some(b) && b.at > t.last_activity_at { continue }
-                best = .Some(Done { thread: t.thread_id.clone(), profile_id: f.profile_id.clone(), title: t.title.clone(), said, at: t.last_activity_at, made: t.made.clone(), changed: t.changed, way: .Node(.Task(t.thread_id.clone())) })
-            }
-            if move best is .Some(d) { out.push(move d) }
+    // What a project tells is no newer than its newest result: past the sixth, and older, nothing more gets in.
+    let last: Vec<i64> = []
+    for x in spots {
+        if last.len() == SHOWN && x.at < last[SHOWN - 1] { break }
+        if told_at(s, x, now) is .Some(d) {
+            last.push(d.at)
+            last.sort_by { a, b => b.cmp(a) }
+            last.truncate(std.num.min<u64>(last.len(), SHOWN))
+            out.push(d)
         }
     }
     for x in s.mission.desk.lately.settled {
         for r in x.rows {
             let said = came(r.outcome ?? "", r.outcome_source)
-            if said.is_empty() || out.any({ d => d.thread == r.thread_id }) { continue }
+            if said.is_empty() || out.any({ d => d.thread == r.thread_id }) || in_garden(s, r.thread_id, now) { continue }
             out.push(Done { thread: r.thread_id.clone(), profile_id: r.profile_id.clone(), title: r.title.clone(), said, at: r.last_activity_at, made: r.made.clone(), changed: r.changed, way: .Past(r.clone()) })
         }
     }
-    let now = s.wall_ms
     out.retain { d => now - d.at < SPAN_MS }
     out.sort_by { a, b =>
         let by = b.at.cmp(a.at)
@@ -132,6 +199,12 @@ pub fn all(s: zlo.State) -> Vec<Done> {
     }
     out.truncate(std.num.min<u64>(out.len(), SHOWN))
     out
+}
+
+/// Whether a project that is back in the garden tells of `thread` itself.
+fn in_garden(s: zlo.State, thread: str, now: i64) -> bool {
+    let .Some(at) = s.mission.store.locate(thread) else { return false }
+    if told_at(s, Spot { at: 0, profile: at.profile, project: at.project }, now) is .Some(d) { d.thread == thread } else { false }
 }
 
 /// "07:26" today, else "Yesterday", "Sunday".

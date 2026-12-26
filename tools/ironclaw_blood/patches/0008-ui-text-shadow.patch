@@ -13,10 +13,10 @@ would draw a hard second copy. For the same as here text_mac.m would blur the gl
 them round it, let the run's clip reach that much further, and the check in encode.blood would go.
 
 diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
-index eb05d9e..44a33fa 100644
+index a5d8d8ab..cbcd7cbb 100644
 --- a/pkg/ui/gpu/abi.blood
 +++ b/pkg/ui/gpu/abi.blood
-@@ -309,6 +309,11 @@ pub struct Gradient {
+@@ -321,6 +321,11 @@ pub struct Gradient {
      ring: bool = false
  }
  
@@ -28,7 +28,7 @@ index eb05d9e..44a33fa 100644
  /// The light a glass quad catches: its inner rim line's width in points, how far its Fresnel edge
  /// glow reaches in (points) and how bright it is, optional chromatic prism dispersion (packed in
  /// `border.w` when not frosted), the top sheen and corner catch-light on the rim, and the top-down
-@@ -595,6 +600,7 @@ pub struct TextRun {
+@@ -607,6 +612,7 @@ pub struct TextRun {
      /// the run lands on its rest without a step; 1 draws the run exactly at `rect` plus `shift`.
      /// Above 1 the run is drawn scaled (`TextRun.scaled`): `loose - 1` times as large as it rests,
      /// from `rect`'s corner. A host that does not know it draws the run in its place unscaled.
@@ -36,7 +36,7 @@ index eb05d9e..44a33fa 100644
      loose: f32
      /// Soft edge on the vertical clip in points (1/64 pt, 0..255.98). Zero preserves a sharp, stationary run.
      fade_y: f32
-@@ -1119,6 +1125,15 @@ pub fn TextRun.shifted(r: ui.engine.TextRun, dx: f32, dy: f32, loose: f32) -> ui
+@@ -1159,6 +1165,15 @@ pub fn TextRun.shifted(r: ui.engine.TextRun, dx: f32, dy: f32, loose: f32) -> ui
      ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: ui.clamp01(loose), ..r }
  }
  
@@ -52,7 +52,7 @@ index eb05d9e..44a33fa 100644
  /// The run drawn at `p * k + (ox, oy)`: the glyphs it rests with, shrunk or grown as a picture, so
  /// text on a scale spring neither wraps anew nor is rasterized again. Its clip is the caller's.
  @budget(max_heap_allocs: 0)
-@@ -1127,7 +1142,8 @@ pub fn TextRun.scaled(r: ui.engine.TextRun, k: f32, ox: f32, oy: f32) -> ui.engi
+@@ -1167,7 +1182,8 @@ pub fn TextRun.scaled(r: ui.engine.TextRun, k: f32, ox: f32, oy: f32) -> ui.engi
      let was = std.simd.f32x2.to_array(r.shift)
      let dx = (at[0u64] + was[0u64]) * k + ox - at[0u64]
      let dy = (at[1u64] + was[1u64]) * k + oy - at[1u64]
@@ -63,7 +63,7 @@ index eb05d9e..44a33fa 100644
  
  /// One 48-byte native icon run (`ICON_SYMBOL`, `ICON_FILE`, `ICON_EMOJI`, or `ICON_PREWARM`).
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index e9a5dfe..584dfb7 100644
+index dfded55f..bbca3482 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
 @@ -208,6 +208,12 @@ priv fn resolve_ink_rgba_state(st: ui.Style, state: u8, theme: ui.tokens.Theme,
@@ -79,7 +79,7 @@ index e9a5dfe..584dfb7 100644
  @inline
  @budget(max_heap_allocs: 0)
  priv fn resolve_ink_rgba(st: ui.Style, theme: ui.tokens.Theme, alpha: f32) -> [u8; 4] {
-@@ -1366,6 +1372,14 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+@@ -1402,6 +1408,14 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
              } else {
                  band_current(bands, overlay)
              }
@@ -88,17 +88,17 @@ index e9a5dfe..584dfb7 100644
 +                    let .Some(s) = sh else { continue }
 +                    let ink = shadow_rgba(s.ink, alpha)
 +                    if ink[3u64] == 0u8 { continue }
-+                    fb.runs.push(apply_run_clip_and_band(run.shade(s, ink), run_clip, run_r, run_band, mut fb))
++                    fb.runs.push(apply_run_clip_and_band(run.shade(s, ink), run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
 +                }
 +            }
-             fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb))
+             fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
              if retouched(shown) { retouch(shown, i, was, mut fb) }
          }
 diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
-index 8d504de..8ee030e 100644
+index 46d4077a..e04a9b94 100644
 --- a/pkg/ui/linux/text_linux.c
 +++ b/pkg/ui/linux/text_linux.c
-@@ -58,6 +58,8 @@ typedef struct {
+@@ -69,6 +69,8 @@ typedef struct {
      uint64_t key;
      uint16_t x, y, w, h;
      int16_t  bx, by;
@@ -107,7 +107,7 @@ index 8d504de..8ee030e 100644
      bool     used;
  } GlyphEntry;
  
-@@ -300,9 +302,35 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+@@ -348,9 +350,35 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
      return f;
  }
  
@@ -146,7 +146,7 @@ index 8d504de..8ee030e 100644
      uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
      uint32_t ix = GLYPH_CAP;
      for (uint32_t probe = 0; probe < 64u; probe++) {
-@@ -320,10 +348,18 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+@@ -368,14 +396,22 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
      if (!err) err = FT_Render_Glyph(f->ft->glyph, FT_RENDER_MODE_NORMAL);
      FT_Set_Transform(f->ft, NULL, NULL);
      const FT_Bitmap *bm = &f->ft->glyph->bitmap;
@@ -163,43 +163,48 @@ index 8d504de..8ee030e 100644
 +    uint32_t gw = bw ? (bw + cell - 1u) / cell + 2u * pad : 0u;
 +    uint32_t gh = bh ? (bh + cell - 1u) / cell + 2u * pad : 0u;
      size_t stride = bm->pitch >= 0 ? (size_t)bm->pitch : (size_t)(-(ptrdiff_t)bm->pitch);
--    if (gw == 0 || gh == 0 || gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX || !bm->buffer || stride < gw || bm->pixel_mode != FT_PIXEL_MODE_GRAY) {
-+    if (gw == 0 || gh == 0 || gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX || !bm->buffer || stride < bw || bm->pixel_mode != FT_PIXEL_MODE_GRAY) {
-         // Nothing to draw (a space, a colour bitmap): remember that, so it is not loaded again.
+-    FT_Int bl = err ? 0 : f->ft->glyph->bitmap_left;
+-    FT_Int bt = err ? 0 : f->ft->glyph->bitmap_top;
++    FT_Int bl = err ? 0 : f->ft->glyph->bitmap_left - (FT_Int)(pad << shrink);
++    FT_Int bt = err ? 0 : f->ft->glyph->bitmap_top + (FT_Int)(pad << shrink);
+     if (gw == 0 || gh == 0 || gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX ||
+         bl < INT16_MIN || bl > INT16_MAX || bt < INT16_MIN || bt > INT16_MAX ||
+-        !bm->buffer || stride < gw || bm->pixel_mode != FT_PIXEL_MODE_GRAY) {
++        !bm->buffer || stride < bw || bm->pixel_mode != FT_PIXEL_MODE_GRAY) {
+         // Nothing to draw (a space, a colour bitmap, or larger than the atlas): remember that, so it is not loaded again.
          *e = (GlyphEntry){ .key = key, .used = true };
          return e;
-@@ -339,12 +375,16 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+@@ -391,12 +427,16 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+         t->atlas_full = true;
          return NULL;
      }
-     uint32_t ax = t->shelf_x, ay = t->shelf_y;
 -    for (uint32_t r = 0; r < gh; r++) {
 +    for (uint32_t r = 0; r < bh; r++) {
          // A negative pitch is FreeType's bottom-up flow: the buffer holds the last row first, so
 -        // top row r sits (gh - 1 - r) rows of |pitch| bytes past the buffer, never before it.
 -        size_t row = (size_t)(bm->pitch >= 0 ? r : gh - 1u - r) * stride;
 -        memcpy(t->atlas + (size_t)(ay + r) * UI_ATLAS_DIM + ax, bm->buffer + row, gw);
+-    }
 +        // top row r sits (bh - 1 - r) rows of |pitch| bytes past the buffer, never before it.
 +        size_t row = (size_t)(bm->pitch >= 0 ? r : bh - 1u - r) * stride;
 +        uint8_t *to = t->atlas + (size_t)(ay + pad + (r >> shrink)) * UI_ATLAS_DIM + ax + pad;
 +        if (!shrink) { memcpy(to, bm->buffer + row, bw); continue; }
 +        // The atlas is empty here, so each cell's share is added to nothing.
 +        for (uint32_t c = 0; c < bw; c++) to[c >> shrink] = (uint8_t)(to[c >> shrink] + (bm->buffer[row + c] >> (2u * shrink)));
-     }
++    }
 +    if (soft) blur_glyph(t->atlas + (size_t)ay * UI_ATLAS_DIM + ax, UI_ATLAS_DIM, gw, gh, sigma);
-     t->shelf_x += gw + 1u;
-     if (gh > t->shelf_h) t->shelf_h = gh;
-     if (ay < t->dirty_y0) t->dirty_y0 = ay;
-@@ -352,7 +392,8 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
-     *e = (GlyphEntry){
+     t->shelf_x = ax + gw + 1u;
+     t->shelf_y = ay;
+     t->shelf_h = gh > sh ? gh : sh;
+@@ -406,6 +446,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
          .key = key,
          .x = (uint16_t)ax, .y = (uint16_t)ay, .w = (uint16_t)gw, .h = (uint16_t)gh,
--        .bx = (int16_t)f->ft->glyph->bitmap_left, .by = (int16_t)f->ft->glyph->bitmap_top,
-+        .bx = (int16_t)(f->ft->glyph->bitmap_left - (int32_t)(pad << shrink)), .by = (int16_t)(f->ft->glyph->bitmap_top + (int32_t)(pad << shrink)),
+         .bx = (int16_t)bl, .by = (int16_t)bt,
 +        .shrink = (uint8_t)shrink,
          .used = true,
      };
      return e;
-@@ -403,13 +444,17 @@ typedef struct {
+@@ -538,14 +579,17 @@ typedef struct {
      // How large the run is drawn (TextRun.scaled), and the corner of its rect it is scaled from,
      // in pixels; 1 for almost every run.
      float       k, from_x, from_y;
@@ -209,26 +214,27 @@ index 8d504de..8ee030e 100644
  
  static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
      if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
-     float fl = floorf(gx);
-     uint32_t subbin = (uint32_t)floorf((gx - fl) * 4.0f) & 3u;
+     bool single_bin = (f->key & 0xFFFFu) > GLYPH_SINGLE_BIN_PX * 4u;
+     float fl = single_bin ? roundf(gx) : floorf(gx);
+-    uint32_t subbin = single_bin ? 0u : ((uint32_t)floorf((gx - fl) * 4.0f) & 3u);
 -    const GlyphEntry *e = raster(t, f, gid, subbin);
 +    // A blur hides a quarter pixel.
-+    if (em->soft) subbin = 0u;
++    uint32_t subbin = single_bin || em->soft ? 0u : ((uint32_t)floorf((gx - fl) * 4.0f) & 3u);
 +    const GlyphEntry *e = raster(t, f, gid, subbin, em->soft);
      if (!e || e->w == 0 || e->h == 0) return;
      float inv = 1.0f / (float)UI_ATLAS_DIM;
      GlyphInst *g = &em->out[em->n++];
-@@ -432,7 +477,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
-         };
+@@ -569,7 +613,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+         g->pos = (blood_f32x2){ at_x + em->k * (g->pos[0] - at_x), at_y + em->k * (g->pos[1] - at_y) };
      }
      g->color = em->color;
--    g->size = (blood_f16x2){ (_Float16)((float)e->w * em->k), (_Float16)((float)e->h * em->k) };
+-    g->size = (blood_f16x2){ (_Float16)((float)e->w * em->zoom * em->k), (_Float16)((float)e->h * em->zoom_y * em->k) };
 +    float drawn = em->k * (float)(1u << e->shrink);
-+    g->size = (blood_f16x2){ (_Float16)((float)e->w * drawn), (_Float16)((float)e->h * drawn) };
++    g->size = (blood_f16x2){ (_Float16)((float)e->w * em->zoom * drawn), (_Float16)((float)e->h * em->zoom_y * drawn) };
      g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
      g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
      g->clip_ix = em->clip_ix;
-@@ -562,6 +608,8 @@ uint32_t ui_text_shape_band(
+@@ -706,6 +751,8 @@ uint32_t ui_text_shape_band(
          em.shift_x = shift_x * t->scale;
          em.shift_y = shift_y * t->scale;
          bool scaled = isfinite(tr->loose) && tr->loose > 1.0f;
@@ -237,7 +243,7 @@ index 8d504de..8ee030e 100644
          em.loose = isfinite(tr->loose) && !scaled ? fminf(fmaxf(tr->loose, 0.0f), 1.0f) : 0.0f;
          em.k = scaled ? fminf(tr->loose - 1.0f, 8.0f) : 1.0f;
          em.from_x = tr->rect[0] * t->scale;
-@@ -573,6 +621,9 @@ uint32_t ui_text_shape_band(
+@@ -717,6 +764,9 @@ uint32_t ui_text_shape_band(
          bool has_ref = false;
          // Glyphs are clipped to the run's rect, where it is drawn, cut by its clip when it has one.
          float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2] * em.k, ch = tr->rect[3] * em.k;
@@ -248,10 +254,10 @@ index 8d504de..8ee030e 100644
              uint32_t ref_ix = 0u;
              memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index c615eac..557e513 100644
+index 6c1eed05..846f9139 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -387,6 +387,9 @@ pub struct Style {
+@@ -409,6 +409,9 @@ pub struct Style {
      text_align: Option<ui.TextAlign> = Option.None
      /// Optical vertical centering metric for single-line text (`Cap` = cap-height to baseline).
      text_trim: ui.TextTrim = ui.TextTrim.None
@@ -263,7 +269,7 @@ index c615eac..557e513 100644
      shadow_blur: f32 = 0.0
 diff --git a/pkg/ui/text_shadow_tests.blood b/pkg/ui/text_shadow_tests.blood
 new file mode 100644
-index 0000000..d439533
+index 00000000..d4395338
 --- /dev/null
 +++ b/pkg/ui/text_shadow_tests.blood
 @@ -0,0 +1,67 @@

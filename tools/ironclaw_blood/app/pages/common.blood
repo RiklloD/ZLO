@@ -88,7 +88,7 @@ pub fn blurb_of(title: str) -> str {
         "Hooks" => "Hooks a run installs, where each comes from and whether it is live."
         "Permissions" => if mac { "What tools may do without asking, and which folders ZLO may use." } else { "What tools may do without asking." }
         "Keys" => "Every key ZLO holds, in one place."
-        "Automations" => "Schedules and routines that start threads on their own."
+        "Automations" => "Schedules, scripts and routines that run on their own."
         "Projects" => "The projects the agent works on."
         "Files" => "The memory, workspace and skill files the agent sees."
         "Computers" => if mac { "This Mac and the other computers ZLO runs threads on, and the devices paired with them." }

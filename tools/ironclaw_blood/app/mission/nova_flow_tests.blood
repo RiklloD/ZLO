@@ -688,7 +688,7 @@ test "nova names the work that may hang and says what to tell it" {
         assert !s.mission.sky.planets[quiet.planet].moons[quiet.moon].pebbles[quiet.pebble].ember
 
         // In the side panel they stand before what gets on, however long that has run.
-        for g in zlo.mission.desk.going.groups(s) { if g.sign is .Working {
+        for g in zlo.mission.desk.going.busy_now(s, zlo.mission.desk.going.still_now(s)) { if g.sign is .Working {
             let first = [x.ember for x in g.things]
             assert first[0] && first[1] && !first[2] && g.things.len() > 2
         } }

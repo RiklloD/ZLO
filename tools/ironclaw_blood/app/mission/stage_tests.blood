@@ -674,3 +674,116 @@ test "motion nobody steers is drawn sixty times a second on a faster screen" {
         assert calm >= 58 && calm <= 62
     }
 }
+
+/// The working day at work in the window in front, at the project `id` with its sheet open beside it.
+fn at_work(id: str, w: f32) -> zlo.State {
+    let map = zlo.scenes.data.day()
+    map.attention.clear()
+    let s = garden_of(move map, w, 820.0)
+    s.window.active = true
+    zlo.mission.open_project(mut s, id)
+    land(mut s)
+    s
+}
+
+test "a garden at work asks for no frames under a whole conversation" {
+    let s = at_work("zlo-map", 1280.0)
+    // Beside the sheet it is in view, and everything at work in it moves with every frame.
+    assert frames(mut s, 30) == 30
+    zlo.mission.sheet.widen(mut s, "zlo-map")
+    assert zlo.mission.pane.is_full(s)
+    // Until the conversation has come all the way over it, it goes on.
+    assert frames(mut s, 30) == 30
+    land(mut s)
+    assert frames(mut s, 60) == 0
+    // It gives way: from the first frame on the light runs at the pace it had, from where it stood.
+    let (flow, spin) = (s.mission.rig.flow, s.mission.rig.spin)
+    assert zlo.mission.sheet.narrow(mut s)
+    assert frames(mut s, 1) == 1
+    let (on, round) = (std.f32.rem_euclid(s.mission.rig.flow - flow, 1.0), std.f32.rem_euclid(s.mission.rig.spin - spin, 1.0))
+    // One frame of it, 1/60 of a second.
+    assert (on - 0.32 / 60.0).abs() < 0.0001 && (round - 0.012 / 60.0).abs() < 0.00001
+    assert frames(mut s, 30) == 30
+}
+
+test "a garden at work rests under a pane that has a narrow window to itself, and under a picture" {
+    let s = at_work("zlo-map", 800.0)
+    assert zlo.mission.pane.covers(s) && !zlo.mission.pane.is_full(s)
+    assert frames(mut s, 60) == 0
+    assert zlo.mission.sheet.close(mut s)
+    assert frames(mut s, 30) == 30
+
+    let s = at_work("zlo-map", 1280.0)
+    zlo.mission.pictures.show(mut s, "Poster.png", .File { path: "/nowhere/Poster.png" })
+    assert frames(mut s, 10) == 10
+    land(mut s)
+    assert frames(mut s, 60) == 0
+    zlo.mission.pictures.close(mut s)
+    assert frames(mut s, 30) == 30
+}
+
+/// Agents at work say something every moment: each word is one picture, not a second of them.
+test "what is heard under a conversation costs one frame and is there when it gives way" {
+    let (under, beside) = (at_work("zlo-map", 1280.0), at_work("zlo-map", 1280.0))
+    zlo.mission.sheet.widen(mut under, "zlo-map")
+    land(mut under)
+    // A step is done: the ring closes further, and no light sets out for Nova.
+    for i in 0..under.mission.store.map.profiles.len() { for p in mut under.mission.store.map.profiles[i].projects { if p.project_id == "zlo-map" { p.tasks[0].state = .Known(.Done) } } }
+    for i in 0..beside.mission.store.map.profiles.len() { for p in mut beside.mission.store.map.profiles[i].projects { if p.project_id == "zlo-map" { p.tasks[0].state = .Known(.Done) } } }
+    zlo.mission.does(mut under, "zlo-map")
+    zlo.mission.does(mut beside, "zlo-map")
+    assert under.mission.rig.sparks.is_empty() && !beside.mission.rig.sparks.is_empty()
+    assert frames(mut under, 60) <= 1
+    // A project comes and another goes.
+    hears(mut under)
+    hears(mut beside)
+    land(mut under)
+    land(mut beside)
+    assert zlo.mission.sheet.narrow(mut under)
+    let _ = frames(mut under, 1)
+    for id in ["zlo-map", "zlo-new"] {
+        let (a, b) = (at_moon(under, id), at_moon(beside, id))
+        assert b[2] > 0.0 && (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5
+    }
+    assert under.mission.rig.moon_at_or(0, "zlo-ledger") is .None && beside.mission.rig.moon_at_or(0, "zlo-ledger") is .None
+}
+
+/// One project of the planet the person is at is gone, and another is there.
+fn hears(mut s: zlo.State) {
+    let map = s.mission.store.map.clone()
+    map.revision += 1
+    for i in 0..map.profiles.len() {
+        if map.profiles[i].profile_id != "zlo" { continue }
+        let new = map.profiles[i].projects[0].clone()
+        new.project_id = "zlo-new"
+        new.lead_thread_id = "zlo-new"
+        new.tasks = []
+        let kept: Vec<zlo.client.mission.MapProject> = [p.clone() for p in map.profiles[i].projects if p.project_id != "zlo-ledger"]
+        kept.push(move new)
+        map.profiles[i].projects = move kept
+    }
+    zlo.mission.set_map(mut s, move map)
+}
+
+test "a flight under way arrives under the conversation that covers it" {
+    let map = zlo.scenes.data.day()
+    map.attention.clear()
+    let s = garden_of(move map, 1280.0, 820.0)
+    s.window.active = true
+    zlo.mission.sheet.widen(mut s, "zlo-map")
+    assert s.mission.focus == .Some("zlo") && zlo.mission.pane.is_full(s)
+    assert frames(mut s, 10) == 10
+    assert s.mission.rig.depth.x > 0.1 && s.mission.rig.depth.x < 1.9
+    let _ = frames(mut s, 300)
+    assert frames(mut s, 30) == 0
+    // It is where the same flight ends in sight.
+    let seen = at_work("zlo-map", 1280.0)
+    let (a, b) = (at_moon(s, "zlo-map"), at_moon(seen, "zlo-map"))
+    assert (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5
+    // One that begins under it, by a way to another conversation, arrives as well.
+    zlo.mission.open_project(mut s, "thesis-ch3")
+    zlo.mission.sheet.widen(mut s, "thesis-ch3")
+    assert frames(mut s, 20) == 20
+    let _ = frames(mut s, 300)
+    assert focus(s) == "thesis" && frames(mut s, 30) == 0
+}

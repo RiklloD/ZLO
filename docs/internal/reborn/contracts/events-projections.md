@@ -226,10 +226,26 @@ Rules:
 - an origin subscription receives the durable snapshot plus the latest
   retained value for each stable live projection identity; it does not replay
   cumulative live UI hint history such as every partial-text growth step
+- that durable snapshot stands at the stream head
+  (`EventProjectionService::snapshot_at_head`): run and activity state folded
+  over the whole scoped stream, bounded to the newest rows with runs still
+  going first, no timeline entries, and a cursor at the head. The length of a
+  thread therefore never makes an origin subscription lag. History is read by
+  paging (`snapshot`/`updates`, the thread timeline), not by subscribing
+- the product baseline of an origin subscription tells what the thread timeline
+  does not: the runs still going and the newest few finished ones (a run can end
+  between the timeline read and the baseline) with their activity, and the
+  status of other recent runs that failed or were cancelled. It does not replay
+  finished turns; their words and tool results are read from the timeline. A
+  subscription with a turn cursor is given every turn event after it
 - a cursor-based reconnect remains incremental and replays available events
   after that cursor before resuming the live tail
+- a cursor more than one page behind the head is answered as a replay gap: an
+  explicit rebase to the snapshot at the head
+  (`EventProjectionService::updates_to_head`), then the live tail
 - replay gaps produce an explicit snapshot/rebase, not silent data loss
-- truncated snapshot/replay pages produce an explicit lag signal before live tailing, not a cursor treated as complete
+- a projection that cannot reach its head, and so hands the stream manager a truncated snapshot/replay page, produces an explicit lag signal before live tailing, not a cursor treated as complete
+- a baseline that waits for the display preview of a tool still running does not end the subscription: the live tail goes on, and the resume cursor stays before that preview until a reconnect delivers it
 - access policy runs before snapshot, replay, or live subscription
 - long-lived subscriptions pass admission policy and use bounded buffering
 - external push/fanout candidates are selected separately from subscribers and require projection access authorization for the actor/scope/target being fanned out

@@ -9,12 +9,12 @@ use ironclaw_extension_contracts::linked_session::{LinkedSessionVersion, Session
 use ironclaw_filesystem::{CasExpectation, RootFilesystem};
 use ironclaw_secrets::{SecretCasExpectation, SecretCasWriteOutcome, SecretVersion};
 
-use super::domain::{
+use super::{FilesystemAuthProductServices, scope_matches};
+use crate::domain::{
     account_is_authorized_for_requester, recovery_projection_for_single_account,
     recovery_projection_for_unconfigured_accounts, update_account_from_request,
     validate_credential_status_transition,
 };
-use super::{FilesystemAuthProductServices, scope_matches};
 use crate::{
     AuthProductError, CredentialAccount, CredentialAccountChoiceRequest, CredentialAccountId,
     CredentialAccountListPage, CredentialAccountListRequest, CredentialAccountLookupRequest,

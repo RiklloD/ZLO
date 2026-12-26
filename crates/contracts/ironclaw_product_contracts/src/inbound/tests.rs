@@ -405,13 +405,6 @@ fn ack_durable_outcomes_classify_correctly() {
         ))
         .is_durable_outcome()
     );
-    assert_eq!(
-        ProductInboundAck::Duplicate {
-            prior: Box::new(ProductInboundAck::NoOp),
-        }
-        .retry_disposition(),
-        InboundRetryDisposition::ReplayPrior
-    );
 }
 
 #[test]

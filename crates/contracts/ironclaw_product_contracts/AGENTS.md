@@ -63,7 +63,7 @@ the `rg` command above before trusting either figure.
 | `triage` | "Triage an issue": `PrepareTriageRequest`/`Response`, `TriageClient` and its field bound, the operator route path and the session's prompt file name. Shared by the WebUI transport and the ZLO client; the session writer and the source fetch live in the `ironclaw` binary (`src/triage/`). |
 | `thread_repo` | A thread's repository and console on the backend's machine for a remote client: `ThreadGitRead`/`ThreadGitAction`, the status/patch/log/commit views, `ThreadConsoleAction`/`ThreadConsoleView`, the four operation descriptors and the output bounds. Shared by the WebUI transport, the orchestrator and the ZLO client; git and the console run in `ironclaw_orchestrator`. |
 | `error` | `ProductOperationFailure` — the error a product-side port fails with, and its projection onto `ProductSurfaceError`. Product's `ProductSurfaceFailure` is the superset and absorbs it; see the ruling below. |
-| `notification_inbox` | Authenticated user notification inbox wire contracts: `ProductNotificationKind`/`Severity`/`Action`, `ProductNotification`, `ProductListNotificationsRequest`/`Response`, `ProductNotificationMutationRequest`/`Response`, `ProductMarkAllNotificationsReadRequest`. |
+| `notification_inbox` | Authenticated user notification inbox wire contracts: `ProductNotificationKind`/`Severity`/`Action`, `ProductNotification`, `ProductNotificationNote`, `ProductListNotificationsRequest`/`Response`, `ProductNotificationMutationRequest`/`Response`, `ProductMarkAllNotificationsReadRequest`. |
 | `notification_setup` | The generic per-channel notification-setup operation descriptors (§7b of the unified channel model): `NOTIFICATION_SETUP_STATUS_VIEW` and the `notification_setup.enable` / `notification_setup.disable` command descriptors (+ ids), all parameterized by `extension_id` with channel-opaque payload/detail documents. Descriptors only — dispatch to the channel's adapter stays in `ironclaw_assistant`; enrollment behavior and storage stay behind the adapter. |
 | `session_ingress` | `SessionChannelDirectory` — the port telling the session-inbound lane whether an extension is the deployment's authenticated-session channel. Implemented by `ironclaw_extension_host` over the deployment channel registry. |
 | `skill_listing` | Skill listing management wire shapes: `RebornSkillListingResponse`/`Entry`, `RebornSkillListingState` (a listing, and the listing a pin forces), and the pin request. Wire-stable projections of `ironclaw_skills::usage` (which this crate cannot name); the `skill_listing` view and `builtin.skill_listing_pin_set` descriptors stay with product. |
@@ -102,9 +102,8 @@ Architecture tests hold the line, all runnable with
 
 - `reborn_dependency_boundaries.rs` — the §11.2.3 internal-dependency
   allowlist (`ironclaw_host_api` + `ironclaw_extension_contracts`, an
-  allowlist so a future edge cannot slip past a list of today's offenders),
-  the external framework/driver deny shared with the other contracts crates,
-  and the crate's `BoundaryRule`.
+  allowlist so a future edge cannot slip past a list of today's offenders)
+  and the external framework/driver deny shared with the other contracts crates.
 - `reborn_product_contract_location_scan.rs` — the §11.2.4 port-location rule:
   one definition per contract workspace-wide, and one import path for the
   *ports*. Read its module doc before adding a `pub use` anywhere that names a

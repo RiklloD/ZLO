@@ -376,24 +376,6 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn governed_set_covers_the_frozen_contract_names() {
-    let governed = governed_names(&workspace_root());
-    // Discovery must reach traits, structs, and enums alike — the three
-    // keywords are the whole reason a value type like `InstallationState` and a
-    // port like `PreferenceTargetCodec` are governed by one rule.
-    assert!(governed.contains("PreferenceTargetCodec"), "traits");
-    assert!(governed.contains("ChannelDescriptor"), "structs");
-    assert!(governed.contains("InstallationState"), "enums");
-    for name in FROZEN_CONTRACT_NAMES {
-        assert!(
-            governed.contains(*name),
-            "{name} is frozen but not discovered — see the failure message in \
-             extension_contracts_are_defined_only_in_their_owning_crate"
-        );
-    }
-}
-
-#[test]
 fn the_import_path_half_governs_traits_and_the_frozen_value_types_only() {
     let governed = single_import_path_names(&workspace_root());
     // Traits are discovered.

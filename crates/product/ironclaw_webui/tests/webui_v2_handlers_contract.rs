@@ -1520,6 +1520,7 @@ impl StubServices {
                         },
                         thread_id: Some("thread-alpha".to_string()),
                         turn_run_id: Some("run-alpha".to_string()),
+                        note: None,
                         created_at: Utc::now(),
                         updated_at: Utc::now(),
                         read_at: None,
@@ -8277,6 +8278,156 @@ async fn stream_events_forwards_one_continuous_subscription_without_poll_gaps() 
         1,
         "the SSE connection must enter the product stream method only once"
     );
+}
+
+fn live_text(id: &str, body: &str, narration: bool) -> ProductProjectionItem {
+    ProductProjectionItem::Text {
+        id: id.to_string(),
+        run_id: None,
+        body: body.to_string(),
+        finalized: false,
+        narration,
+    }
+}
+
+fn live_thinking(body: &str) -> ProductProjectionItem {
+    ProductProjectionItem::Thinking {
+        id: "thinking-1".to_string(),
+        run_id: None,
+        body: body.to_string(),
+    }
+}
+
+/// One connection that is sent each of `updates` in turn.
+async fn stream_of_updates(query: &str, updates: &[Vec<ProductProjectionItem>]) -> Vec<u8> {
+    let services = Arc::new(StubServices::default());
+    services.enable_event_subscription();
+    // The first answer is the opening drain's, the rest the subscription's.
+    for (n, items) in updates.iter().enumerate() {
+        services.enqueue_stream_events(Ok(RebornStreamEventsResponse {
+            events: vec![make_outbound_envelope(
+                &format!("cursor:{n}"),
+                ProductOutboundPayload::ProjectionUpdate {
+                    state: ProductProjectionState::new("thread-x", items.clone())
+                        .expect("projection state"),
+                },
+            )],
+        }));
+    }
+    let response = router_with(services)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/webchat/v2/threads/thread-x/events{query}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("oneshot");
+    let mut body = response.into_body();
+    collect_sse_until(&mut body, Duration::from_secs(5), |buf| {
+        parse_sse_events(buf).len() >= updates.len()
+    })
+    .await
+}
+
+fn event_data(event: &ParsedSseEvent) -> serde_json::Value {
+    serde_json::from_str(event.data.as_deref().expect("data")).expect("json")
+}
+
+#[tokio::test]
+async fn stream_events_sends_only_the_new_words_of_a_growing_text_when_asked() {
+    let updates = [
+        vec![live_text("text-1", "Grü", false)],
+        vec![live_text("text-1", "Grüße 👋", false)],
+        vec![live_thinking("hm")],
+        vec![live_text("text-1", "Grüße 👋\nund \"mehr\"", false)],
+        vec![live_thinking("hm, so")],
+        // The start changed, then what the text is, then which text it is.
+        vec![live_text("text-1", "Grüsse 👋\nund \"mehr\"", false)],
+        vec![live_text("text-1", "Grüsse 👋\nund \"mehr\"", true)],
+        vec![live_text("text-2", "Zwei", false)],
+        // More than one item: whole, and what the next words are added to.
+        vec![live_text("text-2", "Zwei d", false), live_thinking("neu")],
+        vec![live_text("text-2", "Zwei drei", false)],
+    ];
+    let bytes = stream_of_updates("?text=added", &updates).await;
+    let events = parse_sse_events(&bytes);
+    let added = events
+        .iter()
+        .map(|event| {
+            let data = event_data(event);
+            if event.event.as_deref() != Some("text_added") {
+                assert_eq!(event.event.as_deref(), Some("projection_update"));
+                assert!(event.id.is_some(), "a whole frame is a resume point");
+                return None;
+            }
+            assert_eq!(event.id, None, "added words are no resume point");
+            assert_eq!(data["type"], "text_added");
+            assert!(data.get("cursor").is_none(), "{data}");
+            Some((
+                data["id"].as_str().expect("id").to_string(),
+                data["at"].as_u64().expect("at"),
+                data["add"].as_str().expect("add").to_string(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let words = |id: &str, at: u64, add: &str| Some((id.to_string(), at, add.to_string()));
+    assert_eq!(
+        added,
+        vec![
+            None,
+            words("text-1", 4, "ße 👋"),
+            None,
+            words("text-1", 12, "\nund \"mehr\""),
+            words("thinking-1", 2, ", so"),
+            None,
+            None,
+            None,
+            None,
+            words("text-2", 6, "rei"),
+        ]
+    );
+}
+
+/// Whoever does not ask (the phone, the browser, an older window) is sent what
+/// it always was, and so is a client with a wish this version does not know.
+#[tokio::test]
+async fn stream_events_sends_whole_texts_to_clients_that_do_not_ask() {
+    let updates = [
+        vec![live_text("text-1", "one", false)],
+        vec![live_text("text-1", "one two", false)],
+    ];
+    let whole = concat!(
+        "event: projection_update\n",
+        r#"data: {"cursor":"cursor:0","type":"projection_update","state":{"thread_id":"thread-x","items":[{"text":{"id":"text-1","body":"one"}}]}}"#,
+        "\n",
+        r#"id: "cursor:0""#,
+        "\n\n",
+        "event: projection_update\n",
+        r#"data: {"cursor":"cursor:1","type":"projection_update","state":{"thread_id":"thread-x","items":[{"text":{"id":"text-1","body":"one two"}}]}}"#,
+        "\n",
+        r#"id: "cursor:1""#,
+        "\n\n",
+    );
+    for query in ["", "?text=whole"] {
+        let bytes = stream_of_updates(query, &updates).await;
+        assert_eq!(String::from_utf8_lossy(&bytes), whole, "{query}");
+    }
+}
+
+/// The cost of a growing text follows its length, not its length times the
+/// number of steps it was written in.
+#[tokio::test]
+async fn stream_events_added_words_cost_what_the_text_is_long() {
+    const STEPS: usize = 400;
+    let updates = (1..=STEPS)
+        .map(|n| vec![live_text("text-1", &"word ".repeat(n), false)])
+        .collect::<Vec<_>>();
+    let whole = stream_of_updates("", &updates).await.len();
+    let added = stream_of_updates("?text=added", &updates).await.len();
+    assert!(whole > 400_000, "{whole}");
+    assert!(added < STEPS * 100, "{added}");
 }
 
 #[tokio::test(start_paused = true)]

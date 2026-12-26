@@ -301,9 +301,6 @@ fn skill_context_error_to_host_error(error: SkillContextError) -> AgentLoopHostE
     );
     let build_error = match error {
         SkillContextError::TrustDataMissing => HostSkillContextBuildError::TrustDataMissing,
-        SkillContextError::VisibilityDataMissing => {
-            HostSkillContextBuildError::VisibilityDataMissing
-        }
         SkillContextError::ContextBudgetExceeded => {
             HostSkillContextBuildError::ContextBudgetExceeded
         }
@@ -311,9 +308,7 @@ fn skill_context_error_to_host_error(error: SkillContextError) -> AgentLoopHostE
             HostSkillContextBuildError::UnsafeModelVisibleContent
         }
         SkillContextError::BudgetMisconfigured => HostSkillContextBuildError::BudgetMisconfigured,
-        SkillContextError::InvalidSnapshotVersion | SkillContextError::Internal => {
-            HostSkillContextBuildError::Internal
-        }
+        SkillContextError::InvalidSnapshotVersion => HostSkillContextBuildError::Internal,
     };
     build_error.into_host_error()
 }

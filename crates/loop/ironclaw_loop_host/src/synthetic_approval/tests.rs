@@ -561,6 +561,44 @@ async fn full_access_never_asks_even_with_ask_each_time_but_disabled_denies() {
     assert_eq!(gate.runs(), 2);
 }
 
+/// A call that changes what agents may do: Full access, auto-approve, an
+/// always-allow and the approval of an earlier call all leave it asking;
+/// only its own approval runs it.
+#[tokio::test]
+async fn a_call_that_always_asks_runs_only_on_its_own_approval() {
+    let approval = || {
+        SyntheticApproval::new("changing a setting requires approval", "Change it")
+            .lasting_for_task()
+            .always_asking_when(|_| true)
+    };
+    let gate = fixture_with(settings(true, true), approval()).await;
+    let (first, parked) = gate.call().await;
+    assert!(matches!(first, Resolution::Blocked(_)), "Full access asks");
+    assert_eq!(gate.runs(), 0);
+
+    let (scope, resume) = gate.pending(&parked).await;
+    gate.approve(&scope, resume.approval_request_id).await;
+    assert_eq!(gate.resume(&parked, resume).await.kind(), "done");
+    assert_eq!(gate.runs(), 1);
+    assert!(
+        matches!(gate.call().await.0, Resolution::Blocked(_)),
+        "the next one asks again, in the same task too"
+    );
+
+    gate.settings
+        .set_override(Some(ToolPermissionOverride::Disabled));
+    assert_eq!(gate.call().await.0.kind(), "denied", "disabled wins");
+    assert_eq!(gate.runs(), 1);
+
+    // An input it does not pick out follows the settings as before.
+    let other = fixture_with(
+        settings(false, true),
+        approval().always_asking_when(|_| false),
+    )
+    .await;
+    assert_eq!(other.call().await.0.kind(), "done");
+}
+
 #[tokio::test]
 async fn one_approval_lasting_for_the_task_covers_its_later_calls_only() {
     let gate = fixture_with(settings(false, false), desktop_approval()).await;

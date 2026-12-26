@@ -232,14 +232,29 @@ pub fn validate_settings(settings: &ProfileSettings) -> Result<()> {
     Ok(())
 }
 
-const PROFILE_SELECT: &str = "SELECT p.profile_id, p.settings, p.created_at, p.updated_at, \
-     (SELECT MAX(COALESCE(t.last_user_at, t.created_at)) FROM orch_threads t \
-       WHERE t.tenant_id = p.tenant_id AND t.user_id = p.user_id \
-         AND COALESCE(t.profile_id, 'default') = p.profile_id), \
-     (SELECT COUNT(*) FROM orch_threads t \
-       WHERE t.tenant_id = p.tenant_id AND t.user_id = p.user_id \
-         AND COALESCE(t.profile_id, 'default') = p.profile_id) \
-     FROM orch_profiles p WHERE p.tenant_id = ?1 AND p.user_id = ?2";
+/// The profiles of an owner (`?1`, `?2`), or only profile `?3`, with the last
+/// use and number of their threads. The threads are walked once and grouped,
+/// not once more for every profile: this runs on each read of the app.
+pub(crate) fn profile_select(only_one: bool) -> String {
+    let (threads_of, profile) = if only_one {
+        (
+            " AND COALESCE(profile_id, 'default') = ?3",
+            " AND p.profile_id = ?3",
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "SELECT p.profile_id, p.settings, p.created_at, p.updated_at, \
+         t.last_used_at, COALESCE(t.threads, 0) \
+         FROM orch_profiles p LEFT JOIN ( \
+           SELECT COALESCE(profile_id, 'default') AS profile_id, \
+             MAX(COALESCE(last_user_at, created_at)) AS last_used_at, COUNT(*) AS threads \
+           FROM orch_threads WHERE tenant_id = ?1 AND user_id = ?2{threads_of} GROUP BY 1 \
+         ) t ON t.profile_id = p.profile_id \
+         WHERE p.tenant_id = ?1 AND p.user_id = ?2{profile}"
+    )
+}
 
 fn profile_row(row: &libsql::Row) -> Result<ProfileRecord> {
     let mut c = Cols::new(row);
@@ -278,7 +293,10 @@ impl Store {
         params.push(s(NOVA_PROFILE_ID));
         let mut list = self
             .rows(
-                &format!("{PROFILE_SELECT} AND p.archived_at IS NULL AND p.profile_id != ?3"),
+                &format!(
+                    "{} AND p.archived_at IS NULL AND p.profile_id != ?3",
+                    profile_select(false)
+                ),
                 params,
                 profile_row,
             )
@@ -303,23 +321,62 @@ impl Store {
             " AND p.archived_at IS NULL"
         };
         self.row(
-            &format!("{PROFILE_SELECT} AND p.profile_id = ?3{archived}"),
+            &format!("{}{archived}", profile_select(true)),
             params,
             profile_row,
         )
         .await
     }
 
+    /// Every read of the profiles comes through here, so it takes the one
+    /// writer only when the row is missing.
     pub async fn ensure_default_profile(&self, owner: &ProfileOwner) -> Result<()> {
+        let mut params = owner_params(owner);
+        params.push(s(DEFAULT_PROFILE_ID));
+        let present = self
+            .row(
+                "SELECT 1 FROM orch_profiles \
+                 WHERE tenant_id = ?1 AND user_id = ?2 AND profile_id = ?3",
+                params,
+                |r| Cols::new(r).int(),
+            )
+            .await?;
+        if present.is_some() {
+            return Ok(());
+        }
         let settings = ProfileSettings {
             display_name: "Default".to_string(),
             ..ProfileSettings::default()
         };
+        self.insert_built_in(owner, DEFAULT_PROFILE_ID, &settings)
+            .await
+    }
+
+    /// Ensure the hidden built-in `nova` profile exists for `owner` with its
+    /// locked-down capability allowlist and AskFirst approval mode.
+    pub async fn ensure_nova_profile(&self, owner: &ProfileOwner) -> Result<ProfileRecord> {
+        let id = ProfileId::new(NOVA_PROFILE_ID)?;
+        if let Some(nova) = self.profile(owner, &id, false).await? {
+            return Ok(nova);
+        }
+        self.insert_built_in(owner, NOVA_PROFILE_ID, &nova_settings())
+            .await?;
+        self.require_profile(owner, &id).await
+    }
+
+    /// Callers that find the row missing at the same time may all come here:
+    /// the first one's row stays.
+    async fn insert_built_in(
+        &self,
+        owner: &ProfileOwner,
+        id: &str,
+        settings: &ProfileSettings,
+    ) -> Result<()> {
         let now = now_ms();
         let mut params = owner_params(owner);
         params.extend([
-            s(DEFAULT_PROFILE_ID),
-            s(serde_json::to_string(&settings)?),
+            s(id),
+            s(serde_json::to_string(settings)?),
             now.into(),
             now.into(),
         ]);
@@ -331,28 +388,6 @@ impl Store {
         )
         .await?;
         Ok(())
-    }
-
-    /// Ensure the hidden built-in `nova` profile exists for `owner` with its
-    /// locked-down capability allowlist and AskFirst approval mode.
-    pub async fn ensure_nova_profile(&self, owner: &ProfileOwner) -> Result<ProfileRecord> {
-        let now = now_ms();
-        let mut params = owner_params(owner);
-        params.extend([
-            s(NOVA_PROFILE_ID),
-            s(serde_json::to_string(&nova_settings())?),
-            now.into(),
-            now.into(),
-        ]);
-        self.exec(
-            "INSERT OR IGNORE INTO orch_profiles \
-             (tenant_id, user_id, profile_id, settings, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params,
-        )
-        .await?;
-        let id = ProfileId::new(NOVA_PROFILE_ID)?;
-        self.require_profile(owner, &id).await
     }
 
     /// Put every Nova made by an earlier version on this one's settings:

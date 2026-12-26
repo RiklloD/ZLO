@@ -107,7 +107,7 @@ test "a screen reader hears what a field holds and where its caret is, what is s
     assert w.a11y.node(all.child("note").child("text")) is .None
     let .Some(one) = w.a11y.node(all.child("line")) else { assert false; return }
     assert one.flags == ui.READ_ONLY && w.a11y.speak(all.child("line")).contains("One line")
-    for n in w.a11y.curr.nodes { assert !w.a11y.speak(n.id).contains("hunter22") }
+    assert !std.text.from_utf8_lossy(w.a11y.curr.name_bytes()).contains("hunter22")
     // Chosen, only pointed at by the keyboard, and ticked.
     assert flags_of(w, all.child("here").child("hit")) == ui.SELECTED && flags_of(w, all.child("lit").child("hit")) == 0 && flags_of(w, all.child("tick").child("hit")) == ui.CHECKED
     assert w.a11y.node(all.child("tick").child("hit")) is .Some(t) && t.role is .Switch

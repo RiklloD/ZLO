@@ -65,6 +65,7 @@ fn request(id: &str, timestamp: i64) -> PublishNotificationRequest {
             credential_providers: Vec::new(),
         },
         action: NotificationAction::OpenThread { thread_id },
+        note: None,
         initial_state: NotificationInitialState::Open,
         occurred_at: Utc.timestamp_opt(timestamp, 0).single().expect("time"),
     }

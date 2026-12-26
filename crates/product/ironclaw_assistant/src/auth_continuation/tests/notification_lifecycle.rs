@@ -35,6 +35,7 @@ async fn oauth_turn_gate_continuation_resolves_only_the_committed_gate_instance(
             action: NotificationAction::OpenThread {
                 thread_id: ThreadId::new("thread-auth").expect("thread"),
             },
+            note: None,
             initial_state: NotificationInitialState::Open,
             occurred_at: Utc::now(),
         })

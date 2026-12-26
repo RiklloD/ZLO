@@ -3,7 +3,7 @@
 //! routines (trigger records), as definitions.
 //!
 //! Nothing fires twice. What an item carries is what the automation *is*
-//! (its name or title, prompt, when it fires); whether it runs here is this
+//! (its name or title, prompt or script, when it fires); whether it runs here is this
 //! computer's own switch and is never part of an item: a schedule's
 //! `enabled`, a routine's state. An automation that arrives from the other
 //! computer is stored switched off (a paused routine, a disabled

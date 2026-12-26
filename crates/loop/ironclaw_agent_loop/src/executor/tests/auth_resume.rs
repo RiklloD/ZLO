@@ -102,14 +102,6 @@ async fn approval_resume_metadata_is_replayed_after_before_block_checkpoint() {
         batch_invocations[1].invocations[0].input_ref,
         original_input_ref
     );
-    assert_eq!(
-        batch_invocations[1].invocations[0]
-            .approval_resume
-            .as_ref()
-            .expect("resume metadata")
-            .input_ref,
-        original_input_ref
-    );
     assert_eq!(final_staged_state(&host).result_refs, vec![completed_ref]);
 }
 

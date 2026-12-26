@@ -57,7 +57,7 @@ async fn product_event_stream_rejects_runtime_delivery_offset_above_payload_limi
         live_epoch: None,
         runtime_item: None,
         turn: None,
-        runtime_payloads_delivered: PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS + 2,
+        runtime_payloads_delivered: PRODUCT_RUNTIME_ITEM_MAX_SLOTS + 1,
     })
     .unwrap();
     let services = build_reborn_projection_services(

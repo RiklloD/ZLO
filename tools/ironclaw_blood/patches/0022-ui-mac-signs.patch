@@ -8,10 +8,10 @@ Cost: one more look into each cached font, when it is made; nothing while drawin
 Limit: an icon inside a font that has letters too is drawn as text.
 
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index ee04382..1851684 100644
+index 304b499e..88f3a53b 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -209,8 +209,9 @@ @implementation UiMetalAsyncState
+@@ -212,8 +212,9 @@ typedef struct {
      CTFontRef font;
      // The cache's own tick when this face was last asked for, so a full cache evicts the coldest.
      uint64_t last_use;
@@ -22,7 +22,7 @@ index ee04382..1851684 100644
  } CachedFont;
  
  // Retained CTFontRef -> monotonic 32-bit generation ID table. Retaining the font while resident
-@@ -1030,14 +1031,19 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
+@@ -1058,14 +1059,19 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
      }
      float own_up = 0.0f, own_down = 0.0f;
      own_metrics(base, &own_up, &own_down);
@@ -44,7 +44,7 @@ index ee04382..1851684 100644
      if (out_system_mono) *out_system_mono = false;
      if (out_has_features) *out_has_features = false;
      if (!m || size_milli == 0u) return NULL;
-@@ -1049,6 +1055,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
+@@ -1077,6 +1083,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
              if (m->fonts[i].font != font || m->fonts[i].size_milli != size_milli || m->fonts[i].face != face) continue;
              out_own[0] = m->fonts[i].own_up;
              out_own[1] = m->fonts[i].own_down;
@@ -52,7 +52,7 @@ index ee04382..1851684 100644
              break;
          }
      }
-@@ -1059,7 +1066,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
+@@ -1087,7 +1094,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
  }
  
  static CTFontRef copy_font(UiMetal *m, uint16_t size_milli, uint8_t face) {
@@ -61,7 +61,7 @@ index ee04382..1851684 100644
  }
  
  // Releases every cached multiline frame and drops its text copies.
-@@ -2956,10 +2963,11 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+@@ -3173,10 +3180,11 @@ fallback:
  
  // How a run is drawn off its rest: moved by `shift` pixels, `loose` of its rounding let go, and `k` times as
  // large from the pixel `from` (TextRun.shift, TextRun.loose and TextRun.scaled); {0} but for k at rest. `soft` is
@@ -74,16 +74,17 @@ index ee04382..1851684 100644
  } RunPose;
  
  static bool emit_glyph_inst(
-@@ -2986,7 +2994,7 @@ static bool emit_glyph_inst(
+@@ -3204,7 +3212,8 @@ static bool emit_glyph_inst(
      }
-     // A blur hides a quarter pixel.
-     if (pose->soft) subbin = 0;
--    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, ink_weight(rf, m->scale, col), pose->soft);
-+    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, pose->signs ? 5u : ink_weight(rf, m->scale, col), pose->soft);
+     // A blur hides a quarter pixel, and an emoji's shadow is its shape alone.
+     if (pose->soft) { subbin = 0; is_color = false; }
+-    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, is_color ? 0u : ink_weight(rf, m->scale, col), pose->soft);
++    uint8_t weight = is_color ? 0u : pose->signs ? 5u : ink_weight(rf, m->scale, col);
++    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, weight, pose->soft);
      if (!e || e->w == 0 || e->h == 0) return true;
  
      // At rest a glyph is the raster of its quarter-pixel bin on a whole pixel, and its
-@@ -3665,6 +3673,7 @@ static bool shape_runs_to_glyphs(
+@@ -3887,6 +3896,7 @@ static bool shape_runs_to_glyphs(
      bool cur_has_features = false;
      bool cur_is_mono = false;
      bool cur_has_color = false;
@@ -91,7 +92,7 @@ index ee04382..1851684 100644
      float cur_own[2] = { 0.0f, 0.0f }, cur_cap = 0.0f;
      for (uint32_t i = 0; i < run_count; i++) {
          const TextRun *tr = &runs[i];
-@@ -3771,7 +3780,7 @@ static bool shape_runs_to_glyphs(
+@@ -3993,7 +4003,7 @@ static bool shape_runs_to_glyphs(
  
          if (!cur_font || tr->size_milli != cur_size || tr->face != cur_face) {
              if (cur_font) CFRelease(cur_font);
@@ -100,11 +101,11 @@ index ee04382..1851684 100644
              if (!cur_font) { cur_size = 0u; cur_font_id = 0u; cur_has_features = false; continue; }
              cur_size = tr->size_milli;
              cur_face = tr->face;
-@@ -3784,6 +3793,7 @@ static bool shape_runs_to_glyphs(
+@@ -4006,6 +4016,7 @@ static bool shape_runs_to_glyphs(
              cur_font_id = font_id_for_ctfont(m, cur_font);
          }
          CTFontRef font = cur_font;
 +        pose.signs = cur_signs;
          uint32_t g_start = *out_glyph_count;
-         if (__builtin_expect(m->trace.enabled, 0)) {
-             if (want_overlay) m->trace.cur.ov_runs++; else m->trace.cur.base_runs++;
+         float zoom = ui_run_scale(tr);
+         float zoom_y = ui_run_scale_y(tr, zoom);

@@ -10,10 +10,10 @@ stands where it did.
 Cost: two numbers more for each cached font, nothing while drawing.
 
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index 4e6dc98..541d8e2 100644
+index 500fde6a..57fc6d70 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -204,6 +204,8 @@ @implementation UiMetalAsyncState
+@@ -207,6 +207,8 @@ typedef struct {
      CTFontRef font;
      // The cache's own tick when this face was last asked for, so a full cache evicts the coldest.
      uint64_t last_use;
@@ -22,7 +22,7 @@ index 4e6dc98..541d8e2 100644
  } CachedFont;
  
  // Retained CTFontRef -> monotonic 32-bit generation ID table. Retaining the font while resident
-@@ -936,6 +938,23 @@ static CTFontRef with_optical_size(CTFontRef base, CGFloat pt) {
+@@ -954,6 +956,23 @@ static CTFontRef with_optical_size(CTFontRef base, CGFloat pt) {
      return base;
  }
  
@@ -46,7 +46,7 @@ index 4e6dc98..541d8e2 100644
  // Caller holds font_mu.
  static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face) {
      // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
-@@ -995,19 +1014,30 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
+@@ -1023,19 +1042,30 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
          }
          if (m->fonts[slot].font) CFRelease(m->fonts[slot].font);
      }
@@ -79,7 +79,7 @@ index 4e6dc98..541d8e2 100644
      if (out_system_mono) *out_system_mono = (face == FACE_MONO && m->faces[FACE_MONO].desc == NULL);
      if (out_has_features) *out_has_features = (m->faces[face].features != NULL);
      os_unfair_lock_unlock(&m->font_mu);
-@@ -1015,7 +1045,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
+@@ -1043,7 +1073,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
  }
  
  static CTFontRef copy_font(UiMetal *m, uint16_t size_milli, uint8_t face) {
@@ -88,7 +88,7 @@ index 4e6dc98..541d8e2 100644
  }
  
  // Releases every cached multiline frame and drops its text copies.
-@@ -3132,16 +3162,24 @@ static bool cp_glyph_lookup(
+@@ -3353,16 +3383,24 @@ static bool cp_glyph_lookup(
      return true;
  }
  
@@ -115,7 +115,7 @@ index 4e6dc98..541d8e2 100644
      *out_ox = ox;
      *out_by = by;
  }
-@@ -3159,8 +3197,7 @@ static bool try_emit_fast_single_line(
+@@ -3380,8 +3418,7 @@ static bool try_emit_fast_single_line(
      bool system_mono,
      bool is_mono_traits,
      bool has_color,
@@ -125,16 +125,16 @@ index 4e6dc98..541d8e2 100644
      float cap,
      const float shift_px[2],
      float loose,
-@@ -3188,7 +3225,7 @@ static bool try_emit_fast_single_line(
+@@ -3409,7 +3446,7 @@ static bool try_emit_fast_single_line(
          double tw = (double)entry.advance;
          if (!self_clipped_scroll && tw > (double)tr->rect[2] + 1.0 && tr->rect[2] > 20.0f) return false;
          float ox = 0.0f, by = 0.0f;
 -        single_line_origin(tr, trim_cap, al, tw, asc, desc, cap, &ox, &by);
 +        single_line_origin(tr, trim_cap, al, tw, own, sc, cap, &ox, &by);
-         *out_ok = emit_glyph_inst(m, rf, entry.res_font_id, entry.single_bin != 0u, entry.glyph,
+         *out_ok = emit_glyph_inst(m, rf, entry.res_font_id, entry.single_bin != 0u, false, entry.glyph,
                                    ox * sc, by * sc, shift_px, loose, col, 0u, inv_atlas,
                                    out_glyphs, out_glyph_count);
-@@ -3217,7 +3254,7 @@ static bool try_emit_fast_single_line(
+@@ -3438,7 +3475,7 @@ static bool try_emit_fast_single_line(
          }
          if (!self_clipped_scroll && pen > (double)tr->rect[2] + 1.0 && tr->rect[2] > 20.0f) return false;
          float ox = 0.0f, by = 0.0f;
@@ -142,8 +142,8 @@ index 4e6dc98..541d8e2 100644
 +        single_line_origin(tr, trim_cap, al, pen, own, sc, cap, &ox, &by);
          float gy_px = by * sc;
          for (uint32_t i = 0; i < run_len; i++) {
-             if (!emit_glyph_inst(m, font, font_id, single_bin, gs[i], (ox + xs[i]) * sc, gy_px,
-@@ -3531,7 +3568,7 @@ static bool shape_runs_to_glyphs(
+             if (!emit_glyph_inst(m, font, font_id, single_bin, false, gs[i], (ox + xs[i]) * sc, gy_px,
+@@ -3753,7 +3790,7 @@ static bool shape_runs_to_glyphs(
      bool cur_has_features = false;
      bool cur_is_mono = false;
      bool cur_has_color = false;
@@ -152,7 +152,7 @@ index 4e6dc98..541d8e2 100644
      for (uint32_t i = 0; i < run_count; i++) {
          const TextRun *tr = &runs[i];
          bool is_ov = (tr->align & 0x80u) != 0;
-@@ -3627,7 +3664,7 @@ static bool shape_runs_to_glyphs(
+@@ -3849,7 +3886,7 @@ static bool shape_runs_to_glyphs(
  
          if (!cur_font || tr->size_milli != cur_size || tr->face != cur_face) {
              if (cur_font) CFRelease(cur_font);
@@ -161,7 +161,7 @@ index 4e6dc98..541d8e2 100644
              if (!cur_font) { cur_size = 0u; cur_font_id = 0u; cur_has_features = false; continue; }
              cur_size = tr->size_milli;
              cur_face = tr->face;
-@@ -3635,8 +3672,6 @@ static bool shape_runs_to_glyphs(
+@@ -3857,8 +3894,6 @@ static bool shape_runs_to_glyphs(
              CTFontSymbolicTraits traits = CTFontGetSymbolicTraits(cur_font);
              cur_is_mono = (traits & kCTFontMonoSpaceTrait) != 0u;
              cur_has_color = (traits & kCTFontColorGlyphsTrait) != 0u;
@@ -170,7 +170,7 @@ index 4e6dc98..541d8e2 100644
              cur_cap = (float)CTFontGetCapHeight(cur_font);
          } else if (m->font_id_count == FONT_ID_CAP && m->last_font_id != cur_font_id) {
              cur_font_id = font_id_for_ctfont(m, cur_font);
-@@ -3724,7 +3759,9 @@ static bool shape_runs_to_glyphs(
+@@ -3956,7 +3991,9 @@ static bool shape_runs_to_glyphs(
                          if (al == 1u || al == 2u) {
                              bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
                          }
@@ -181,7 +181,7 @@ index 4e6dc98..541d8e2 100644
                          ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
                          if (!ok) break;
                      }
-@@ -3734,7 +3771,7 @@ static bool shape_runs_to_glyphs(
+@@ -3966,7 +4003,7 @@ static bool shape_runs_to_glyphs(
          } else if (cur_has_features || !try_emit_fast_single_line(m, tr, text_bytes + tr->byte_off, tr->byte_len,
                                                trim_cap, self_clipped_scroll, font, cur_font_id,
                                                cur_system_mono, cur_is_mono, cur_has_color,
@@ -190,7 +190,7 @@ index 4e6dc98..541d8e2 100644
                                                out_glyphs, out_glyph_count, &ok)) {
              double tw = 0;
              Label *slot = NULL;
-@@ -3748,7 +3785,7 @@ static bool shape_runs_to_glyphs(
+@@ -3980,7 +4017,7 @@ static bool shape_runs_to_glyphs(
                  }
                  uint8_t al = tr->align & 0x03u;
                  float ox = 0.0f, by = 0.0f;

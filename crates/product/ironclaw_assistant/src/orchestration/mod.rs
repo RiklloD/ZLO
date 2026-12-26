@@ -49,7 +49,9 @@ mod runtime;
 #[cfg(test)]
 mod schedule_surface_tests;
 mod schedules;
+mod script_ops;
 mod session_import;
+mod settings_tools;
 mod standing;
 #[cfg(test)]
 mod standing_tests;
@@ -86,6 +88,8 @@ pub use profiles::{
 };
 pub use project_folders::{ProjectFolders, WorkingFolder};
 pub use runtime::{AgentLoopRuntime, IRONCLAW_RUNTIME_ID};
+pub use script_ops::ProductScriptOps;
+pub use settings_tools::{SETTINGS_CHANGE_TOOL_NAME, SETTINGS_TOOL_NAME};
 pub use store_skill_files::StoreUserSkillFiles;
 pub use surface::OrchestratedProductSurface;
 pub use telemetry::OrchestratorTelemetrySink;
@@ -108,6 +112,11 @@ use ironclaw_product_contracts::surface::ProductSurface;
 /// `@`-mentions of workspace paths read from; `triage_sessions` is the
 /// backend's triage folder, whose prepared sessions a playbook link brings
 /// inline. Falls back to `inner` when the runtime cannot be built.
+///
+/// Once per engine: every call adds its own listeners and loops, so a second
+/// one asks the task models again for every finished turn. The runtime keeps
+/// what this returns and hands it to all who need a surface
+/// (`RebornRuntime::product_surface`).
 #[expect(
     clippy::too_many_arguments,
     reason = "the composition root hands over each collaborator once; a bundle would only rename them"
@@ -152,7 +161,8 @@ pub fn orchestrate(
             .with_mission_hints(Arc::clone(&mission_hints))
             .with_mission_gate_sources(mission_gates),
     );
-    inbox::title_on_completion(engine, &surface, Some(inbox_hints));
+    let scan_after = inbox::STARTUP_SCAN_AFTER;
+    inbox::title_on_completion(engine, &surface, Some(inbox_hints), scan_after);
     outcomes::outcomes_on_completion(engine, &surface, workspace, Some(mission_hints));
     surface
 }

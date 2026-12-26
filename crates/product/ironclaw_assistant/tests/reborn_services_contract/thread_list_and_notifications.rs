@@ -242,6 +242,7 @@ async fn a_repeated_notification_mutation_reports_that_nothing_changed() {
                 credential_providers: Vec::new(),
             },
             action: NotificationAction::OpenThread { thread_id },
+            note: None,
             initial_state: NotificationInitialState::Open,
             occurred_at: Utc::now(),
         })
@@ -801,6 +802,7 @@ async fn notification_list_survives_a_failed_legacy_approval_backfill_once() {
                 credential_providers: Vec::new(),
             },
             action: NotificationAction::OpenThread { thread_id },
+            note: None,
             initial_state: NotificationInitialState::Resolved,
             occurred_at: Utc::now(),
         })

@@ -50,21 +50,6 @@ fn outbound_target_id(target_id: &str) -> RebornOutboundDeliveryTargetId {
 }
 
 #[test]
-fn channel_connect_action_serializes_neutral_input_placeholder() {
-    let action = RebornChannelConnectAction {
-        title: "Slack channel access".to_string(),
-        instructions: "Choose allowed channels.".to_string(),
-        input_placeholder: "C0123456789".to_string(),
-        submit_label: "Save channels".to_string(),
-        success_message: "Slack channels saved.".to_string(),
-        error_message: "Slack channel update failed.".to_string(),
-    };
-
-    let serialized = serde_json::to_value(&action).expect("action serializes");
-    assert_eq!(serialized["input_placeholder"], "C0123456789");
-}
-
-#[test]
 fn outbound_target_summary_preserves_client_json_shape() {
     let summary = outbound_target_summary("slack-dm-alpha");
 

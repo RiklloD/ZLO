@@ -1,0 +1,166 @@
+/// Code as a lexer cut it. It is read once per change of the text and stands beside it in the document
+/// (`DocBlock.code`), so a draw only takes the lines it shows. Of code that is still being written only
+/// its last line, and what came after it, is read again.
+namespace zlo.kit
+
+/// A line of code: where it starts, its first piece, and how many cells it takes, `UNEVEN` where that cannot be counted.
+@derive(Copy)
+pub struct CodeLine { pub from: u32, pub piece: u32, pub cells: u32 }
+
+/// Not every letter is as wide as the next.
+const UNEVEN: u32 = 0xffff_ffff
+
+pub struct Lexed {
+    pub lines: Vec<CodeLine> = []
+    /// Each piece: its length, and in the lowest five bits the place of its tone in `TONES`.
+    pieces: Vec<u32> = []
+    /// Letters that run from right to left are among it: where such a line stands hangs on the widest of all.
+    pub turned: bool = false
+    /// How many lines were read to make this one; the others were there before.
+    pub read: u64 = 0
+    /// The lexers as they stood before the last line.
+    lexer: syntax.Lexer
+    other: Option<tongues.State> = .None
+}
+
+const TONES: [CodeTone; 17] = [
+    .Plain, .Keyword, .Text, .Number, .Type, .Function, .Property, .Comment, .Punctuation, .Inserted, .Deleted,
+    .Heading, .Link, .Operator, .Regex, .Attribute, .Variable,
+]
+
+priv fn place_of(t: CodeTone) -> u32 {
+    match t {
+        .Plain => 0, .Keyword => 1, .Text => 2, .Number => 3, .Type => 4, .Function => 5, .Property => 6, .Comment => 7, .Punctuation => 8
+        .Inserted => 9, .Deleted => 10, .Heading => 11, .Link => 12, .Operator => 13, .Regex => 14, .Attribute => 15, .Variable => 16
+    }
+}
+
+/// `rest` is the line from this word on.
+priv fn code_tone(t: syntax.Tone, word: str, rest: str) -> CodeTone {
+    match t {
+        .Keyword => .Keyword
+        .StringLit => .Text
+        .Comment => .Comment
+        .Number | .Constant => .Number
+        .Type => .Type
+        .Function => .Function
+        .Property => .Property
+        // A parameter where it is named stands out by being the text's own colour; every other name steps back.
+        .Parameter => .Plain
+        .Operator => .Operator
+        .Punctuation => .Punctuation
+        .Addition => .Inserted
+        .Deletion => .Deleted
+        .Info => .Link
+        .Plain | .Variable => {
+            let named = !word.is_empty() && (std.text.is_ascii_alpha(word.byte(0)) || word.byte(0) == '_')
+            if !named { .Plain } else if rest[word.len()..].starts_with("::") { .Number } else { .Variable }
+        }
+        .Space => .Plain
+    }
+}
+
+/// Reads `code`, written in `lang`.
+pub fn Lexed.of(code: str, lang: str) -> Lexed {
+    let x = Lexed {
+        lexer: syntax.start(lang)
+        // Languages the package does not know have a simpler one here.
+        other: if syntax.lang_from_name(lang) is .Plain { tongues.start(lang) } else { .None }
+    }
+    x.go_on(code, 0)
+    x
+}
+
+/// Reads `code`, which was `before` when `x` was read, in the same language: from the last line on where nothing changed above it.
+pub fn Lexed.after(x: Lexed, before: str, code: str, lang: str) -> Lexed {
+    if x.lines.is_empty() { return Lexed.of(code, lang) }
+    let n = x.lines.len() - 1
+    let last = x.lines[n]
+    let from = last.from.to_u64()
+    if from > code.len() || from > before.len() || !std.bytes.eq(std.bytes.of_str(before)[..from], std.bytes.of_str(code)[..from]) { return Lexed.of(code, lang) }
+    let next = x.clone()
+    next.lines.truncate(n)
+    next.pieces.truncate(last.piece.to_u64())
+    next.read = 0
+    next.go_on(code, from)
+    next
+}
+
+priv fn Lexed.go_on(mut x: Lexed, code: str, start: u64) {
+    let marks: Vec<syntax.Span> = []
+    let (lexer, other) = (x.lexer, x.other)
+    let from = start
+    while from <= code.len() {
+        x.lexer = lexer
+        x.other = other
+        x.read += 1
+        let end = from
+        let cells: u32 = 0
+        while end < code.len() && code.byte(end) != '\n' {
+            let b = code.byte(end)
+            if b >= 0x80 { cells = UNEVEN } else if cells != UNEVEN { cells += if b == '\t' { 4 } else { 1 } }
+            end += 1
+        }
+        let text: view str = code[from..end]
+        if cells == UNEVEN && !x.turned { x.turned = turns([Span { text: text.to_owned(), ink: BLACK }]) }
+        x.lines.push(CodeLine { from: from.to_u32(), piece: x.pieces.len().to_u32(), cells })
+        marks.clear()
+        if other is .Some(o) { let next = o; tongues.line(mut next, text, mut marks); other = .Some(next) } else { syntax.lex_line(mut lexer, text, mut marks) }
+        let at: u64 = 0
+        for m in marks {
+            if m.start > at { x.put(m.start - at, .Plain) }
+            x.put(m.end - m.start, code_tone(m.tone, text[m.start..m.end], text[m.start..]))
+            at = m.end
+        }
+        if at < text.len() { x.put(text.len() - at, .Plain) }
+        from = end + 1
+    }
+}
+
+priv fn Lexed.put(mut x: Lexed, len: u64, tone: CodeTone) { x.pieces.push((len.to_u32() << 5) | place_of(tone)) }
+
+/// Lines `first..end` of `code` as spans in the code face, each but the last of all with its line end.
+pub fn Lexed.spans(x: Lexed, l: Look, code: str, first: u64, end: u64, pt: f32) -> Vec<Span> {
+    let out: Vec<Span> = []
+    // A colour is worked out once, not for each word that has it.
+    let inks: [Option<ui.Color>; 17] = [.None; 17]
+    for i in first..end {
+        let at = x.lines[i].from.to_u64()
+        let stop = if i + 1 < x.lines.len() { x.lines[i + 1].piece.to_u64() } else { x.pieces.len() }
+        for k in x.lines[i].piece.to_u64()..stop {
+            let (len, tone) = ((x.pieces[k] >> 5).to_u64(), (x.pieces[k] & 31).to_u64())
+            let ink = inks[tone] ?? l.p.code(TONES[tone])
+            inks[tone] = .Some(ink)
+            out.push(Span { text: code[at..at + len].clone(), face: MONO, pt, ink })
+            at += len
+        }
+        if i + 1 < x.lines.len() { out.push(Span { text: "\n", face: MONO, pt, ink: l.p.text }) }
+    }
+    out
+}
+
+/// `code` coloured by its language, as spans in the code face.
+pub fn Look.code_spans(l: Look, code: str, lang: str, pt: f32) -> Vec<Span> {
+    let x = Lexed.of(code, lang)
+    x.spans(l, code, 0, x.lines.len(), pt)
+}
+
+/// Reads the code in `d` that nobody read yet.
+pub fn Doc.lex(mut d: Doc) {
+    for i in 0..d.blocks.len() {
+        if d.blocks[i].code is .Some(_) { continue }
+        let read: Option<Lexed> = if d.blocks[i].kind is .Code { lang, text } { .Some(Lexed.of(text, lang)) } else { .None }
+        d.blocks[i].code = move read
+    }
+}
+
+/// The same for a document that is still being written: the lines `was`, the same a moment ago, has are not read again.
+pub fn Doc.lex_after(mut d: Doc, was: Doc) {
+    for i in 0..std.num.min<u64>(d.blocks.len(), was.blocks.len()) {
+        if d.blocks[i].code is .Some(_) { continue }
+        let read: Option<Lexed> = .None
+        if d.blocks[i].kind is .Code { lang, text } && was.blocks[i].kind is .Code { lang: same, text: old } && was.blocks[i].code is .Some(x) && same == lang { read = .Some(x.after(old, text, lang)) }
+        d.blocks[i].code = move read
+    }
+    d.lex()
+}

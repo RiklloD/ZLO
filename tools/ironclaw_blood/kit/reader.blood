@@ -46,7 +46,96 @@ pub struct Reader {
     pub slid: Option<Map<u64, f32>> = .None
     /// The wide table under `point`.
     pub wide: Option<Wide> = .None
+    /// Where the tall blocks lay in the last layout, moved to where they will lie in this one, and the stretch of the
+    /// same measure that shows. Only what is near that stretch is drawn of a tall block; with no `room` all of it is.
+    pub tall: Vec<Tall> = []
+    pub room: Option<(f32, f32)> = .None
+    /// In a list whose rows change their place their names change too: a block is known by its place among the tall ones
+    /// of its row. One that was never laid out is then taken to start within `GUESS_IN` of `row_y`.
+    pub by_order: bool = false
+    pub row_y: f32 = 0.0
+    priv nth: u32 = 0
     priv away: f32 = 0.0
+}
+
+/// A tall block of the last layout: its node, which of the tall ones it was, and where it started.
+@derive(Copy, Eq, Show) pub struct Tall { pub id: u64, pub nth: u32, pub y: f32 }
+
+/// How far beyond what shows a tall block is drawn, so that a turn of the wheel finds it there.
+pub const NEAR: f32 = 300.0
+priv const GUESS_IN: f32 = 2_000.0
+
+/// The part of the tall block `id`, `h` high, that is to be drawn: from where to where, from its top.
+fn Reader.near(mut r: Reader, id: ui.Id, h: f32) -> (f32, f32) {
+    let nth = r.nth
+    r.nth += 1
+    let .Some((top, foot)) = r.room else { return (0.0, h) }
+    let (least, most) = (r.row_y, r.row_y + GUESS_IN)
+    let known = false
+    for t in r.tall { if if r.by_order { t.nth == nth } else { t.id == id.bits } { least = t.y; most = t.y; known = true } }
+    if !known && !r.by_order { return (0.0, h) }
+    (std.num.clamp<f32>(top - NEAR - most, 0.0, h), std.num.clamp<f32>(foot + NEAR - least, 0.0, h))
+}
+
+/// What a block tells the app of itself, which `places_of` cannot see: told in the tree, so it is always of the layout it
+/// is read with. Drawn first in the block; it takes no room, and no screen reader hears it.
+priv fn tell<M>(mut v: ui.View<M>, words: str) { v.rect("told", ui.Box.fixed(0.0, 0.0)); v.describe(ui.PASSED, words) }
+priv const TALL: str = "tall block "
+priv const PASSED_BY: str = "blocks passed by "
+
+/// The numbers `m` tells after `lead`.
+priv fn told_in<M>(scene: ui.Scene<M>, m: ui.engine.Mark, lead: str) -> Option<Vec<u32>> {
+    if m.flags != ui.PASSED || m.value_len.to_u64() <= lead.len() { return .None }
+    let at = m.value_at.to_u64()
+    let words = std.text.from_utf8_lossy(scene.slab.v.decl.bytes[at..at + m.value_len.to_u64()])
+    if !words.starts_with(lead) { return .None }
+    let rest = words[lead.len()..].clone()
+    let out: Vec<u32> = []
+    for x in rest.split(" ") { out.push((std.num.parse_u64(x) ?? 0).to_u32()) }
+    .Some(out)
+}
+
+/// Says that of the tall block it is drawn in only `from` to `to` is drawn.
+fn drawn_from<M>(mut v: ui.View<M>, from: f32, to: f32) { tell(mut v, "$TALL${from.to_bits()} ${to.to_bits()}") }
+
+/// A tall block as it lies now, and which stretch of it was drawn.
+@derive(Copy) pub struct Lying { pub node: u64, pub id: u64, pub at: ui.Rect, pub from: f32, pub to: f32 }
+
+/// The tall blocks of a layout, first to last.
+pub fn tall_in<M>(scene: ui.Scene<M>) -> Vec<Lying> {
+    let out: Vec<Lying> = []
+    let d = scene.slab.v.decl
+    let shown = scene.slab.shown
+    for m in d.marks {
+        let .Some(n) = told_in(scene, m, TALL) else { continue }
+        let i = d.parent[m.node.to_u64()].to_u64()
+        if n.len() != 2 || i >= shown.presented.len() || i >= shown.id.len() || shown.id[i] != d.id[i] { continue }
+        out.push(Lying { node: i, id: d.id[i].bits, at: shown.presented[i], from: std.f32.from_bits(n[0]), to: std.f32.from_bits(n[1]) })
+    }
+    out
+}
+
+/// Whether something of it that shows between `top` and `foot`, or soon will, was not drawn.
+pub fn Lying.lacks(b: Lying, top: f32, foot: f32) -> bool {
+    let (a, z) = (std.num.clamp<f32>(top - NEAR * 0.4 - b.at.y, 0.0, b.at.h), std.num.clamp<f32>(foot + NEAR * 0.4 - b.at.y, 0.0, b.at.h))
+    a < z && (a < b.from - 0.5 || z > b.to + 0.5)
+}
+
+/// Goes past `n` blocks that are not drawn.
+fn Reader.pass(mut r: Reader, n: u64) { if r.on { r.block += n.to_u32() } }
+
+/// Room `h` high where `n` blocks are not drawn, which reads as `text`.
+fn stands_for<M>(mut v: ui.View<M>, key: str, h: f32, n: u64, text: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v => tell(mut v, "$PASSED_BY$n") }
+    v.describe(ui.READ_ONLY, text)
+}
+
+/// How many blocks the readable node `node` is: one, or as many as were not drawn in its place.
+pub fn blocks_at<M>(scene: ui.Scene<M>, node: u64) -> u32 {
+    let d = scene.slab.v.decl
+    if node + 1 >= d.id.len() || d.parent[node + 1].to_u64() != node { return 1 }
+    for m in d.marks { if m.node.to_u64() == node + 1 && told_in(scene, m, PASSED_BY) is .Some(n) { return n[0] } }
+    1
 }
 
 /// A table wider than its column: its node, how far it is moved to the left, and how far it goes.
@@ -69,6 +158,7 @@ pub fn Reader.new(p: Palette) -> Reader {
 pub fn Reader.start(mut r: Reader, row: u64, move found: Vec<Found> = []) {
     r.row = row
     r.block = 0
+    r.nth = 0
     r.found = move found
 }
 
@@ -76,29 +166,43 @@ pub fn Reader.start(mut r: Reader, row: u64, move found: Vec<Found> = []) {
 /// with nothing in it but the paint: `read_as` finds it as the one declared last), and
 /// answers what to colour behind it.
 pub fn Reader.take<M>(mut r: Reader, mut v: ui.View<M>, id: ui.Id, spans: [Span], laid: Laid, dx: f32 = 0.0, dy: f32 = 0.0) -> Vec<Tinted> {
-    let out: Vec<Tinted> = []
-    if !r.on { return out }
-    let block = r.block
-    r.block += 1
     let len: u64 = 0
     for s in spans { len += s.text.len() }
     let n = len.to_u32()
+    let (out, near) = r.next(id, n)
+    if near is .Some(p) { r.touched(if p.beyond is .Some(end) { end } else { laid.hit(mut v, spans, p.x - dx, p.y - dy) }, cut(spans, 0, n)) }
+    out
+}
+
+/// The pointer in the block nearest to it so far, from its top left; `beyond` where it is above or below it.
+@derive(Copy) struct Point { x: f32, y: f32, beyond: Option<u32> = .None }
+
+/// Counts the next block, `n` bytes long: what to colour behind it, and the pointer when it is nearest. Then `touched` is told
+/// which byte lies there.
+fn Reader.next(mut r: Reader, id: ui.Id, n: u32) -> (Vec<Tinted>, Option<Point>) {
+    let out: Vec<Tinted> = []
+    if !r.on { return (out, .None) }
+    let block = r.block
+    r.block += 1
     let (head, tail) = (Mark { row: r.row, block, at: 0 }, Mark { row: r.row, block, at: n })
     if r.from.before(r.to) && r.from.before(tail) && head.before(r.to) {
         out.push(Tinted { from: if r.from.before(head) { 0 } else { r.from.at }, to: if tail.before(r.to) { n } else { r.to.at }, fill: r.fill })
     }
     for f in r.found { if f.block == block { out.push(Tinted { from: f.from, to: f.to, fill: if f.current { r.current_fill } else { r.found_fill } }) } }
-    let .Some(pt) = r.point else { return out }
-    let .Some(at) = r.places.lookup(id.bits) else { return out }
+    let .Some(pt) = r.point else { return (out, .None) }
+    let .Some(at) = r.places.lookup(id.bits) else { return (out, .None) }
     let far = gap_to(pt.y, at.y, at.bottom()) * 1000.0 + gap_to(pt.x, at.x, at.right())
-    if r.touch is .Some(_) && far >= r.away { return out }
+    if r.touch is .Some(_) && far >= r.away { return (out, .None) }
     r.away = far
     // Above a block is its start, below it its end.
-    let byte: u32 = if pt.y < at.y { 0 } else if pt.y >= at.bottom() { n } else { laid.hit(mut v, spans, pt.x - at.x - dx, pt.y - at.y - dy) }
-    let text = cut(spans, 0, n)
+    let beyond: Option<u32> = if pt.y < at.y { .Some(0) } else if pt.y >= at.bottom() { .Some(n) } else { .None }
+    (out, .Some(Point { x: pt.x - at.x, y: pt.y - at.y, beyond }))
+}
+
+/// Byte `byte` of the block `next` counted, which reads `text`, is under the pointer.
+fn Reader.touched(mut r: Reader, byte: u32, text: str) {
     let (a, b) = if text.is_empty() { (0u64, 0u64) } else { ui.edit_run(text, 0, text.len(), std.num.min<u64>(byte.to_u64(), text.len())) }
-    r.touch = .Some(Touch { mark: Mark { row: r.row, block, at: byte }, word: (a.to_u32(), b.to_u32()), len: n })
-    out
+    r.touch = .Some(Touch { mark: Mark { row: r.row, block: r.block - 1, at: byte }, word: (a.to_u32(), b.to_u32()), len: text.len().to_u32() })
 }
 
 /// The cells drawn since block `from` were a wide table's: is the pointer on it?
@@ -116,6 +220,10 @@ pub fn read_as<M>(mut v: ui.View<M>, spans: [Span]) {
     for s in spans { text.push(s.text) }
     v.describe(ui.READ_ONLY, text)
 }
+
+/// Before the text a pointer event is for: draws all of it, so that the reader comes by the word under the pointer. The
+/// toolkit answers an event by drawing only the containers around a handler, not what is in them.
+pub fn look_under<M>(mut v: ui.View<M>) { v.probe_whole() }
 
 /// Where every block of text in `scene` lies now, by its id. The app's loop asks after a layout.
 pub fn places_of<M>(scene: ui.Scene<M>) -> Map<u64, ui.Rect> {

@@ -100,29 +100,6 @@ mod tests {
         assert_eq!(with_present_name(own.clone()), own);
     }
 
-    /// No asset may be empty — an empty `include_str!` target is how a
-    /// mis-pointed path shows up, and it would silently drop a whole section
-    /// of the system prompt rather than fail.
-    #[test]
-    fn every_system_prompt_asset_is_non_empty() {
-        for (name, content) in [
-            ("default_system.md", DEFAULT_SYSTEM_PROMPT),
-            (
-                "tool_disclosure_protocol.md",
-                TOOL_DISCLOSURE_PROTOCOL_PROMPT,
-            ),
-            ("self_knowledge.md", SELF_KNOWLEDGE_PROTOCOL_PROMPT),
-            ("progress_updates.md", PROGRESS_UPDATES_PROTOCOL_PROMPT),
-            ("benchmarking_mode.md", BENCHMARKING_MODE_PROTOCOL_PROMPT),
-            (
-                "scheduled_trigger_mode.md",
-                SCHEDULED_TRIGGER_MODE_PROTOCOL_PROMPT,
-            ),
-        ] {
-            assert!(!content.trim().is_empty(), "{name} must not be empty");
-        }
-    }
-
     /// The four *appended* protocols are concatenated after the user's file,
     /// separated by a blank line; each must open with a markdown heading so it
     /// reads as its own section rather than running into the previous

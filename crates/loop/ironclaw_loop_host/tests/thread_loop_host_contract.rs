@@ -6936,7 +6936,7 @@ impl RecordingGateway {
         Self {
             calls: Mutex::new(Vec::new()),
             tool_definition_calls: Mutex::new(Vec::new()),
-            response: Err(HostManagedModelError::new(
+            response: Err(HostManagedModelError::safe(
                 HostManagedModelErrorKind::PolicyDenied,
                 raw_detail,
             )),

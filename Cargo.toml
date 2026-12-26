@@ -61,6 +61,7 @@ members = [
     "crates/lanes/ironclaw_computer_use",
     "crates/lanes/ironclaw_mcp",
     "crates/lanes/ironclaw_sandbox",
+    "crates/lanes/ironclaw_script",
     "crates/lanes/ironclaw_wasm",
     "crates/lanes/ironclaw_wasm_limiter",
     # loop

@@ -44,7 +44,11 @@ const HOST_TOOLS: &[(&str, &str)] = &[
     ),
     (
         "builtin.t3_schedule",
-        "Make, change, run and delete schedules and webhooks.",
+        "Make, change, run and delete schedules and webhooks, also ones that run a program.",
+    ),
+    (
+        "builtin.zlo_script",
+        "Run a short program that uses its tools and gives back only the answer.",
     ),
     (
         "builtin.t3_files",
@@ -57,6 +61,10 @@ const HOST_TOOLS: &[(&str, &str)] = &[
     (
         "builtin.t3_environment_link",
         "Ask you to link another computer.",
+    ),
+    (
+        "builtin.zlo_settings_change",
+        "Change ZLO's settings. What agents may do without asking is asked about every time, whatever is set here.",
     ),
     (PROJECT_CREATE_CAPABILITY_ID, "Start a new project."),
     (

@@ -28,6 +28,10 @@ impl RuntimeModule for HostManagementModule {
         let Some(runtime) = ctx.runtime else {
             return Ok(surface);
         };
+        if let Some(boot) = runtime.webui_boot_config() {
+            let config = boot.home().config_file_path();
+            runtime.nova_surface.keeps_config_at(config);
+        }
         if let (Some(bridge), Some(engine)) =
             (runtime.cli_bridge.as_ref(), runtime.orchestrator.as_ref())
         {

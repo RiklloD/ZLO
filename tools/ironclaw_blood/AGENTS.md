@@ -191,7 +191,7 @@ scene names and the same made-up data (`app/src/**/fixtures.rs`), so the two pic
 side. A screen is done when its picture matches the reference in layout, wording, colour and state, and
 when you have driven it live against an isolated backend. Say what does not match.
 
-## Blood, as it really behaves (0.0.19)
+## Blood, as it really behaves (0.0.23)
 
 - `let` is mutable; there is no `let mut`. Parameters are read-only borrows
   unless `mut` or `move`; the call site repeats `mut x` or `move x`.
@@ -205,6 +205,8 @@ when you have driven it live against an isolated backend. Say what does not matc
   enum value, not a callback.
 - `match` must cover everything. `x is .A | .B` tests; `let .Some(v) = o else { return }`
   unwraps; `o ?? fallback`; `f() catch { E { .. } => .. }`; `f()?`.
+- The body of an `@inline` function is a loop block to the compiler: a local moved into it is refused
+  ("loop_move_capture"). Move it through one body at most, or `.clone()` it.
 - Name the failures a `catch` expects (`std.Malformed { .. } | std.Overflow { .. }`);
   a catch-all that hides one is a lint.
 - A function that takes a `body: |mut ui.View<M>| -> ()` must be `@inline`, or its
@@ -233,8 +235,7 @@ when you have driven it live against an isolated backend. Say what does not matc
   labelled arguments. `xs.append_move(move ys)` joins two `Vec`s.
 - A function that forks cannot take a closure that uses `http.Tls`; `?` is refused inside `scope` while a task lives.
 - `assert v[1].field == [..]` on a `Vec` a closure changes hits a compiler error (`BorrowedDef`): clone the field first.
-- `HttpStream` ignores the request's `with_max_response_bytes` (set `StreamConfig.max_body_bytes`), and the client
-  refuses a 204 that carries a content-length. `Fs.stat` does not follow links: `Fs.resolve` first.
+- `HttpStream` ignores the request's `with_max_response_bytes` (set `StreamConfig.max_body_bytes`). `Fs.stat` does not follow links: `Fs.resolve` first.
 - The host thins or thickens letters by the nearest container with a `bg`, not by what is drawn under them. On a
   plate that is a sibling (`hit` under `face`) of the opposite brightness, give the stack around both the plate's
   `bg` too, or mid-grey words on it come out too thin to read.
@@ -268,8 +269,7 @@ when you have driven it live against an isolated backend. Say what does not matc
 - An engine started for a check gets its own `HOME` besides its own `ZLO_HOME`, or it reads the person's Keychain.
 - A spring over a width that was just measured starts from the wrong one: spring the index and multiply.
 - Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
-- `ui`: `on_click` applies to the node declared last, not to the container just closed; `describe`, `decorative` and
-  `on_input` do apply to that container (patch 0035). `describe` on a text field replaces its text for the toolkit and
+- `ui`: `on_click`, `on_input`, `describe`, `decorative` and `heading` speak of the container just closed. `describe` on a text field replaces its text for the toolkit and
   scrambles fast typing. A one-shot timer declared again with
   the same name and deadline never fires. Negative `ui.Insets` do nothing. Transparent fills blend linearly: put
   opaque tints (`zlo.kit.tint`, `Wash.on`) under text. `with_value_mut` cannot forward a block parameter.
@@ -284,10 +284,13 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `std.sys.argv_command` throws a program's output away: `zlo.startup.asking` keeps it. A program the app starts
   outlives it unless it is tied to its stdin (`desktop.follow`); a test that leaves one behind leaves it for good.
 - `push_byte` traps on a byte that is not ASCII. A scroll box needs its own `max_h`.
-- The toolkit does not pull a scroll offset back when the content gets shorter (`zlo.pages.fit` does). A page under
+- The toolkit answers an event by drawing only the containers around the handler. A handler that needs what its own body
+  works out as it is drawn asks for the body first (`View.probe_whole`, patch 0037; `zlo.kit.look_under` for text). An
+  uncaptured move reaches the handlers around the one under the pointer too, innermost first.
+- A page under
   the computer banner has another node path: `zlo.pages.place.of`. `??` on a borrowed `Option` gives a view.
 - Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.
-- The window sleeps until something happens (`patches/0004` watches the wake pipe): state changed by the loop itself
+- The window sleeps until something happens (Blood watches the wake pipe): state changed by the loop itself
   through `zlo.on` is drawn only after `r.invalidate(0)`, and what moves by itself needs a spring, a loop or a timer.
   The runner's clock is 0 until its first turn: `ui.WindowHost.now_ns()` at launch.
 - Start a window move after about 3 pt of travel, or the window manager swallows the double click. Rounded clipping

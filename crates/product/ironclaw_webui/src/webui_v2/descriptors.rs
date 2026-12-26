@@ -257,6 +257,7 @@ pub const WEBUI_V2_ROUTE_SCHEDULE_DELETE: &str = "webui.v2.schedules.delete";
 pub const WEBUI_V2_ROUTE_SCHEDULE_RUN: &str = "webui.v2.schedules.run";
 pub const WEBUI_V2_ROUTE_SCHEDULE_ROTATE_SECRET: &str = "webui.v2.schedules.rotate_secret";
 pub const WEBUI_V2_ROUTE_SCHEDULE_SECRET: &str = "webui.v2.schedules.secret";
+pub const WEBUI_V2_ROUTE_SCHEDULE_RUNS: &str = "webui.v2.schedules.runs";
 pub const WEBUI_V2_PATTERN_SCHEDULES: &str = "/api/webchat/v2/schedules";
 pub const WEBUI_V2_PATTERN_SCHEDULE_PREVIEW: &str = "/api/webchat/v2/schedules/preview";
 pub const WEBUI_V2_PATTERN_SCHEDULE: &str = "/api/webchat/v2/schedules/{schedule_id}";
@@ -264,6 +265,7 @@ pub const WEBUI_V2_PATTERN_SCHEDULE_RUN: &str = "/api/webchat/v2/schedules/{sche
 pub const WEBUI_V2_PATTERN_SCHEDULE_ROTATE_SECRET: &str =
     "/api/webchat/v2/schedules/{schedule_id}/rotate-secret";
 pub const WEBUI_V2_PATTERN_SCHEDULE_SECRET: &str = "/api/webchat/v2/schedules/{schedule_id}/secret";
+pub const WEBUI_V2_PATTERN_SCHEDULE_RUNS: &str = "/api/webchat/v2/schedules/{schedule_id}/runs";
 pub const WEBUI_V2_ROUTE_PROFILES_LIST: &str = "webui.v2.profiles.list";
 pub const WEBUI_V2_ROUTE_PROFILE_CREATE: &str = "webui.v2.profiles.create";
 pub const WEBUI_V2_ROUTE_PROFILE_GET: &str = "webui.v2.profiles.get";
@@ -375,6 +377,8 @@ pub const WEBUI_V2_ROUTE_MISSION_KEEP: &str = "webui.v2.mission.keep";
 pub const WEBUI_V2_ROUTE_MISSION_START: &str = "webui.v2.mission.start";
 pub const WEBUI_V2_ROUTE_MISSION_NOVA_THREAD: &str = "webui.v2.mission.nova_thread";
 pub const WEBUI_V2_ROUTE_MISSION_PRESENT: &str = "webui.v2.mission.present";
+pub const WEBUI_V2_ROUTE_APP_SETTINGS_ANSWER: &str = "webui.v2.app.settings_answer";
+pub const WEBUI_V2_PATTERN_APP_SETTINGS_ANSWER: &str = "/api/webchat/v2/app/settings/answer";
 pub const WEBUI_V2_PATTERN_MISSION_MAP: &str = "/api/webchat/v2/mission/map";
 pub const WEBUI_V2_PATTERN_MISSION_ATTENTION: &str = "/api/webchat/v2/mission/attention";
 pub const WEBUI_V2_PATTERN_MISSION_LEDGER: &str = "/api/webchat/v2/mission/ledger";
@@ -667,6 +671,11 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_PATTERN_SCHEDULE_SECRET,
         ),
         profile_route_descriptor(
+            WEBUI_V2_ROUTE_SCHEDULE_RUNS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_SCHEDULE_RUNS,
+        ),
+        profile_route_descriptor(
             WEBUI_V2_ROUTE_PROFILES_LIST,
             NetworkMethod::Get,
             WEBUI_V2_PATTERN_PROFILES,
@@ -911,6 +920,11 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_ROUTE_MISSION_PRESENT,
             NetworkMethod::Post,
             WEBUI_V2_PATTERN_MISSION_PRESENT,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_APP_SETTINGS_ANSWER,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_APP_SETTINGS_ANSWER,
         ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_SESSION_IMPORT_STATUS,
@@ -2029,7 +2043,9 @@ fn orchestrator_task_cancel_descriptor() -> IngressRouteDescriptor {
 
 /// Profile and schedule routes: reads on the read policy; writes carry
 /// SOUL.md (at most 24 KiB) or a schedule prompt (at most 32 KiB), escaped as
-/// JSON, so 64 KiB bodies.
+/// JSON, so 64 KiB bodies. The three schedule writes that take a script (at
+/// most 64 KiB, up to twice that escaped) with its input (at most 256 KiB) get
+/// 512 KiB.
 fn profile_route_descriptor(
     route_id: &'static str,
     method: NetworkMethod,
@@ -2043,7 +2059,12 @@ fn profile_route_descriptor(
             StreamingMode::None,
         ),
         _ => mutation_policy(
-            body_limit_kib(64),
+            body_limit_kib(match route_id {
+                WEBUI_V2_ROUTE_SCHEDULE_CREATE
+                | WEBUI_V2_ROUTE_SCHEDULE_UPDATE
+                | WEBUI_V2_ROUTE_SCHEDULE_PREVIEW => 512,
+                _ => 64,
+            }),
             mutation_rate_limit(),
             AuditTraceClass::UserAction,
             AllowedEffectPath::ProductSurface,

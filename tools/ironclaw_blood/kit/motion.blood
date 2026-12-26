@@ -78,6 +78,9 @@ pub fn Look.wipe(l: Look, s: ui.Style) -> ui.Style { ui.Style { fade_enter: true
 /// its new place when the order changes.
 pub fn Look.listed(l: Look, s: ui.Style) -> ui.Style { ui.Style { animate: true, transition: l.resorting(), ..l.wipe(s) } }
 
+/// The same for a row that was in its list before it was laid out: it only scrolled into sight, and does not come in.
+pub fn Look.listed_before(l: Look, s: ui.Style) -> ui.Style { ui.Style { fade_enter: false, enter_wipe: false, ..l.listed(s) } }
+
 /// `s` as a pane that travels in from `from` points off as it fades in, and back out faster.
 pub fn Look.travel(l: Look, s: ui.Style, from: f32) -> ui.Style {
     let t = l.revealing(0.6)

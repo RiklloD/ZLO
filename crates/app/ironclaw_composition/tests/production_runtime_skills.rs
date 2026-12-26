@@ -1,35 +1,8 @@
 //! Skills on the PRODUCTION composition, not local-dev.
 //!
-//! Everything else validating this work runs against local-dev or the benchmark harness, and both
-//! reach production behaviour through seams production does not use: disk-mounted skill roots, env
-//! overrides, a workspace `.skills` directory. That is how a whole class of problem stayed hidden —
-//! agent-authored skills escaping to the host's `~/.claude/skills`, a copy-out scanning disk while
-//! the store is libSQL, a benchmark scoring only what the model requested while the host picked
-//! freely. Each was an artifact of the instrument, not the system.
-//!
-//! So this builds the real thing: `RebornCompositionProfile::Production` over libSQL, with the
+//! This builds the real thing: `RebornCompositionProfile::Production` over libSQL, with the
 //! hosted multi-tenant runtime policy — scoped-virtual filesystem, brokered secrets, network deny,
 //! ask-always approvals. No mounts, no env switches.
-//!
-//! **What this test establishes, and the gap it exposes.**
-//!
-//! The production composition builds, opens a conversation, and runs a skill-execution turn — so
-//! skills are wired on the production path. But a skill written to
-//! `tenants/<t>/users/<u>/skills/` **on disk is invisible to it**: production resolves the skill
-//! store through the scoped-virtual filesystem (libSQL), not the host filesystem. Measured here:
-//! explicit `$name` activation returned an empty activation set for a disk-seeded skill.
-//!
-//! That is not a product bug — it is the storage contract. It means something else, though, and it
-//! is the honest answer to "would this work in production": **every other validation of this work
-//! seeds skills on disk, so none of it exercises production's storage path.** The benchmark mounts
-//! `system/skills`, the local-dev tests write files, and both are real paths for their profiles and
-//! neither is production's.
-//!
-//! Closing that needs a seam this crate does not expose: installing a skill into the production
-//! scoped-virtual store from a test, i.e. driving `builtin.skill_install` through the production
-//! capability port rather than writing bytes to a directory. That is ironclaw infrastructure work
-//! with an owner other than this PR, so it is recorded here rather than approximated — a test that
-//! seeds disk and asserts success would report production coverage it does not have.
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;
@@ -77,15 +50,6 @@ fn skill_md(name: &str, description: &str, keywords: &[&str], body: &str) -> Str
 }
 
 /// A skill written into production's DB-backed store is activatable by name, same session.
-///
-/// Two things at once, because the second is what a reader needs and the first is what makes it
-/// credible: the production runtime really is built and driven here (it opens a conversation and
-/// completes `execute_skill_message`), and under it a skill written to
-/// `tenants/<t>/users/<u>/skills/` on the host filesystem activates nothing.
-///
-/// The value is negative and deliberate: it draws the boundary of what disk-seeded validation can
-/// claim. Every other check in this work seeds skills on disk, so none of them speaks to
-/// production's storage path.
 #[tokio::test]
 async fn a_skill_in_the_production_virtual_filesystem_is_activatable_by_name() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -175,16 +139,6 @@ async fn a_skill_in_the_production_virtual_filesystem_is_activatable_by_name() {
 
     // The end-to-end production claim: a skill in production's DB-backed store is activatable by
     // name, in the same session it was written.
-    //
-    // Getting here took three corrections, all mine, and each is worth leaving recorded because each
-    // would silently produce a passing-looking test that proved nothing:
-    //   1. seeded the HOST DISK -- production reads a scoped-virtual filesystem, so activation was
-    //      empty and the skill was simply not in the store;
-    //   2. seeded BEFORE building -- migrations create `root_filesystem_entries` at build time, so
-    //      the write failed with `no such table`;
-    //   3. used `/tenants/<t>/users/<u>/skills` -- the real mount is
-    //      `/projects/tenants/<t>/users/<u>/skills` (`scoped_skill_context_mount_view`), and without
-    //      the `/projects` prefix the write lands somewhere nothing scans.
     assert!(
         activated.iter().any(|name| name == "tenant-policy-helper"),
         "a skill in production's virtual filesystem must be activatable by name -- an empty set \
@@ -229,12 +183,7 @@ async fn build_production(
 /// The full production loop: a skill in the DB-backed store is activatable by a runtime that starts
 /// with it present.
 ///
-/// The sibling test above shows a skill written mid-session is not discovered. This distinguishes
-/// the two possible causes -- wrong scoped root versus build-time enumeration -- by seeding and then
-/// building a SECOND runtime over the same libSQL database. If discovery happens at build time, this
-/// passes and the path is right; if it fails too, the scoped root is wrong.
-///
-/// It is also the realistic shape. A tenant installs a skill in one session and uses it in a later
+/// This is the realistic shape. A tenant installs a skill in one session and uses it in a later
 /// one, against the same database, which is exactly a rebuild.
 #[tokio::test]
 async fn a_skill_in_the_production_store_is_activatable_after_restart() {

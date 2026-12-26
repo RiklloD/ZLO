@@ -320,7 +320,7 @@ async fn runtime_with_ironhub_shared_key_builds_link_service_and_public_register
         ironclaw_extension_manager::ironhub::IronhubManifestUrl::default().as_str()
     );
     let product_surface = runtime
-        .product_surface(None)
+        .product_surface()
         .expect("IronHub link reaches product surface");
     let mount = runtime
         .ironhub_register_route_mount()

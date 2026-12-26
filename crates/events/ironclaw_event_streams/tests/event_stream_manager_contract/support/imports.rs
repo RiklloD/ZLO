@@ -16,7 +16,7 @@ use ironclaw_event_streams::{
     ProjectionStreamAdmissionPolicy, ProjectionStreamAdmissionRequest, ProjectionStreamError,
     ProjectionStreamItem, ProjectionStreamLimits, ProjectionSubscribeRequest, ProjectionTarget,
     ProjectionUpdateSource, ProjectionViewClass,
-    SubscriberCapabilities, ThreadLiveProjectionItem, ThreadLiveProjectionUpdate, keep_alive_item,
+    SubscriberCapabilities, ThreadLiveProjectionItem, ThreadLiveProjectionUpdate,
 };
 use ironclaw_event_log::{EventCursor, EventStreamKey, ReadScope};
 use ironclaw_host_api::{ids::{CapabilityId, ExtensionId, InvocationId, MissionId, ProjectId, TenantId, ThreadId, UserId}, runtime::RuntimeKind};

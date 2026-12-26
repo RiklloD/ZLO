@@ -45,9 +45,7 @@ async fn runtime_product_surface_wires_lifecycle_owner_identity() {
     let runtime = crate::build_reborn_runtime(input)
         .await
         .expect("runtime builds");
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface build");
+    let bundle = runtime.product_surface().expect("product surface build");
 
     let surface = ironclaw_product_contracts::surface::BoundProductSurface::new(
         bundle.clone(),
@@ -114,9 +112,7 @@ async fn runtime_product_surface_reads_the_runtime_owned_diagnostic_store() {
         )
         .expect("record diagnostic activity");
 
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface build");
+    let bundle = runtime.product_surface().expect("product surface build");
     let surface = ironclaw_product_contracts::surface::BoundProductSurface::new(
         bundle,
         caller("inspector-owner").with_operator_config(true),
@@ -165,9 +161,7 @@ async fn product_surface_extension_lifecycle_remove_succeeds_after_activation() 
     let runtime = crate::build_reborn_runtime(input)
         .await
         .expect("runtime builds");
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface build");
+    let bundle = runtime.product_surface().expect("product surface build");
     let caller = caller("product-surface-extension-owner");
 
     let absent_remove = invoke_lifecycle_product_capability(
@@ -350,9 +344,7 @@ async fn product_surface_channel_extension_remove_deletes_the_durable_membership
     let runtime = crate::build_reborn_runtime(input)
         .await
         .expect("runtime builds");
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface build");
+    let bundle = runtime.product_surface().expect("product surface build");
     let caller = caller("channel-remove-owner");
 
     let install = invoke_lifecycle_product_capability(
@@ -461,9 +453,7 @@ async fn runtime_product_surface_serves_the_memory_page_and_hook_catalog() {
     let runtime = crate::build_reborn_runtime(input)
         .await
         .expect("runtime builds");
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface build");
+    let bundle = runtime.product_surface().expect("product surface build");
     let surface =
         ironclaw_product_contracts::surface::BoundProductSurface::new(bundle, caller("alice"));
 

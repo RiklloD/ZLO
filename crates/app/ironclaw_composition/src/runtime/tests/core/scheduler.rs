@@ -271,7 +271,7 @@ async fn deferred_busy_message_not_auto_submitted_after_run_cancellation() {
     // Stop the worker so run A stays Queued and holds the thread active-lock.
     stop_turn_runner_worker_for_manual_state_test(&runtime).await;
 
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-rejected-busy-tenant").unwrap(),
         UserId::new("runtime-rejected-busy-owner").unwrap(),

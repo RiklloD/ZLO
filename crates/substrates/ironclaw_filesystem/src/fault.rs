@@ -45,8 +45,8 @@ use ironclaw_host_api::path::VirtualPath;
 use crate::backend::{EventRecord, StorageTxn};
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat,
-    FilesystemError, FilesystemOperation, Filter, IndexSpec, Page, RecordVersion, RootFilesystem,
-    SeqNo, VersionedEntry,
+    FilesystemError, FilesystemOperation, Filter, IndexSpec, Page, RecordKind, RecordVersion,
+    RootFilesystem, SeqNo, VersionedEntry,
 };
 
 /// Which [`FilesystemError`] a matched [`Fault`] returns. Constructed with the
@@ -405,6 +405,15 @@ where
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
         self.gate(FilesystemOperation::Query, path)?;
         self.inner.query(path, filter, page).await
+    }
+
+    async fn record_paths(
+        &self,
+        path: &VirtualPath,
+        kind: &RecordKind,
+    ) -> Result<Vec<VirtualPath>, FilesystemError> {
+        self.gate(FilesystemOperation::Query, path)?;
+        self.inner.record_paths(path, kind).await
     }
 
     async fn query_ordered(

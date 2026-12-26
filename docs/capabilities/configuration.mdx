@@ -247,6 +247,11 @@ Also `worker_count`, `max_concurrent_runs_per_user`, `max_concurrent_conversatio
 and `max_concurrent_trigger_runs`. Those four have `IRONCLAW_REBORN_RUNNER_*` environment
 overrides; `heartbeat_interval_secs` and `poll_interval_ms` are file-only.
 
+`max_concurrent_runs_per_user` is how many of your conversations work at the same time;
+the next one waits for a free place. It defaults to 16 on `local-dev` and `local-dev-yolo`
+(all of `worker_count`) and to 3 on the hosted and production profiles. Lower it if your
+model provider or a local model cannot take that many requests at once.
+
 </Accordion>
 
 <Accordion title="budget — cost controls" icon="wallet">

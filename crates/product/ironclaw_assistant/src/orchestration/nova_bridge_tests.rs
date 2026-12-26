@@ -71,7 +71,7 @@ async fn rig() -> Rig {
 }
 
 /// Starts every turn it is asked for, as the run the sessions are for.
-struct Loop;
+pub(in crate::orchestration) struct Loop;
 
 #[async_trait]
 impl TurnRuntime for Loop {

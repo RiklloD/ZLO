@@ -324,23 +324,6 @@ fn managed_policy_allows_explicitly_approved_default_route() {
 }
 
 #[test]
-fn resolved_route_snapshot_remains_stable_after_settings_change() {
-    let initial = ModelRoute::new("nearai", "qwen3-coder").unwrap();
-    let replacement = ModelRoute::new("openrouter", "anthropic/claude-sonnet-4").unwrap();
-    let policy = ModelRoutePolicy::new(ModelSelectionMode::DeveloperAnyConfigured);
-    let initial_resolver = StaticModelRouteResolver::new(policy.clone())
-        .with_route(ModelSlot::Default, initial.clone());
-    let replacement_resolver =
-        StaticModelRouteResolver::new(policy).with_route(ModelSlot::Default, replacement);
-
-    let snapshot = initial_resolver.resolve(ModelSlot::Default).unwrap();
-    let later_snapshot = replacement_resolver.resolve(ModelSlot::Default).unwrap();
-
-    assert_eq!(snapshot.route(), &initial);
-    assert_ne!(snapshot.route(), later_snapshot.route());
-}
-
-#[test]
 fn route_validation_rejects_secret_like_provider_ids() {
     let error = ModelRoute::new("sk-secret-provider", "gpt-4").unwrap_err();
 

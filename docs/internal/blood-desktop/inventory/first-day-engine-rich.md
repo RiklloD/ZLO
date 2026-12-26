@@ -108,6 +108,6 @@ context switches of every thread, so the renderer's own are in it.
 | The garden, over 15 s | 11 wake-ups a second | 156 a second | 9 % of one core |
 | The garden with setup beside it, over 20 s | 12 a second | 194 a second | 15 % of one core |
 
-Before `patches/0004-ui-linux-watch-fd.patch` the window's thread woke every 4 ms and drew everything again (6.5 cores, by
+Before `patches/0004-ui-linux-watch-fd.patch` (part of Blood itself since 0.0.23, so the patch is gone) the window's thread woke every 4 ms and drew everything again (6.5 cores, by
 the measurement of the garden's worker). The patch is enough for the engine and the second launch as well: an engine that
 ends, a knock and a SIGTERM all wake the window.

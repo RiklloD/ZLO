@@ -3,6 +3,10 @@
 - Own durable user Inbox record grammar and lifecycle invariants only.
 - Store metadata and typed references only; never persist message bodies,
   prompts, tool inputs/outputs, secrets, host paths, or backend diagnostics.
+  The one exception is `AutomationNote`, the bounded words of the person's own
+  script (`README.md`, "The one kind with words").
+- A new kind goes to disk through `kind_v2`: schema-v1 readers refuse the whole
+  inbox over a kind they do not know.
 - Keep read, resolved, and archived timestamps orthogonal.
 - Producers publish terminal facts initially resolved; actionable records are
   initially open and the originating workflow resolves them when they settle.

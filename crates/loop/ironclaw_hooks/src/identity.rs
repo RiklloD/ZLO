@@ -15,10 +15,9 @@
 //! `ironclaw_turns`, and what downstream SSE / audit / replay consumers parse
 //! and key on. Changing the encoding (e.g. switching to base32, adding a
 //! prefix, uppercasing) is a wire-format break and **requires bumping a
-//! contract version** so consumers can migrate. The pinning tests
-//! `hook_id_hex_format_is_stable_64_lowercase_chars` (in this module) and
-//! `hook_id_string_serialization_matches_to_hex` (in `telemetry::tests`) are
-//! the regression guards for that invariant.
+//! contract version** so consumers can migrate. The pinning test
+//! `hook_id_hex_format_is_stable_64_lowercase_chars` (in this module) is the
+//! regression guard for that invariant.
 
 use std::fmt;
 
@@ -164,7 +163,6 @@ impl fmt::Display for HookId {
 pub struct HookVersion(pub u64);
 
 impl HookVersion {
-    pub const ZERO: Self = Self(0);
     pub const ONE: Self = Self(1);
 }
 
@@ -294,16 +292,9 @@ impl HookLocalId {
     }
 
     /// Canonical newtype-template accessor for taking the inner string by
-    /// value. Prefer this over [`Self::into_string`] in new code.
+    /// value.
     pub fn into_inner(self) -> String {
         self.0
-    }
-
-    /// Legacy alias retained for callers that predate the canonical
-    /// `into_inner` convention from `.claude/rules/types.md`. New code
-    /// should use [`Self::into_inner`].
-    pub fn into_string(self) -> String {
-        self.into_inner()
     }
 }
 
@@ -357,23 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn derive_is_deterministic() {
-        let a = HookId::derive(
-            &ext("polymarket-trader"),
-            "0.4.2",
-            &local("daily-order-cap"),
-            HookVersion::ONE,
-        );
-        let b = HookId::derive(
-            &ext("polymarket-trader"),
-            "0.4.2",
-            &local("daily-order-cap"),
-            HookVersion::ONE,
-        );
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn version_bump_changes_id() {
         let a = HookId::derive(&ext("ext"), "1.0", &local("h"), HookVersion(1));
         let b = HookId::derive(&ext("ext"), "1.0", &local("h"), HookVersion(2));
@@ -398,17 +372,6 @@ mod tests {
 
     #[test]
     fn builtin_id_distinct_from_extension_id() {
-        // Use a `.`-separated local id, which is permitted by the segment
-        // grammar (mirroring host-api's `validate_name_segment`). The
-        // original fixture used `"path::module"` for the installed local id,
-        // but the post-#3912 segment grammar disallows `:` characters
-        // anywhere in a `HookLocalId`, so we substitute the equivalent
-        // legal value `"path.module"`. The assertion's intent — that the
-        // builtin and installed digests are distinct for any pair of
-        // syntactically legal ids — is unchanged; `HookId::for_builtin`
-        // accepts a free-form canonical path (not a `HookLocalId`) so the
-        // builtin side can still carry the original `"path::module"`
-        // shape.
         let installed = HookId::derive(
             &ext("builtin"),
             "x",

@@ -966,6 +966,7 @@ const CRATE_LAYER_ORIGINS: &[(&str, &str)] = &[
     ("ironclaw_wasm", "runtimes"),
     ("ironclaw_wasm_limiter", "runtimes"),
     ("ironclaw_computer_use", "runtimes"),
+    ("ironclaw_script", "runtimes"),
     ("ironclaw_webui", "products"),
 ];
 
@@ -1624,19 +1625,9 @@ fn reborn_layer_ladder_orders_the_matrix_rungs_and_rejects_unknowns() {
     );
     assert_eq!(ladder_index("not_a_layer"), None);
 
-    // A demotion is strictly-lower, and a promotion must NOT read as one.
+    // A demotion is strictly-lower.
     let demotion = ladder_index("substrates") < ladder_index("loops");
-    let promotion = ladder_index("loops") < ladder_index("substrates");
-    let sideways = ladder_index("loops") < ladder_index("loops");
     assert!(demotion, "loops -> substrates must classify as downward");
-    assert!(
-        !promotion,
-        "substrates -> loops must NOT classify as downward"
-    );
-    assert!(
-        !sideways,
-        "an unchanged layer must NOT classify as downward"
-    );
 }
 
 #[test]

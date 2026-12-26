@@ -10,11 +10,6 @@
 //! provisioner-style production fallback now sources the project service from
 //! the production store graph (`RebornProjectService` over
 //! `FilesystemProjectRepository` on the production scoped filesystem).
-//!
-//! Lives in its own integration-test binary (mirroring
-//! `production_runtime_automations.rs`) so the CPU-heavy production build does
-//! not starve the lib unit tests' hard `RunTimeout` budgets, and is gated on
-//! `libsql` because the production-runtime path requires the libSQL substrate.
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;
@@ -127,9 +122,7 @@ async fn production_runtime_wires_project_service_and_scopes_by_tenant() {
     let runtime = build_reborn_runtime(input)
         .await
         .expect("production runtime builds");
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface builds");
+    let bundle = runtime.product_surface().expect("product surface builds");
 
     let owner = ProductSurfaceCaller::new(
         TenantId::new(RUNTIME_TENANT).unwrap(),

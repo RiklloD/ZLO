@@ -353,6 +353,22 @@ async fn schedules_are_listed_at_read_only_but_not_changed() {
     )
     .await;
     assert_eq!(created["error"], "peer_refused", "{created}");
+
+    // Not even a full link stores a program there: nobody there has read it.
+    for change in [
+        json!({"action": "create", "script": "zlo.log(\"x\")", "schedule": {"type": "manual"}}),
+        json!({"action": "update", "id": "s1", "uses": ["sh"]}),
+    ] {
+        let refused = call_there(&there, PeerLinkAccess::Full, "t3_schedule", change).await;
+        assert_eq!(refused["error"], "invalid_request", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("the computer it runs on"),
+            "{refused}"
+        );
+    }
 }
 
 #[tokio::test]

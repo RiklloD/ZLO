@@ -1,0 +1,3 @@
+Change one of ZLO's own settings, when the person asked for it. `key` is one from `zlo_settings` (read it first); `value` is the new value in the same shape, null where the key allows clearing it. The answer has the value from before and the one read back after.
+
+The person may be asked to approve. Anything that decides what agents may do (auto-approve, tool permissions, a profile's approval mode, folder, tools, skills or instructions, a provider's address) asks them every time, whatever their approval settings are. If they decline, do not try another way around it. Not available in runs nobody started by hand.

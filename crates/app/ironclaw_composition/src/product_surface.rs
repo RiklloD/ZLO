@@ -17,7 +17,6 @@ use ironclaw_product_contracts::product_wire::{
     RebornOperatorStatusCheck, RebornOperatorStatusResponse, RebornOperatorStatusSeverity,
     RebornOperatorStatusState,
 };
-use ironclaw_product_contracts::projection::ProjectionStream;
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceErrorCode,
     ProductSurfaceErrorKind,
@@ -60,9 +59,10 @@ pub(crate) fn automation_backing(runtime: &RebornRuntime) -> AutomationBacking {
     }
 }
 
+/// For [`RebornRuntime::product_surface`] alone, which builds one per runtime:
+/// the orchestrator and the modules add listeners and loops with every call.
 pub(crate) fn build_product_surface_with_channel_connection(
     runtime: &RebornRuntime,
-    event_stream: Option<Arc<dyn ProjectionStream>>,
     channel_connection: Option<Arc<dyn ChannelConnectionService>>,
     mut outbound_delivery_target_providers: Vec<Arc<dyn OutboundDeliveryTargetProvider>>,
 ) -> Result<Arc<dyn ProductSurface>, RebornBuildError> {
@@ -277,7 +277,7 @@ pub(crate) fn build_product_surface_with_channel_connection(
     if let Some(channel_connection) = channel_connection {
         api = api.with_channel_connection_service(channel_connection);
     }
-    api = api.with_event_stream(event_stream.unwrap_or_else(|| runtime.product_event_stream()));
+    api = api.with_event_stream(runtime.product_event_stream());
     api = api.with_inbox_hints(runtime.inbox_hints());
     api = api.with_operator_status_service(Arc::new(ReadinessOperatorStatusService::new(
         runtime.readiness.clone(),
@@ -333,7 +333,7 @@ pub(crate) fn build_product_surface_with_channel_connection(
         None => Arc::new(api) as _,
     };
     // Vertical runtime modules decorate last, in registry boot order:
-    // history & plugins, config sync, computer use, usage, extensions UI,
+    // history & plugins, scripts, config sync, computer use, usage, extensions UI,
     // hooks, skills, memory.
     let decorated = runtime.modules.apply_surface_decorators(
         &crate::modules::SurfaceDecorationContext {
@@ -635,7 +635,7 @@ mod tests;
 
 /// Where each caller's `/workspace` lives on this disk, for workspace
 /// `@`-mentions (ZLO with a remote backend names files by workspace path).
-fn workspace_folders(
+pub(crate) fn workspace_folders(
     runtime: &RebornRuntime,
 ) -> Arc<dyn ironclaw_assistant::orchestration::WorkspaceFolders> {
     match &runtime.workspace_host_root {

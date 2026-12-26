@@ -1,0 +1,156 @@
+/// The preferences an agent may read and change through the engine (`zlo_settings`): what the
+/// Settings pages offer, under names of their own. A change goes the way of a press on the page, so it
+/// shows at once and is saved the same way.
+///
+/// Not here: what turns the microphone on or sends speech to Apple. Those stay the person's.
+namespace zlo.asked
+
+/// One preference that is a select of Appearance.
+priv struct Choice {
+    key: str
+    menu: zlo.general.Menu
+    about: str
+    /// Its values are numbers.
+    number: bool = false
+}
+
+priv const CHOICES: [Choice; 11] = [
+    Choice { key: "app.light_theme", menu: .LightTheme, about: "The theme of the light side" }
+    Choice { key: "app.dark_theme", menu: .DarkTheme, about: "The theme of the dark side" }
+    Choice { key: "app.wallpaper_effect", menu: .Effect, about: "Redraws the wallpaper as dots, print or a screen" }
+    Choice { key: "app.wallpaper_area", menu: .Area, about: "The part of the window the wallpaper lies over" }
+    Choice { key: "app.wallpaper_opacity", menu: .Opacity, about: "In percent", number: true }
+    Choice { key: "app.wallpaper_fit", menu: .Fit, about: "cover fills the area, contain shows the whole picture" }
+    Choice { key: "app.wallpaper_interval", menu: .Interval, about: "Minutes until a folder's next picture; 0: with each new chat", number: true }
+    Choice { key: "app.paper", menu: .Paper, about: "A matte grain over the window; auto shows it with Lamplight" }
+    Choice { key: "app.reduce_motion", menu: .Motion, about: "On holds every animation still" }
+    Choice { key: "app.text_size", menu: .Size, about: "Menus and conversations, in points", number: true }
+    Choice { key: "app.conversation_width", menu: .Width, about: "How wide the reading column runs", number: true }
+]
+
+priv const WALLPAPER: str = "app.wallpaper"
+/// What `app.accent` calls the theme's own accent.
+priv const OWN_ACCENT: str = "theme"
+priv const SCHEMES: [str; 3] = ["system", "light", "dark"]
+
+/// A wallpaper that is a file of the person's.
+@derive(std.Json)
+priv struct Picture {
+    @std.Json(omit_empty: true) image: Option<str> = .None
+    @std.Json(omit_empty: true) folder: Option<str> = .None
+}
+
+fn word(text: str) -> zlo.client.Json { zlo.client.Json { text: std.json.encode(text) } }
+fn switch(on: bool) -> zlo.client.Json { zlo.client.Json { text: "$on" } }
+fn figure(n: u32) -> zlo.client.Json { zlo.client.Json { text: "$n" } }
+fn both() -> Vec<zlo.client.Json> { [switch(true), switch(false)] }
+
+/// The value of a select as it is told: a number bare, anything else in quotes.
+fn value_of(c: Choice, text: str) -> zlo.client.Json { if c.number { zlo.client.Json { text: text.clone() } } else { word(text) } }
+
+fn setting(key: str, value: zlo.client.Json, about: str, move options: Vec<zlo.client.Json>) -> zlo.client.app_settings.AppSetting {
+    zlo.client.app_settings.AppSetting { key: key.clone(), value: value.clone(), about: about.clone(), options }
+}
+
+/// One switch: its name, how it stands, what it does, and the message that turns it.
+fn switches(s: zlo.State) -> Vec<(str, bool, str)> {
+    let p = s.prefs
+    let out: Vec<(str, bool, str)> = [
+        ("app.frosted_menus", p.frosted_menus, "Menus and popovers show a blur of what is under them"),
+        ("app.status_bar", !p.status_bar_hidden, "Connection, model and token use along the bottom of the window"),
+        ("app.matrix_picker", p.signal_matrix_picker, "Pick models on a chart of intelligence against price instead of a list"),
+    ]
+    if zlo.mac.parts(s) {
+        out.push(("app.translucent", p.translucent, "The desktop shows through the sidebar; on takes effect when ZLO next opens"))
+        out.push(("app.read_aloud", s.voice.prefs.read_aloud, "Read replies aloud in every chat"))
+        out.push(("app.send_on_release", s.voice.prefs.auto_send, "Releasing the push-to-talk key sends the message"))
+    }
+    out
+}
+
+fn turned(key: str, on: bool) -> Option<zlo.Msg> {
+    match key {
+        "app.frosted_menus" => .Some(.General(.Set(.Frosted(on))))
+        "app.status_bar" => .Some(.General(.Set(.StatusBar(on))))
+        "app.matrix_picker" => .Some(.General(.Set(.MatrixPicker(on))))
+        "app.translucent" => .Some(.General(.Set(.Translucent(on))))
+        "app.read_aloud" => .Some(.Voice(.Set(.ReadAloud(on))))
+        "app.send_on_release" => .Some(.Voice(.Set(.AutoSend(on))))
+        _ => .None
+    }
+}
+
+fn wallpaper(s: zlo.State) -> zlo.client.Json {
+    match s.prefs.paper_of() {
+        .Image { path } => zlo.client.Json { text: std.json.encode(Picture { image: .Some(path.clone()) }) }
+        .Folder { path } => zlo.client.Json { text: std.json.encode(Picture { folder: .Some(path.clone()) }) }
+        _ => word(zlo.appearance.current(s, .Wallpaper))
+    }
+}
+
+/// Every preference as it is now.
+pub fn all(s: zlo.State) -> Vec<zlo.client.app_settings.AppSetting> {
+    let accents: Vec<zlo.client.Json> = [word(OWN_ACCENT)]
+    for a in zlo.kit.ACCENTS { accents.push(word(a.id)) }
+    let out: Vec<zlo.client.app_settings.AppSetting> = [
+        setting("app.scheme", word(s.prefs.scheme), "Light, dark, or as the system is", [word(x) for x in SCHEMES])
+        setting("app.accent", word(if s.prefs.accent.is_empty() { OWN_ACCENT } else { s.prefs.accent }), "The color of focus and selection; theme is the theme's own", accents)
+    ]
+    for c in CHOICES { out.push(setting(c.key, value_of(c, zlo.appearance.current(s, c.menu)), c.about, [value_of(c, o.0) for o in zlo.appearance.options(s, c.menu)])) }
+    let names = std.text.join([o.0.clone() for o in zlo.appearance.options(s, .Wallpaper) if o.0 != "image" && o.0 != "folder"], ", ")
+    out.push(setting(WALLPAPER, wallpaper(s), "One of $names; or {\"image\": path} or {\"folder\": path} for pictures on the computer the app runs on", []))
+    for (key, on, about) in switches(s) { out.push(setting(key, switch(on), about, both())) }
+    out.push(setting("app.follow_ups", word(if s.prefs.follow() is .Queue { "queue" } else { "steer" }), "What a message sent while the agent works does", [word("steer"), word("queue")]))
+    out.push(setting("app.settle_hours", figure(s.prefs.mission_settle_hours), "Hours until read, finished work folds away", [figure(h) for h in zlo.running.SETTLE_HOURS]))
+    out.push(setting("app.park_hours", figure(s.prefs.mission_park_hours), "Hours without news until an open project is parked", [figure(h) for h in zlo.running.PARK_HOURS]))
+    out
+}
+
+/// The message a press on the page would send for `change`, or why there is none.
+fn pressed(s: zlo.State, change: zlo.client.app_settings.AppSettingChange) -> Result<zlo.Msg, str> {
+    let key = change.key
+    let there = all(s)
+    let Some(at) = there.find_index({ x => x.key == key }) else { return .Err("The app has no preference `$key`.") }
+    if key == WALLPAPER { return paper(s, change.value) }
+    if !there[at].options.any({ o => o.text == change.value.text }) {
+        return .Err("`$key` takes one of ${std.text.join([o.text.clone() for o in there[at].options], ", ")}.")
+    }
+    let text = change.value.read<str>() ?? change.value.text.clone()
+    let n = std.num.parse_u32(text) ?? 0
+    if turned(key, change.value.text == "true") is .Some(msg) { return .Ok(move msg) }
+    for c in CHOICES { if c.key == key { if zlo.appearance.pick(c.menu, text) is .Some(msg) { return .Ok(.General(move msg)) } } }
+    match key {
+        "app.scheme" => .Ok(.General(.Set(.Scheme(text))))
+        "app.accent" => .Ok(.General(.Set(.Accent(if text == OWN_ACCENT { "" } else { text }))))
+        "app.follow_ups" => .Ok(.General(.Set(.FollowUps(if text == "queue" { .Queue } else { .Steer }))))
+        "app.settle_hours" => .Ok(.General(.Set(.SettleHours(n))))
+        "app.park_hours" => .Ok(.General(.Set(.ParkHours(n))))
+        _ => .Err("The app cannot change `$key`.")
+    }
+}
+
+fn paper(s: zlo.State, value: zlo.client.Json) -> Result<zlo.Msg, str> {
+    if value.read<str>() is .Some(name) {
+        let known = name != "image" && name != "folder" && zlo.appearance.options(s, .Wallpaper).any({ o => o.0 == name })
+        if known { if zlo.appearance.pick(.Wallpaper, name) is .Some(msg) { return .Ok(.General(move msg)) } }
+    } else if value.read<Picture>() is .Some(p) {
+        if p.image is .Some(path) { if path.starts_with("/") { return .Ok(.General(.Set(.Wallpaper(.Image { path: path.clone() })))) } }
+        if p.folder is .Some(path) { if path.starts_with("/") { return .Ok(.General(.Set(.Wallpaper(.Folder { path: path.clone() })))) } }
+    }
+    .Err("`$WALLPAPER` takes the name of a painted sky, \"none\", or {\"image\": path} or {\"folder\": path} with a full path.")
+}
+
+/// The engine of `who` (empty: the one in use) asks: make the change, if there is one, and tell it what
+/// there is now.
+pub fn asked(mut s: zlo.State, who: str, ask: zlo.client.app_settings.AppSettingsAsk) {
+    let problem: Option<str> = .None
+    if ask.change is .Some(change) {
+        match pressed(s, change) {
+            .Ok(msg) => zlo.on(mut s, move msg)
+            .Err(why) => problem = .Some(why)
+        }
+    }
+    let said = zlo.client.app_settings.AppSettingsAnswer { ask_id: ask.ask_id.clone(), settings: all(s), problem }
+    let to: Option<zlo.client.Client> = if zlo.mission.peers.at(s, who) is .Some(at) { at.client.clone() } else { .None }
+    s.run("", .General(.Answer { said, to }))
+}

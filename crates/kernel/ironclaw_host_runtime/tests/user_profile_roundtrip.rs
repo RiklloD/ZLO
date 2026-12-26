@@ -278,16 +278,6 @@ fn build_runtime(shared_fs: Arc<InMemoryBackend>) -> impl HostRuntime {
 /// capability dispatch path for an AGENT+PROJECT-scoped run, then read back
 /// via `MemoryBackedUserProfileSource`, and assert `render_model_content()`
 /// renders the expected strings.
-///
-/// Scope-narrowing proof:
-/// - Write dispatched with `ResourceScope { agent_id: Some("test-agent"), project_id: Some("test-project"), … }`.
-/// - Inside the handler, `profile_merge_write` calls `profile_scope_and_path(tenant, user)`,
-///   which passes `agent=None, project=None` to `MemoryDocumentScope/Path` constructors.
-/// - `MemoryBackedUserProfileSource::resolve_user_profile` reads through
-///   `MemoryService::profile_read`, whose native provider narrows to the SAME
-///   user-only scope/path.
-/// - Both paths share the same `InMemoryBackend` Arc, so the round trip only
-///   succeeds if both call sites agree on the scope key.
 #[tokio::test]
 async fn profile_set_then_runtime_context_renders_local_time_and_profile_line() {
     // Share a single in-memory filesystem between the runtime (writer) and the
@@ -296,10 +286,6 @@ async fn profile_set_then_runtime_context_renders_local_time_and_profile_line() 
     let runtime = build_runtime(shared_fs.clone());
 
     // ── Step 1: dispatch ironclaw.memory.profile_set for an agent+project-scoped run ──
-    //
-    // The `ResourceScope` on this request carries agent_id and project_id.
-    // `profile_merge_write` → `profile_scope_and_path` will drop these,
-    // writing to `(tenant-roundtrip, user-roundtrip, None, None)`.
     let context = agent_scoped_context(
         "tenant-roundtrip",
         "user-roundtrip",
@@ -335,21 +321,6 @@ async fn profile_set_then_runtime_context_renders_local_time_and_profile_line() 
     }
 
     // ── Step 2: read back via MemoryBackedUserProfileSource ──
-    //
-    // The reader reads through `MemoryService::profile_read`, whose native
-    // provider narrows to the same user-only scope/path the writer used. It reads
-    // from the SAME `InMemoryBackend` Arc. This is the scope-narrowing round-trip
-    // proof.
-    //
-    // Note: `resolve_user_profile` is called as a direct method on
-    // `MemoryBackedUserProfileSource` rather than through the
-    // `HostUserProfileSource` trait, because the trait impl lives in the
-    // composition crate. The method body called is identical; no production
-    // logic is bypassed.
-    //
-    // The reader builds the native memory provider over the SAME shared
-    // filesystem the runtime's profile_set writer used, so the round trip exercises
-    // the real `MemoryService::profile_read` path against the same store.
     let source = MemoryBackedUserProfileSource::from_filesystem(shared_fs.clone());
     let run_ctx = loop_run_context_with_user("tenant-roundtrip", "user-roundtrip").await;
     let resolved = source
@@ -376,8 +347,6 @@ async fn profile_set_then_runtime_context_renders_local_time_and_profile_line() 
     );
 
     // ── Step 3: render LoopRuntimeContext and assert model-visible strings ──
-    //
-    // This is the end-to-end render assertion from the plan's Task 6 spec.
     let runtime_ctx = LoopRuntimeContext {
         loop_started_at_utc: Utc::now(),
         communication: None,
@@ -442,9 +411,6 @@ async fn profile_set_for_one_user_is_not_visible_to_another() {
     );
 
     // Read for user-B — must return None (no cross-user contamination).
-    // The reader builds the native memory provider over the SAME shared
-    // filesystem the runtime's profile_set writer used, so the round trip exercises
-    // the real `MemoryService::profile_read` path against the same store.
     let source = MemoryBackedUserProfileSource::from_filesystem(shared_fs.clone());
     let run_ctx_b = loop_run_context_with_user("tenant-isolation", "user-B").await;
     let result = source.resolve_user_profile(&run_ctx_b).await;

@@ -335,6 +335,18 @@ impl ProcessJournalSource for ProcessJournalStoreTurnAdapter {
             .map_err(turn_error_from_process_journal_store_error)
     }
 
+    async fn read_process_journal_tail(
+        &self,
+        scope: &ResourceScope,
+        owner_user_id: Option<&ironclaw_host_api::ids::UserId>,
+        limit: usize,
+    ) -> Result<ProcessJournalPage, Self::Error> {
+        self.runtime
+            .read_process_journal_tail(scope, owner_user_id, limit)
+            .await
+            .map_err(turn_error_from_process_journal_store_error)
+    }
+
     async fn read_process_journal_log_after(
         &self,
         after: Option<ProcessJournalCursor>,
