@@ -609,7 +609,7 @@ pub fn register_acp_runtime(
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return 0;
     };
-    let Some(binary) = rpc::find_on_path(&home, agent.binary) else {
+    let Some(binary) = crate::binaries::find(&home, agent.binary) else {
         return 0;
     };
     let sink: Weak<dyn TurnEventSink> = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
