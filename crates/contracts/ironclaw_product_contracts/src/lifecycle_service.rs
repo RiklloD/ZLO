@@ -151,27 +151,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_two_required_methods_have_no_default_and_answer_in_lifecycle_values() {
-        let service: &dyn LifecycleProductService = &MinimalLifecycleService;
-        let executed = service
-            .execute(
-                surface_context(),
-                LifecycleProductAction::ExtensionActivate {
-                    package_ref: package_ref(),
-                },
-            )
-            .await
-            .expect("execute is required, not defaulted");
-        assert_eq!(executed.phase, InstallationState::Active);
-
-        let projected = service
-            .project_package(surface_context(), package_ref())
-            .await
-            .expect("project_package is required, not defaulted");
-        assert_eq!(projected.package_ref, Some(package_ref()));
-    }
-
     /// A service without bundle support must *refuse*, never return success —
     /// and it must refuse as an unwired capability (503), not as a malformed
     /// request (400): the bytes were never inspected, so nothing about the

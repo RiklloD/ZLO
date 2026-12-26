@@ -11,7 +11,7 @@
 //! Untrusted content reaching a model must:
 //!
 //! 1. Be prefixed with a closed-vocabulary marker that names its source
-//!    (`memory`, `hook`, `skill`) and tells the model the content is not
+//!    (`memory`, `hook`) and tells the model the content is not
 //!    instructional.
 //! 2. Be checked against a denylist of instruction-hijack phrases
 //!    ("ignore previous instructions", `<|im_start|>`, etc.). Content
@@ -43,8 +43,6 @@ pub enum EnvelopeSource {
     Memory,
     /// Snippet emitted by a `before_prompt` hook patch.
     Hook,
-    /// Snippet contributed by a SKILL.md selection.
-    Skill,
 }
 
 impl EnvelopeSource {
@@ -53,7 +51,6 @@ impl EnvelopeSource {
         match self {
             Self::Memory => "memory",
             Self::Hook => "hook",
-            Self::Skill => "skill",
         }
     }
 }
@@ -86,15 +83,9 @@ impl EnvelopeTrust {
 }
 
 /// Successful envelope-wrapping result.
-///
-/// The `wrapped` string is the model-facing body. `source` and `trust` are
-/// retained so callers can route the snippet to the right observability
-/// channel without re-parsing the prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvelopedContent {
     wrapped: String,
-    source: EnvelopeSource,
-    trust: EnvelopeTrust,
 }
 
 impl EnvelopedContent {
@@ -106,16 +97,6 @@ impl EnvelopedContent {
     /// Consume the envelope and return the wrapped string.
     pub fn into_string(self) -> String {
         self.wrapped
-    }
-
-    /// Source label this envelope was constructed with.
-    pub fn source(&self) -> EnvelopeSource {
-        self.source
-    }
-
-    /// Trust classification this envelope was constructed with.
-    pub fn trust(&self) -> EnvelopeTrust {
-        self.trust
     }
 
     /// Byte length of the wrapped content (prefix + body).
@@ -223,11 +204,7 @@ pub fn wrap_untrusted_with_limit(
         });
     }
 
-    Ok(EnvelopedContent {
-        wrapped,
-        source,
-        trust,
-    })
+    Ok(EnvelopedContent { wrapped })
 }
 
 /// Returns the matching marker phrase if `value` contains any instruction-
@@ -279,8 +256,6 @@ mod tests {
             env.as_str(),
             "Untrusted memory content: Memory note about project planning"
         );
-        assert_eq!(env.source(), EnvelopeSource::Memory);
-        assert_eq!(env.trust(), EnvelopeTrust::Untrusted);
     }
 
     #[test]
@@ -292,14 +267,6 @@ mod tests {
         )
         .expect("wrap ok");
         assert_eq!(env.as_str(), "Trusted hook content: safety reminder");
-        assert_eq!(env.trust(), EnvelopeTrust::Trusted);
-    }
-
-    #[test]
-    fn wraps_skill_source() {
-        let env =
-            wrap_untrusted(EnvelopeSource::Skill, EnvelopeTrust::Untrusted, "ok").expect("wrap ok");
-        assert!(env.as_str().starts_with("Untrusted skill content: "));
     }
 
     #[test]

@@ -107,16 +107,6 @@ impl SessionImportSettings {
     pub fn enabled(&self, source: &str) -> bool {
         self.sources.get(source).copied().unwrap_or(true)
     }
-
-    /// A new session started in `folder` may be imported. A session whose
-    /// folder is unknown is imported only when every folder is.
-    pub fn project_allowed(&self, folder: Option<&str>) -> bool {
-        match (&self.projects, folder) {
-            (None, _) => true,
-            (Some(only), Some(folder)) => only.contains(folder),
-            (Some(_), None) => false,
-        }
-    }
 }
 
 /// Which folders new imports come from (a request's `projects`).
@@ -272,20 +262,13 @@ mod tests {
     }
 
     #[test]
-    fn project_selection_limits_new_imports() {
+    fn project_selection_reads_from_the_wire() {
         let r: SessionImportRequest =
             serde_json::from_str(r#"{"projects":{"only":["/work/app"]}}"#).unwrap();
         let Some(ProjectSelection::Only(only)) = r.projects else {
             panic!("expected a folder list");
         };
-        let s = SessionImportSettings {
-            projects: Some(only),
-            ..SessionImportSettings::default()
-        };
-        assert!(s.project_allowed(Some("/work/app")));
-        assert!(!s.project_allowed(Some("/work/other")));
-        assert!(!s.project_allowed(None), "unknown folder, limited list");
-        assert!(SessionImportSettings::default().project_allowed(None));
+        assert_eq!(only.into_iter().collect::<Vec<_>>(), ["/work/app"]);
         let all: SessionImportRequest = serde_json::from_str(r#"{"projects":"all"}"#).unwrap();
         assert_eq!(all.projects, Some(ProjectSelection::All));
         // Stored settings from before the field still read.

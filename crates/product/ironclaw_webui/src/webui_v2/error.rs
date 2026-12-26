@@ -25,7 +25,7 @@ pub struct WebUiV2HttpError(ProductSurfaceError);
 
 impl WebUiV2HttpError {
     pub fn into_response_parts(self) -> (StatusCode, WebUiV2HttpErrorBody) {
-        let parts = self.0.into_http_parts();
+        let parts = self.0;
         let status = StatusCode::from_u16(parts.status_code).unwrap_or_else(|_| {
             // Defensive: every call site in `ironclaw_assistant` builds
             // status codes from a fixed table (400/401/403/404/409/429/500/503).

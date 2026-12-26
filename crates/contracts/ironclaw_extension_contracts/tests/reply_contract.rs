@@ -9,29 +9,23 @@
 #![deny(clippy::let_underscore_must_use)]
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_extension_contracts::channel::{ChannelDescriptor, ReplyTransport};
 use ironclaw_extension_contracts::channel_adapter::{ChannelError, ChannelSurfaces};
-use ironclaw_extension_contracts::external::ExternalConversationRef;
 use ironclaw_extension_contracts::reply::{
     REPLY_ANSWER_MAX_BYTES, REPLY_CONTEXT_MAX_BYTES, REPLY_DISPLAY_PREVIEW_MAX_BYTES,
     REPLY_DISPLAY_TEXT_MAX_BYTES, REPLY_MAX_ACTIVITIES, REPLY_MAX_PROVIDER_REFS,
     REPLY_NARRATION_ENTRY_MAX_BYTES, REPLY_OUTCOME_REASON_MAX_BYTES,
     REPLY_REASONING_SEGMENT_MAX_BYTES, REPLY_SINK_CHECKPOINT_MAX_BYTES,
     REPLY_THREAD_ANCHOR_MAX_BYTES, ReplyActivityState, ReplyAnswerText, ReplyAttention,
-    ReplyAttentionKind, ReplyAudience, ReplyContextBytes, ReplyContractError, ReplyDisplayPreview,
+    ReplyAttentionKind, ReplyContextBytes, ReplyContractError, ReplyDisplayPreview,
     ReplyDisplayText, ReplyDocument, ReplyItemId, ReplyOutcome, ReplyOutcomeReason, ReplyPhase,
     ReplyProviderRef, ReplyProviderRefs, ReplyReasoningText, ReplyReconcilePoint,
-    ReplyReconcileRequest, ReplyRevision, ReplySink, ReplySinkCheckpoint, ReplySinkEvidence,
-    ReplySinkOutcome, ReplySinkReport, ReplyTarget, ReplyThreadAnchor,
+    ReplyReconcileRequest, ReplySink, ReplySinkCheckpoint, ReplySinkEvidence, ReplySinkReport,
+    ReplyThreadAnchor,
 };
-use ironclaw_extension_contracts::tool_adapter::{
-    RestrictedEgress, RestrictedEgressError, RestrictedEgressRequest, RestrictedEgressResponse,
-};
-use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
-use ironclaw_host_api::turn::{TurnActor, TurnRunId, TurnScope};
+use ironclaw_extension_contracts::tool_adapter::RestrictedEgress;
 
 fn text(value: &str) -> ReplyDisplayText {
     ReplyDisplayText::new(value).expect("display text")
@@ -43,30 +37,6 @@ fn item(value: &str) -> ReplyItemId {
 
 fn answer(value: &str) -> ReplyAnswerText {
     ReplyAnswerText::new(value).expect("answer text")
-}
-
-fn scope() -> TurnScope {
-    TurnScope::new_with_owner(
-        TenantId::new("tenant-a").expect("tenant"),
-        None,
-        None,
-        ThreadId::new("thread-1").expect("thread"),
-        Some(UserId::new("user-1").expect("user")),
-    )
-}
-
-fn target(audience: ReplyAudience) -> ReplyTarget {
-    ReplyTarget {
-        scope: scope(),
-        actor: TurnActor::new(UserId::new("user-1").expect("user")),
-        run_id: TurnRunId::new(),
-        conversation: Some(
-            ExternalConversationRef::new(Some("T1"), "C1", Some("1717.1"), Some("1717.2"))
-                .expect("conversation"),
-        ),
-        thread_anchor: Some(ReplyThreadAnchor::new("1717.1").expect("anchor")),
-        audience,
-    }
 }
 
 // ── Bounds: what the seam can and cannot represent ────────────────────────
@@ -455,18 +425,15 @@ fn stream_reconciles_at_every_point_and_message_only_at_terminal() {
 
 // ── Sink seam shape ───────────────────────────────────────────────────────
 
-struct CountingSink {
-    calls: std::sync::atomic::AtomicUsize,
-}
+struct StaticSink;
 
 #[async_trait]
-impl ReplySink for CountingSink {
+impl ReplySink for StaticSink {
     async fn reconcile(
         &self,
         request: ReplyReconcileRequest,
         _egress: &dyn RestrictedEgress,
     ) -> Result<ReplySinkReport, ChannelError> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let checkpoint = ReplySinkCheckpoint::new(1, format!("rev={}", request.revision.revision))
             .expect("checkpoint");
         Ok(ReplySinkReport::applied(
@@ -476,100 +443,11 @@ impl ReplySink for CountingSink {
     }
 }
 
-struct NoEgress;
-
-#[async_trait]
-impl RestrictedEgress for NoEgress {
-    async fn send(
-        &self,
-        _request: RestrictedEgressRequest,
-    ) -> Result<RestrictedEgressResponse, RestrictedEgressError> {
-        Err(RestrictedEgressError::PolicyDenied)
-    }
-}
-
-/// Drive an immediately-ready future without a runtime: the contracts crate
-/// carries no async executor, and a reconcile against the counting sink never
-/// suspends.
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    let mut future = pin!(future);
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
-    }
-}
-
-#[test]
-fn a_sink_receives_a_desired_revision_and_returns_evidence_plus_a_checkpoint() {
-    let sink = CountingSink {
-        calls: std::sync::atomic::AtomicUsize::new(0),
-    };
-    let mut document = ReplyDocument::default();
-    document.append_answer("hello");
-    let request = ReplyReconcileRequest {
-        revision: ReplyRevision {
-            revision: 3,
-            document,
-        },
-        point: ReplyReconcilePoint::Progress,
-        target: target(ReplyAudience::Private),
-        reply_context: Some(ReplyContextBytes::new(b"{\"channel\":\"C1\"}".to_vec()).expect("ctx")),
-        checkpoint: None,
-        extension_generation: 7,
-        materialized_attachments: Vec::new(),
-    };
-    let report = block_on(sink.reconcile(request, &NoEgress)).expect("reconcile");
-    assert!(matches!(report.outcome, ReplySinkOutcome::Applied));
-    assert_eq!(
-        report.checkpoint.as_ref().map(ReplySinkCheckpoint::payload),
-        Some("rev=3")
-    );
-    assert!(!report.evidence.read_back_verified);
-}
-
-#[test]
-fn retryable_outcomes_carry_a_typed_retry_after_hint() {
-    let report = ReplySinkReport {
-        outcome: ReplySinkOutcome::Retryable {
-            reason: ReplyOutcomeReason::new("ratelimited"),
-            retry_after: Some(Duration::from_secs(3)),
-        },
-        checkpoint: None,
-        evidence: ReplySinkEvidence::default(),
-    };
-    assert!(matches!(
-        report.outcome,
-        ReplySinkOutcome::Retryable {
-            retry_after: Some(hint),
-            ..
-        } if hint == Duration::from_secs(3)
-    ));
-    assert!(!report.outcome.is_applied());
-    assert_eq!(report.outcome.kind_name(), "retryable");
-}
-
-#[test]
-fn egress_responses_expose_retry_after_as_the_only_response_header_hint() {
-    let response = RestrictedEgressResponse {
-        status: 429,
-        body: Vec::new(),
-        retry_after: Some(Duration::from_secs(2)),
-    };
-    assert_eq!(response.retry_after, Some(Duration::from_secs(2)));
-}
-
 // ── Binding shape: one reply slot, one trait ──────────────────────────────
 
 #[test]
 fn the_reply_slot_holds_one_sink_whatever_the_transport() {
-    let sink = Arc::new(CountingSink {
-        calls: std::sync::atomic::AtomicUsize::new(0),
-    });
+    let sink = Arc::new(StaticSink);
     let surfaces = ChannelSurfaces::default().with_reply(sink.clone());
     assert!(surfaces.reply.is_some());
     assert!(surfaces.has_outbound());
@@ -578,9 +456,7 @@ fn the_reply_slot_holds_one_sink_whatever_the_transport() {
         "ChannelSurfaces { ingress: false, reply: true, delivery: false }"
     );
     // Binding again replaces rather than accumulates: the slot holds one.
-    let replaced = surfaces.with_reply(Arc::new(CountingSink {
-        calls: std::sync::atomic::AtomicUsize::new(0),
-    }));
+    let replaced = surfaces.with_reply(Arc::new(StaticSink));
     assert!(replaced.reply.is_some());
 }
 

@@ -203,72 +203,15 @@ impl RuntimeProfile {
         }
     }
 
-    /// `true` for `Local*` variants. The resolver uses this to refuse local
-    /// profiles on hosted/enterprise deployments.
-    ///
-    /// Exhaustive `match` rather than `matches!` is intentional: this
-    /// predicate gates security-critical deployment boundary checks, and a
-    /// new `RuntimeProfile` variant must force a compile-time decision here
-    /// rather than silently default to `false`.
-    pub const fn is_local(&self) -> bool {
-        match self {
-            Self::LocalSafe | Self::LocalHost | Self::LocalYolo => true,
-            Self::SecureDefault
-            | Self::HostedSafe
-            | Self::HostedDev
-            | Self::HostedYoloTenantScoped
-            | Self::EnterpriseSafe
-            | Self::EnterpriseDev
-            | Self::EnterpriseYoloDedicated
-            | Self::Sandboxed
-            | Self::Experiment => false,
-        }
-    }
-
-    /// `true` for `Hosted*` variants.
-    ///
-    /// Exhaustive `match` for the same reason as [`Self::is_local`].
-    pub const fn is_hosted(&self) -> bool {
-        match self {
-            Self::HostedSafe | Self::HostedDev | Self::HostedYoloTenantScoped => true,
-            Self::SecureDefault
-            | Self::LocalSafe
-            | Self::LocalHost
-            | Self::LocalYolo
-            | Self::EnterpriseSafe
-            | Self::EnterpriseDev
-            | Self::EnterpriseYoloDedicated
-            | Self::Sandboxed
-            | Self::Experiment => false,
-        }
-    }
-
-    /// `true` for `Enterprise*` variants.
-    ///
-    /// Exhaustive `match` for the same reason as [`Self::is_local`].
-    pub const fn is_enterprise(&self) -> bool {
-        match self {
-            Self::EnterpriseSafe | Self::EnterpriseDev | Self::EnterpriseYoloDedicated => true,
-            Self::SecureDefault
-            | Self::LocalSafe
-            | Self::LocalHost
-            | Self::LocalYolo
-            | Self::HostedSafe
-            | Self::HostedDev
-            | Self::HostedYoloTenantScoped
-            | Self::Sandboxed
-            | Self::Experiment => false,
-        }
-    }
-
     /// `true` for any `*Yolo*` variant.
     ///
     /// Yolo variants always require explicit selection and visible disclosure
     /// — the resolver and CLI/settings surfaces enforce that, this method is
     /// just a predicate.
     ///
-    /// Exhaustive `match` for the same reason as [`Self::is_local`]: a new
-    /// yolo-shaped profile must be classified at compile time.
+    /// Exhaustive `match` rather than `matches!` is intentional: a new
+    /// yolo-shaped profile must be classified at compile time rather than
+    /// silently default to `false`.
     pub const fn is_yolo(&self) -> bool {
         match self {
             Self::LocalYolo | Self::HostedYoloTenantScoped | Self::EnterpriseYoloDedicated => true,
@@ -287,9 +230,9 @@ impl RuntimeProfile {
     /// `true` for profiles whose resolved runtime boundary allows
     /// `ApprovalPolicy::Minimal` to bypass approval gates.
     ///
-    /// Exhaustive `match` for the same reason as [`Self::is_local`]: a new
-    /// profile variant must be classified at compile time before it can affect
-    /// Minimal approval bypass.
+    /// Exhaustive `match` rather than `matches!` is intentional: a new profile
+    /// variant must be classified at compile time before it can affect Minimal
+    /// approval bypass.
     pub const fn allows_minimal_approval_bypass(&self) -> bool {
         match self {
             Self::LocalYolo | Self::HostedYoloTenantScoped => true,
@@ -709,37 +652,6 @@ mod tests {
         ] {
             let json = serde_json::to_string(&profile).unwrap();
             assert_eq!(json, format!("\"{}\"", profile.as_str()));
-        }
-    }
-
-    #[test]
-    fn runtime_profile_family_predicates_partition_correctly() {
-        // Each variant belongs to at most one family. Sandboxed/Experiment/
-        // SecureDefault are deployment-agnostic and report false for all.
-        for profile in [
-            RuntimeProfile::SecureDefault,
-            RuntimeProfile::LocalSafe,
-            RuntimeProfile::LocalHost,
-            RuntimeProfile::LocalYolo,
-            RuntimeProfile::HostedSafe,
-            RuntimeProfile::HostedDev,
-            RuntimeProfile::HostedYoloTenantScoped,
-            RuntimeProfile::EnterpriseSafe,
-            RuntimeProfile::EnterpriseDev,
-            RuntimeProfile::EnterpriseYoloDedicated,
-            RuntimeProfile::Sandboxed,
-            RuntimeProfile::Experiment,
-        ] {
-            let families = [
-                profile.is_local(),
-                profile.is_hosted(),
-                profile.is_enterprise(),
-            ];
-            let count = families.iter().filter(|f| **f).count();
-            assert!(
-                count <= 1,
-                "profile {profile:?} matched more than one family: {families:?}"
-            );
         }
     }
 

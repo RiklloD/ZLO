@@ -3873,8 +3873,8 @@ impl RecordingTurnCoordinator {
                 },
             ),
             // Production-faithful: the loop announces only the KIND — the
-            // gate ref never rides a milestone (`.blocked(...)` has no
-            // production caller); the publisher must fetch it from the
+            // gate ref never rides a milestone (production never publishes
+            // `LoopHostMilestoneKind::Blocked`); the publisher must fetch it from the
             // run's durable state at enrichment time.
             (TurnStatus::BlockedApproval, _) => self.publish_milestone(
                 scope,
