@@ -298,19 +298,54 @@ pub(crate) fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
                 || ip.is_multicast()
                 || ip.octets()[0] == 0
                 || is_carrier_grade_nat_v4(ip)
+                || is_special_use_v4(ip)
         }
         IpAddr::V6(ip) => {
-            if let Some(mapped) = ip.to_ipv4_mapped() {
-                return is_private_or_loopback_ip(IpAddr::V4(mapped));
-            }
-            ip.is_loopback()
+            // Native IPv6 classes must be decided before unwrapping an
+            // embedded IPv4 address: `::` and `::1` otherwise become
+            // `0.0.0.0` and `0.0.0.1` through `to_ipv4()`.
+            if ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_unique_local()
                 || ip.is_unicast_link_local()
                 || ip.is_multicast()
                 || is_documentation_v6(ip)
+                || is_special_use_v6(ip)
+            {
+                return true;
+            }
+            if let Some(v4) = ip.to_ipv4() {
+                return is_private_or_loopback_ip(IpAddr::V4(v4));
+            }
+            false
         }
     }
+}
+
+fn is_special_use_v4(ip: std::net::Ipv4Addr) -> bool {
+    let [first, second, third, ..] = ip.octets();
+    // IPv4 benchmarking (198.18.0.0/15), IETF protocol assignments
+    // (192.0.0.0/24), and the reserved Class E range (240.0.0.0/4).
+    (first == 198 && (18..=19).contains(&second))
+        || (first == 192 && second == 0 && third == 0)
+        || first >= 240
+}
+
+fn is_special_use_v6(ip: std::net::Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    let nat64_well_known = segments[0] == 0x0064
+        && segments[1] == 0xff9b
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0
+        && segments[5] == 0;
+    let nat64_local_use = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1;
+    nat64_well_known
+        || nat64_local_use
+        || segments[0] == 0x2002 // 6to4 (2002::/16)
+        || (segments[0] == 0x2001 && segments[1] == 0) // Teredo (2001:0000::/32)
+        || (segments[0] == 0x0100 && segments[1] == 0) // discard (100::/64)
+        || (segments[0] == 0x2001 && segments[1] == 0x0002) // benchmarking (2001:2::/48)
 }
 
 fn is_carrier_grade_nat_v4(ip: std::net::Ipv4Addr) -> bool {
@@ -321,4 +356,67 @@ fn is_carrier_grade_nat_v4(ip: std::net::Ipv4Addr) -> bool {
 fn is_documentation_v6(ip: std::net::Ipv6Addr) -> bool {
     let segments = ip.segments();
     segments[0] == 0x2001 && segments[1] == 0x0db8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_ip_guard_blocks_embedded_and_tunneled_ipv6() {
+        for raw in [
+            "::",
+            "::1",
+            "::127.0.0.1",
+            "::169.254.169.254",
+            "::ffff:127.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2002:a9fe:a9fe::1",
+            "2002:7f00:1::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        ] {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(
+                is_private_or_loopback_ip(ip),
+                "{raw} must be denied by the private-address policy"
+            );
+        }
+    }
+
+    #[test]
+    fn private_ip_guard_blocks_special_ipv4_and_ipv6_ranges() {
+        for raw in [
+            "198.18.0.1",
+            "198.19.255.255",
+            "192.0.0.1",
+            "240.0.0.1",
+            "255.255.255.254",
+            "100::1",
+            "2001:2::1",
+        ] {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(
+                is_private_or_loopback_ip(ip),
+                "{raw} must be denied as a special-use address"
+            );
+        }
+    }
+
+    #[test]
+    fn private_ip_guard_allows_public_addresses() {
+        for raw in [
+            "8.8.8.8",
+            "::ffff:8.8.8.8",
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+        ] {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(
+                !is_private_or_loopback_ip(ip),
+                "{raw} is a legitimate public address"
+            );
+        }
+    }
 }

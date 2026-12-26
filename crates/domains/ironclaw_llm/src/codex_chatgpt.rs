@@ -274,7 +274,7 @@ impl CodexChatGptProvider {
         self.resolved_model
             .get_or_init(|| async {
                 let api_key = self.api_key.read().await.clone();
-                let available = Self::fetch_available_models(&self.client, &self.base_url, &api_key)
+                let available = Self::fetch_available_models(&self.base_url, &api_key)
                     .await;
 
                 let configured = &self.configured_model;
@@ -322,13 +322,32 @@ impl CodexChatGptProvider {
     /// reported `client_version`, so a stale value silently hides models the
     /// account is entitled to. The version is auto-detected from the installed
     /// `codex` binary (see [`codex_client_version`]).
-    async fn fetch_available_models(
-        client: &Client,
-        base_url: &str,
-        api_key: &SecretString,
-    ) -> Vec<String> {
+    async fn fetch_available_models(base_url: &str, api_key: &SecretString) -> Vec<String> {
+        let models_url = format!("{base_url}/models");
+        let validated = match crate::url_check::check_models_url("codex_chatgpt", &models_url).await
+        {
+            Ok(validated) => validated,
+            Err(error) => {
+                tracing::warn!("Refusing Codex model-discovery URL: {error}");
+                return Vec::new();
+            }
+        };
+        let mut builder =
+            crate::config::hardened_client_builder(crate::config::AUXILIARY_REQUEST_TIMEOUT_SECS)
+                .redirect(reqwest::redirect::Policy::none());
+        if let Some((host, addrs)) = &validated.pin {
+            builder = builder.resolve_to_addrs(host, addrs);
+        }
+        let client =
+            match crate::url_check::build_http_client("codex_chatgpt", &models_url, builder) {
+                Ok(client) => client,
+                Err(error) => {
+                    tracing::warn!("Failed to build Codex model-discovery client: {error}");
+                    return Vec::new();
+                }
+            };
         let client_version = codex_client_version().await;
-        let url = format!("{base_url}/models?client_version={client_version}");
+        let url = format!("{models_url}?client_version={client_version}");
         let resp = match client
             .get(&url)
             .bearer_auth(api_key.expose_secret())
@@ -1562,7 +1581,6 @@ mod tests {
 
         let base_url = format!("http://{addr}");
         let models = CodexChatGptProvider::fetch_available_models(
-            &reqwest::Client::new(),
             &base_url,
             &SecretString::from("test-token".to_string()),
         )
@@ -1578,6 +1596,32 @@ mod tests {
             request_line.contains(&format!("client_version={expected}")),
             "expected client_version={expected} in request line; got: {request_line}"
         );
+    }
+
+    #[tokio::test]
+    async fn fetch_available_models_rejects_blocked_urls_before_network_io() {
+        for base_url in [
+            "http://169.254.169.254",
+            "https://[::169.254.169.254]",
+            "https://[64:ff9b::a9fe:a9fe]",
+            "https://[64:ff9b:1::1]",
+            "https://[2002:a9fe:a9fe::1]",
+            "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]",
+        ] {
+            let models = tokio::time::timeout(
+                Duration::from_secs(2),
+                CodexChatGptProvider::fetch_available_models(
+                    base_url,
+                    &SecretString::from("test-token".to_string()),
+                ),
+            )
+            .await
+            .expect("blocked URL must be rejected before network I/O");
+            assert!(
+                models.is_empty(),
+                "blocked model-discovery URL returned models: {base_url}"
+            );
+        }
     }
 
     #[test]

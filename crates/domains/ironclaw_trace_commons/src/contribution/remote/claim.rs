@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -856,6 +856,7 @@ impl ContributionHttpSink for DirectPinnedContributionSink {
             .host_str()
             .ok_or_else(|| ContributionHttpError::new("request URL requires a host"))?
             .to_ascii_lowercase();
+        let host = crate::onboarding::invite::host_only(&host).to_ascii_lowercase();
         let port = url
             .port_or_known_default()
             .ok_or_else(|| ContributionHttpError::new("request URL requires a known port"))?;
@@ -978,6 +979,7 @@ pub(crate) async fn fetch_trace_upload_claim_from_issuer(
                 anyhow::anyhow!("Trace Commons upload token issuer URL requires a host")
             })?
             .to_ascii_lowercase();
+        let host = crate::onboarding::invite::host_only(&host).to_ascii_lowercase();
         let port = parsed.port_or_known_default().ok_or_else(|| {
             anyhow::anyhow!("Trace Commons upload token issuer URL requires a known port")
         })?;
@@ -1164,10 +1166,14 @@ pub(crate) fn validate_trace_upload_claim_issuer_url(
         .host_str()
         .map(str::to_ascii_lowercase)
         .ok_or_else(|| anyhow::anyhow!("Trace Commons upload token issuer URL requires a host"))?;
+    // `host_str()` retains IPv6 brackets. Keep the original spelling for
+    // backwards-compatible allowlists, but validate the bare host so an IPv6
+    // literal cannot skip the IP checks or fail onboarding's bare-host list.
+    let normalized_host = crate::onboarding::invite::host_only(&host).to_ascii_lowercase();
     // Literal-loopback hosts get the same dev exception as the loopback-HTTP
     // invite form in onboarding — otherwise a successful loopback onboarding
     // writes a policy whose claim endpoint can never be used.
-    let loopback_dev = crate::onboarding::invite::is_loopback_host(&host);
+    let loopback_dev = crate::onboarding::invite::is_loopback_host(&normalized_host);
     anyhow::ensure!(
         url.scheme() == "https" || (url.scheme() == "http" && loopback_dev),
         "Trace Commons upload token issuer URL must use https (or http to a loopback host for standalone)"
@@ -1182,10 +1188,10 @@ pub(crate) fn validate_trace_upload_claim_issuer_url(
     );
     if !loopback_dev {
         anyhow::ensure!(
-            !is_internal_trace_upload_claim_issuer_hostname(&host),
+            !is_internal_trace_upload_claim_issuer_hostname(&normalized_host),
             "Trace Commons upload token issuer URL must not use localhost or internal hostnames"
         );
-        if let Ok(ip) = host.parse::<IpAddr>() {
+        if let Ok(ip) = normalized_host.parse::<IpAddr>() {
             anyhow::ensure!(
                 !is_disallowed_trace_upload_claim_issuer_ip(ip),
                 "Trace Commons upload token issuer URL must not use private, local, or reserved IP addresses"
@@ -1197,7 +1203,7 @@ pub(crate) fn validate_trace_upload_claim_issuer_url(
         "Trace Commons upload token issuer URL requires an allowed-host list"
     );
     anyhow::ensure!(
-        allowed_hosts.contains(&host),
+        allowed_hosts.contains(&host) || allowed_hosts.contains(&normalized_host),
         "Trace Commons upload token issuer URL host is not allowlisted"
     );
     Ok(())
@@ -1207,30 +1213,31 @@ pub(crate) async fn resolve_trace_upload_claim_issuer_host(
     host: &str,
     port: u16,
 ) -> anyhow::Result<Vec<SocketAddr>> {
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let normalized_host = crate::onboarding::invite::host_only(host).to_ascii_lowercase();
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((normalized_host.as_str(), port))
         .await
         .with_context(|| {
-            format!("failed to resolve Trace Commons upload token issuer host {host}")
+            format!("failed to resolve Trace Commons upload token issuer host {normalized_host}")
         })?
         .collect();
     anyhow::ensure!(
         !addrs.is_empty(),
-        "Trace Commons upload token issuer host {host} resolved to no addresses"
+        "Trace Commons upload token issuer host {normalized_host} resolved to no addresses"
     );
     // For a literal-loopback host (the standalone exception) the pinned
     // resolution must stay on loopback — anything else is DNS tampering.
-    let loopback_dev = crate::onboarding::invite::is_loopback_host(host);
+    let loopback_dev = crate::onboarding::invite::is_loopback_host(&normalized_host);
     for addr in &addrs {
         if loopback_dev {
             anyhow::ensure!(
                 addr.ip().is_loopback(),
-                "Trace Commons upload token issuer loopback host {host} resolved to non-loopback address"
+                "Trace Commons upload token issuer loopback host {normalized_host} resolved to non-loopback address"
             );
             continue;
         }
         anyhow::ensure!(
             !is_disallowed_trace_upload_claim_issuer_ip(addr.ip()),
-            "Trace Commons upload token issuer host {host} resolved to disallowed address"
+            "Trace Commons upload token issuer host {normalized_host} resolved to disallowed address"
         );
     }
     Ok(addrs)
@@ -1266,17 +1273,37 @@ pub(crate) fn is_disallowed_trace_upload_claim_issuer_ip(ip: IpAddr) -> bool {
                 || (segments[0] & 0xfe00) == 0xfc00
                 || (segments[0] & 0xffc0) == 0xfe80
                 || (segments[0] & 0xff00) == 0xff00
+                || is_ipv6_tunneling_prefix(&v6)
         }
     }
+}
+
+fn is_ipv6_tunneling_prefix(ip: &Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    let nat64_well_known = segments[0] == 0x0064
+        && segments[1] == 0xff9b
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0
+        && segments[5] == 0;
+    let nat64_local_use = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1;
+    nat64_well_known
+        || nat64_local_use
+        || segments[0] == 0x2002 // 6to4 (2002::/16)
+        || (segments[0] == 0x2001 && segments[1] == 0) // Teredo (2001:0000::/32)
 }
 
 pub(crate) fn normalize_trace_upload_claim_issuer_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(v4) => IpAddr::V4(v4),
-        IpAddr::V6(v6) => v6
-            .to_ipv4_mapped()
-            .map(IpAddr::V4)
-            .unwrap_or(IpAddr::V6(v6)),
+        IpAddr::V6(v6) => {
+            // Preserve the native unspecified and loopback addresses before
+            // `to_ipv4()` can turn them into `0.0.0.0` and `0.0.0.1`.
+            if v6.is_unspecified() || v6.is_loopback() {
+                return IpAddr::V6(v6);
+            }
+            v6.to_ipv4().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6))
+        }
     }
 }
 

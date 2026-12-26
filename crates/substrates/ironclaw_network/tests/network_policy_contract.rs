@@ -272,6 +272,28 @@ async fn network_policy_denies_ipv4_mapped_private_ipv6_literals() {
 }
 
 #[tokio::test]
+async fn network_policy_denies_bracketed_ipv6_metadata_urls() {
+    let target = network_target_for_url("https://[::169.254.169.254]/latest/meta-data")
+        .expect("IPv6 URL parses");
+    let enforcer = StaticNetworkPolicyEnforcer::new(NetworkPolicy {
+        allowed_targets: vec![pattern(None, "*", None)],
+        deny_private_ip_ranges: true,
+        max_egress_bytes: Some(1024),
+    });
+
+    let err = enforcer
+        .authorize(NetworkRequest {
+            scope: sample_scope("tenant-a", "user-a"),
+            target,
+            method: NetworkMethod::Get,
+            estimated_bytes: Some(0),
+        })
+        .await
+        .expect_err("bracketed metadata IPv6 must be denied");
+    assert!(err.is_private_target_denied());
+}
+
+#[tokio::test]
 async fn network_policy_requires_egress_estimate_when_limit_is_configured() {
     let enforcer = StaticNetworkPolicyEnforcer::new(NetworkPolicy {
         allowed_targets: vec![pattern(

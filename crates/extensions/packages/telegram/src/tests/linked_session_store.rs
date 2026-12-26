@@ -154,6 +154,41 @@ fn a_v4_mapped_v6_loopback_cannot_walk_past_the_v6_checks() {
 }
 
 #[test]
+fn tunneled_and_compatible_v6_datacenter_addresses_are_refused() {
+    for raw in [
+        "::",
+        "::1",
+        "::127.0.0.1",
+        "::169.254.169.254",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b::7f00:1",
+        "64:ff9b:1::1",
+        "2002:a9fe:a9fe::1",
+        "2002:7f00:1::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    ] {
+        let mut option = ipv4_option(2, Ipv4Addr::new(149, 154, 167, 41), 443);
+        option.ipv6 = SocketAddrV6::new(raw.parse().unwrap(), 443, 0, 0);
+        assert!(
+            validate_dc_option(&option).is_err(),
+            "tunneled or local IPv6 datacenter {raw} must not be dialable"
+        );
+    }
+}
+
+#[test]
+fn public_v6_datacenter_addresses_remain_allowed() {
+    for raw in ["2606:4700:4700::1111", "2001:4860:4860::8888"] {
+        let mut option = ipv4_option(2, Ipv4Addr::new(149, 154, 167, 41), 443);
+        option.ipv6 = SocketAddrV6::new(raw.parse().unwrap(), 443, 0, 0);
+        assert!(
+            validate_dc_option(&option).is_ok(),
+            "public IPv6 datacenter {raw} must remain dialable"
+        );
+    }
+}
+
+#[test]
 fn unique_local_and_link_local_v6_are_refused() {
     for leading in [0xfc00u16, 0xfd00, 0xfe80] {
         let mut option = ipv4_option(2, Ipv4Addr::new(149, 154, 167, 41), 443);

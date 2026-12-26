@@ -78,7 +78,12 @@ fn network_target_for_url_inner(raw: &str) -> Result<NetworkTarget, NetworkTarge
     let host = url
         .host_str()
         .filter(|host| !host.trim().is_empty())
-        .ok_or(NetworkTargetUrlError::MissingHost)?
+        .ok_or(NetworkTargetUrlError::MissingHost)?;
+    // `url::Url::host_str()` retains IPv6 brackets; the policy and resolver
+    // both expect a bare IP or hostname.
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
         .to_ascii_lowercase();
     Ok(NetworkTarget {
         scheme,

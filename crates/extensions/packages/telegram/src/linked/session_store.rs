@@ -477,11 +477,6 @@ fn validate_ipv4(address: &Ipv4Addr) -> Result<(), &'static str> {
 }
 
 fn validate_ipv6(address: &Ipv6Addr) -> Result<(), &'static str> {
-    // A v4-mapped address dials the embedded IPv4, so it is judged as IPv4 —
-    // otherwise `::ffff:127.0.0.1` would walk straight past the v6 checks.
-    if let Some(mapped) = address.to_ipv4_mapped() {
-        return validate_ipv4(&mapped);
-    }
     if address.is_unspecified() {
         return Err("datacenter address is unspecified");
     }
@@ -490,6 +485,14 @@ fn validate_ipv6(address: &Ipv6Addr) -> Result<(), &'static str> {
     }
     if address.is_multicast() {
         return Err("datacenter address is multicast");
+    }
+    if is_ipv6_tunneling_prefix(address) {
+        return Err("datacenter address uses a tunneling prefix");
+    }
+    // IPv4-mapped and IPv4-compatible addresses dial the embedded IPv4, so
+    // judge them as IPv4 after the native `::`/`::1` checks above.
+    if let Some(v4) = address.to_ipv4() {
+        return validate_ipv4(&v4);
     }
     let leading = address.segments()[0];
     // `Ipv6Addr::is_unique_local` / `is_unicast_link_local` are still unstable,
@@ -501,6 +504,21 @@ fn validate_ipv6(address: &Ipv6Addr) -> Result<(), &'static str> {
         return Err("datacenter address is link-local");
     }
     Ok(())
+}
+
+fn is_ipv6_tunneling_prefix(address: &Ipv6Addr) -> bool {
+    let segments = address.segments();
+    let nat64_well_known = segments[0] == 0x0064
+        && segments[1] == 0xff9b
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0
+        && segments[5] == 0;
+    let nat64_local_use = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1;
+    nat64_well_known
+        || nat64_local_use
+        || segments[0] == 0x2002 // 6to4 (2002::/16)
+        || (segments[0] == 0x2001 && segments[1] == 0) // Teredo (2001:0000::/32)
 }
 
 impl Session for IronclawSession {
