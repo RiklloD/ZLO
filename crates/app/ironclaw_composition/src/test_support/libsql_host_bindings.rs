@@ -12,7 +12,6 @@ pub fn libsql_host_bindings_for_test(
     owner_id: impl Into<String>,
     db: Arc<libsql::Database>,
     database_path_or_url: impl Into<String>,
-    auth_token: Option<ironclaw_secrets::SecretMaterial>,
     secret_master_key: ironclaw_secrets::SecretMaterial,
 ) -> Result<RebornHostBindings, RebornBuildError> {
     crate::input::libsql_host_bindings_for_test(
@@ -20,7 +19,6 @@ pub fn libsql_host_bindings_for_test(
         owner_id,
         db,
         database_path_or_url,
-        auth_token,
         secret_master_key,
     )
 }
@@ -55,13 +53,11 @@ pub fn libsql_host_bindings_with_resolved_secret_master_key_for_test(
     owner_id: impl Into<String>,
     db: Arc<libsql::Database>,
     database_path_or_url: impl Into<String>,
-    auth_token: Option<ironclaw_secrets::SecretMaterial>,
 ) -> Result<RebornHostBindings, RebornBuildError> {
     crate::input::libsql_host_bindings_with_resolved_secret_master_key_for_test(
         profile,
         owner_id,
         db,
         database_path_or_url,
-        auth_token,
     )
 }

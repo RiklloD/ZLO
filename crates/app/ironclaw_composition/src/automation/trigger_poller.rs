@@ -318,16 +318,6 @@ mod tests {
         assert_eq!(settings.worker, TriggerPollerWorkerConfig::default());
     }
 
-    #[test]
-    fn trigger_poller_enabled_preserves_default_worker_without_jitter() {
-        let settings = TriggerPollerSettings::enabled();
-
-        assert!(settings.enabled);
-        assert_eq!(settings.startup_jitter_max, Duration::ZERO);
-        assert_eq!(settings.tick_jitter_max, Duration::ZERO);
-        assert_eq!(settings.worker, TriggerPollerWorkerConfig::default());
-    }
-
     #[tokio::test]
     async fn trigger_poller_runtime_handle_aborts_when_join_times_out() {
         let cancel = CancellationToken::new();

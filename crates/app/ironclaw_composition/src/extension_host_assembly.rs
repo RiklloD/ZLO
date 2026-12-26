@@ -769,15 +769,6 @@ pub(crate) async fn build_runtime_channel_host(
     Some(started)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn start_channel_host_from_stores(
-    services: &RebornRuntimeStores,
-    wiring: ChannelHostAssemblyWiring,
-) -> Option<Arc<ironclaw_extension_host::channel_host::GenericChannelHostAssembly>> {
-    let source = channel_host_source(services)?;
-    Some(start_channel_host(&source, wiring).assembly)
-}
-
 #[cfg(test)]
 mod tests {
     use super::normalize_connect_link_base_url;

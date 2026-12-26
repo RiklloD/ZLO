@@ -6,8 +6,8 @@
 //! public surface is visible at a glance without wading through implementation
 //! bodies:
 //!
-//! 1. [`budget_gateway`] — [`BudgetTestGateway`], [`FailingTestGateway`],
-//!    [`ScriptedReply`] — scripted model responses with configurable token
+//! 1. [`budget_gateway`] — [`BudgetTestGateway`], [`ScriptedReply`] —
+//!    scripted model responses with configurable token
 //!    counts for `RebornRuntimeInput::with_model_gateway_override` tests.
 //! 2. [`oauth_product_auth`] — [`ScriptedOAuthTokenEgress`],
 //!    [`OAuthProductAuthTestBundle`], `build_oauth_product_auth_for_test`,
@@ -48,13 +48,13 @@
 //!     the production `create_refreshing_capability_port` factory
 //!     (all wrap layers) driven with harness-injectable parts (harness-port-seam
 //!     P1 seam).
-//! 13. [`standalone_capability_io`] — `staged_capability_io_for_test`, the
-//!     production `StagedCapabilityIo` constructor (`capability_wiring`'s
+//! 13. [`standalone_capability_io`] —
+//!     `staged_capability_io_with_observer_for_test`, the production
+//!     `StagedCapabilityIo` constructor (`capability_wiring`'s
 //!     `new_with_durable_previews` call), for durable tool-result projection
 //!     coverage (issue #5838).
-//! 14. [`result_read`] — `wrap_result_read_capability_for_test`, the
-//!     production `result_read` synthetic-capability wrap, for the same
-//!     durable tool-result projection coverage (issue #5838).
+//! 14. [`result_read`]: `RESULT_READ_CAPABILITY_ID`, for the same durable
+//!     tool-result projection coverage (issue #5838).
 //! 15. [`channel_connection`] — [`ChannelConnectionTestBundle`],
 //!     `build_channel_connection_for_test` — the REAL generic
 //!     channel-connection service (§6.4) + OAuth-callback-shaped identity
@@ -230,7 +230,6 @@ pub async fn subagent_delivery_test_parts(
 mod automation;
 mod budget_gateway;
 mod capability_io;
-#[cfg(feature = "test-support")]
 #[path = "channel_connection_tests.rs"]
 mod channel_connection;
 mod durable;
@@ -241,7 +240,6 @@ mod project_create;
 mod projection;
 mod refreshing_capability_port;
 mod result_read;
-#[cfg(feature = "test-support")]
 mod session_channel;
 mod skill_activation;
 mod standalone_boot;
@@ -249,27 +247,18 @@ mod trace_capture;
 mod trigger_materializer;
 mod user_profile;
 
-#[cfg(feature = "test-support")]
 pub use automation::{
     rebind_standalone_trigger_source_turn_state_for_test,
     standalone_automation_product_service_for_test, standalone_trigger_active_run_lookup_for_test,
 };
-pub use budget_gateway::{
-    BudgetTestGateway, FailingTestGateway, ScriptedReply, assistant_reply_without_text_for_test,
-};
-#[cfg(feature = "test-support")]
-pub use capability_io::{
-    staged_capability_io_for_test, staged_capability_io_with_observer_for_test,
-};
-#[cfg(feature = "test-support")]
+pub use budget_gateway::{BudgetTestGateway, ScriptedReply, assistant_reply_without_text_for_test};
+pub use capability_io::staged_capability_io_with_observer_for_test;
 pub use channel_connection::{
     ChannelConnectionTestBundle, ChannelConnectionTestConfig, build_channel_connection_for_test,
 };
-#[cfg(feature = "test-support")]
 pub use durable::{
     extension_management_for_test, open_standalone_extension_installation_store_for_test,
 };
-#[cfg(feature = "test-support")]
 pub use durable::{
     open_standalone_approval_request_store_for_test,
     open_standalone_approval_settings_stores_for_test,
@@ -288,96 +277,32 @@ pub use oauth_product_auth::{
     build_oauth_product_auth_with_identity_for_test,
     handle_oauth_callback_with_channel_identity_binding_for_test,
 };
-#[cfg(feature = "test-support")]
 pub use outbound_delivery::{
     OUTBOUND_DELIVERY_TARGETS_LIST_CAPABILITY_ID, OUTBOUND_NOTIFICATION_CHANNELS_SET_CAPABILITY_ID,
 };
-#[cfg(feature = "test-support")]
 pub use project_create::PROJECT_CREATE_CAPABILITY_ID;
+pub use projection::build_product_event_stream_for_test;
 #[cfg(feature = "test-support")]
-pub use projection::{build_product_event_stream_for_test, runtime_event_sink_for_test};
-#[cfg(feature = "test-support")]
+pub use projection::runtime_event_sink_for_test;
 pub use refreshing_capability_port::{
     ExtensionManagementTestHandle, RefreshingCapabilityPortTestParts,
     build_extension_management_for_test, create_refreshing_capability_port_for_test,
     scoped_workspace_mount_view_for_test,
 };
-#[cfg(feature = "test-support")]
-pub use result_read::{RESULT_READ_CAPABILITY_ID, wrap_result_read_capability_for_test};
-#[cfg(feature = "test-support")]
+pub use result_read::RESULT_READ_CAPABILITY_ID;
 pub use session_channel::{TEST_SESSION_EXTENSION_ID, with_test_authenticated_session_channel};
-#[cfg(feature = "test-support")]
 pub use skill_activation::{
     SKILL_ACTIVATE_CAPABILITY_ID, SkillActivationTestSource, build_skill_context_source_for_test,
 };
 pub use standalone_boot::STANDALONE_DB_FILENAME;
 pub use standalone_boot::build_secret_store_for_test;
-#[cfg(feature = "test-support")]
 pub use standalone_boot::{
     build_approval_gate_evidence_for_test, build_default_database_roots_for_test,
     mount_database_roots_for_test,
 };
-#[cfg(feature = "test-support")]
 pub use trace_capture::{
     operator_metered_model_provider_for_test, operator_metered_runtime_event_sink_for_test,
     operator_metrics_turn_event_sink_for_test, trace_capture_turn_event_sink_for_test,
 };
-#[cfg(feature = "test-support")]
 pub use trigger_materializer::materialize_trigger_prompt_for_test;
-#[cfg(feature = "test-support")]
 pub use user_profile::build_user_profile_source_for_test;
-
-/// Expose the production skill mount views so a test can compare the read and write sides.
-///
-/// They must resolve `/skills` to the same tree. When they did not, `skill_install` wrote to the
-/// database and discovery listed the host disk, and an agent-installed skill was invisible forever
-/// (nearai/ironclaw#7168). Comparing the views directly is the cheapest guard that names the
-/// divergence, and neither view is public outside this crate.
-pub fn production_skill_management_mount_view_for_test(
-    scope: &ironclaw_host_api::resource::ResourceScope,
-) -> Result<ironclaw_host_api::mount::MountView, ironclaw_host_api::error::HostApiError> {
-    crate::factory::production_backend_assembly::production_skill_management_mount_view(scope)
-}
-
-/// Read-side counterpart of [`production_skill_management_mount_view_for_test`].
-pub fn production_skill_context_mount_view_for_test(
-    scope: &ironclaw_host_api::resource::ResourceScope,
-) -> Result<ironclaw_host_api::mount::MountView, ironclaw_host_api::error::HostApiError> {
-    crate::factory::production_backend_assembly::production_skill_context_mount_view(scope)
-}
-
-/// The filesystem tools' mount view for a run, including the read-only skill paths.
-///
-/// Exposed so a test can pin that `read_file` can reach a SKILL.md and cannot write one.
-pub fn capability_workspace_mounts_with_skills_for_test(
-    workspace_mounts: ironclaw_host_api::mount::MountView,
-    scope: &ironclaw_host_api::resource::ResourceScope,
-) -> Result<ironclaw_host_api::mount::MountView, ironclaw_host_api::error::HostApiError> {
-    crate::runtime::capability_host::with_read_only_skill_paths_for_test(workspace_mounts, scope)
-}
-
-/// Expose the production database composite so a test can assert what production actually mounts.
-///
-/// Used to pin that `/system/skills` is seeded with the bundled skills on the Postgres path, which
-/// shipped empty.
-pub fn production_database_root_filesystem_for_test<F>(
-    backend: std::sync::Arc<F>,
-    backend_id: &str,
-) -> Result<std::sync::Arc<ironclaw_filesystem::CompositeRootFilesystem>, crate::RebornBuildError>
-where
-    F: ironclaw_filesystem::RootFilesystem + 'static,
-{
-    crate::filesystem_assembly::production_database_root_filesystem(backend, backend_id)
-}
-
-/// Read-side skill mounts for the local-dev / local-storage / hosted-single-tenant shapes.
-///
-/// A separate seam because those shapes take a different branch: they supply their own
-/// `workspace_filesystems`, so they never reach the view above. That is how #7168 survived its first
-/// fix — the fix landed on the branch only hosted multi-tenant Postgres takes, while local-dev kept
-/// reading the host disk. Both readers need a parity guard against the same writer.
-pub fn db_backed_skill_context_mount_view_for_test(
-    scope: &ironclaw_host_api::resource::ResourceScope,
-) -> Result<ironclaw_host_api::mount::MountView, ironclaw_host_api::error::HostApiError> {
-    crate::runtime_mounts::db_backed_skill_context_mount_view(scope)
-}

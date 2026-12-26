@@ -312,9 +312,6 @@ async fn runtime_with_ironhub_shared_key_builds_link_service_and_public_register
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
     use ironclaw_extension_manager::ironhub::RebornIronHubRuntime;
     assert!(runtime.ironhub_runtime_http_egress().is_some());
-    drop(runtime.ironhub_skill_management());
-    drop(runtime.ironhub_extension_management());
-    drop(runtime.ironhub_link_state());
     assert_eq!(
         runtime.ironhub_manifest_url().as_str(),
         ironclaw_extension_manager::ironhub::IronhubManifestUrl::default().as_str()
@@ -332,7 +329,4 @@ async fn runtime_with_ironhub_shared_key_builds_link_service_and_public_register
         ironclaw_operator::ironhub_link_serve::IRONHUB_REGISTER_PATH
     );
     drop(product_surface);
-    drop(mount);
-
-    drop(runtime);
 }

@@ -1,11 +1,12 @@
 //! Config-driven memory provider factory (issue #3537 / #5264).
 //!
 //! This is the memory analog of `ironclaw_embeddings::factory::create_provider`:
-//! a pure-data connection config + a runtime [`MemoryProviderDeps`] struct feed an
+//! a pure-data connection config + a runtime [`MemoryProviderDeps`] struct feed a
 //! function that `match`es the resolved [`MemoryProviderBinding`] and builds the
-//! matching concrete [`MemoryService`] — native (filesystem) or a third party
-//! (currently mem0, over its real `reqwest` transport). Missing credentials or an
-//! unknown id yield `None` (fail-closed), exactly like the embeddings factory.
+//! bound third party's concrete `MemoryService` (currently mem0, over its real
+//! `reqwest` transport); native is resolved per-invocation by the resolver.
+//! Missing credentials or an unknown id register nothing (fail-closed), like the
+//! embeddings factory.
 //!
 //! Composition is the one layer that may name concrete provider crates
 //! (`ironclaw_memory_native`, `ironclaw_memory_mem0`); `ironclaw_host_runtime`'s
@@ -23,20 +24,14 @@ use std::sync::Arc;
 
 use ironclaw_extension_contracts::memory::{MemoryDescriptor, MemoryScheduledTrigger};
 use ironclaw_extension_registry::ExtensionPackage;
-use ironclaw_filesystem::RootFilesystem;
 use ironclaw_host_runtime::memory_binding::{MemoryBindingPolicy, MemoryProviderBinding};
 use ironclaw_host_runtime::memory_native_extension as memory_extension;
 use ironclaw_host_runtime::memory_provider::MemoryServiceResolver;
 use ironclaw_host_runtime::{FirstPartyCapabilityHandler, NativeMemoryToolHandler};
-#[cfg(any(test, feature = "memory-mem0"))]
+#[cfg(feature = "memory-mem0")]
 use ironclaw_memory::MemoryService;
-use ironclaw_memory::PromptWriteSafetyEventSink;
-#[cfg(all(test, feature = "memory-mem0"))]
-use ironclaw_memory_mem0::MEM0_MEMORY_EXTENSION_ID;
 #[cfg(feature = "memory-mem0")]
 use ironclaw_memory_mem0::{Mem0Config, Mem0HttpTransport, Mem0MemoryService, Mem0Transport};
-#[cfg(test)]
-use ironclaw_memory_native::NativeMemoryService;
 #[cfg(feature = "memory-mem0")]
 use secrecy::ExposeSecret;
 use secrecy::SecretString;
@@ -79,19 +74,9 @@ impl std::fmt::Debug for Mem0ConnectionConfig {
 
 /// Runtime wiring the memory provider factory needs (the `ProviderDeps` analog).
 ///
-/// Each field is consulted only by the matching arm: `filesystem` /
-/// `prompt_write_safety_sink` by the native arm, `mem0` / `mem0_transport_override`
-/// by the mem0 arm. The startup wiring builds only third-party providers (native
-/// is resolved per-invocation by the resolver), so it leaves `filesystem` /
-/// `prompt_write_safety_sink` as `None`; see [`MemoryProviderDeps::for_third_party`].
+/// Both fields belong to the mem0 arm: the factory builds only third-party
+/// providers, native is resolved per-invocation by the resolver.
 pub struct MemoryProviderDeps {
-    /// Native-arm filesystem. `None` when the factory builds only third-party
-    /// (REST) providers — the startup path, where the resolver builds native
-    /// per-invocation with the request filesystem instead.
-    pub filesystem: Option<Arc<dyn RootFilesystem>>,
-    /// Native-arm prompt-write safety sink. `None` at startup (the native arm is
-    /// not built there); the resolver supplies it per-invocation.
-    pub prompt_write_safety_sink: Option<Arc<dyn PromptWriteSafetyEventSink>>,
     /// mem0 connection settings for the mem0 arm.
     pub mem0: Mem0ConnectionConfig,
     /// Test seam: a pre-built mem0 transport (an in-memory mock). Production
@@ -108,64 +93,11 @@ impl MemoryProviderDeps {
     /// (native is per-invocation), no transport override (build the real one).
     pub fn for_third_party(mem0: Mem0ConnectionConfig) -> Self {
         Self {
-            filesystem: None,
-            prompt_write_safety_sink: None,
             mem0,
             #[cfg(feature = "memory-mem0")]
             mem0_transport_override: None,
         }
     }
-}
-
-/// Build the provider for a resolved [`MemoryProviderBinding`],
-/// or `None` (fail-closed).
-///
-/// - `Native` → the host-bundled [`NativeMemoryService`] over `deps.filesystem`
-///   (used by this factory's tests and any eager-native caller; the startup
-///   wiring resolves native per-invocation through the resolver, so it does not
-///   route native here). `None` if no filesystem was supplied.
-/// - `ThirdParty(id)` → the matching provider — currently only the mem0 id — from
-///   its connection config over its real transport (or an injected mock). An
-///   unknown id, or missing/invalid mem0 connection settings, yield `None`.
-/// - `Disabled` → `None`.
-#[cfg(test)]
-pub(crate) fn create_provider(
-    binding: &MemoryProviderBinding,
-    deps: &MemoryProviderDeps,
-) -> Option<Arc<dyn MemoryService>> {
-    match binding {
-        MemoryProviderBinding::Native => deps.filesystem.clone().map(|filesystem| {
-            Arc::new(NativeMemoryService::from_filesystem(
-                filesystem,
-                deps.prompt_write_safety_sink.clone(),
-            )) as Arc<dyn MemoryService>
-        }),
-        MemoryProviderBinding::ThirdParty { extension_id } => {
-            create_third_party_provider(extension_id.as_str(), deps)
-        }
-        MemoryProviderBinding::Disabled => None,
-    }
-}
-
-#[cfg(test)]
-fn create_third_party_provider(
-    extension_id: &str,
-    deps: &MemoryProviderDeps,
-) -> Option<Arc<dyn MemoryService>> {
-    #[cfg(feature = "memory-mem0")]
-    if extension_id == MEM0_MEMORY_EXTENSION_ID {
-        return create_mem0_provider(deps).map(|provider| provider as Arc<dyn MemoryService>);
-    }
-    // No provider is registered for this third-party id — or the `memory-mem0`
-    // feature is not compiled in — so the memory binding fails closed.
-    #[cfg(not(feature = "memory-mem0"))]
-    let _ = deps;
-    tracing::warn!(
-        target: LOG_TARGET,
-        extension_id,
-        "no memory provider is registered for this third-party extension id (or the `memory-mem0` feature is not compiled in); the memory binding fails closed"
-    );
-    None
 }
 
 #[cfg(feature = "memory-mem0")]
@@ -475,48 +407,6 @@ impl FirstPartyCapabilityHandler for Mem0MemoryToolHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironclaw_filesystem::InMemoryBackend;
-    use ironclaw_host_api::ids::ExtensionId;
-
-    #[cfg(feature = "memory-mem0")]
-    fn mem0_binding() -> MemoryProviderBinding {
-        MemoryProviderBinding::ThirdParty {
-            extension_id: ExtensionId::new(MEM0_MEMORY_EXTENSION_ID).unwrap(),
-        }
-    }
-
-    #[test]
-    fn native_binding_builds_native_when_a_filesystem_is_supplied() {
-        let deps = MemoryProviderDeps {
-            filesystem: Some(Arc::new(InMemoryBackend::new())),
-            prompt_write_safety_sink: None,
-            mem0: Mem0ConnectionConfig::default(),
-            #[cfg(feature = "memory-mem0")]
-            mem0_transport_override: None,
-        };
-        assert!(create_provider(&MemoryProviderBinding::Native, &deps).is_some());
-    }
-
-    #[test]
-    fn native_binding_without_a_filesystem_fails_closed() {
-        let deps = MemoryProviderDeps::for_third_party(Mem0ConnectionConfig::default());
-        assert!(create_provider(&MemoryProviderBinding::Native, &deps).is_none());
-    }
-
-    #[test]
-    fn disabled_binding_is_none() {
-        let deps = MemoryProviderDeps::for_third_party(Mem0ConnectionConfig::default());
-        assert!(create_provider(&MemoryProviderBinding::Disabled, &deps).is_none());
-    }
-
-    #[cfg(feature = "memory-mem0")]
-    #[test]
-    fn mem0_binding_without_credentials_fails_closed() {
-        // The mem0 id is recognized, but with no base URL / API key and no
-        // injected transport there is nothing to build → None (fail-closed).
-        let deps = MemoryProviderDeps::for_third_party(Mem0ConnectionConfig::default());
-        assert!(create_provider(&mem0_binding(), &deps).is_none());
-    }
 
     #[cfg(feature = "memory-mem0")]
     #[test]
@@ -526,7 +416,7 @@ mod tests {
             api_key: Some(SecretString::from("m0-key".to_string())),
             app_id: None,
         });
-        assert!(create_provider(&mem0_binding(), &deps).is_none());
+        assert!(create_mem0_provider(&deps).is_none());
     }
 
     #[cfg(feature = "memory-mem0")]
@@ -538,30 +428,7 @@ mod tests {
             api_key: Some(SecretString::from("m0-key".to_string())),
             app_id: Some("ironclaw-test".to_string()),
         });
-        assert!(create_provider(&mem0_binding(), &deps).is_some());
-    }
-
-    #[cfg(feature = "memory-mem0")]
-    #[test]
-    fn mem0_binding_with_a_local_base_url_and_no_key_builds_a_provider() {
-        // The default self-hosted mem0 OSS deployment: a localhost base URL and NO
-        // API key (the server runs with AUTH_DISABLED=true). The key is optional,
-        // so this must build a provider rather than fail closed.
-        let deps = MemoryProviderDeps::for_third_party(Mem0ConnectionConfig {
-            base_url: Some("http://localhost:8888".to_string()),
-            api_key: None,
-            app_id: None,
-        });
-        assert!(create_provider(&mem0_binding(), &deps).is_some());
-    }
-
-    #[test]
-    fn unknown_third_party_id_fails_closed() {
-        let deps = MemoryProviderDeps::for_third_party(Mem0ConnectionConfig::default());
-        let binding = MemoryProviderBinding::ThirdParty {
-            extension_id: ExtensionId::new("acme.honcho").unwrap(),
-        };
-        assert!(create_provider(&binding, &deps).is_none());
+        assert!(create_mem0_provider(&deps).is_some());
     }
 
     /// Binding-shape regression for the resolved provider: `Disabled` and an

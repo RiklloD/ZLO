@@ -85,10 +85,6 @@ use refreshing_capability_port::{
 };
 
 #[cfg(feature = "test-support")]
-pub(super) use ironclaw_loop_host::wrap_result_read_capability_for_test;
-/// Test-only bridge (result_read seam, issue #5838), co-located with the
-/// capability it wraps and re-exported here for the `runtime` caller.
-#[cfg(feature = "test-support")]
 pub(super) use refreshing_capability_port::create_refreshing_capability_port_for_test;
 
 pub(super) struct CapabilityPortWiring {
@@ -312,14 +308,6 @@ fn with_read_only_skill_paths(
         }
     }
     MountView::new(mounts)
-}
-
-#[cfg(feature = "test-support")]
-pub(crate) fn with_read_only_skill_paths_for_test(
-    workspace_mounts: MountView,
-    scope: &ResourceScope,
-) -> Result<MountView, ironclaw_host_api::error::HostApiError> {
-    with_read_only_skill_paths(workspace_mounts, scope)
 }
 
 #[async_trait::async_trait]
@@ -660,8 +648,8 @@ impl StagedCapabilityIo {
 
 /// Test-support constructor wired exactly like production's
 /// `capability_wiring` (`new_with_durable_previews`): durable previews over
-/// the caller's `thread_service` and `fallback_user_id`, no trajectory
-/// observer. Returns two `Arc` clones of ONE underlying io object -- input
+/// the caller's `thread_service` and `fallback_user_id`, plus an optional
+/// trajectory observer. Returns two `Arc` clones of ONE underlying io object -- input
 /// resolver and result writer MUST stay two views of the same object so a
 /// call's input-ref and result-ref correlate by `call_id`.
 ///
@@ -669,25 +657,6 @@ impl StagedCapabilityIo {
 /// instead of the ephemeral `ProductLiveCapabilityIo` test double, which
 /// never persists a durable record. For tests only -- gated behind
 /// `test-support`, ships zero bytes in production builds.
-#[cfg(feature = "test-support")]
-pub(super) fn staged_capability_io_for_test(
-    thread_service: Arc<dyn SessionThreadService>,
-    fallback_user_id: UserId,
-) -> (
-    Arc<dyn LoopCapabilityInputResolver>,
-    Arc<dyn LoopCapabilityResultWriter>,
-) {
-    let io = Arc::new(StagedCapabilityIo::new_with_durable_previews(
-        Arc::new(CapabilityDisplayPreviewStore::default()),
-        thread_service,
-        fallback_user_id,
-        None,
-    ));
-    let input_resolver: Arc<dyn LoopCapabilityInputResolver> = io.clone();
-    let result_writer: Arc<dyn LoopCapabilityResultWriter> = io;
-    (input_resolver, result_writer)
-}
-
 #[cfg(feature = "test-support")]
 pub(super) fn staged_capability_io_with_observer_for_test(
     thread_service: Arc<dyn SessionThreadService>,

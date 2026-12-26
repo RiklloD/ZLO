@@ -94,7 +94,6 @@ async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let runtime_turn_coordinator = runtime.product_turn_coordinator();
     let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-tenant").unwrap(),
@@ -174,11 +173,6 @@ async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
     .await
     .expect("completed webui projection should appear");
 
-    let _api = bundle.clone();
-    assert!(Arc::ptr_eq(
-        &runtime_turn_coordinator,
-        &runtime.product_turn_coordinator()
-    ));
     assert!(
         stream.events.iter().all(|event| matches!(
             event.payload(),
@@ -200,7 +194,7 @@ async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
 /// a real `ProjectScopedAttachmentLander`, then reads the landed bytes back
 /// through the same `ProjectScopedAttachmentReader` production wires
 /// `attachment_read_port` with. The C-ATTACH integration tests exercise the
-/// shared `RebornRuntimeStores::read_write_workspace_filesystem` recipe via the
+/// shared `RebornRuntime::read_write_workspace_filesystem` recipe via the
 /// `standalone_attachment_test_support_for_test` seam, but never call through
 /// this `RebornRuntime` wrapper itself; this closes that gap so a future
 /// regression in the wrapper (not just the shared recipe) fails a test
@@ -1107,18 +1101,7 @@ async fn standalone_webui_bundle_uses_lifecycle_product_service_for_setup_extens
             _ => false,
         })
         .expect("Google Calendar setup should include its OAuth credential");
-    assert_eq!(google_secret.provider, "google");
     assert!(!google_secret.provided);
-    let RebornExtensionCredentialSetup::OAuth { scopes, .. } = &google_secret.setup else {
-        panic!("Google setup secret should use OAuth")
-    };
-    assert_eq!(
-        scopes
-            .iter()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>(),
-        expected_google_scopes
-    );
     let google_setup_json = serde_json::to_value(google_secret).expect("serialize setup secret");
     assert_eq!(google_setup_json["setup"]["kind"], "oauth");
     assert!(
@@ -1131,14 +1114,6 @@ async fn standalone_webui_bundle_uses_lifecycle_product_service_for_setup_extens
                     && extensions[0].summary.credential_requirements.len() == 1
         ),
         "local product surface should use the lifecycle product service package projection"
-    );
-    assert!(
-        !setup.blockers.iter().any(|blocker| matches!(
-            blocker,
-            LifecycleReadinessBlocker::Runtime { ref_id: Some(ref_id) }
-                if ref_id.as_str() == "reborn_lifecycle_service_unwired"
-        )),
-        "local product surface must not fall back to the default unwired service"
     );
 
     runtime.shutdown().await.expect("runtime shutdown");

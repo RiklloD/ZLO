@@ -142,9 +142,9 @@ pub use result_preview::{
     FirstLook, FirstLookResultPreview, RESULT_PREVIEW_MAX_BYTES, first_look_result_preview,
     result_reference_observation,
 };
-pub use result_read::{RESULT_READ_CAPABILITY_ID, result_read_capability};
 #[cfg(feature = "test-support")]
-pub use result_read::{RESULT_READ_CAPABILITY_ID_FOR_TEST, wrap_result_read_capability_for_test};
+pub use result_read::RESULT_READ_CAPABILITY_ID_FOR_TEST;
+pub use result_read::{RESULT_READ_CAPABILITY_ID, result_read_capability};
 pub use skill_activation::{
     DEFAULT_MAX_ACTIVE_SKILLS, DEFAULT_MAX_SKILL_CONTEXT_TOKENS, FirstPartySelectableSkillsRuntime,
     FirstPartySkillsExtension, FirstPartySkillsExtensionError, FirstPartySkillsExtensionHandles,

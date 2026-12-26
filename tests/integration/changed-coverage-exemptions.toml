@@ -309,7 +309,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/runtime.rs"
-lines = [351]
+lines = [349]
 owner = "@nearai/reborn"
 reason = "Function parameter declaration; only the turn type path changed. Not executable, so the file contributes no instrumented lines."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -497,16 +497,8 @@ issue = "https://github.com/nearai/ironclaw/issues/6963"
 review_after = "2026-10-31"
 
 [[exemption]]
-path = "crates/loop/ironclaw_loop_host/src/result_read.rs"
-lines = [39, 42, 45]
-owner = "@nearai/reborn"
-reason = "Type-path repoint only: `ironclaw_turns::X` -> `ironclaw_loop_contracts::X` on a declaration or expression fragment inside an instrumented span. The line's behavior, and its integration-tier coverage state, are identical before and after WS1.2."
-issue = "https://github.com/nearai/ironclaw/issues/6963"
-review_after = "2026-10-31"
-
-[[exemption]]
 path = "crates/app/ironclaw_composition/src/lib.rs"
-lines = [618]
+lines = [609]
 owner = "@nearai/reborn"
 reason = "Type-path repoint only: `ironclaw_turns::X` -> `ironclaw_loop_contracts::X` on a declaration or expression fragment inside an instrumented span. The line's behavior, and its integration-tier coverage state, are identical before and after WS1.2."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -514,7 +506,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/runtime.rs"
-lines = [715, 718, 722, 723]
+lines = [707, 710, 714, 715]
 owner = "@nearai/reborn"
 reason = "Type-path repoint only: `ironclaw_turns::X` -> `ironclaw_loop_contracts::X` on a declaration or expression fragment inside an instrumented span. The line's behavior, and its integration-tier coverage state, are identical before and after WS1.2."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -678,7 +670,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/input.rs"
-lines = [242, 243, 244]
+lines = [233, 234, 235]
 owner = "@nearai/reborn"
 reason = "The `preference_target_codec` field's type path moved from `ironclaw_assistant::PreferenceTargetCodec` to its owning contracts crate, closing one of the three dual import paths this PR deletes. A field declaration split across three lines by rustfmt; no behavior."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -787,7 +779,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/extensions/ironclaw_extension_host/src/channel_pairing.rs"
-lines = [1117]
+lines = [1101]
 owner = "@nearai/reborn"
 reason = "Type position only: a function parameter's `&ironclaw_extension_contracts::channel_adapter::NormalizedInboundMessage` type, repointed from `ironclaw_assistant`'s deleted re-export. A parameter type carries no LLVM coverage region."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -795,7 +787,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/input.rs"
-lines = [239]
+lines = [230]
 owner = "@nearai/reborn"
 reason = "Type position only: `ChannelExtensionBinding::adapter`'s `Arc<dyn ironclaw_extension_contracts::channel_adapter::ChannelAdapter>` field type, repointed from `ironclaw_assistant`'s deleted re-export. A struct field type carries no LLVM coverage region."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -905,14 +897,6 @@ lines = [
 branch_lines = [123, 124, 249, 257]
 owner = "@nearai/reborn"
 reason = "Admission gateway fault arms: enqueue-failure rollback, disabled-queue settle on replay, ScopeNotFound fallback, mark-failure point-read reconciliation, invalid message ref, enqueue error classification. All require injected faults; covered by the scripted crate-tier contract tests in both consuming surfaces."
-issue = "https://github.com/nearai/ironclaw/issues/7006"
-review_after = "2026-11-01"
-
-[[exemption]]
-path = "crates/app/ironclaw_composition/src/factory/test_support.rs"
-lines = [356]
-owner = "@nearai/reborn"
-reason = "test-support-feature factory wiring line (RejectingInputEnqueue for the channel-host assembly); compiled only under the dev-only test-support feature."
 issue = "https://github.com/nearai/ironclaw/issues/7006"
 review_after = "2026-11-01"
 
@@ -1057,14 +1041,6 @@ review_after = "2026-11-01"
 # Every other changed line in this PR is covered by a test, not exempted --
 # including the five relocated port modules, which each gained a contract test
 # rather than a waiver.
-
-[[exemption]]
-path = "crates/app/ironclaw_composition/src/factory/test_support.rs"
-lines = [330]
-owner = "@nearai/reborn"
-reason = "Signature repoint only: the `channel_config_service` dev-seam accessor's return type moved from `ironclaw_assistant`'s deleted re-export to `ironclaw_product_contracts::channel_config`, collapsing the signature onto one line. Body, callers, and behavior are unchanged; two integration callers exercise it (see the block comment above)."
-issue = "https://github.com/nearai/ironclaw/issues/6963"
-review_after = "2026-10-31"
 
 # ---------------------------------------------------------------------------
 # PR #6973 recovers the process-journal and ordered-index capacity regression
@@ -1285,7 +1261,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/deployment.rs"
-lines = [266]
+lines = [238]
 owner = "@nearai/reborn"
 reason = "Type position only: `account_setup_descriptors`'s `Vec<ExtensionAccountSetupDescriptor>` field type. A type position carries no LLVM coverage region, so the line can never be covered; the surrounding code is unchanged."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -1293,7 +1269,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/factory/production_build_assembly.rs"
-lines = [340]
+lines = [338]
 owner = "@nearai/reborn"
 reason = "Type position only: `account_setup_descriptors`'s `Vec<ExtensionAccountSetupDescriptor>` field type. A type position carries no LLVM coverage region, so the line can never be covered; the surrounding code is unchanged."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -1661,7 +1637,7 @@ review_after = "2026-11-30"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/runtime/capability_host.rs"
-lines = [52, 59, 60, 217, 218, 219, 253, 254, 255, 256, 257, 258, 259, 260, 261, 267]
+lines = [52, 59, 60, 213, 214, 215, 249, 250, 251, 252, 253, 254, 255, 256, 257, 263]
 owner = "@serrrfirat"
 reason = "create_capability_port is an async fn; llvm-cov attributes its body to the signature line (252 scored 114 hits in the same lcov) and emits no DA records for body lines, so the changed per-caller resolution lines read as 'contributed no instrumented lines'. Same counter-attribution class as #6963."
 issue = "https://github.com/nearai/ironclaw/issues/7142"
@@ -1693,7 +1669,7 @@ review_after = "2026-11-30"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/runtime_mounts.rs"
-lines = [171, 216]
+lines = [170, 215]
 owner = "@serrrfirat"
 reason = "Defensive error arms of mount-view construction over validated newtypes (TenantId/UserId cannot produce an invalid mount target); unreachable without corrupting a validated input."
 issue = "https://github.com/nearai/ironclaw/issues/7142"
@@ -1701,7 +1677,7 @@ review_after = "2026-11-30"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/factory/test_support.rs"
-lines = [1150]
+lines = [453]
 owner = "@serrrfirat"
 reason = "cfg(test)-gated shared_workspace_view helper arm: compiled only into the crate's own unit-test binary, which the integration-tier lcov excludes."
 issue = "https://github.com/nearai/ironclaw/issues/7142"
@@ -1733,7 +1709,7 @@ review_after = "2026-11-30"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/factory/production_build_assembly.rs"
-lines = [291]
+lines = [289]
 owner = "@serrrfirat"
 reason = "Carried-decision arm for a build context without host bindings; integration compositions always assemble bindings, unit-covered at crate tier."
 issue = "https://github.com/nearai/ironclaw/issues/7142"
@@ -1741,7 +1717,7 @@ review_after = "2026-11-30"
 
 [[exemption]]
 path = "crates/app/ironclaw_composition/src/runtime_input.rs"
-lines = [685]
+lines = [669]
 owner = "@serrrfirat"
 reason = "Raise-on-services-None no-op arm: every integration composition constructs services before the raise; the drift this arm used to hide is closed by serve's read-back (crate-tier unit test)."
 issue = "https://github.com/nearai/ironclaw/issues/7142"

@@ -90,9 +90,6 @@ impl RebornReadinessDiagnostic {
 }
 
 /// Which runtime substrate a deployment assembles.
-///
-/// Replaces profile predicates as the value `build_runtime_substrate` dispatches on: a
-/// deployment selects a substrate, it does not *have a mode that implies one*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeSubstrate {
     /// No runtime is assembled — the services report disabled.
@@ -102,12 +99,6 @@ pub enum RuntimeSubstrate {
 }
 
 /// Which storage handle shape a deployment is assembled from.
-///
-/// Replaces the `uses_local_filesystem_storage` predicate *and* the
-/// `profile == HostedSingleTenant` pairing checks that guarded
-/// `RebornStorageInput` variants: the question "does this deployment take a
-/// filesystem root, a hosted single-tenant pool, or an operator-supplied
-/// durable store" is an axis, not a mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorageShape {
     /// No storage is assembled.
@@ -121,11 +112,6 @@ pub enum StorageShape {
 }
 
 /// Whether, and under what precondition, a deployment may carry live traffic.
-///
-/// Replaces the `starts_live_runtime` predicate plus every per-profile arm of
-/// `enforce_runtime_cutover_gate`. The two gate conditions that used to be
-/// spelled out per profile — which readiness state is required, and whether a
-/// production-blocking diagnostic vetoes the start — are parameters here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrafficPolicy {
     /// Reborn is switched off; starting a runtime is an error.
@@ -177,10 +163,6 @@ impl TrafficPolicy {
 }
 
 /// The readiness contract a deployment reports, as data.
-///
-/// §4.4 Bucket 1: `readiness_contract_for_profile` used to `match` a
-/// composition profile to build this pair. Each deployment constructor now
-/// carries its own contract and the match is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadinessContract {
     pub state: RebornReadinessState,
@@ -212,16 +194,6 @@ pub(crate) struct RuntimePolicyRequest {
 /// profile and storage shape to use, and the runtime-policy request — is a
 /// field here, set by one of the named constructors below. The whole
 /// local/hosted/production diff is readable on this page.
-///
-/// Two deliberate boundaries are preserved:
-///
-/// - The sanctioned resolver in `ironclaw_runtime_policy` stays the **only**
-///   producer of [`EffectiveRuntimePolicy`]; [`DeploymentConfig::resolve`] is
-///   a thin adapter over [`ResolveRequest`], not a second policy engine.
-/// - Storage roots, workspace paths, and connection pools are runtime
-///   *handles*, not deployment policy — they continue to ride
-///   `RebornStorageInput`. This value carries only the policy request and the
-///   shape selections.
 // Deliberately not `PartialEq`/`Eq`: the DATA fields below (oauth/nearai
 // configs) carry secret material and connection settings that don't derive
 // equality. Compare observable axes (profile, storage_shape) instead.
@@ -679,17 +651,6 @@ pub fn local_runtime_build_input_with_options(
     root: PathBuf,
     options: RebornRuntimeProfileOptions,
 ) -> Result<RebornHostBindings, RebornRuntimeProfileError> {
-    match profile {
-        RebornCompositionProfile::HostedSingleTenantVolume => {
-            return hosted_single_tenant_volume_build_input(owner_id, root);
-        }
-        RebornCompositionProfile::HostedSingleTenantVolumeSandboxed
-        | RebornCompositionProfile::HostedSingleTenantVolumeSandboxedRailway => {
-            return hosted_single_tenant_volume_sandboxed_build_input(profile, owner_id, root);
-        }
-        _ => {}
-    }
-
     // Build the deployment once, here, where the operator's host-access
     // confirmation is known, and carry it on the input rather than letting
     // downstream re-derive it from the profile name (§4.4).
@@ -701,40 +662,6 @@ pub fn local_runtime_build_input_with_options(
         RebornHostBindings::local_filesystem_from_deployment(deployment, owner_id, root)
             .with_runtime_policy(policy),
     )
-}
-
-/// Build the hosted single-tenant volume substrate input with the matching
-/// secure hosted runtime policy.
-pub(crate) fn hosted_single_tenant_volume_build_input(
-    owner_id: impl Into<String>,
-    root: PathBuf,
-) -> Result<RebornHostBindings, RebornRuntimeProfileError> {
-    let policy =
-        hosted_single_tenant_volume_runtime_policy().map_err(RebornRuntimeProfileError::Policy)?;
-    Ok(RebornHostBindings::local_filesystem_from_deployment(
-        DeploymentConfig::for_profile(RebornCompositionProfile::HostedSingleTenantVolume, false),
-        owner_id,
-        root,
-    )
-    .with_runtime_policy(policy))
-}
-
-/// Build either explicit sandbox-provider profile with the shared hosted
-/// user-sandbox policy. The caller still has to supply the matching concrete
-/// process binding; production assembly validates that fail closed.
-pub(crate) fn hosted_single_tenant_volume_sandboxed_build_input(
-    profile: RebornCompositionProfile,
-    owner_id: impl Into<String>,
-    root: PathBuf,
-) -> Result<RebornHostBindings, RebornRuntimeProfileError> {
-    let policy = hosted_single_tenant_volume_sandboxed_runtime_policy()
-        .map_err(RebornRuntimeProfileError::Policy)?;
-    Ok(RebornHostBindings::local_filesystem_from_deployment(
-        DeploymentConfig::for_profile(profile, false),
-        owner_id,
-        root,
-    )
-    .with_runtime_policy(policy))
 }
 
 /// Test-support constructor for a local-filesystem build input.
@@ -918,8 +845,9 @@ mod tests {
     #[test]
     fn substrate_and_traffic_axes_replace_the_profile_predicates() {
         // Locks the axis values the five former `match profile` sites read,
-        // and pins the predicates on the profile enum as thin delegations —
-        // they must agree with the config by construction.
+        // and pins `starts_live_runtime` and `to_event_store_profile` on the
+        // profile enum as thin delegations: they must agree with the config by
+        // construction.
         let cases = [
             (
                 RebornCompositionProfile::Disabled,
@@ -976,14 +904,6 @@ mod tests {
                 "starts_live_runtime for {profile}"
             );
             assert_eq!(profile.starts_live_runtime(), starts_live);
-            assert_eq!(
-                profile.uses_local_filesystem_storage(),
-                config.uses_local_filesystem_storage()
-            );
-            assert_eq!(
-                profile.uses_hosted_extension_installation_state(),
-                config.uses_hosted_extension_installation_state()
-            );
             assert_eq!(
                 profile.to_event_store_profile(),
                 config.event_store_profile()
@@ -1142,21 +1062,6 @@ mod tests {
             let policy = resolved(DeploymentConfig::for_profile(profile, false));
             assert_eq!(policy.process_backend, ProcessBackendKind::UserSandbox);
         }
-    }
-
-    #[test]
-    fn deployment_targets_differ_only_as_data() {
-        // The whole local/hosted diff is field values on one struct — the
-        // §4.4 claim this module exists to make true. `DeploymentConfig` is no
-        // longer `PartialEq` (it now carries non-`Eq` secret/config DATA), so
-        // compare the observable axes the claim is actually about.
-        let local = DeploymentConfig::standalone();
-        let hosted = DeploymentConfig::hosted_single_tenant_volume();
-        assert_ne!(local.readiness().state, hosted.readiness().state);
-        assert_eq!(
-            DeploymentConfig::standalone().readiness().state,
-            DeploymentConfig::standalone().readiness().state
-        );
     }
 }
 

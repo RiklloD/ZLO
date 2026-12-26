@@ -66,7 +66,6 @@ async fn a_skill_in_the_production_virtual_filesystem_is_activatable_by_name() {
         "prod-skills-owner",
         Arc::clone(&db),
         db_path.to_string_lossy(),
-        None,
         ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
     )
     .expect("libSQL bindings")
@@ -159,7 +158,6 @@ async fn build_production(
         "prod-restart-owner",
         db,
         db_path.to_string_lossy(),
-        None,
         ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
     )
     .expect("libSQL bindings")

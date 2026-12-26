@@ -78,7 +78,6 @@ pub struct ChannelConnectionTestBundle {
     project_id: Option<ProjectId>,
     service: Arc<dyn ChannelConnectionService>,
     identity_binding: ChannelIdentityBindingConfig,
-    identity_store: Arc<ironclaw_extension_host::FilesystemChannelIdentityStore>,
     identity_lookup: Arc<dyn RebornUserIdentityLookup>,
     /// The (tenant, user) scope the LIVE identity store was composed with —
     /// the restart-survival reopen probe reconstructs a fresh store under the
@@ -184,7 +183,6 @@ pub fn build_channel_connection_for_test(
         project_id,
         service,
         identity_binding,
-        identity_store: Arc::clone(&identity_store),
         identity_lookup: identity_store,
         identity_store_tenant_id,
         identity_store_user_id,
@@ -192,52 +190,6 @@ pub fn build_channel_connection_for_test(
 }
 
 impl ChannelConnectionTestBundle {
-    /// Persist the channel identity produced by a successful device-link
-    /// completion, through the same vendor-blind binder the production driver
-    /// calls. The scripted device-link group drives the entire handshake; an
-    /// ingress-focused group uses this seam when its real vendor adapter would
-    /// otherwise open a live MTProto socket.
-    pub async fn connect_device_link_provider_user(
-        &self,
-        extension_id: &str,
-        provider: &str,
-        external_actor_id: &str,
-        user_id: &UserId,
-    ) -> Result<(), String> {
-        let extension_id = ironclaw_host_api::ids::ExtensionId::new(extension_id)
-            .map_err(|error| error.to_string())?;
-        let installation_store = self
-            .identity_binding
-            .installation_store
-            .as_ref()
-            .ok_or("channel installation store is unavailable")?;
-        let installation = installation_store
-            .list_installations()
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .find(|installation| installation.extension_id() == &extension_id)
-            .ok_or("channel installation is unavailable")?;
-        let manifest = installation_store
-            .get_manifest(&extension_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or("channel manifest is unavailable")?;
-        ironclaw_extension_host::DeviceLinkChannelIdentityBinder::new(Arc::clone(
-            &self.identity_store,
-        ))
-        .begin(
-            manifest.resolved(),
-            installation.installation_id().as_str(),
-            provider,
-            external_actor_id,
-            user_id,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
     /// Connect `user_id`'s personal vendor account, mirroring the successful
     /// OAuth callback's identity-binding write: the proven
     /// [`OAuthProviderIdentity`] is validated against the extension's
@@ -285,13 +237,6 @@ impl ChannelConnectionTestBundle {
                  configure the extension before connecting"
             )),
         }
-    }
-
-    /// The real service — the same instance extension-removal cleanup
-    /// dispatches to — for callers that need the full
-    /// [`ChannelConnectionService`] surface.
-    pub fn service(&self) -> Arc<dyn ChannelConnectionService> {
-        Arc::clone(&self.service)
     }
 
     /// Disconnect one caller through the exact service extension removal and

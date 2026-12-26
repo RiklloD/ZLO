@@ -2770,7 +2770,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
- "base64 0.23.1",
  "chrono",
  "deadpool-postgres",
  "fs4",
@@ -2832,7 +2831,6 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",

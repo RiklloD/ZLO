@@ -28,8 +28,6 @@ pub(super) struct RuntimeStoreParts {
     pub(super) subagent_await_edge_store: Arc<AwaitEdgeStore>,
     pub(super) subagent_await_edge_evidence: Arc<dyn AwaitDependentRunEvidenceStore>,
     pub(super) trigger_repository: Arc<dyn ironclaw_triggers::TriggerRepository>,
-    /// Process lifecycle source for trigger active-run lookup. Every substrate
-    /// now provides the same typed process-journal projection.
     pub(super) admin_secret_provisioner: Arc<dyn ironclaw_assistant::AdminSecretProvisioner>,
     pub(super) project_service:
         Arc<dyn ironclaw_product_contracts::project_service::ProjectService>,

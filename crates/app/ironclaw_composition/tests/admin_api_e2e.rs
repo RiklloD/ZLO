@@ -946,7 +946,6 @@ async fn build_admin_harness_production() -> AdminHarness {
         OPERATOR_USER,
         db,
         database_path,
-        None,
         ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
     )
     .expect("libSQL bindings")

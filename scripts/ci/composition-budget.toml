@@ -561,7 +561,9 @@ observed_date = "2026-12-01"
 # orchestrator (observed 31949 = 31649 + 300, zero added headroom).
 # ✎ 2026-12-25 (settings tools): 31649 -> 31656, their seven lines of wiring, which landed
 # beside the scripts module.
-loc_ceiling = 31656
+# ✎ 2026-12-26 (unslop): 31656 -> 31231. Uncalled test seams and duplicate tests left
+# the crate; the ceiling plus tolerance equals the record in reborn_restructure_baselines.rs.
+loc_ceiling = 31231
 # Working slack for in-flight PRs. Sized so routine parallel module migrations
 # don't collide on this file while large unreviewed inflow still trips the gate.
 loc_tolerance = 300
@@ -570,8 +572,8 @@ loc_tolerance = 300
 loc_nudge_slack = 200
 # Informational — observed when this file was last updated. Not consulted for
 # the pass/fail decision.
-loc_observed = 31949
-loc_observed_date = "2026-12-25"
+loc_observed = 31427
+loc_observed_date = "2026-12-26"
 
 # --- Dispatch (Arc<dyn>) ratchet ------------------------------------------
 # A companion metric for the "reduce traits & dispatch" goal (issue #6168 / the
@@ -703,10 +705,12 @@ loc_observed_date = "2026-12-25"
 # below after merging `plugin_host.rs`). Ceiling = observed so the designed
 # 15-site working tolerance is live; the WS0 record in
 # reborn_restructure_baselines.rs stays below the ceiling.
-arc_dyn_ceiling = 656
+# ✎ 2026-12-26 (unslop): 656 -> 651, observed 666, zero hidden headroom.
+arc_dyn_ceiling = 651
 arc_dyn_tolerance = 15
 # ✎ 2026-11-19: observed corrected 689 -> 699 (the measured count; the merge
 # entry above recorded 699 in its note but left this field at 689).
 # ✎ 2026-11-24: 699 -> 703, the measured count.
 # ✎ 2026-12-01: 703 -> 656, the measured count (Waves 1–4 + main merge).
-arc_dyn_observed = 656
+# ✎ 2026-12-26: 656 -> 666, the measured count.
+arc_dyn_observed = 666

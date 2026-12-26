@@ -1196,7 +1196,7 @@ impl HostRuntimeCapabilityHarness {
 
     /// Durable tool-result projection seam (issue #5838): swap this
     /// harness's capability io for the REAL `StagedCapabilityIo`
-    /// (`ironclaw_composition::test_support::staged_capability_io_for_test`,
+    /// (`ironclaw_composition::test_support::staged_capability_io_with_observer_for_test`,
     /// which mirrors production's `capability_wiring`), wired over
     /// `thread_service`.
     ///

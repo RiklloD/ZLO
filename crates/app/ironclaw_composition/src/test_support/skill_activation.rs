@@ -3,7 +3,6 @@
 /// Capability id of the standalone synthetic `skill_activate` capability
 /// (E-SKILL seam). Single owner is the production constant in
 /// `runtime::capability_host::skill_activation`; mirrors `PROJECT_CREATE_CAPABILITY_ID`.
-#[cfg(feature = "test-support")]
 pub const SKILL_ACTIVATE_CAPABILITY_ID: &str = crate::runtime::SKILL_ACTIVATE_CAPABILITY_ID;
 
 /// Opaque handle (E-SKILL seam) carrying the built standalone skill context
@@ -12,13 +11,11 @@ pub const SKILL_ACTIVATE_CAPABILITY_ID: &str = crate::runtime::SKILL_ACTIVATE_CA
 /// `HostSkillContextSource` for runtime wiring; the activation source travels
 /// inside for the harness's `RefreshingCapabilityPortTestParts`. Tests
 /// only.
-#[cfg(feature = "test-support")]
 pub struct SkillActivationTestSource {
     source: std::sync::Arc<dyn ironclaw_loop_host::HostSkillContextSource>,
     activation_source: std::sync::Arc<crate::runtime::ComposedSelectableSkillContextSource>,
 }
 
-#[cfg(feature = "test-support")]
 impl SkillActivationTestSource {
     /// The `HostSkillContextSource` to wire as the runtime's
     /// `skill_context_source` (`into_group`, E-SKILL) so activated-skill
@@ -45,7 +42,6 @@ impl SkillActivationTestSource {
 /// wiring (runtime.rs ~line 2875). Returns `None` when no local runtime is
 /// composed. Mirrors `build_user_profile_source_for_test` (E-SKILL seam).
 /// Tests only.
-#[cfg(feature = "test-support")]
 pub fn build_skill_context_source_for_test(
     runtime: &crate::RebornRuntime,
     _tenant_id: &ironclaw_host_api::ids::TenantId,

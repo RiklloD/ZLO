@@ -604,9 +604,6 @@ impl RefreshingCapabilityPort {
         request: VisibleCapabilityRequest,
     ) -> Result<(Arc<dyn LoopCapabilityPort>, VisibleCapabilitySurface), AgentLoopHostError> {
         let _guard = self.refresh_lock.lock().await;
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         let (port, surface) = Box::pin(self.refresh_with_surface(request)).await?;
         self.replace_current(port.clone())?;
         Ok((port, surface))
@@ -656,9 +653,6 @@ impl LoopCapabilityPort for RefreshingCapabilityPort {
         request: RegisterProviderToolCallRequest,
     ) -> Result<CapabilityCallCandidate, AgentLoopHostError> {
         let port = self.current_or_refresh().await?;
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(port.register_provider_tool_call(request)).await
     }
 
@@ -666,9 +660,6 @@ impl LoopCapabilityPort for RefreshingCapabilityPort {
         &self,
         request: VisibleCapabilityRequest,
     ) -> Result<VisibleCapabilitySurface, AgentLoopHostError> {
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         let (_, surface) = Box::pin(self.refresh_current(request)).await?;
         Ok(surface)
     }
@@ -678,9 +669,6 @@ impl LoopCapabilityPort for RefreshingCapabilityPort {
         request: LoopRequest,
     ) -> Result<Resolution, AgentLoopHostError> {
         let port = self.current_or_refresh().await?;
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(port.invoke_capability(request)).await
     }
 
@@ -689,9 +677,6 @@ impl LoopCapabilityPort for RefreshingCapabilityPort {
         request: LoopRequestBatch,
     ) -> Result<ResolutionBatch, AgentLoopHostError> {
         let port = self.current_or_refresh().await?;
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(port.invoke_capability_batch(request)).await
     }
 }

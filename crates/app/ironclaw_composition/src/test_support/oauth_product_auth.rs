@@ -142,23 +142,6 @@ impl ScriptedOAuthTokenEgress {
             .len()
     }
 
-    /// The form parameter NAMES of every captured token-exchange request, in
-    /// order. Names only — values may carry authorization codes, PKCE
-    /// verifiers, or client secrets and are never exposed. Tests use this to
-    /// pin which protocol parameters crossed the egress.
-    pub fn captured_form_param_names(&self) -> Vec<Vec<String>> {
-        self.captured
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|request| {
-                url::form_urlencoded::parse(&request.body)
-                    .map(|(name, _)| name.into_owned())
-                    .collect()
-            })
-            .collect()
-    }
-
     /// The OAuth `grant_type` of every captured token-exchange request, in order.
     ///
     /// Deliberately returns ONLY the non-secret `grant_type` discriminator —

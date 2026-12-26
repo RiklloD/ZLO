@@ -133,24 +133,3 @@ pub(super) fn notification_channels_set_capability(
         Arc::new(handler),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use ironclaw_loop_contracts::LoopSafeSummary;
-
-    #[test]
-    fn notification_channels_set_summary_is_fixed_and_count_only() {
-        // Same invariant as `outbound_delivery`'s
-        // `set_delivery_target_summary_is_fixed_and_validator_safe`: the
-        // completion summary must never interpolate a raw, model-controlled
-        // target id (which may legally contain a forbidden delimiter). The
-        // notification-channels handler interpolates only a `usize` count,
-        // which can never carry a delimiter, so every count must validate.
-        for channel_count in [0usize, 1, 8] {
-            LoopSafeSummary::new(format!("set {channel_count} notification channel(s)"))
-                .unwrap_or_else(|reason| {
-                    panic!("count-only summary must satisfy the loop validator: {reason}")
-                });
-        }
-    }
-}

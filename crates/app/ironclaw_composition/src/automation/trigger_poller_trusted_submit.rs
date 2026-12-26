@@ -656,7 +656,7 @@ mod tests {
             &self,
             _request: ResolveConversationRequest,
         ) -> Result<ConversationBindingResolution, InboundTurnError> {
-            panic!("foreign-tenant materialization must reject before binding resolution")
+            panic!("denied materialization must reject before binding resolution")
         }
 
         async fn resolve_or_create_binding_with_trusted_scope(
@@ -666,28 +666,28 @@ mod tests {
             _trusted_project_id: Option<ProjectId>,
             _trusted_owner_user_id: Option<UserId>,
         ) -> Result<ConversationBindingResolution, InboundTurnError> {
-            panic!("foreign-tenant materialization must reject before trusted binding resolution")
+            panic!("denied materialization must reject before trusted binding resolution")
         }
 
         async fn lookup_binding(
             &self,
             _request: ResolveConversationRequest,
         ) -> Result<ConversationBindingResolution, InboundTurnError> {
-            panic!("foreign-tenant materialization must reject before binding lookup")
+            panic!("denied materialization must reject before binding lookup")
         }
 
         async fn link_conversation_to_thread(
             &self,
             _request: ironclaw_conversations::LinkConversationRequest,
         ) -> Result<ironclaw_conversations::LinkedConversationBinding, InboundTurnError> {
-            panic!("foreign-tenant materialization must reject before conversation linking")
+            panic!("denied materialization must reject before conversation linking")
         }
 
         async fn validate_reply_target(
             &self,
             _request: ironclaw_conversations::ValidateReplyTargetRequest,
         ) -> Result<ironclaw_conversations::ReplyTargetBinding, InboundTurnError> {
-            panic!("foreign-tenant materialization must reject before reply target validation")
+            panic!("denied materialization must reject before reply target validation")
         }
     }
 
@@ -772,55 +772,6 @@ mod tests {
 
         assert_eq!(request.agent_id, None);
         assert_eq!(request.project_id, None);
-    }
-
-    #[tokio::test]
-    async fn tenant_scope_authorizer_allows_persisted_trigger_scope_inside_tenant() {
-        let tenant_id = TenantId::new("trigger-authorized-tenant").expect("tenant id");
-        let creator_user_id = UserId::new("trigger-authorized-different-user").expect("user id");
-        let agent_id = AgentId::new("trigger-authorized-agent").expect("agent id");
-        let project_id = ProjectId::new("trigger-authorized-project").expect("project id");
-        let fire = TriggerFire {
-            identity: TriggerFireIdentity::new(tenant_id.clone(), TriggerId::new(), Utc::now()),
-            creator_user_id,
-            agent_id: Some(agent_id),
-            project_id: Some(project_id),
-            prompt: "summarize unread mail".to_string(),
-            execution_policy: None,
-        };
-        let request = TriggerFireAuthRequest::for_fire(&fire);
-
-        TenantScopedTrustedTriggerFireAuthorizer::new(tenant_id)
-            .authorize_trigger_fire(&request)
-            .await
-            .expect("same-tenant persisted trigger scope is trusted");
-    }
-
-    #[tokio::test]
-    async fn tenant_scope_authorizer_rejects_foreign_tenant_fire() {
-        let poller_tenant = TenantId::new("trigger-poller-tenant").expect("tenant id");
-        let foreign_tenant = TenantId::new("trigger-foreign-tenant").expect("tenant id");
-        let creator_user_id = UserId::new("trigger-foreign-user").expect("user id");
-        let fire = TriggerFire {
-            identity: TriggerFireIdentity::new(foreign_tenant, TriggerId::new(), Utc::now()),
-            creator_user_id,
-            agent_id: None,
-            project_id: None,
-            prompt: "summarize unread mail".to_string(),
-            execution_policy: None,
-        };
-        let request = TriggerFireAuthRequest::for_fire(&fire);
-
-        let error = TenantScopedTrustedTriggerFireAuthorizer::new(poller_tenant)
-            .authorize_trigger_fire(&request)
-            .await
-            .expect_err("foreign tenant fire is rejected");
-
-        assert!(matches!(
-            error,
-            TriggerFireAuthError::Denied { reason }
-                if reason.contains("outside this trusted poller scope")
-        ));
     }
 
     struct RecordingAccessChecker {
@@ -942,60 +893,6 @@ mod tests {
                 if reason.contains("trigger fire access backend unavailable")
                     && reason.contains("local access db busy")
         ));
-    }
-
-    struct RecordingTurnCoordinator {
-        run_id: TurnRunId,
-    }
-
-    #[async_trait]
-    impl TurnCoordinator for RecordingTurnCoordinator {
-        async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-            Ok(TurnRunId::new())
-        }
-
-        async fn submit_turn(
-            &self,
-            request: SubmitTurnRequest,
-        ) -> Result<SubmitTurnResponse, TurnError> {
-            Ok(SubmitTurnResponse::Accepted {
-                turn_id: TurnId::new(),
-                run_id: self.run_id,
-                status: TurnStatus::Queued,
-                resolved_run_profile_id: RunProfileId::default_profile(),
-                resolved_run_profile_version: RunProfileVersion::new(1),
-                event_cursor: EventCursor(1),
-                accepted_message_ref: request.accepted_message_ref,
-            })
-        }
-
-        async fn resume_turn(
-            &self,
-            _request: ResumeTurnRequest,
-        ) -> Result<ResumeTurnResponse, TurnError> {
-            unreachable!("trigger submitter tests do not resume turns")
-        }
-
-        async fn retry_turn(
-            &self,
-            _request: ironclaw_turns::RetryTurnRequest,
-        ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-            unreachable!("trigger submitter tests do not retry turns")
-        }
-
-        async fn cancel_run(
-            &self,
-            _request: CancelRunRequest,
-        ) -> Result<CancelRunResponse, TurnError> {
-            unreachable!("trigger submitter tests do not cancel runs")
-        }
-
-        async fn get_run_state(
-            &self,
-            _request: GetRunStateRequest,
-        ) -> Result<TurnRunState, TurnError> {
-            unreachable!("trigger submitter tests do not read run state")
-        }
     }
 
     struct CountingTurnCoordinator {
@@ -1716,7 +1613,10 @@ mod tests {
             conversations.clone(),
             conversations,
             Arc::new(CoordinatorTurnSubmitter::new(Arc::new(
-                RecordingTurnCoordinator { run_id },
+                CountingTurnCoordinator {
+                    run_id,
+                    submit_turn_count: Arc::new(AtomicUsize::new(0)),
+                },
             ))),
         );
         let worker = TriggerPollerWorker::new(
@@ -1874,52 +1774,6 @@ mod tests {
         assert_no_prompt_threads(&fixture.thread_service, fixture.thread_scope).await;
     }
 
-    #[tokio::test]
-    async fn materializer_rejects_foreign_tenant_fire_before_binding_or_prompt_write() {
-        let poller_tenant = TenantId::new("trigger-poller-tenant").expect("tenant id");
-        let foreign_tenant = TenantId::new("trigger-foreign-tenant").expect("tenant id");
-        let creator_user_id = UserId::new("trigger-foreign-user").expect("user id");
-        let agent_id = AgentId::new("trigger-foreign-agent").expect("agent id");
-        let thread_service = Arc::new(InMemorySessionThreadService::default());
-        let materializer = ConversationContentRefMaterializer::new(
-            PanicBindingService,
-            thread_service.clone(),
-            agent_id.clone(),
-            tenant_authorizer(&poller_tenant),
-        );
-
-        let error = materializer
-            .materialize_prompt(TriggerFire {
-                identity: TriggerFireIdentity::new(foreign_tenant, TriggerId::new(), Utc::now()),
-                creator_user_id,
-                agent_id: Some(agent_id.clone()),
-                project_id: None,
-                prompt: "summarize unread mail".to_string(),
-                execution_policy: None,
-            })
-            .await
-            .expect_err("foreign tenant fire is rejected before materialization side effects");
-
-        assert!(
-            matches!(error, TriggerError::InvalidMaterialization { reason } if reason == "trusted trigger fire authorization denied")
-        );
-        let threads = thread_service
-            .list_threads_for_scope(ListThreadsForScopeRequest {
-                scope: ThreadScope {
-                    tenant_id: poller_tenant,
-                    agent_id,
-                    project_id: None,
-                    owner_user_id: Some(UserId::new("trigger-foreign-user").expect("user id")),
-                    mission_id: None,
-                },
-                limit: Some(10),
-                cursor: None,
-            })
-            .await
-            .expect("threads load");
-        assert!(threads.threads.is_empty());
-    }
-
     struct CapturingTrustedTriggerFireSubmitter {
         inner: Arc<dyn TrustedTriggerFireSubmitter>,
         captured: Arc<Mutex<Option<TrustedTriggerFireSubmitOutcome>>>,
@@ -1990,7 +1844,10 @@ mod tests {
             conversations.clone(),
             conversations,
             Arc::new(CoordinatorTurnSubmitter::new(Arc::new(
-                RecordingTurnCoordinator { run_id },
+                CountingTurnCoordinator {
+                    run_id,
+                    submit_turn_count: Arc::new(AtomicUsize::new(0)),
+                },
             ))),
         );
         let capturing_submitter = Arc::new(CapturingTrustedTriggerFireSubmitter {

@@ -9,8 +9,6 @@ pub(super) async fn build_production_shaped(
         storage,
         ironhub_manifest_url,
         production_trust_policy,
-        // Compatibility input; the build mints one shared scheduler channel.
-        turn_run_wake_notifier: _,
         runtime_process_binding,
         product_auth_ports,
         native_extension_factories,

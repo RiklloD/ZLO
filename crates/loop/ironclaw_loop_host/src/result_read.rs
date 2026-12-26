@@ -28,46 +28,6 @@ use ironclaw_threads::{
     effective_tool_result_read_max_bytes,
 };
 
-/// Test-support wrap: layers the synthetic `result_read` capability onto
-/// `inner`, mirroring how `refreshing_capability_port.rs`'s `build_inner`
-/// wires it in production (unconditionally, via `wrap_synthetic_capabilities`).
-/// `input_resolver`/`result_writer` MUST be the SAME shared io object the
-/// harness's capability port already uses -- see
-/// `RefreshingCapabilityPortTestParts::input_resolver` in
-/// `test_support/refreshing_capability_port.rs` for the identical
-/// same-object requirement. Tests only -- gated behind `test-support`,
-/// ships zero bytes in production builds.
-#[cfg(feature = "test-support")]
-pub fn wrap_result_read_capability_for_test(
-    inner: Arc<dyn ironclaw_loop_contracts::LoopCapabilityPort>,
-    thread_service: Arc<dyn SessionThreadService>,
-    fallback_user_id: UserId,
-    run_context: ironclaw_loop_contracts::LoopRunContext,
-    input_resolver: Arc<dyn crate::LoopCapabilityInputResolver>,
-    result_writer: Arc<dyn crate::LoopCapabilityResultWriter>,
-) -> Result<Arc<dyn ironclaw_loop_contracts::LoopCapabilityPort>, AgentLoopHostError> {
-    crate::wrap_synthetic_capabilities(
-        inner,
-        vec![result_read_capability(
-            thread_service,
-            fallback_user_id.clone(),
-        )?],
-        run_context,
-        fallback_user_id,
-        input_resolver,
-        result_writer,
-        // trajectory_observer: None — not wired in the integration-test harness.
-        None,
-        // `result_read` is read-only and never consults the gate; an
-        // in-memory one keeps the seam wired.
-        Arc::new(
-            crate::synthetic_approval::in_memory_synthetic_approval_gate_for_test(Arc::new(
-                ironclaw_capabilities::ReplayPayloadStore::new(replay_payload_filesystem()?),
-            )),
-        ),
-    )
-}
-
 /// Test-support export of the capability id, so integration tests can script
 /// a `result_read` tool call without hand-copying the literal.
 #[cfg(feature = "test-support")]
@@ -104,37 +64,6 @@ fn thread_scope_for_run(
         &base,
         &run_context.scope,
         run_context.actor(),
-    ))
-}
-
-#[cfg(feature = "test-support")]
-fn replay_payload_filesystem() -> Result<
-    Arc<ironclaw_filesystem::ScopedFilesystem<ironclaw_filesystem::InMemoryBackend>>,
-    AgentLoopHostError,
-> {
-    use ironclaw_host_api::{
-        mount::{MountGrant, MountPermissions, MountView},
-        path::{MountAlias, VirtualPath},
-    };
-
-    let invalid_mount = || {
-        AgentLoopHostError::new(
-            AgentLoopHostErrorKind::Internal,
-            "test replay payload filesystem configuration is invalid",
-        )
-    };
-    let mounts = MountView::new(vec![MountGrant::new(
-        MountAlias::new("/replay-payloads").map_err(|_| invalid_mount())?,
-        VirtualPath::new("/tenants/test/users/test/replay-payloads")
-            .map_err(|_| invalid_mount())?,
-        MountPermissions::read_write_list_delete(),
-    )])
-    .map_err(|_| invalid_mount())?;
-    Ok(Arc::new(
-        ironclaw_filesystem::ScopedFilesystem::with_fixed_view(
-            Arc::new(ironclaw_filesystem::InMemoryBackend::new()),
-            mounts,
-        ),
     ))
 }
 

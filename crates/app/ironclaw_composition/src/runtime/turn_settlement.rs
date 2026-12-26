@@ -30,8 +30,6 @@ impl RebornRuntime {
             if state.status.is_terminal() {
                 return Ok(state);
             }
-            // TurnStatus::RecoveryRequired is now terminal (is_terminal() returns true)
-            // so the branch above handles it; no special cancel-to-release-lock is needed.
             if start.elapsed() > self.poll_settings.max_total {
                 if let Err(error) = self
                     .cancel_run(

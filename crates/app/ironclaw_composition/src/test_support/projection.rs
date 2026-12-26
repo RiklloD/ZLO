@@ -12,7 +12,6 @@ use ironclaw_turns::{ReplyTargetBindingRef, TurnCoordinator, TurnEventProjection
 /// Build a turn-lifecycle-only `ProjectionStream` for
 /// `RebornServices::with_event_stream` test wiring; see module doc for the
 /// narrowing vs. production's assembly.
-#[cfg(feature = "test-support")]
 pub fn build_product_event_stream_for_test(
     event_log: Arc<dyn DurableEventLog>,
     turn_event_source: Arc<dyn TurnEventProjectionSource>,

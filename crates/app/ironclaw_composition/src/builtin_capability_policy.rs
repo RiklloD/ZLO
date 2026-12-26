@@ -38,8 +38,6 @@ pub(crate) enum BuiltinCapabilityPolicyError {
     DuplicateEffect { target: String, effect: EffectKind },
     #[error("standalone capability policy provider id is invalid as an extension id: {0}")]
     InvalidProviderExtensionId(#[source] ironclaw_host_api::error::HostApiError),
-    #[error("standalone capability policy provider manifest path is empty")]
-    EmptyProviderManifestPath,
     #[error("standalone capability policy provider manifest path must be absolute")]
     NonAbsoluteProviderManifestPath,
     #[error("sandbox managed-egress policy is invalid: {reason}")]
@@ -376,10 +374,6 @@ impl<'a> BuiltinApprovalPolicyAction<'a> {
         }
     }
 
-    pub(crate) fn capability_id(&self) -> &CapabilityId {
-        self.capability()
-    }
-
     pub(crate) fn is_spawn_capability(&self) -> bool {
         matches!(self, Self::SpawnCapability { .. })
     }
@@ -451,9 +445,6 @@ fn parse_builtin_capability_policy(
 fn validate_policy(policy: &BuiltinCapabilityPolicy) -> Result<(), BuiltinCapabilityPolicyError> {
     ExtensionId::new(policy.provider.id.as_str())
         .map_err(BuiltinCapabilityPolicyError::InvalidProviderExtensionId)?;
-    if policy.provider.manifest_path.trim().is_empty() {
-        return Err(BuiltinCapabilityPolicyError::EmptyProviderManifestPath);
-    }
     if !policy.provider.manifest_path.starts_with('/') {
         return Err(BuiltinCapabilityPolicyError::NonAbsoluteProviderManifestPath);
     }

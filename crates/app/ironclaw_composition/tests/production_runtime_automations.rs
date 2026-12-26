@@ -76,7 +76,6 @@ async fn production_runtime_webui_serves_automations_without_local_runtime() {
             "runtime-automation-prod-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")

@@ -127,8 +127,6 @@ fn mem0_section() -> MemorySection {
 /// seam) instead of a real reqwest client — no base URL / API key needed.
 fn deps_over_mock(transport: Arc<MockMem0Transport>) -> MemoryProviderDeps {
     MemoryProviderDeps {
-        filesystem: None,
-        prompt_write_safety_sink: None,
         mem0: Mem0ConnectionConfig::default(),
         mem0_transport_override: Some(transport as Arc<dyn Mem0Transport>),
     }

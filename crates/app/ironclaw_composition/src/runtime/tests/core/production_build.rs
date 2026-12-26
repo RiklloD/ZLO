@@ -27,7 +27,6 @@ async fn production_runtime_wires_enabled_hooks_through_unified_runtime() {
             "runtime-production-hooks-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -89,7 +88,6 @@ async fn build_reborn_runtime_allows_validated_production_readiness() {
             "runtime-production-cutover-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -160,7 +158,6 @@ async fn build_reborn_runtime_wires_trajectory_observer_through_unified_runtime(
             "runtime-observer-reject-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -426,7 +423,6 @@ async fn production_runtime_records_turns_and_tool_calls_into_operator_metrics()
             "runtime-operator-metrics-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
