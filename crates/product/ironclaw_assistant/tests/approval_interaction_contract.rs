@@ -942,7 +942,12 @@ async fn always_allow_resolves_gate_and_persists_reusable_policy() {
         .expect("persistent policy lookup")
         .expect("persistent policy");
     assert_eq!(policy.source_approval_request_id, Some(request_id));
-    assert_eq!(policy.constraints.max_invocations, None);
+    // An "always allow" is bounded: it carries the default cap and ends.
+    assert_eq!(
+        policy.constraints.max_invocations,
+        Some(ironclaw_approvals::DEFAULT_PERSISTENT_APPROVAL_MAX_INVOCATIONS)
+    );
+    assert!(policy.constraints.expires_at.is_some());
     assert_eq!(
         policy.constraints.allowed_effects,
         vec![EffectKind::DispatchCapability]

@@ -414,7 +414,9 @@ async fn durable_services_with_libsql_run_state(
         ProcessJournalStore::new(Arc::clone(&run_state_fs)),
     )));
     let approval_requests = Arc::new(ApprovalRequestStore::new(Arc::clone(&run_state_fs)));
-    let capability_leases = Arc::new(CapabilityLeaseStore::new(Arc::clone(&scoped_fs)));
+    let capability_leases = Arc::new(CapabilityLeaseStore::new_local_single_process(Arc::clone(
+        &scoped_fs,
+    )));
     let services = base_services(
         engine_root,
         event_stores.clone(),
