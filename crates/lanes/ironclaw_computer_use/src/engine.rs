@@ -191,8 +191,9 @@ struct CatalogTool {
 ///
 /// - `clipboard_read`: the clipboard holds passwords, one-time codes and
 ///   tokens copied minutes ago from another app.
-/// - `get_browser_state`: a browser tab's DOM, which carries form values
-///   (password fields included), hidden inputs and off-screen content.
+/// - `get_browser_state`: a browser's tabs, with the titles and full URLs of
+///   the ones in the background; from Cua Driver before 0.85 also a tab's
+///   DOM, which carries form values (password fields included).
 pub(crate) const READS_NEEDING_APPROVAL: [&str; 2] = ["clipboard_read", "get_browser_state"];
 
 /// A tool's effect as the host decides it: `Read` only for a tool whose

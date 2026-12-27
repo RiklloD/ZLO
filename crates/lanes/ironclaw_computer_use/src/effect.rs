@@ -191,14 +191,14 @@ pub(crate) fn format_guidance(verdict: &EffectVerdict, existing_text: &str) -> O
                 match verdict.escalation_target.as_deref() {
                     Some("pixel") => "Next: do not repeat the same accessibility action; act by pixel coordinates from the latest screenshot (still in background), then verify.".to_string(),
                     Some("foreground") => "Next: background input had no effect; retry only this step with delivery_mode:\"foreground\" if visible focus change is acceptable, or use a menu/shortcut route.".to_string(),
-                    Some("page") => "Next: use browser page tools (computer_use_get_browser_state / computer_use_browser_click / computer_use_browser_type) instead of desktop pointer input.".to_string(),
+                    Some("page") => "Next: use browser page tools (computer_use_get_browser_state, then computer_use_browser_*) instead of desktop pointer input.".to_string(),
                     Some("session") => "Next: refresh the session or re-read the window state before retrying.".to_string(),
                     _ => "Next: do not repeat the same call unchanged; try pixel coordinates in background, a menu/shortcut, or re-read the window state.".to_string(),
                 }
             }
         }
         ActionEffect::Unverifiable => {
-            let mut msg = "Next: observe first (e.g. computer_use_get_window_state with since:\"latest\" or computer_use_verify_state) before retrying — repeating blindly can click, type, or send twice.".to_string();
+            let mut msg = "Next: observe first (e.g. computer_use_get_window_state with since:\"latest\") before retrying — repeating blindly can click, type, or send twice.".to_string();
             if let Some(call) = formatted_call {
                 msg.push_str(&format!(" If the fresh read shows no change, call {call}."));
             } else {
@@ -248,7 +248,7 @@ pub(crate) fn format_guidance(verdict: &EffectVerdict, existing_text: &str) -> O
 /// after an unverified outcome.
 pub(crate) fn is_repeatable_navigation(tool: &str, arguments: &Value) -> bool {
     match tool {
-        "scroll" | "move_cursor" => true,
+        "scroll" | "move_cursor" | "hover" => true,
         "press_key" => arguments
             .get("key")
             .and_then(Value::as_str)
@@ -401,6 +401,10 @@ mod tests {
         ));
         assert!(is_repeatable_navigation(
             "move_cursor",
+            &json!({"x": 10, "y": 20})
+        ));
+        assert!(is_repeatable_navigation(
+            "hover",
             &json!({"x": 10, "y": 20})
         ));
         assert!(is_repeatable_navigation(

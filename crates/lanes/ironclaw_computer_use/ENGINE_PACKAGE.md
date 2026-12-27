@@ -135,7 +135,10 @@ Unknown fields are refused, so a newer package fails clearly on an older ZLO.
 `tools/call` results are ordinary MCP content: `text` parts and at most one
 `image` part (`image/png` or `image/jpeg`, base64). ZLO shows that image in its
 live view and gives it to vision models with the result. A result with
-`isError: true` is model-visible, never a host failure.
+`isError: true` is model-visible, never a host failure. When the text is empty
+or a bare `ok` and `structuredContent.result` is an object, the model gets
+`structuredContent` as JSON instead, with a base64 PNG or JPEG in
+`result.data` taken out as the image.
 
 ### Process model
 

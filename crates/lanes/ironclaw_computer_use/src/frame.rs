@@ -22,7 +22,9 @@ pub struct Frame {
     pub window: Option<String>,
 }
 
-/// Text parts joined, plus the first image part (`(mime, base64)`).
+/// Text parts joined, plus the first image part (`(mime, base64)`). A reply
+/// whose text is only an acknowledgement answers with its structured result
+/// ([`structured_answer`]).
 pub(crate) fn split_content(result: &Value) -> (String, Option<(String, String)>) {
     let mut texts = Vec::new();
     let mut image = None;
@@ -54,5 +56,31 @@ pub(crate) fn split_content(result: &Value) -> (String, Option<(String, String)>
             _ => {}
         }
     }
-    (texts.join("\n"), image)
+    let text = texts.join("\n");
+    match structured_answer(result, &text) {
+        Some((answer, picture)) => (answer, image.or(picture)),
+        None => (text, image),
+    }
+}
+
+/// The answer of a tool that puts it only in `structuredContent.result` and
+/// writes a bare `ok` as text (Cua Driver's `browser_cdp`): the structured
+/// content as compact JSON. A PNG or JPEG in `result.data` (a page
+/// screenshot) becomes the image part; its base64 never goes into the text.
+fn structured_answer(result: &Value, text: &str) -> Option<(String, Option<(String, String)>)> {
+    if !text.is_empty() && !text.eq_ignore_ascii_case("ok") {
+        return None;
+    }
+    let mut structured = result.get("structuredContent")?.clone();
+    let answer = structured.get_mut("result")?.as_object_mut()?;
+    let mime = match answer.get("data").and_then(Value::as_str) {
+        Some(data) if data.starts_with("iVBORw0KGgo") => Some("image/png"),
+        Some(data) if data.starts_with("/9j/") => Some("image/jpeg"),
+        _ => None,
+    };
+    let picture = mime.and_then(|mime| match answer.remove("data") {
+        Some(Value::String(data)) => Some((mime.to_string(), data)),
+        _ => None,
+    });
+    Some((structured.to_string(), picture))
 }
