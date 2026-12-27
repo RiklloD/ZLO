@@ -642,7 +642,7 @@ impl Engine {
         }
         Ok(Repo {
             git,
-            root: PathBuf::from(top.text().trim()),
+            root: ironclaw_host_os::file::from_program(top.text().trim()),
         })
     }
 

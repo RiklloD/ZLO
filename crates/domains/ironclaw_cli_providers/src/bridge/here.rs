@@ -23,10 +23,11 @@ impl Here {
         let mut names: Vec<String> = Vec::new();
         for name in [named, real].into_iter().flatten() {
             let name = name.to_string_lossy();
-            let name = name.trim_end_matches('/').to_string();
-            // `/` itself is nobody's own folder.
-            if name.len() > 1 && !names.contains(&name) {
-                names.push(name);
+            for name in spellings(name.trim_end_matches(SEPARATORS)) {
+                // `/` itself is nobody's own folder.
+                if name.len() > 1 && !names.contains(&name) {
+                    names.push(name);
+                }
             }
         }
         Self(names)
@@ -45,10 +46,11 @@ impl Here {
     /// is outside.
     pub(super) fn file(&self, path: &str) -> String {
         let told = self.told(path);
-        if !Path::new(&told).is_absolute() && !told.starts_with('~') {
+        // Not `is_absolute`: a shell on Windows writes `/c/x`, which is not.
+        if !Path::new(&told).has_root() && !told.starts_with('~') {
             return sanitize_display_text(&told);
         }
-        let name = told.trim_end_matches('/').rsplit('/').next();
+        let name = told.trim_end_matches(SEPARATORS).rsplit(SEPARATORS).next();
         format!(
             "\u{2026}/{}",
             sanitize_display_text(name.unwrap_or_default())
@@ -61,6 +63,27 @@ impl Here {
     }
 }
 
+/// What stands between the parts of a path.
+const SEPARATORS: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+
+/// The ways a folder is written: on Windows also with `/`, and as the shell
+/// there has it, `/c/x`.
+fn spellings(folder: &str) -> Vec<String> {
+    let mut all = vec![folder.to_string()];
+    if cfg!(windows) {
+        let slashes = folder.replace('\\', "/");
+        if let Some((drive, rest)) = slashes.split_once(':')
+            && drive.len() == 1
+        {
+            all.push(format!("/{}{rest}", drive.to_ascii_lowercase()));
+        }
+        // A command in JSON or quotes doubles them.
+        all.push(folder.replace('\\', r"\\"));
+        all.push(slashes);
+    }
+    all
+}
+
 fn from_here(text: &str, folder: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -68,13 +91,14 @@ fn from_here(text: &str, folder: &str) -> String {
         let (before, found) = rest.split_at(at);
         let after = &found[folder.len()..];
         // Not the middle of a longer path, nor the start of a longer name.
-        let begins = !before.ends_with(|c: char| c.is_alphanumeric() || "/._-~".contains(c));
+        let inner = |c: char| c.is_alphanumeric() || SEPARATORS.contains(&c) || "._-".contains(c);
+        let begins = !before.ends_with(|c: char| inner(c) || c == '~');
         out.push_str(before);
-        rest = match after.strip_prefix('/') {
-            Some(inside) if begins && inside.starts_with(|c: char| !c.is_whitespace()) => inside,
-            _ if begins
-                && !after.starts_with(|c: char| c.is_alphanumeric() || "/._-".contains(c)) =>
-            {
+        rest = match after.strip_prefix(SEPARATORS) {
+            Some(inside) if begins && inside.starts_with(|c: char| !c.is_whitespace()) => {
+                inside.trim_start_matches(SEPARATORS)
+            }
+            _ if begins && !after.starts_with(inner) => {
                 out.push('.');
                 after
             }
@@ -136,5 +160,26 @@ mod tests {
             assert_eq!(folder.file("/srv/garden/a.md"), "\u{2026}/a.md");
             assert!(!folder.is_left_by("/srv/garden/a.md"));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_is_told_however_it_is_written() {
+        let here = Here::of(Path::new(r"C:\Users\ana\garden"));
+        for (text, told) in [
+            (r"C:\Users\ana\garden\src\water.py", r"src\water.py"),
+            ("C:/Users/ana/garden/src/water.py", "src/water.py"),
+            ("cat /c/Users/ana/garden/a.md", "cat a.md"),
+            (r"type C:\\Users\\ana\\garden\\a.md", "type a.md"),
+            (r"cd C:\Users\ana\garden", "cd ."),
+            (
+                r"dir C:\Users\ana\garden-old",
+                r"dir C:\Users\ana\garden-old",
+            ),
+        ] {
+            assert_eq!(here.told(text), told);
+        }
+        assert_eq!(here.file(r"C:\Users\ana\.bashrc"), "\u{2026}/.bashrc");
+        assert!(here.is_left_by("/c/Users/ana/notes") && !here.is_left_by(r"src\a.rs"));
     }
 }

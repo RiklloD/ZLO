@@ -546,11 +546,13 @@ async fn the_workspace_index_view_walks_the_inner_listings() {
 }
 
 /// A CLI runtime that records the text of each turn it is asked to start.
+#[cfg(unix)]
 #[derive(Default)]
 struct Capturing {
     turns: Mutex<Vec<String>>,
 }
 
+#[cfg(unix)]
 #[async_trait]
 impl TurnRuntime for Capturing {
     fn id(&self) -> RuntimeId {
@@ -816,7 +818,7 @@ async fn a_profile_mention_tells_the_turn_how_to_use_that_profile() {
         context.contains("target.profile set to the profile's id"),
         "{context}"
     );
-    let folder = dir.path().join(".ironclaw/profiles/research");
+    let folder = dir.path().join(".ironclaw/profiles").join("research");
     assert!(
         context.contains(&format!("working in {}", folder.display())),
         "{context}"

@@ -492,6 +492,29 @@ fn rel_to_forward_slash(rel: &Path) -> Option<String> {
     Some(segs.join("/"))
 }
 
+/// Whether `path` is one of Windows, from whichever computer it was written on.
+fn is_drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+/// `path` without `rel` at its end. `rel` has `/` between its parts, and
+/// `path` may be of Windows.
+fn without_rel<'a>(path: &'a str, rel: &str) -> Option<&'a str> {
+    let ends = if is_drive_path(path) {
+        path.replace('\\', "/").ends_with(rel)
+    } else {
+        path.ends_with(rel)
+    };
+    // One byte stands for the other, so the lengths are the same.
+    ends.then(|| path.get(..path.len() - rel.len()))?
+}
+
+/// The folder of a file that another computer named.
+fn folder_of(path: &str) -> Option<&str> {
+    let ends = |c: char| c == '/' || (c == '\\' && is_drive_path(path));
+    path.rsplit_once(ends).map(|(folder, _)| folder)
+}
+
 /// Extract candidate absolute and `~/` filesystem paths mentioned in `text`.
 /// Quoted paths (`"..."`, `'...'`, `` `...` ``) may contain spaces (e.g.
 /// `Pasted image.png`, `My Report.pdf`); unquoted prose paths stop at spaces.
@@ -511,7 +534,11 @@ fn extract_mentioned_paths(text: &str, user_home: &Path) -> Vec<PathBuf> {
             );
         let is_abs = bytes[i] == b'/' && is_delim;
         let is_tilde = bytes[i] == b'~' && bytes.get(i + 1) == Some(&b'/') && is_delim;
-        if !is_abs && !is_tilde {
+        let is_drive = cfg!(windows)
+            && is_delim
+            && bytes[i].is_ascii()
+            && text.get(i..).is_some_and(is_drive_path);
+        if !is_abs && !is_tilde && !is_drive {
             i += 1;
             continue;
         }
@@ -550,6 +577,9 @@ fn extract_mentioned_paths(text: &str, user_home: &Path) -> Vec<PathBuf> {
         if raw.len() > 2 && !raw.starts_with("//") {
             let candidate = if let Some(rest) = raw.strip_prefix("~/") {
                 format!("{home_str}/{rest}")
+            } else if is_drive {
+                // A string inside JSON doubles them, and `/` serves as well.
+                raw.replace(r"\\", r"\").replace('/', r"\")
             } else {
                 raw.to_string()
             };
@@ -1449,8 +1479,8 @@ fn dir_repoints(
         .iter()
         .any(|prefix| rel.starts_with(prefix))
     {
-        if let (Some(from_dir), Some(to_dir)) = (Path::new(&file.path).parent(), landed.parent()) {
-            push(from_dir.display().to_string(), to_dir.display().to_string());
+        if let (Some(from_dir), Some(to_dir)) = (folder_of(&file.path), landed.parent()) {
+            push(from_dir.to_string(), to_dir.display().to_string());
         }
         // Also repoint the top-level profile/workspace session directory
         // (e.g. `/Users/mac/.ironclaw/profiles/default/zurich-flats` ->
@@ -1458,9 +1488,14 @@ fn dir_repoints(
         if let Some(target_session_root) = profile_session_subdir(landed, target_user_home)
             && let Ok(session_rel) = target_session_root.strip_prefix(target_user_home)
             && let Some(session_rel_str) = rel_to_forward_slash(session_rel)
-            && let Some(src_home) = file.path.strip_suffix(rel)
+            && let Some(src_home) = without_rel(&file.path, rel)
         {
-            let from_root = format!("{}/{session_rel_str}", src_home.trim_end_matches('/'));
+            // `src_home` ends as its paths are spelled.
+            let from_root = if src_home.ends_with('\\') {
+                format!("{src_home}{}", session_rel_str.replace('/', r"\"))
+            } else {
+                format!("{}/{session_rel_str}", src_home.trim_end_matches('/'))
+            };
             push(from_root, target_session_root.display().to_string());
         }
     } else if let Some(after_folders) = rel.strip_prefix("folders/")
@@ -1472,8 +1507,8 @@ fn dir_repoints(
         let suffix = format!("/{inner_rel}");
         let landed_str = landed.display().to_string();
         if let (Some(from_folder), Some(to_folder)) = (
-            file.path.strip_suffix(&suffix),
-            landed_str.strip_suffix(&suffix),
+            without_rel(&file.path, &suffix),
+            without_rel(&landed_str, &suffix),
         ) {
             push(from_folder.to_string(), to_folder.to_string());
         }

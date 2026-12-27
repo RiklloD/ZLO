@@ -278,7 +278,8 @@ pub(super) async fn read(
     request: &RebornProjectFsReadRequest,
 ) -> Result<Option<ProjectFsFile>, ProductSurfaceError> {
     let mut path = PathBuf::from(&request.path);
-    if !path.is_absolute() || path.starts_with(WORKSPACE_ALIAS) {
+    // Not `is_absolute`: to Windows `/project/a` is not.
+    if !path.has_root() || path.starts_with(WORKSPACE_ALIAS) {
         return Ok(None);
     }
     let Ok(thread) = ThreadId::new(&request.thread_id) else {
@@ -290,7 +291,11 @@ pub(super) async fn read(
     if let Some(rest) = in_project(&request.path)
         && let Some(folder) = folders.project_folder(&thread.thread_id).await
     {
-        path = folder.join(rest);
+        let named = folder.join(rest);
+        // Kept under its real name; one that is gone is refused below.
+        path = ironclaw_host_os::file::real_path_async(&named)
+            .await
+            .unwrap_or(named);
     }
     let kept = engine.store().made_by(&thread.thread_id).await;
     let kept = kept.map_err(ProductSurfaceError::internal_from)?;

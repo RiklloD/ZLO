@@ -21,7 +21,10 @@ mod webui_token;
 
 fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
-    name_home();
+    {
+        name_home();
+        ironclaw_host_os::process::keep_own_output();
+    }
     // Mirror the v1 binary's behavior so dev workflows can keep LLM
     // keys / base URLs in `.env`. Silent on missing file — production
     // hosts use shell-exported env or systemd unit env, not `.env` —

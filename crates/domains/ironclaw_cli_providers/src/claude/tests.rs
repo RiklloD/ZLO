@@ -5,7 +5,9 @@ use std::sync::Arc;
 #[cfg(unix)]
 use std::time::Duration;
 
-use ironclaw_orchestrator::runtime::{TurnAdmission, TurnEndStatus, TurnRuntime};
+#[cfg(unix)]
+use ironclaw_orchestrator::runtime::TurnEndStatus;
+use ironclaw_orchestrator::runtime::{TurnAdmission, TurnRuntime};
 
 use super::{
     ClaudeCliConfig, ClaudeCliRuntime, SECOND_ACCOUNT_DIR, SkillListing, autocompact_setting,
@@ -13,9 +15,9 @@ use super::{
 };
 use crate::skill_listing::CliSkillUsage;
 use crate::slot::PrepGate;
-use crate::slot::test_support::{
-    Recorder, finished, marker_host, stop_before_launch, thread_and_input,
-};
+#[cfg(unix)]
+use crate::slot::test_support::finished;
+use crate::slot::test_support::{Recorder, marker_host, stop_before_launch, thread_and_input};
 
 /// Test seams of one runtime.
 #[derive(Default)]

@@ -462,9 +462,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let src = tmp.path().join("src");
         std::fs::create_dir_all(&src).expect("mkdir");
-        std::fs::write(src.join("zlo"), b"#!/bin/sh\necho hi\n").expect("write");
+        std::fs::write(src.join(STAGED_BINARY), b"#!/bin/sh\necho hi\n").expect("write");
         let archive = tmp.path().join("artifact.tar.gz");
-        let sha = make_tar_gz(&src, "zlo", &archive);
+        let sha = make_tar_gz(&src, STAGED_BINARY, &archive);
         let archive_bytes = std::fs::read(&archive).expect("read");
 
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -531,7 +531,7 @@ mod tests {
             .expect("join")
         });
         assert!(res.is_ok(), "download should succeed: {res:?}");
-        assert!(staging.join("zlo").is_file());
+        assert!(staging.join(STAGED_BINARY).is_file());
 
         // Corrupted checksum must fail closed.
         let mut bad_manifest = manifest;

@@ -41,6 +41,7 @@ impl HostCommandRunner for ShellRunner {
             .arg("-c")
             .arg(format!("({}) 2>&1", c.line))
             .current_dir(&c.workdir)
+            .envs(crate::repo_tests::PLAIN_GIT)
             .env("GIT_TERMINAL_PROMPT", "0")
             .output()
             .await
@@ -226,6 +227,7 @@ fn sh(dir: &Path, line: &str) -> String {
         .arg("-c")
         .arg(line)
         .current_dir(dir)
+        .envs(crate::repo_tests::PLAIN_GIT)
         .output()
         .unwrap();
     assert!(
@@ -392,7 +394,9 @@ impl Repo {
 
     /// A marker path outside the repository.
     fn marker(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
+        // Written into TOML and shell lines, where a backslash is an escape.
+        let path = self.dir.path().join(name);
+        PathBuf::from(path.to_string_lossy().replace('\\', "/"))
     }
 }
 

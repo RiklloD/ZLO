@@ -298,7 +298,7 @@ impl ClaudeCliRuntime {
     fn transcript_path(&self, dir: &Path, session_id: &str) -> PathBuf {
         self.config
             .projects_dir
-            .join(claude_codes::transcript::encode_project_dir(dir))
+            .join(project_dir_name(dir))
             .join(format!("{session_id}.jsonl"))
     }
 
@@ -1369,6 +1369,23 @@ async fn report_reads(
             Err(error) => tracing::debug!(%error, "claude cli: steer id not reportable"),
         }
     }
+}
+
+/// The folder below `projects` where the CLI keeps the transcripts of
+/// sessions started in `dir`. `claude_codes` spells only `/` and `.` as the
+/// CLI does, which leaves a Windows path as it is.
+pub fn project_dir_name(dir: &Path) -> String {
+    let name = claude_codes::transcript::encode_project_dir(dir);
+    if !cfg!(windows) {
+        return name;
+    }
+    // The CLI counts UTF-16 units, so a letter outside of them is two.
+    name.encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
+        .collect()
 }
 
 /// Where imported terminal sessions' folder records live, beside the

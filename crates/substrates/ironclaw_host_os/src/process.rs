@@ -132,6 +132,17 @@ pub fn program_of(pid: u32) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Keep this process's own input and output from children that were given
+/// others. Windows hands a child every handle marked as inheritable, not just
+/// the three it was started with: a backend started in the background would
+/// hold the pipe of whoever reads what this program prints, who would then
+/// wait for as long as the backend runs. A child that is meant to share them
+/// still does. Call it once, first thing.
+#[cfg(windows)]
+pub fn keep_own_output() {
+    imp::keep_own_output();
+}
+
 /// The processes that run now. Windows only: elsewhere `/proc` or `ps` say it.
 #[cfg(windows)]
 pub fn all() -> io::Result<Vec<u32>> {
@@ -242,6 +253,18 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         Ok(job)
+    }
+
+    pub(super) fn keep_own_output() {
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: neither call takes a pointer. A handle that is missing
+            // or not one of the kernel's is refused, and then none is passed on.
+            unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+        }
     }
 
     pub(super) fn limit(group: i32, limits: super::Limits) -> io::Result<()> {
@@ -485,6 +508,34 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(!mark.exists(), "the background process was not ended");
         kill_group(group).expect("ending an ended group is no error");
+    }
+
+    /// Whoever reads what a program prints is done when it ends, whatever it
+    /// left running. The program is this test, started once more.
+    #[cfg(windows)]
+    #[test]
+    fn a_child_in_the_background_does_not_hold_this_programs_output() {
+        const LEAVES_ONE: &str = "ZLO_TEST_LEAVES_ONE";
+        if std::env::var_os(LEAVES_ONE).is_some() {
+            keep_own_output();
+            std::process::Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            return;
+        }
+        let begun = std::time::Instant::now();
+        let read = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("process::tests::a_child_in_the_background_does_not_hold_this_programs_output")
+            .env(LEAVES_ONE, "1")
+            .output()
+            .unwrap();
+        assert!(read.status.success());
+        assert!(begun.elapsed() < Duration::from_secs(15), "it waited");
     }
 
     #[cfg(windows)]

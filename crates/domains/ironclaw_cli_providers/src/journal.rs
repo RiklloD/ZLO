@@ -236,7 +236,8 @@ pub(crate) fn mentions_usage_limit(text: &str) -> bool {
     .any(|p| lower.contains(p))
 }
 
-#[cfg(test)]
+// Unix: the test needs a FIFO, which Windows has not.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

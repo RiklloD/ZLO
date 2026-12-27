@@ -267,8 +267,16 @@ mod tests {
     use super::*;
     use crate::RebornConfigFile;
 
+    /// A path without a drive is not absolute on Windows.
+    const ROOT: &str = if cfg!(windows) { "C:/" } else { "/" };
+
+    fn checkout() -> PathBuf {
+        PathBuf::from(format!("{ROOT}src/ironclaw"))
+    }
+
     fn parse(text: &str) -> Result<RebornConfigFile, RebornConfigFileError> {
-        RebornConfigFile::parse_text(text, Path::new("/cfg/config.toml"))
+        let text = text.replace("repo = \"/", &format!("repo = \"{ROOT}"));
+        RebornConfigFile::parse_text(&text, Path::new("/cfg/config.toml"))
     }
 
     #[test]
@@ -292,7 +300,7 @@ mod tests {
         assert_eq!(
             file.update.as_ref().and_then(UpdateSection::source),
             Some(SourceUpdateSettings {
-                repo: PathBuf::from("/src/ironclaw"),
+                repo: checkout(),
                 branch: None,
                 auto_download: false,
             })
@@ -356,7 +364,7 @@ mod tests {
         std::fs::write(&path, "# operator note\n[webui]\nlisten_port = 3000\n").expect("seed");
         let section = UpdateSection {
             method: Some(UpdateMethodSetting::Source),
-            repo: Some(PathBuf::from("/src/ironclaw")),
+            repo: Some(checkout()),
             branch: None,
             ..Default::default()
         };
@@ -380,7 +388,7 @@ mod tests {
         assert_eq!(file.update.as_ref().and_then(UpdateSection::source), None);
         assert_eq!(
             file.update.and_then(|u| u.repo),
-            Some(PathBuf::from("/src/ironclaw")),
+            Some(checkout()),
             "the checkout is remembered for the next enable"
         );
 

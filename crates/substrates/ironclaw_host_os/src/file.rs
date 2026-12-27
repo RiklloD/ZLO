@@ -69,6 +69,12 @@ pub async fn real_path_async(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     Ok(dunce::simplified(&real).to_path_buf())
 }
 
+/// `path` as git and other programs print it, spelled as the system does: on
+/// Windows they write `C:/x`, which never equals `C:\\x` as text.
+pub fn from_program(path: &str) -> PathBuf {
+    Path::new(path).components().collect()
+}
+
 /// Where an open file or folder is now, every link resolved, spelled as
 /// [`real_path`] does. Asked of the handle, so what it says is about the very
 /// object that will be read, whatever its path leads to by then.
@@ -307,6 +313,14 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_a_program_printed_equals_the_systems_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("a").join("b");
+        let printed = own.to_str().unwrap().replace('\\', "/");
+        assert_eq!(from_program(&printed).as_os_str(), own.as_os_str());
+    }
 
     #[test]
     fn a_running_program_is_replaced_and_what_is_left_of_it_swept() {

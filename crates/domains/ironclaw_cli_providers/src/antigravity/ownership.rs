@@ -272,9 +272,15 @@ mod tests {
                 workspaces: vec!["file:///tmp/a%20b".into(), "file:///tmp/c".into()],
             })
         );
+        #[cfg(unix)]
         assert_eq!(
             file_uri_path("file:///tmp/a%20b"),
             Some(PathBuf::from("/tmp/a b"))
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            file_uri_path("file:///c%3A/tmp/a%20b"),
+            Some(PathBuf::from(r"c:\tmp\a b"))
         );
         assert_eq!(file_uri_path("https://x/y"), None);
         assert_eq!(file_uri_path("file://host/x"), None);

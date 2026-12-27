@@ -179,6 +179,59 @@ async fn chunked_file_lands_whole_and_rejects_path_traversal() {
     );
 }
 
+/// What a Windows computer sends names its files the way it does.
+#[test]
+fn a_thread_from_windows_is_repointed_too() {
+    let file = |path: &str, rel: &str| ThreadMoveFile {
+        name: "data.csv".into(),
+        path: path.into(),
+        data: String::new(),
+        target_rel_path: Some(rel.into()),
+        offset: 0,
+        more: false,
+        sha256: None,
+        walked: false,
+    };
+    let home = Path::new("/home/ana");
+    let at = |file: &ThreadMoveFile, landed: &str| -> Vec<(String, String)> {
+        dir_repoints(file, Path::new(landed), home)
+            .into_iter()
+            .map(|(from, to)| (from, to.replace('\\', "/")))
+            .collect()
+    };
+    let session = file(
+        r"C:\Users\ana\.zlo\profiles\default\flats\sub\data.csv",
+        ".zlo/profiles/default/flats/sub/data.csv",
+    );
+    assert_eq!(
+        at(
+            &session,
+            "/home/ana/.zlo/profiles/default/flats/sub/data.csv"
+        ),
+        [
+            (
+                r"C:\Users\ana\.zlo\profiles\default\flats\sub".to_string(),
+                "/home/ana/.zlo/profiles/default/flats/sub".to_string()
+            ),
+            (
+                r"C:\Users\ana\.zlo\profiles\default\flats".to_string(),
+                "/home/ana/.zlo/profiles/default/flats".to_string()
+            ),
+        ]
+    );
+    let attached = file(
+        r"C:\Users\ana\Desktop\docs\a\data.csv",
+        "folders/docs/a/data.csv",
+    );
+    assert_eq!(
+        at(&attached, "/srv/t1/folders/docs/a/data.csv"),
+        [(
+            r"C:\Users\ana\Desktop\docs".to_string(),
+            "/srv/t1/folders/docs".to_string()
+        )]
+    );
+}
+
 #[test]
 fn quoted_paths_with_spaces_and_nested_folder_repoints_work() {
     let home = Path::new("/Users/lorik");
@@ -204,7 +257,10 @@ fn quoted_paths_with_spaces_and_nested_folder_repoints_work() {
         walked: false,
     };
     let landed = Path::new("/home/rikllo/.ironclaw/profiles/default/zurich-flats/sub/data.csv");
-    let repoints = dir_repoints(&nested, landed, Path::new("/home/rikllo"));
+    let repoints: Vec<_> = dir_repoints(&nested, landed, Path::new("/home/rikllo"))
+        .into_iter()
+        .map(|(from, to)| (from, to.replace('\\', "/")))
+        .collect();
     assert!(
         repoints.contains(&(
             "/Users/lorik/.ironclaw/profiles/default/zurich-flats".into(),

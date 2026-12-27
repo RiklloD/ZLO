@@ -428,6 +428,7 @@ mod tests {
             home_dir.join("webui-token"),
             home_dir.join("source"),
         ] {
+            let path: PathBuf = path.components().collect();
             assert!(
                 context.contains(&path.display().to_string()),
                 "context names {}:\n{context}",

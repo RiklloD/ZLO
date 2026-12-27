@@ -833,7 +833,9 @@ mod postgres_backed {
                 "postgresql://localhost/db",
                 "postgres://[::1]/db",
                 "postgres://user@0.0.0.0/db",
-                // Unix-socket-style: libpq treats these as local.
+                // Unix-socket-style: libpq treats these as local. The client
+                // knows them only where there are such sockets.
+                #[cfg(unix)]
                 "host=/var/run/postgresql user=ironclaw dbname=ironclaw",
             ] {
                 assert!(is_local(url), "expected `{url}` to be detected as local");
@@ -875,6 +877,7 @@ mod postgres_backed {
                 // No host= keyword: libpq default = local socket.
                 "user=ironclaw dbname=ironclaw",
                 // Socket directory.
+                #[cfg(unix)]
                 "host=/var/run/postgresql user=ironclaw dbname=ironclaw",
                 // Localhost literal.
                 "host=localhost user=ironclaw",
@@ -995,6 +998,8 @@ mod postgres_backed {
 
         // --- libpq quoted / whitespace-tolerant keyword strings (issues #35, #47) ---
 
+        // The client knows a socket's path only where there are such sockets.
+        #[cfg(unix)]
         #[test]
         fn libpq_quoted_socket_path_is_local() {
             // Regression for review finding #35: a libpq DSN that quotes the
@@ -1616,7 +1621,16 @@ where
     let is_first_create = !path.exists();
 
     let mut file = open_jsonl_for_append(path)?;
-    file.lock()
+    // On Windows a lock keeps every other handle from reading the file, the
+    // one that reads its tail below included: a file beside it is locked.
+    #[cfg(windows)]
+    let beside = open_jsonl_for_append(&path.with_extension("jsonl.lock"))?;
+    #[cfg(windows)]
+    let locked = &beside;
+    #[cfg(not(windows))]
+    let locked = &file;
+    locked
+        .lock()
         .map_err(|_| durable_error("jsonl event store failed to acquire append lock"))?;
 
     // Re-read the prior tail under the lock so we observe writes from any
@@ -1685,7 +1699,7 @@ where
             let _ = dir.sync_all();
         }
     }
-    // Lock releases when `file` drops at end of scope.
+    // Lock releases when the locked file drops at end of scope.
     Ok(next_cursor)
 }
 

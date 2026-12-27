@@ -413,10 +413,16 @@ pub(crate) mod tests {
         );
         let bin_dir = dir.path().join("bin");
         std::fs::create_dir(&bin_dir).expect("bin");
-        std::fs::write(bin_dir.join("tailscale"), b"").expect("cli");
+        let cli = bin_dir.join(format!("tailscale{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&cli, b"").expect("cli");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
         assert_eq!(
             locate_binary_in(bin_dir.as_os_str(), &[app.as_path()]),
-            Some(bin_dir.join("tailscale"))
+            Some(cli)
         );
     }
 }

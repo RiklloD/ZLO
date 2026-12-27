@@ -619,7 +619,8 @@ impl RebornScopedSandboxCommandTransport {
         }
 
         let requested = Path::new(workdir);
-        if requested.is_absolute() {
+        // `/x` too: the container's, and to Windows not absolute.
+        if requested.is_absolute() || requested.has_root() {
             Err(RuntimeProcessError::ExecutionFailed(
                 "sandbox working directory must be workspace-relative or under /workspace"
                     .to_string(),
@@ -1304,6 +1305,8 @@ mod tests {
         assert!(config.managed_egress.is_some());
     }
 
+    // Broker sockets are refused on Windows.
+    #[cfg(unix)]
     #[test]
     fn managed_egress_and_network_broker_are_mutually_exclusive_in_both_orders() {
         let broker_then_managed = RebornSandboxConfig::new("/tmp/reborn-sandbox")
@@ -1363,6 +1366,8 @@ mod tests {
         assert_eq!(validate_credential_env(&extra_env, &[credential]), Ok(()));
     }
 
+    // Broker sockets are refused on Windows.
+    #[cfg(unix)]
     #[test]
     fn unix_socket_network_broker_preserves_none_network_mode_and_mounts_socket() {
         let config = RebornSandboxConfig::new("/tmp/reborn-sandbox")
@@ -1403,6 +1408,8 @@ mod tests {
         );
     }
 
+    // Broker sockets are refused on Windows.
+    #[cfg(unix)]
     #[test]
     fn unix_socket_secret_broker_exposes_socket_without_secret_material() {
         let config = RebornSandboxConfig::new("/tmp/reborn-sandbox")
@@ -1426,6 +1433,8 @@ mod tests {
         );
     }
 
+    // Broker sockets are refused on Windows.
+    #[cfg(unix)]
     #[test]
     fn broker_env_rejects_all_caller_overrides_before_reserved_env_is_built() {
         let config = RebornSandboxConfig::new("/tmp/reborn-sandbox")
@@ -1494,6 +1503,8 @@ mod tests {
         assert!(RebornSandboxSecretBroker::unix_socket("/tmp/bad\tpath.sock").is_err());
     }
 
+    // Broker sockets are refused on Windows.
+    #[cfg(unix)]
     #[tokio::test]
     async fn container_launch_config_applies_unix_socket_broker_env_binds_and_none_network() {
         let temp = tempfile::tempdir().unwrap();

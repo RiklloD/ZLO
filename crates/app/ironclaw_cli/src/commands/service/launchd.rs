@@ -986,6 +986,8 @@ mod tests {
         assert!(!plist.contains("a&b<c>d\"e'f"));
     }
 
+    // A service of macOS; these paths are not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn plist_path_ends_with_expected_suffix() {
         let _lock = crate::runtime::test_env::lock_runtime_env();

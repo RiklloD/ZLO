@@ -196,7 +196,7 @@ impl<'a> Git<'a> {
                 ),
             ));
         }
-        Ok(PathBuf::from(last_line(&out.output)))
+        Ok(ironclaw_host_os::file::from_program(last_line(&out.output)))
     }
 
     pub(crate) async fn head(&self, dir: &Path) -> Result<CommitId> {

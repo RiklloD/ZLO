@@ -469,6 +469,7 @@ pub(crate) mod test_support {
     }
 
     /// Wait (at most 5 s) until `count` turns were reported finished.
+    #[cfg(unix)]
     pub(crate) async fn finished(recorder: &Recorder, count: usize) -> Vec<TurnOutcome> {
         for _ in 0..500 {
             let seen = recorder.0.lock().unwrap().len(); // safety: test support

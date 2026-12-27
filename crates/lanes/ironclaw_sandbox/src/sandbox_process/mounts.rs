@@ -176,7 +176,7 @@ impl ContainerBind {
         let target = target.into();
         reject_nul("sandbox bind source", &source.to_string_lossy())?;
         reject_nul("sandbox bind target", &target)?;
-        if source.to_string_lossy().contains(':') || target.contains(':') {
+        if without_drive(&source.to_string_lossy()).contains(':') || target.contains(':') {
             return Err(RuntimeProcessError::ExecutionFailed(
                 "sandbox bind paths cannot contain ':'".to_string(),
             ));
@@ -194,6 +194,17 @@ impl ContainerBind {
             DockerBindMode::ReadWrite => "rw",
         };
         format!("{}:{}:{mode}", self.source.display(), self.target)
+    }
+}
+
+/// `path` without the `C:` it begins with on Windows, which Docker there takes
+/// as part of the path.
+fn without_drive(path: &str) -> &str {
+    match path.as_bytes() {
+        [drive, b':', b'\\' | b'/', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => {
+            &path[2..]
+        }
+        _ => path,
     }
 }
 

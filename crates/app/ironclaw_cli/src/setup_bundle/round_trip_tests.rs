@@ -203,7 +203,11 @@ async fn a_setup_moves_to_a_fresh_computer_and_its_provider_key_still_decrypts()
     // Settings and files came along, with paths moved to the new home.
     let config = std::fs::read_to_string(server.data.join("config.toml")).expect("config");
     assert!(
-        config.contains(&format!("repo = \"{}/ironclaw\"", server.home.display())),
+        config.contains(&format!(
+            "repo = \"{}/ironclaw\"",
+            // A moved path has `/` between its parts on every system.
+            server.home.display().to_string().replace('\\', "/")
+        )),
         "{config}"
     );
     assert!(server.data.join("providers.json").is_file());

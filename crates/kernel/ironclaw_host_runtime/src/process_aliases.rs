@@ -354,7 +354,12 @@ mod tests {
     use super::*;
 
     fn alias(alias: &str, host_path: &str) -> HostWorkdirAlias {
-        HostWorkdirAlias::try_new(alias, host_path).expect("valid alias")
+        // Not `try_new`: to Windows the paths below, which name no drive, are
+        // not absolute, and what is tested is how they are written.
+        HostWorkdirAlias {
+            alias: normalize_alias(alias.to_string()).expect("valid alias"),
+            host_path: PathBuf::from(host_path),
+        }
     }
 
     #[test]
@@ -363,7 +368,7 @@ mod tests {
         assert!(HostWorkdirAlias::try_new("/", "/tmp/workspace").is_err());
         assert!(HostWorkdirAlias::try_new("/workspace/..", "/tmp/workspace").is_err());
         assert_eq!(
-            HostWorkdirAlias::try_new("/workspace/", "/tmp/workspace")
+            HostWorkdirAlias::try_new("/workspace/", std::env::temp_dir())
                 .expect("valid alias")
                 .alias,
             "/workspace"
@@ -575,6 +580,11 @@ mod per_caller_workspace_tests {
             .expect("scope")
     }
 
+    /// A folder the system calls absolute.
+    fn srv() -> PathBuf {
+        std::env::temp_dir().join("workspace")
+    }
+
     /// The shell's `/workspace` must name the same directory the file tools write to.
     ///
     /// It did not. `scoped_workspace_mount_view` resolves `/workspace` to
@@ -585,7 +595,7 @@ mod per_caller_workspace_tests {
     #[test]
     fn the_workspace_alias_is_narrowed_to_the_caller() {
         let scope = scope();
-        let alias = HostWorkdirAlias::try_new("/workspace", "/srv/workspace").expect("alias");
+        let alias = HostWorkdirAlias::try_new("/workspace", srv()).expect("alias");
 
         let scoped = alias
             .scoped_to_caller(&scope)
@@ -594,10 +604,10 @@ mod per_caller_workspace_tests {
         assert_eq!(
             resolve_local_host_workdir(Some("/workspace"), std::slice::from_ref(&scoped))
                 .expect("resolves"),
-            PathBuf::from(format!(
-                "/srv/workspace/tenants/{}/users/ada",
-                scope.tenant_id.as_str()
-            )),
+            srv()
+                .join("tenants")
+                .join(scope.tenant_id.as_str())
+                .join("users/ada"),
             "the shell must land in the caller's own subtree, the one the file tools write to"
         );
 
@@ -616,7 +626,7 @@ mod per_caller_workspace_tests {
     /// Only the workspace is per-caller. `/host` is ambient by construction and has no subtree.
     #[test]
     fn ambient_aliases_are_not_scoped() {
-        let alias = HostWorkdirAlias::try_new("/host", "/Users/ada").expect("alias");
+        let alias = HostWorkdirAlias::try_new("/host", srv()).expect("alias");
         assert!(alias.scoped_to_caller(&scope()).is_none());
     }
 }

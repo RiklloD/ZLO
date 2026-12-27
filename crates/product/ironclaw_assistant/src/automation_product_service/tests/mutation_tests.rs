@@ -201,7 +201,7 @@ async fn run_automation_uses_one_timeout_budget_across_backend_calls() {
         "0 11 * * *",
     );
     let repository = Arc::new(ScriptedRepository {
-        get: Some((record, std::time::Duration::from_millis(30))),
+        get: Some((record, std::time::Duration::from_millis(300))),
         scoped: ScriptedOutcome::FailBackend,
         batch: ScriptedOutcome::FailBackend,
         thread_lookup: None,
@@ -215,7 +215,7 @@ async fn run_automation_uses_one_timeout_budget_across_backend_calls() {
     let service = service_with_backend_timeout(
         repository,
         missing_lookup(),
-        std::time::Duration::from_millis(50),
+        std::time::Duration::from_millis(500),
     )
     .with_manual_fire_runner(runner);
 

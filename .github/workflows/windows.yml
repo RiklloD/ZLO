@@ -71,9 +71,11 @@ jobs:
           retention-days: 1
       - name: Serve, answer, stop
         shell: pwsh
+        timeout-minutes: 10
         run: scripts/ci/smoke-windows-serve.ps1 -Binary target\debug\zlo.exe
       - name: Service on, running, off
         shell: pwsh
+        timeout-minutes: 10
         run: scripts/ci/smoke-windows-service.ps1 -Binary target\debug\zlo.exe
 
   desktop:
@@ -141,6 +143,7 @@ jobs:
           path: stage
       - name: Install, run, uninstall
         shell: pwsh
+        timeout-minutes: 10
         run: |
           Move-Item stage\zlo.exe stage\zlo-backend.exe
           scripts/ci/smoke-windows-install.ps1 -Stage stage
@@ -160,6 +163,9 @@ jobs:
           shared-key: windows-tests
           cache-on-failure: true
       - name: Crates with Windows code
+        env:
+          # As the other jobs that test the composition.
+          RUST_MIN_STACK: "67108864"
         run: >-
           cargo test --locked --no-fail-fast --lib --bins
           -p ironclaw_host_os

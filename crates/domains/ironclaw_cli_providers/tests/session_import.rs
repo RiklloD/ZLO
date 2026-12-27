@@ -142,7 +142,7 @@ fn home() -> Home {
     let app = root.join("work").join("app");
     std::fs::create_dir_all(&app).unwrap();
     let projects = root.join(".claude").join("projects");
-    let app_dir = projects.join(claude_codes::transcript::encode_project_dir(&app));
+    let app_dir = projects.join(ironclaw_cli_providers::claude::project_dir_name(&app));
 
     let claude_transcript = app_dir.join(format!("{CLAUDE_SESSION}.jsonl"));
     write_lines(
@@ -192,7 +192,7 @@ fn home() -> Home {
     let own = root.join(".ironclaw").join("profiles").join("default");
     write_lines(
         &projects
-            .join(claude_codes::transcript::encode_project_dir(&own))
+            .join(ironclaw_cli_providers::claude::project_dir_name(&own))
             .join("own-2.jsonl"),
         &[claude_row(
             "user",
@@ -669,7 +669,7 @@ async fn projects_list_session_folders_and_limit_what_is_imported() {
             .root
             .join(".claude")
             .join("projects")
-            .join(claude_codes::transcript::encode_project_dir(&lib))
+            .join(ironclaw_cli_providers::claude::project_dir_name(&lib))
             .join(format!("{lib_session}.jsonl")),
         &[claude_row(
             "user",
@@ -1006,7 +1006,7 @@ async fn discovery_ignores_symlinks_and_special_files() {
     let home = home();
     let engine = engine(&home).await;
     let projects = home.root.join(".claude").join("projects");
-    let app_dir = projects.join(claude_codes::transcript::encode_project_dir(&home.app));
+    let app_dir = projects.join(ironclaw_cli_providers::claude::project_dir_name(&home.app));
     // A transcript outside the session folders, reached through a linked
     // project folder and a linked file.
     let outside = home.root.join("outside").join("proj");

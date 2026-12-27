@@ -132,6 +132,8 @@ mod tests {
         let err = append(dir.path(), "s", &turn_record("r", "t", "/w")).await;
         assert!(err.is_err());
         // Reading it back fails loudly too, rather than as an empty session.
+        // Windows calls a path through a file not found.
+        #[cfg(unix)]
         assert!(load(dir.path(), "s").await.is_err());
         // A session with no turns yet has no root.
         let empty = tempfile::tempdir().unwrap();

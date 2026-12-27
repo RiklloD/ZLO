@@ -398,6 +398,21 @@ fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
+/// `path` with `/` between its parts: Windows takes `\\` as well, and a shell
+/// there may write `C:` as `/c`.
+fn one_spelling(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    let path = path.replace('\\', "/");
+    match path.as_bytes() {
+        [b'/', drive, b'/', ..] if drive.is_ascii_alphabetic() => {
+            format!("{}:{}", char::from(*drive).to_ascii_uppercase(), &path[2..])
+        }
+        _ => path,
+    }
+}
+
 /// A command that finished without an error status or a non-zero exit.
 fn succeeded(item: &Value) -> bool {
     str_field(item, "status") == Some("completed")
@@ -438,12 +453,12 @@ impl SkillReadWatch {
     /// The shown skill whose SKILL.md `path` is: its exact path, or a
     /// relative path ending in `skills/<name>/SKILL.md`.
     fn read_path(&mut self, path: &str) {
-        let path = path.trim();
+        let path = &one_spelling(path.trim());
+        let rooted = path.starts_with('/') || Path::new(path).is_absolute();
         for skill in self.shown.iter() {
             let relative = format!("skills/{}/SKILL.md", skill.name);
-            let hit = path == skill.skill_md
-                || (!Path::new(path).is_absolute()
-                    && (path == relative || path.ends_with(&format!("/{relative}"))));
+            let hit = *path == one_spelling(&skill.skill_md)
+                || (!rooted && (*path == relative || path.ends_with(&format!("/{relative}"))));
             if hit {
                 self.used.insert(skill.name.clone());
             }

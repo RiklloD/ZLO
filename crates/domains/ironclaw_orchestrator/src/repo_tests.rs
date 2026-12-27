@@ -79,6 +79,7 @@ impl HostCommandRunner for ShellRunner {
         let out = tokio::process::Command::new(shell::program().unwrap())
             .script(format!("({}) 2>&1", c.line))
             .current_dir(&c.workdir)
+            .envs(PLAIN_GIT)
             .output()
             .await
             .map_err(|e| OrchestratorError::request("command_failed", e.to_string()))?;
@@ -96,6 +97,7 @@ impl HostCommandRunner for ShellRunner {
         let mut child = tokio::process::Command::new(shell::program().unwrap())
             .script(&c.line)
             .current_dir(&c.workdir)
+            .envs(PLAIN_GIT)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -197,11 +199,20 @@ impl TurnRuntime for HomeRuntime {
     }
 }
 
+/// Files in a test's repositories keep their line ends: git for Windows is
+/// set up to change them.
+pub(crate) const PLAIN_GIT: [(&str, &str); 3] = [
+    ("GIT_CONFIG_COUNT", "1"),
+    ("GIT_CONFIG_KEY_0", "core.autocrlf"),
+    ("GIT_CONFIG_VALUE_0", "false"),
+];
+
 pub(crate) fn sh(dir: &Path, line: &str) -> String {
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(line)
         .current_dir(dir)
+        .envs(PLAIN_GIT)
         .output()
         .unwrap();
     assert!(
@@ -604,9 +615,12 @@ async fn console_runs_one_command_streams_it_and_cancel_kills_its_tree() {
     let start = |command: &str| ThreadConsoleAction::Start {
         command: command.into(),
     };
+    // The shell on Windows says `/c/x` unless asked for the system's name.
+    let pwd = if cfg!(windows) { "pwd -W" } else { "pwd" };
+    let line = format!("{pwd}; echo oops >&2; exit 4");
     let view = f
         .engine
-        .thread_console_control(&f.thread, start("pwd; echo oops >&2; exit 4"))
+        .thread_console_control(&f.thread, start(&line))
         .await
         .unwrap();
     assert!(view.available);
@@ -617,11 +631,9 @@ async fn console_runs_one_command_streams_it_and_cancel_kills_its_tree() {
         .iter()
         .map(|l| (l.kind, l.text.as_str()))
         .collect();
-    assert_eq!(
-        texts[0],
-        (ConsoleLineKind::Command, "pwd; echo oops >&2; exit 4")
-    );
-    assert!(texts.contains(&(ConsoleLineKind::Out, f.repo.to_str().unwrap())));
+    assert_eq!(texts[0], (ConsoleLineKind::Command, line.as_str()));
+    let folder = f.repo.to_str().unwrap().replace('\\', "/");
+    assert!(texts.contains(&(ConsoleLineKind::Out, folder.as_str())));
     assert!(texts.contains(&(ConsoleLineKind::Err, "oops")));
     assert_eq!(done.exit_code, Some(4));
     // The cursor returns only newer lines.

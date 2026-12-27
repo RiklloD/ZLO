@@ -1033,6 +1033,8 @@ mod tests {
         assert!(!unit.lines().any(|line| line == "Environment=EVIL=yes"));
     }
 
+    // A service of Linux; these paths are not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn unit_path_ends_with_expected_suffix() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
@@ -1061,6 +1063,8 @@ mod tests {
         );
     }
 
+    // A service of Linux; these paths are not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn unit_path_honors_xdg_config_home_when_set_and_nonempty() {
         // RED-then-green: systemd's user-unit search path prefers
@@ -1095,6 +1099,8 @@ mod tests {
         );
     }
 
+    // A service of Linux; these paths are not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn unit_path_falls_back_to_home_config_when_xdg_config_home_is_empty() {
         // An empty `XDG_CONFIG_HOME` must be treated as unset (XDG base

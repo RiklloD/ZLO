@@ -87,6 +87,8 @@ fn binary() -> InstallKind {
     }
 }
 
+// Installs of macOS and Linux; Windows has its own above or below.
+#[cfg(unix)]
 #[test]
 fn install_kind_follows_the_backend_path() {
     assert_eq!(
@@ -112,6 +114,8 @@ fn install_kind_follows_the_backend_path() {
     }
 }
 
+// Installs of macOS and Linux; Windows has its own above or below.
+#[cfg(unix)]
 #[test]
 fn a_moved_or_ad_hoc_signed_app_is_rebuilt_where_it_is_and_the_same_way() {
     let moved = Path::new("/Volumes/Work/Apps/ZLO.app/Contents/MacOS/zlo-backend");
@@ -614,7 +618,10 @@ fn builds_run_in_a_pinned_worktree_the_checkout_cannot_touch() {
     let done = download(&editing);
     assert_eq!(done.state, UpdateRunState::Succeeded, "{:?}", done.message);
     assert_eq!(
-        std::fs::read_to_string(tree.join("README")).expect("read"),
+        std::fs::read_to_string(tree.join("README"))
+            .expect("read")
+            // Git for Windows is set up to change line ends.
+            .replace("\r\n", "\n"),
         "one\n"
     );
     super::super::git::tests::sh(&r.checkout, &["checkout", "--", "README"]);
@@ -977,6 +984,8 @@ fn the_detached_command_carries_only_local_values() {
     );
 }
 
+// `running.sh` serves the installs of macOS and Linux.
+#[cfg(unix)]
 #[test]
 fn the_quit_walk_stops_at_the_updater_so_the_zlo_above_it_quits() {
     let running =
@@ -1023,6 +1032,8 @@ fn the_quit_walk_stops_at_the_updater_so_the_zlo_above_it_quits() {
 
 /// The ZLO an in-app install quits (window, backend) is an ancestor of the
 /// script; macOS `pgrep` leaves ancestors out, so nothing ever quit.
+// `running.sh` serves the installs of macOS and Linux.
+#[cfg(unix)]
 #[test]
 fn the_quit_lookup_finds_processes_above_the_install_script() {
     let running =
@@ -1061,6 +1072,7 @@ fn executables_are_replaced_atomically() {
 
 /// A Linux desktop install (`install-linux.sh`): `zlo` and `zlo-backend`
 /// side by side in `dir`.
+#[cfg(unix)]
 fn linux_install(root: &Path) -> PathBuf {
     let dir = root.join("share/zlo/app");
     std::fs::create_dir_all(&dir).expect("app dir");
@@ -1234,6 +1246,8 @@ fn a_linux_desktop_install_replaces_everything_or_nothing() {
     assert!(err.to_string().contains("is a symlink"), "{err}");
 }
 
+// Installs of macOS and Linux; Windows has its own above or below.
+#[cfg(unix)]
 #[test]
 fn a_linux_desktop_build_needs_the_window_in_the_source() {
     let root = tempfile::tempdir().expect("root");

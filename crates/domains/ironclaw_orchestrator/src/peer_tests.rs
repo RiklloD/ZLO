@@ -745,6 +745,7 @@ mod workspace {
             .arg("-c")
             .arg(line)
             .current_dir(dir)
+            .envs(crate::repo_tests::PLAIN_GIT)
             .output()
             .unwrap();
         assert!(

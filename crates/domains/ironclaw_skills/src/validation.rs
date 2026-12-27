@@ -165,6 +165,13 @@ pub fn normalize_safe_relative_path(path: &Path) -> Result<PathBuf, SafeRelative
     Ok(normalized)
 }
 
+/// `path` as a bundle names its files: with `/` between the parts, on every
+/// system. `None` when it is not UTF-8.
+pub fn bundle_path_text(path: &Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = path.iter().map(std::ffi::OsStr::to_str).collect();
+    Some(parts?.join("/"))
+}
+
 /// Regex for credential names: lowercase alphanumeric + underscores.
 static CREDENTIAL_NAME_PATTERN: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9_]{0,63}$").unwrap()); // safety: hardcoded literal

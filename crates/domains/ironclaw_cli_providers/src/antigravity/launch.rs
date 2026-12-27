@@ -337,6 +337,8 @@ async fn link_one(profile: &Path, rel: &Path, target: &Path) -> std::io::Result<
         // `remove_dir` refuses a folder with content: only the placeholder
         // goes.
         Ok(meta) if meta.is_dir() && target_exists => tokio::fs::remove_dir(&link).await?,
+        #[cfg(windows)]
+        Ok(meta) if meta.is_file() => return copy_one(&link, target).await,
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
@@ -347,7 +349,50 @@ async fn link_one(profile: &Path, rel: &Path, target: &Path) -> std::io::Result<
     if let Some(parent) = link.parent() {
         private_dir_all(parent).await?;
     }
+    #[cfg(windows)]
+    if tokio::fs::metadata(target).await?.is_file() {
+        return copy_one(&link, target).await;
+    }
     ironclaw_host_os::file::link_dir(target, &link)
+}
+
+/// A link to a file needs a right on Windows that people do not have, so
+/// there `copy` is one, made anew at every start. What was copied is kept
+/// beside it: a file that is no longer that is the profile's own, and stays.
+#[cfg(windows)]
+async fn copy_one(copy: &Path, target: &Path) -> std::io::Result<()> {
+    async fn read(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        match tokio::fs::read(path).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    let mut kept = copy.as_os_str().to_owned();
+    kept.push(".zlo-copied");
+    let kept = PathBuf::from(kept);
+    let (now, was, wanted) = (read(copy).await?, read(&kept).await?, read(target).await?);
+    if now.is_some() && now != was && now != wanted {
+        return Ok(());
+    }
+    match wanted {
+        Some(wanted) => {
+            if now.as_ref() != Some(&wanted) {
+                tokio::fs::write(copy, &wanted).await?;
+            }
+            if was.as_ref() != Some(&wanted) {
+                tokio::fs::write(&kept, &wanted).await?;
+            }
+        }
+        None if was.is_some() => {
+            if now.is_some() {
+                tokio::fs::remove_file(copy).await?;
+            }
+            tokio::fs::remove_file(&kept).await?;
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 /// `major.minor.patch` at the start of `raw`.
@@ -678,12 +723,25 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         link_user_skills(&profile, &user).await;
         for rel in ["AGENTS.md", "GEMINI.md", "config/skills.json"] {
+            #[cfg(unix)]
             assert_eq!(
                 std::fs::read_link(profile.join(rel)).unwrap(),
                 user.join(rel),
                 "{rel}"
             );
+            assert_eq!(
+                std::fs::read(profile.join(rel)).unwrap(),
+                std::fs::read(user.join(rel)).unwrap(),
+                "{rel}"
+            );
         }
+        // What the person changes is there at the next start.
+        std::fs::write(user.join("config/skills.json"), "[]").unwrap();
+        link_user_skills(&profile, &user).await;
+        assert_eq!(
+            std::fs::read_to_string(profile.join("config/skills.json")).unwrap(),
+            "[]"
+        );
         std::fs::remove_file(user.join("AGENTS.md")).unwrap();
         std::fs::remove_file(profile.join("GEMINI.md")).unwrap();
         std::fs::write(profile.join("GEMINI.md"), "profile's own rule").unwrap();
