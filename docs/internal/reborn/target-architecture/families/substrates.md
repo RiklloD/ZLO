@@ -1,6 +1,6 @@
 # `crates/substrates/` — privileged mechanism substrates
 
-**Layer(s):** substrates · **Crates:** 7 — `ironclaw_filesystem`, `ironclaw_documents`, `ironclaw_libsql_runtime`, `ironclaw_secrets`, `ironclaw_network`, `ironclaw_safety`, `ironclaw_observability` · **Security posture:** each crate is a mediated mechanism invoked on behalf of an already-decided effect; none makes an authority decision itself — containment, custody, admission, policy enforcement, detection, and bounded document transformation only, fail-closed by local invariant, never by ambient trust.
+**Layer(s):** substrates · **Crates:** 8 — `ironclaw_filesystem`, `ironclaw_documents`, `ironclaw_libsql_runtime`, `ironclaw_secrets`, `ironclaw_network`, `ironclaw_safety`, `ironclaw_host_os`, `ironclaw_observability` · **Security posture:** each crate is a mediated mechanism invoked on behalf of an already-decided effect; none makes an authority decision itself — containment, custody, admission, policy enforcement, detection, and bounded document transformation only, fail-closed by local invariant, never by ambient trust.
 
 *This document specifies the target architecture as designed. Dispositions, migration constraints, evidence, and open decisions live in [PROPOSAL.md](../PROPOSAL.md), [CHECKLIST.md](../CHECKLIST.md), and [PLAN.md](../PLAN.md).*
 
@@ -12,12 +12,13 @@ crates/substrates/
 ├── ironclaw_secrets           secret custody & one-shot leases
 ├── ironclaw_network           egress policy & hardened transport
 ├── ironclaw_safety            scanning & redaction primitives
+├── ironclaw_host_os           what differs by operating system: processes, programs, shell, files
 └── ironclaw_observability     latency-trace macros
 ```
 
 ## Role
 
-Substrate holds the durable, reusable mechanisms the kernel mediates: storage fabric, bounded document transformation, database-connection admission, secret storage, network policy and transport, safety scanning, and cross-cutting tracing. A crate belongs here exactly when it is a backend-generic mechanism with a real containment story and a fail-closed local invariant; it does not belong here if it makes an authority decision, which is kernel's job, or if it owns domain record grammar, which is domains' job. Seven crates satisfy that test, and each is isolated from the others by a genuine dependency cone — a document parser and renderer, database driver stack, connection-pool implementation, operating-system keychain integration, HTTP client and DNS resolver, or pattern-matching engine — never by categorization for its own sake.
+Substrate holds the durable, reusable mechanisms the kernel mediates: storage fabric, bounded document transformation, database-connection admission, secret storage, network policy and transport, safety scanning, and cross-cutting tracing. A crate belongs here exactly when it is a backend-generic mechanism with a real containment story and a fail-closed local invariant; it does not belong here if it makes an authority decision, which is kernel's job, or if it owns domain record grammar, which is domains' job. Eight crates satisfy that test, and each is isolated from the others by a genuine dependency cone — a document parser and renderer, database driver stack, connection-pool implementation, operating-system keychain integration, HTTP client and DNS resolver, or pattern-matching engine — never by categorization for its own sake.
 
 ## Boundaries — what makes this family distinct
 
@@ -47,7 +48,7 @@ Substrate holds the durable, reusable mechanisms the kernel mediates: storage fa
 
 ## Dependency direction
 
-- **Depends on:** at most `ironclaw_host_api` and `ironclaw_observability`, plus three sanctioned family-internal edges — secrets builds on the storage fabric, filesystem depends on safety for a single sensitive-path classification, and filesystem depends on the libSQL runtime for connection admission. Several crates depend on nothing internal at all; the libSQL runtime is the strictest of them, holding no workspace dependency in either direction it could take.
+- **Depends on:** at most `ironclaw_host_api`, `ironclaw_observability` and `ironclaw_host_os`, plus three sanctioned family-internal edges — secrets builds on the storage fabric, filesystem depends on safety for a single sensitive-path classification, and filesystem depends on the libSQL runtime for connection admission. Several crates depend on nothing internal at all; the libSQL runtime is the strictest of them, holding no workspace dependency in either direction it could take.
 - **Never depends on:** any other substrate crate beyond the three edges above — a lattice of substrate-on-substrate dependencies would recreate the driver-cone leakage this family exists to prevent. No crate in this family depends on anything above substrates.
 - **Depended on by:** kernel is the primary consumer — the kernel's service graph mediates filesystem, secrets, and network for everything above it, so most upper-tier access to this family is indirect. Domains hold direct filesystem access, since backend-neutral persistence is the point of the storage-placement rule. The durable event backend is built on filesystem. Composition selects backends and constructs the concrete implementations. A lane crate never holds a direct dependency on a substrate crate — mediated services arrive by injection. Every other family's substrate access is charter-governed: a crate depends on exactly the substrate its charter names — storage for record owners, safety for scanners — and nothing more; secrets is the tightest, reachable directly only from the kernel's staging path and the auth engine.
 - **Inversions:** the filesystem trait is itself a dependency-inversion target — every crate above substrate holds a handle against the trait, never against a concrete backend, so a backend change never touches a domain crate.
@@ -147,6 +148,17 @@ Every crate in this family executes a kernel-mediated responsibility without dec
 - **Never depends on:** anything above substrates.
 - **Security & authority role:** the mechanism that turns "does this text look like an attack, a leaked secret, or a sensitive path" into a typed, testable answer that kernel obligations, filesystem, memory, and hooks all act on.
 - **Why a separate crate:** a pattern-matching dependency cone wide enough to isolate, serving detection needs from nearly every layer above it without any of those callers needing to know how the detection works.
+
+### `ironclaw_host_os`
+
+- **Purpose:** the steps that need one call on Unix and another on Windows, behind one function each.
+- **Owns:** starting a child as the leader of its own group and ending that group, finding a program, the POSIX shell and how a script reaches it, file identity, real paths and folder links, replacing a program that runs, asking another ZLO process to stop.
+- **Never contains:** policy about what may run or be read, a domain's paths or names, product text.
+- **Public surface:** plain functions and two extension traits over `Command`. No state beyond the job handles Windows needs.
+- **Depends on:** nothing in the workspace.
+- **Never depends on:** any workspace crate.
+- **Security & authority role:** none of its own. It carries out what the caller has already decided, and it is where the workspace keeps the promise that stopping a turn ends every process the turn started.
+- **Why a separate crate:** lanes, domains, kernel and the CLI all need the same answers, and each platform's `unsafe` stays in one reviewed place.
 
 ### `ironclaw_observability`
 

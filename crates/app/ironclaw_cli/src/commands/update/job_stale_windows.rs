@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 
-use super::{process_exe, terminate};
+use super::{process_exe, same_program, terminate};
 
 /// How long a Linux window still running the replaced window binary gets
 /// to reopen itself (a window with `relaunch.blood` takes ~6–8 s) before the
@@ -17,8 +17,12 @@ pub(super) const STALE_WINDOW_GRACE: Duration = Duration::from_secs(15);
 pub(super) const STALE_WINDOW_POLL: Duration = Duration::from_millis(500);
 
 /// Whether `exe` (as `/proc/<pid>/exe` names it) is `window` after an
-/// install replaced that file: the kernel then appends ` (deleted)`.
+/// install replaced that file: Linux then appends ` (deleted)`, and on
+/// Windows the install had to rename it.
 pub(crate) fn runs_replaced(exe: &Path, window: &Path) -> bool {
+    if let Some(was) = ironclaw_host_os::file::before_replaced(exe) {
+        return same_program(&was, window);
+    }
     exe.to_str()
         .and_then(|exe| exe.strip_suffix(" (deleted)"))
         .is_some_and(|exe| Path::new(exe) == window)

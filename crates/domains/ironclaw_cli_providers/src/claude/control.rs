@@ -1242,6 +1242,7 @@ mod tests {
     /// The task store is the CLI's: a linked entry (pointing outside the
     /// store), an oversize entry and a FIFO are all skipped, and the FIFO
     /// does not hang the refresh; a linked store folder is not read at all.
+    #[cfg(unix)]
     #[tokio::test]
     async fn task_refresh_reads_only_bounded_regular_files_of_a_real_store() {
         let dir = tempfile::tempdir().unwrap();

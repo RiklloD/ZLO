@@ -1,5 +1,6 @@
 /// Waiting for a program to end without looking at it on a timer: a descriptor that turns
-/// readable when the program is gone, and a wait on it that a `Wake` can cut short.
+/// readable when the program is gone (on Windows its handle, signalled then), and a wait on it that a
+/// `Wake` can cut short.
 namespace zlo.host
 
 /// One change for `kevent(2)`.
@@ -20,11 +21,13 @@ pub fn exit_watch(pid: u32) -> i32 needs { Pipe } fails { std.os.Errno } {
         let _ = Pipe.kevent(kq, ev, 1, 0, 0, 0) catch { e => { close_fd(kq); fail e } }
         return kq
     }
+    if std.os.target() is .Windows { return Pipe.process(pid)? }
     Pipe.pidfd_open(PIDFD_OPEN, pid.to_i64(), 0)?.to_i32()
 }
 
 /// Parks this worker until the program behind `watch` has ended (true) or `bell` was rung (false).
-pub fn wait_exit(watch: i32, bell: Wake) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+pub fn wait_exit(watch: i32, bell: Wake) -> bool needs { std.sys.Poll, Pipe } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return (Pipe.first_of(watch, bell.rx) ?? 1i32) != 1 }
     let p = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut p) ?? ()
     std.sys.Poll.register(mut p, watch, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?

@@ -1,6 +1,6 @@
-/// Where macOS and Linux differ when the app hands something to the system: opening a file or
+/// Where macOS, Linux and Windows differ when the app hands something to the system: opening a file or
 /// link, showing it in the file manager, the shell that runs a command line, this computer's name.
-/// Callers stay the same on both.
+/// Callers stay the same on all of them.
 namespace zlo.system
 
 /// What runs a command line, and the words that make a pipe fail when any part of it does.
@@ -20,6 +20,21 @@ pub fn login_shell(given: str) -> str needs { std.sys.Fs } { if given.starts_wit
 pub fn command(argv: Vec<str>) -> std.sys.Command {
     let cmd = std.sys.argv_command(argv)
     cmd.stdout = .Capture
+    cmd
+}
+
+/// A program of ours on the data in `home`. `env` adds the folder elsewhere; Windows has no such program, so there it
+/// goes into `own`, this process's variables.
+pub fn with_home(argv: [str], home: str, own: [str]) -> std.sys.Command {
+    if std.os.windows() {
+        let cmd = std.sys.command(argv[0])
+        for a in argv[1..] { cmd.args.push(a.clone()) }
+        cmd.env = .Some(if home.is_empty() { [e.clone() for e in own] } else { zlo.keeper.with_env(own, [("ZLO_HOME", home.clone())]) })
+        return cmd
+    }
+    let cmd = std.sys.command("/usr/bin/env")
+    if !home.is_empty() { cmd.args.push("ZLO_HOME=$home") }
+    for a in argv { cmd.args.push(a.clone()) }
     cmd
 }
 
@@ -61,18 +76,19 @@ pub fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
 priv const SAYS_NO_NS: u64 = 3_000_000_000
 
 /// Opens a file, a folder or a link in the app the system picks for it; why it could not otherwise.
-pub fn open(target: str) -> Option<str> needs { std.sys.Process } { start(openers(), [target.clone()]) }
+pub fn open(target: str) -> Option<str> needs { std.sys.Process, zlo.host.Win } { if std.os.windows() { zlo.host.win_open(target) } else { start(openers(), [target.clone()]) } }
 
 /// Removes a file of the app's own; one that is gone already is as good.
 pub fn drop_file(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return } }
 
-/// This computer's name as people know it: the Sharing name on macOS, the host name elsewhere.
+/// This computer's name as people know it: the Sharing name on macOS, `host_env` on Windows, the host name elsewhere.
 pub fn computer_name(host_env: str) -> str needs { std.sys.Process, std.sys.Fs } {
     if std.os.target() is .MacOs {
         let out = std.sys.Process.run_status(command(["/usr/sbin/scutil", "--get", "ComputerName"])) catch { std.sys.IoError { .. } => return "" }
         return if out.status is .Code { code: 0 } { out.stdout.trim().clone() } else { "" }
     }
     let given = host_env.trim().clone()
+    if std.os.windows() { return given }
     let name = (std.sys.Fs.read_text("/etc/hostname") catch { std.sys.IoError { .. } | std.Malformed { .. } => return given }).trim().clone()
     if name.is_empty() { given } else { name }
 }
@@ -87,7 +103,7 @@ pub fn label(engine: str, host: str) -> str {
 }
 
 /// The operating system's name, for pairing records.
-pub fn os_name() -> str { if std.os.target() is .MacOs { "macOS" } else { "Linux" } }
+pub fn os_name() -> str { if std.os.macos() { "macOS" } else if std.os.windows() { "Windows" } else { "Linux" } }
 
 /// A system tool by name: the first of the usual folders that has it, else the bare name.
 pub fn system_tool(name: str) -> str needs { std.sys.Fs } {
@@ -98,12 +114,16 @@ pub fn system_tool(name: str) -> str needs { std.sys.Fs } {
     name.clone()
 }
 
-/// A program on `path` (folders with colons between), if any.
+/// A program on `path` (folders as PATH has them), if any.
 pub fn find_on_path(name: str, path: str) -> Option<str> needs { std.sys.Fs } {
-    for dir in path.split(":") {
+    // A program that npm installed is a `.cmd` on Windows.
+    let names: Vec<str> = if std.os.windows() { ["$name.exe", "$name.cmd"] } else { [name.clone()] }
+    for dir in path.split(if std.os.windows() { ";" } else { ":" }) {
         if dir.is_empty() { continue }
-        let at = std.path.join(dir, name)
-        if zlo.finding.is_file(at) { return .Some(at) }
+        for n in names {
+            let at = std.path.join(zlo.client.slashes(dir), n)
+            if zlo.finding.is_file(at) { return .Some(at) }
+        }
     }
     .None
 }

@@ -99,7 +99,7 @@ pub(crate) async fn workspace_of(git: Git<'_>, dir: &Path) -> Option<Value> {
             .await
             .ok()?,
     )?;
-    let root = Path::new(&root).to_path_buf();
+    let root = ironclaw_host_os::file::from_program(&root);
     let head = text(
         &git.capture(&root, &["rev-parse", "HEAD"], SMALL)
             .await

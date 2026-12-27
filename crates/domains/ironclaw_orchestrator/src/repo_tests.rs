@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_host_os::process::{GroupCommand as _, group_of, kill_group};
+use ironclaw_host_os::shell::{self, Script as _};
 use ironclaw_product_contracts::thread_repo::*;
 use serde_json::Value;
 
@@ -28,7 +30,7 @@ pub(crate) struct ShellRunner;
 
 struct ShellProcess {
     child: tokio::process::Child,
-    pid: Option<u32>,
+    pid: Option<i32>,
     rx: tokio::sync::mpsc::Receiver<HostCommandEvent>,
     done: bool,
 }
@@ -52,9 +54,11 @@ impl HostCommandProcess for ShellProcess {
     }
     fn kill(&mut self) {
         if let Some(pid) = self.pid {
-            unsafe {
-                libc_kill(-(pid as i32), 9);
-            }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort test teardown; the group may have ended by itself"
+            )]
+            let _ = kill_group(pid);
         }
         #[expect(
             clippy::let_underscore_must_use,
@@ -70,18 +74,13 @@ impl Drop for ShellProcess {
     }
 }
 
-unsafe extern "C" {
-    #[link_name = "kill"]
-    fn libc_kill(pid: i32, sig: i32) -> i32;
-}
-
 #[async_trait]
 impl HostCommandRunner for ShellRunner {
     async fn run(&self, c: HostCommand) -> Result<HostCommandOutput, OrchestratorError> {
-        let out = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("({}) 2>&1", c.line))
+        let out = tokio::process::Command::new(shell::program().unwrap())
+            .script(format!("({}) 2>&1", c.line))
             .current_dir(&c.workdir)
+            .envs(PLAIN_GIT)
             .output()
             .await
             .map_err(|e| OrchestratorError::request("command_failed", e.to_string()))?;
@@ -96,14 +95,14 @@ impl HostCommandRunner for ShellRunner {
         c: HostCommand,
     ) -> Result<Box<dyn HostCommandProcess>, OrchestratorError> {
         use tokio::io::AsyncReadExt;
-        let mut child = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&c.line)
+        let mut child = tokio::process::Command::new(shell::program().unwrap())
+            .script(&c.line)
             .current_dir(&c.workdir)
+            .envs(PLAIN_GIT)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .process_group(0)
+            .lead_group()
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| OrchestratorError::request("command_failed", e.to_string()))?;
@@ -138,7 +137,7 @@ impl HostCommandRunner for ShellRunner {
             }
         });
         Ok(Box::new(ShellProcess {
-            pid: child.id(),
+            pid: group_of(&child),
             child,
             rx,
             done: false,
@@ -201,11 +200,20 @@ impl TurnRuntime for HomeRuntime {
     }
 }
 
+/// Files in a test's repositories keep their line ends: git for Windows is
+/// set up to change them.
+pub(crate) const PLAIN_GIT: [(&str, &str); 3] = [
+    ("GIT_CONFIG_COUNT", "1"),
+    ("GIT_CONFIG_KEY_0", "core.autocrlf"),
+    ("GIT_CONFIG_VALUE_0", "false"),
+];
+
 pub(crate) fn sh(dir: &Path, line: &str) -> String {
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(line)
         .current_dir(dir)
+        .envs(PLAIN_GIT)
         .output()
         .unwrap();
     assert!(
@@ -234,7 +242,7 @@ pub(crate) async fn fixture(console: bool) -> Fixture {
     sh(&repo, "git init -q -b main");
     std::fs::write(repo.join("a.txt"), "one\n").unwrap();
     sh(&repo, &format!("git add -A && {GIT} commit -q -m first"));
-    let repo = std::fs::canonicalize(&repo).unwrap();
+    let repo = ironclaw_host_os::file::real_path(&repo).unwrap();
     let db = Arc::new(
         libsql::Builder::new_local(dir.path().join("o.db"))
             .build()
@@ -416,15 +424,18 @@ async fn paths_outside_the_thread_repository_are_refused_before_git_runs() {
         assert_eq!(err.code(), "path_outside_repository");
     }
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
-    // A symlink out of the repository is not followed by discard.
-    std::os::unix::fs::symlink(&outside, f.repo.join("link")).unwrap();
-    f.change(ThreadGitAction::Discard {
-        path: "link".into(),
-    })
-    .await
-    .unwrap();
-    assert!(!f.repo.join("link").exists());
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    #[cfg(unix)]
+    {
+        // A symlink out of the repository is not followed by discard.
+        std::os::unix::fs::symlink(&outside, f.repo.join("link")).unwrap();
+        f.change(ThreadGitAction::Discard {
+            path: "link".into(),
+        })
+        .await
+        .unwrap();
+        assert!(!f.repo.join("link").exists());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    }
 }
 
 #[tokio::test]
@@ -580,14 +591,22 @@ async fn console_until(
     f: &Fixture,
     done: impl Fn(&ThreadConsoleView) -> bool,
 ) -> ThreadConsoleView {
-    for _ in 0..200 {
+    // Starting a shell takes seconds on a busy Windows machine.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
         let view = f.engine.thread_console(&f.thread, None).await.unwrap();
         if done(&view) {
             return view;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "console never got there: {:?} running={} exit={:?}",
+            view.lines,
+            view.running,
+            view.exit_code
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("console never got there");
 }
 
 #[tokio::test]
@@ -596,9 +615,12 @@ async fn console_runs_one_command_streams_it_and_cancel_kills_its_tree() {
     let start = |command: &str| ThreadConsoleAction::Start {
         command: command.into(),
     };
+    // The shell on Windows says `/c/x` unless asked for the system's name.
+    let pwd = if cfg!(windows) { "pwd -W" } else { "pwd" };
+    let line = format!("{pwd}; echo oops >&2; exit 4");
     let view = f
         .engine
-        .thread_console_control(&f.thread, start("pwd; echo oops >&2; exit 4"))
+        .thread_console_control(&f.thread, start(&line))
         .await
         .unwrap();
     assert!(view.available);
@@ -609,11 +631,9 @@ async fn console_runs_one_command_streams_it_and_cancel_kills_its_tree() {
         .iter()
         .map(|l| (l.kind, l.text.as_str()))
         .collect();
-    assert_eq!(
-        texts[0],
-        (ConsoleLineKind::Command, "pwd; echo oops >&2; exit 4")
-    );
-    assert!(texts.contains(&(ConsoleLineKind::Out, f.repo.to_str().unwrap())));
+    assert_eq!(texts[0], (ConsoleLineKind::Command, line.as_str()));
+    let folder = f.repo.to_str().unwrap().replace('\\', "/");
+    assert!(texts.contains(&(ConsoleLineKind::Out, folder.as_str())));
     assert!(texts.contains(&(ConsoleLineKind::Err, "oops")));
     assert_eq!(done.exit_code, Some(4));
     // The cursor returns only newer lines.

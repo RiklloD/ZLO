@@ -1,22 +1,29 @@
 /// The desktop's own dialog for choosing a file or a folder. Blood has none, so it is asked for
-/// with the program each desktop brings: `zenity` (GNOME), `kdialog` (KDE), `osascript` on macOS.
+/// with the program each desktop brings: `zenity` (GNOME), `kdialog` (KDE), `osascript` on macOS;
+/// Windows shows its own (`zlo.host.win_choose`).
 namespace zlo.picker
 
 /// Asks for a folder, starting in `at`. Nothing when the person changed their mind; the words
 /// say why no dialog came up.
-pub fn folder(title: str, at: str) -> Result<Option<str>, str> needs { std.sys.Process } {
+pub fn folder(title: str, at: str) -> Result<Option<str>, str> needs { std.sys.Process, zlo.host.Win, std.tasks.Tasks, std.sys.Clock } {
+    if std.os.windows() { return first(zlo.host.win_choose(.Folder, title, at, "", [], .None)) }
     let zenity: Vec<str> = ["zenity", "--file-selection", "--directory", "--title=$title", "--filename=$at/"]
     let kdialog: Vec<str> = ["kdialog", "--title", title.clone(), "--getexistingdirectory", at.clone()]
     ask([zenity, kdialog], "POSIX path of (choose folder with prompt \"$title\")")
 }
 
 /// Asks for one file; `kinds` are the endings to show under the name `named`.
-pub fn file(title: str, at: str, named: str, kinds: [str]) -> Result<Option<str>, str> needs { std.sys.Process } {
+pub fn file(title: str, at: str, named: str, kinds: [str]) -> Result<Option<str>, str> needs { std.sys.Process, zlo.host.Win, std.tasks.Tasks, std.sys.Clock } {
+    if std.os.windows() { return first(zlo.host.win_choose(.File, title, at, named, kinds, .None)) }
     let globs = std.text.join(["*.$k *.${std.text.upper(k)}" for k in kinds], " ")
     let zenity: Vec<str> = ["zenity", "--file-selection", "--title=$title", "--filename=$at/"]
     let kdialog: Vec<str> = ["kdialog", "--title", title.clone(), "--getopenfilename", at.clone()]
     if !kinds.is_empty() { zenity.push("--file-filter=$named | $globs"); kdialog.push("$named ($globs)") }
     ask([zenity, kdialog], "POSIX path of (choose file with prompt \"$title\")")
+}
+
+fn first(got: Result<Vec<str>, str>) -> Result<Option<str>, str> {
+    match got { .Ok(all) => .Ok(if all.is_empty() { .None } else { .Some(zlo.client.slashes(all[0])) }), .Err(why) => .Err(why.clone()) }
 }
 
 fn ask(ways: Vec<Vec<str>>, script: str) -> Result<Option<str>, str> needs { std.sys.Process } {

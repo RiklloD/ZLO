@@ -17,20 +17,25 @@ pub(in crate::orchestration) fn named(
     home: Option<&Path>,
 ) -> Vec<String> {
     let full = project.to_str().map(str::to_string);
+    // Windows takes both separators, and people write both.
+    let slashes = full
+        .as_ref()
+        .filter(|full| cfg!(windows) && full.contains('\\'))
+        .map(|full| full.replace('\\', "/"));
     let short = home
         .and_then(|home| project.strip_prefix(home).ok())
         .and_then(Path::to_str)
         .filter(|rest| !rest.is_empty())
-        .map(|rest| format!("~/{rest}"));
+        .map(|rest| format!("~/{}", portable(rest)));
     let mut found: Vec<(usize, String)> = Vec::new();
-    for spelling in [full, short].into_iter().flatten() {
+    for spelling in [full, slashes, short].into_iter().flatten() {
         for (at, _) in text.match_indices(&spelling) {
             let before = text[..at].chars().next_back();
             if before.is_some_and(|c| c.is_alphanumeric() || "/._-~".contains(c)) {
                 continue; // the end of some longer path
             }
             if let Some(rest) = rest_of(&text[at + spelling.len()..], before) {
-                found.push((at, format!("{PROJECT_ALIAS}{rest}")));
+                found.push((at, format!("{PROJECT_ALIAS}{}", portable(rest))));
             }
         }
     }
@@ -64,8 +69,17 @@ fn rest_of(after: &str, before: Option<char>) -> Option<&str> {
         let word = after.split(ends).next().unwrap_or_default();
         word.trim_end_matches(['.', ':', '!', '?', ')', ']', '}'])
     });
-    let rest = rest.trim_end_matches('/');
-    (rest.is_empty() || rest.starts_with('/')).then_some(rest)
+    let rest = rest.trim_end_matches(std::path::is_separator);
+    (rest.is_empty() || rest.starts_with(std::path::is_separator)).then_some(rest)
+}
+
+/// A path of this system with `/` between its parts.
+fn portable(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    }
 }
 
 /// What the loop is told of `named`. None of nothing.

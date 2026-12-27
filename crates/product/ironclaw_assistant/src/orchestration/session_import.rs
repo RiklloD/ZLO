@@ -163,7 +163,7 @@ mod tests {
     }
 
     fn transcript(projects: &Path, cwd: &Path, session: &str) {
-        let dir = projects.join(claude_codes_dir(cwd));
+        let dir = projects.join(ironclaw_cli_providers::claude::project_dir_name(cwd));
         std::fs::create_dir_all(&dir).unwrap();
         let row = |kind: &str, at: &str, text: &str| {
             json!({"type": kind, "sessionId": session, "cwd": cwd, "timestamp": at,
@@ -177,14 +177,6 @@ mod tests {
             row("assistant", "2026-10-01T10:00:20Z", "Done.")
         );
         std::fs::write(dir.join(format!("{session}.jsonl")), body).unwrap();
-    }
-
-    /// The CLI's folder name for a working directory (`/` and `.` → `-`).
-    fn claude_codes_dir(cwd: &Path) -> String {
-        cwd.to_string_lossy()
-            .chars()
-            .map(|c| if c == '/' || c == '.' { '-' } else { c })
-            .collect()
     }
 
     #[tokio::test]

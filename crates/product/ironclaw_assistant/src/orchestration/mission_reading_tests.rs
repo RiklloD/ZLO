@@ -274,7 +274,7 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
         };
         store.end_turn(&record, TurnState::Idle).await.unwrap();
         store
-            .inbox_mark(&owner, &id, InboxAction::Settle, None, now)
+            .inbox_mark(&owner, &id, InboxAction::Settle, None, now_ms())
             .await
             .unwrap();
     }
@@ -424,7 +424,9 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
         assert!(kept.unwrap());
     }
 
-    let report = dir.path().canonicalize().unwrap().join("Yearly report.pdf");
+    let report = ironclaw_host_os::file::real_path(dir.path())
+        .unwrap()
+        .join("Yearly report.pdf");
     std::fs::write(&report, "%PDF").unwrap();
     let transcripts: Arc<dyn ProductSurface> = Arc::new(Transcripts {
         file: format!(" It is in `{}`.", report.display()),
@@ -495,15 +497,18 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
             .unwrap();
         assert!(file.is_none(), "{thread} gave out {path:?}");
     }
-    // A link put in its place leads nowhere.
-    std::fs::remove_file(&report).unwrap();
-    std::os::unix::fs::symlink(&beside, &report).unwrap();
-    let wanted = serde_json::from_value(asks("fresh", &report)).unwrap();
-    assert!(
-        super::made::read(&engine, &folders, &scope(), &wanted)
-            .await
-            .is_err()
-    );
+    #[cfg(unix)]
+    {
+        // A link put in its place leads nowhere.
+        std::fs::remove_file(&report).unwrap();
+        std::os::unix::fs::symlink(&beside, &report).unwrap();
+        let wanted = serde_json::from_value(asks("fresh", &report)).unwrap();
+        assert!(
+            super::made::read(&engine, &folders, &scope(), &wanted)
+                .await
+                .is_err()
+        );
+    }
 
     let id = ThreadId::new("fresh").unwrap();
     store

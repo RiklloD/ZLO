@@ -10,8 +10,24 @@ fn script(command: str) -> str {
 /// `s` as an AppleScript text literal.
 fn applescript(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
 
-/// Single-quotes a path for a POSIX shell when it needs it.
+/// The same for `cmd.exe`, which waits with `pause`.
+pub fn script_win(command: str) -> str { "echo. & echo   ${echoed(command)} & echo. & echo Press a key to run it, or close this window to cancel. & pause >nul & $command" }
+
+/// `command` as `echo` prints it: outside quotes the shell's own signs would be done, not shown.
+fn echoed(command: str) -> str {
+    let out = ""
+    let inside = false
+    for c in command.chars() {
+        if c == '"' { inside = !inside }
+        if !inside && (c == '&' || c == '|' || c == '<' || c == '>' || c == '^' || c == '(' || c == ')') { out.push("^") }
+        out.push_scalar(c)
+    }
+    out
+}
+
+/// Quotes a path for the shell when it needs it: single quotes for a POSIX one, double for `cmd.exe`.
 pub fn quoted(path: str) -> str {
+    if std.os.windows() { return "\"${zlo.client.written(path)}\"" }
     let plain = !path.is_empty()
     for b in std.bytes.of_str(path) { if !(std.text.is_ascii_alnum(b) || b == '/' || b == '.' || b == '_' || b == '-' || b == '~') { plain = false } }
     if plain { path.clone() } else { "'${path.replace("'", "'\\''")}'" }
@@ -26,7 +42,8 @@ priv const TERMINALS: [(str, str); 9] = [
 /// Opens a terminal on `command`; false when none did. Terminals and the command's own programs are
 /// looked for where the person's shell finds them (`facts` say how to ask it): an app opened from
 /// the desktop has a barer PATH. Call it on a worker.
-pub fn open(command: str, facts: zlo.finding.Facts) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+pub fn open(command: str, facts: zlo.finding.Facts) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, zlo.host.Win } {
+    if std.os.windows() { return zlo.host.win_terminal(script_win(command), facts.user_home) is .None }
     if std.os.target() is .MacOs {
         let cmd = std.sys.command("osascript")
         std.sys.arg(mut cmd, "-e")

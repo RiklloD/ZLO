@@ -80,12 +80,12 @@ pub fn MentionUri.to_uri(m: MentionUri) -> str {
     match m {
         .File { path, line_range } => {
             let anchor = if line_range is .Some(r) { "#${fragment(r)}" } else { "" }
-            "file://${encode(path, true)}$anchor"
+            "file://${encode_path(path)}$anchor"
         }
-        .Directory { path } => "file://${encode(without_end_slashes(path), true)}/"
+        .Directory { path } => "file://${encode_path(without_end_slashes(path))}/"
         .Thread { id } => "zlo://thread/${encode(id, false)}"
-        .GitDiff { cwd } => "zlo://git-diff${encode(cwd, true)}"
-        .Selection { path, range } => "zlo://selection${encode(path, true)}#${fragment(range)}"
+        .GitDiff { cwd } => "zlo://git-diff${encode_path(cwd)}"
+        .Selection { path, range } => "zlo://selection${encode_path(path)}#${fragment(range)}"
         .Skill { name } => "zlo://skill/${encode(name, false)}"
         .Extension { name } => "zlo://extension/${encode(name, false)}"
         .Profile { id } => "zlo://profile/${encode(id, false)}"
@@ -328,6 +328,9 @@ priv fn keep(b: u8, slash: bool) -> bool {
 
 priv const HEX: str = "0123456789ABCDEF"
 
+/// `C:\a\b` is written `/C:/a/b`, as file addresses do.
+priv fn encode_path(path: str) -> str { encode(if zlo.client.drive_path(path) { "/${path.replace("\\", "/")}" } else { path.clone() }, true) }
+
 priv fn encode(value: str, slash: bool) -> str {
     let out = std.bytes.Bytes.with_capacity(value.len())
     for b in std.bytes.of_str(value) {
@@ -382,5 +385,10 @@ priv fn decode_path(value: str) -> str fails { MentionUriError } {
     let decoded = decode(value)?
     if !decoded.starts_with("/") || decoded.contains("\u{0}") { fail MentionUriError.BadPath }
     for part in std.text.split(decoded, "/") { if part == "." || part == ".." { fail MentionUriError.BadPath } }
+    // The other end of `encode_path`.
+    if zlo.client.drive_path(decoded[1..]) {
+        if decoded.contains("\\") { fail MentionUriError.BadPath }
+        return decoded[1..].clone()
+    }
     decoded
 }

@@ -196,7 +196,7 @@ impl<'a> Git<'a> {
                 ),
             ));
         }
-        Ok(PathBuf::from(last_line(&out.output)))
+        Ok(ironclaw_host_os::file::from_program(last_line(&out.output)))
     }
 
     pub(crate) async fn head(&self, dir: &Path) -> Result<CommitId> {
@@ -298,7 +298,7 @@ impl<'a> Git<'a> {
         #[cfg(not(unix))]
         let place = {
             let _ = &meta;
-            tokio::fs::canonicalize(&common)
+            ironclaw_host_os::file::real_path_async(&common)
                 .await
                 .map(|p| p.to_string_lossy().into_owned())
                 .map_err(|e| {

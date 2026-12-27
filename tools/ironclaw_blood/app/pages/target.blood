@@ -13,8 +13,14 @@ pub fn machine_scoped(page: zlo.Page) -> bool {
     page is .Extensions | .Providers | .Keys | .Automations | .Skills | .Hooks | .Permissions | .Operator
 }
 
+/// Whether the engine this app is connected to runs on Windows.
+pub fn on_windows(s: zlo.State) -> bool {
+    if zlo.pages.engine_host.here(s) { return std.os.windows() }
+    system_of(s.computers.focus.readiness) == "Windows"
+}
+
 /// This computer's own operating system, for the badge.
-pub fn os_name(os: std.os.Os) -> str { match os { .MacOs => "macOS", .Linux => "Linux", _ => "" } }
+pub fn os_name(os: std.os.Os) -> str { match os { .MacOs => "macOS", .Linux => "Linux", .Windows => "Windows", _ => "" } }
 
 /// What a computer says it runs on; empty when it is not known.
 pub fn platform_name(p: zlo.client.Maybe<zlo.client.computer_use.ComputerUsePlatform>) -> str {

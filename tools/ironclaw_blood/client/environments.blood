@@ -251,8 +251,13 @@ pub fn Registry.runs_local_backend(r: Registry) -> bool { r.run_local_backend }
 // ── files ────────────────────────────────────────────────────────────────
 
 /// The person's settings folder: `$XDG_CONFIG_HOME` when it is absolute, else
-/// `~/.config`; on macOS `~/Library/Application Support`. Read it once at startup.
+/// `~/.config`; on macOS `~/Library/Application Support`, on Windows `%APPDATA%`. Read it once at startup.
 pub fn config_dir() -> Option<str> needs { std.sys.Env } {
+    if std.os.windows() {
+        if std.sys.Env.var_non_empty("APPDATA") is .Some(dir) { if zlo.client.absolute(dir) { return .Some(zlo.client.slashes(dir)) } }
+        let home = zlo.client.home_dir()
+        return if home.is_empty() { .None } else { .Some(std.path.join(home, "AppData/Roaming")) }
+    }
     let home = std.sys.Env.var_non_empty("HOME")
     if std.os.target() is .MacOs {
         let home = home ?? return .None

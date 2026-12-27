@@ -93,6 +93,7 @@ jq -c -n --argjson packages "${packages_json}" '
       ironclaw_memory: "memory-skills",
       ironclaw_memory_native: "memory-skills",
       ironclaw_memory_mem0: "memory-skills",
+      ironclaw_host_os: "memory-skills",
       ironclaw_observability: "memory-skills",
       ironclaw_skills: "memory-skills",
 

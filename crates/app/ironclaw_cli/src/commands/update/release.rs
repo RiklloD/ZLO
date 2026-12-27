@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::git::is_full_hash;
-use super::job::InstallKind;
+use super::job::{InstallKind, LINUX_BACKEND, LINUX_WINDOW, STAGED_BINARY, STAGED_WINDOW};
 
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(20);
 const ARTIFACT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -69,6 +69,8 @@ pub(crate) fn artifact_key_for(
         (InstallKind::Zlo { .. }, "macos", "aarch64") => Some("macos-arm64-app"),
         (InstallKind::LinuxApp { .. }, "linux", "x86_64") => Some("linux-x86_64-desktop"),
         (InstallKind::LinuxApp { .. }, "linux", "aarch64") => Some("linux-arm64-desktop"),
+        (InstallKind::LinuxApp { .. }, "windows", "x86_64") => Some("windows-x86_64-desktop"),
+        (InstallKind::Binary { .. }, "windows", "x86_64") => Some("windows-x86_64-backend"),
         (InstallKind::Binary { .. }, "linux", "x86_64") => Some("linux-x86_64-backend"),
         (InstallKind::Binary { .. }, "linux", "aarch64") => Some("linux-arm64-backend"),
         (InstallKind::Binary { .. }, "macos", "aarch64") => Some("macos-arm64-backend"),
@@ -373,18 +375,14 @@ fn download_and_stage_with_validator(
         anyhow::bail!("SHA-256 mismatch for {key}: expected {expected_sha}, got {actual_sha}");
     }
 
-    let tar_bin = if Path::new("/usr/bin/tar").is_file() {
-        "/usr/bin/tar"
-    } else {
-        "tar"
-    };
-    if let Err(error) = validate_tar_archive(tar_bin, &archive_path) {
+    let tar_bin = tar_program();
+    if let Err(error) = validate_tar_archive(&tar_bin, &archive_path) {
         if let Err(cleanup_error) = std::fs::remove_file(&archive_path) {
             tracing::debug!(%cleanup_error, "update: could not remove rejected release archive");
         }
         return Err(error);
     }
-    let mut cmd = Command::new(tar_bin);
+    let mut cmd = Command::new(&tar_bin);
     cmd.arg("-xzf")
         .arg(&archive_path)
         .arg("-C")
@@ -411,12 +409,28 @@ fn download_and_stage_with_validator(
     verify_staged_layout(install, staging)
 }
 
+/// The system's own `tar`. On Windows a `tar` on PATH is often Git's, which
+/// takes `C:` for the name of another computer.
+fn tar_program() -> PathBuf {
+    let system = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+            .join(r"System32\tar.exe")
+    } else {
+        PathBuf::from("/usr/bin/tar")
+    };
+    if system.is_file() {
+        system
+    } else {
+        "tar".into()
+    }
+}
+
 /// Read one of tar's listing formats without allowing environment-supplied
 /// tar options to change what the command does. Both GNU tar and BSD tar
 /// support these two listing options; their verbose path columns differ, so
 /// paths come from the non-verbose listing and only the type byte is taken
 /// from the verbose listing.
-fn tar_listing(tar_bin: &str, archive_path: &Path, verbose: bool) -> anyhow::Result<String> {
+fn tar_listing(tar_bin: &Path, archive_path: &Path, verbose: bool) -> anyhow::Result<String> {
     let option = if verbose { "-tvzf" } else { "-tzf" };
     let output = Command::new(tar_bin)
         .arg(option)
@@ -474,18 +488,33 @@ fn validate_archive_entry_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Split tar stdout into entries. On Unix, split strictly on LF so a trailing
+/// CR in a malicious entry name stays visible; on Windows, MSVC `tar.exe`
+/// emits CRLF line endings (and NTFS forbids CR in filenames), so strip a
+/// single trailing `\r` per line.
+fn split_tar_listing(listing: &str) -> Vec<&str> {
+    listing
+        .split_terminator('\n')
+        .map(|line| {
+            if cfg!(windows) {
+                line.strip_suffix('\r').unwrap_or(line)
+            } else {
+                line
+            }
+        })
+        .collect()
+}
+
 /// Inspect the archive before tar is allowed to create anything. Release
 /// inputs are built from regular files and directories only; rejecting every
 /// link and special node avoids having to trust either GNU or BSD tar's
 /// symlink-target rendering. The non-verbose listing supplies complete entry
 /// names (including spaces), while the verbose listing supplies entry types.
-fn validate_tar_archive(tar_bin: &str, archive_path: &Path) -> anyhow::Result<()> {
+fn validate_tar_archive(tar_bin: &Path, archive_path: &Path) -> anyhow::Result<()> {
     let verbose = tar_listing(tar_bin, archive_path, true)?;
     let listing = tar_listing(tar_bin, archive_path, false)?;
-    // Split only on LF. `str::lines()` also strips CR from CRLF, which could
-    // hide a carriage return at the end of a malicious entry name.
-    let verbose_entries: Vec<&str> = verbose.split_terminator('\n').collect();
-    let entries: Vec<&str> = listing.split_terminator('\n').collect();
+    let verbose_entries = split_tar_listing(&verbose);
+    let entries = split_tar_listing(&listing);
     anyhow::ensure!(!entries.is_empty(), "release archive contains no entries");
     anyhow::ensure!(
         verbose_entries.len() == entries.len(),
@@ -549,23 +578,25 @@ fn verify_staged_layout(install: &InstallKind, staging: &Path) -> anyhow::Result
         staging_metadata.is_dir(),
         "staging path is not a real directory"
     );
-    let (files, message): (&[&str], &str) = match install {
+    let window_rel = format!("{STAGED_WINDOW}/{LINUX_WINDOW}");
+    let desktop_message = format!(
+        "Downloaded desktop release did not contain {LINUX_BACKEND} and {STAGED_WINDOW}/{LINUX_WINDOW}"
+    );
+    let binary_message = format!("Downloaded backend release did not contain {STAGED_BINARY}");
+    let (files, message): (Vec<&str>, &str) = match install {
         InstallKind::Zlo { .. } => (
-            &[
+            vec![
                 "ZLO.app/Contents/MacOS/zlo",
                 "ZLO.app/Contents/MacOS/zlo-backend",
                 "ZLO.app/Contents/Info.plist",
             ],
             "Downloaded macOS release is missing its window, backend or Info.plist",
         ),
-        InstallKind::LinuxApp { .. } => (
-            &["zlo-backend", "window/zlo"],
-            "Downloaded Linux desktop release did not contain zlo-backend and window/zlo",
-        ),
-        InstallKind::Binary { .. } => (&["zlo"], "Downloaded backend release did not contain zlo"),
+        InstallKind::LinuxApp { .. } => (vec![LINUX_BACKEND, &window_rel], &desktop_message),
+        InstallKind::Binary { .. } => (vec![STAGED_BINARY], &binary_message),
     };
     for file in files {
-        require_staged_file(staging, file).with_context(|| message)?;
+        require_staged_file(staging, file).with_context(|| message.to_string())?;
     }
     Ok(())
 }
@@ -582,7 +613,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn make_tar_gz(src_dir: &Path, entry: &str, out_path: &Path) -> String {
-        let status = Command::new("tar")
+        let status = Command::new(tar_program())
             .args(["-czf"])
             .arg(out_path)
             .arg("-C")
@@ -643,6 +674,38 @@ mod tests {
         header
     }
 
+    /// Minimal RFC 1952 gzip wrapper using uncompressed DEFLATE stored blocks.
+    /// Keeps test archive generation independent of an external `gzip` binary
+    /// (not on default Windows PATH).
+    fn gzip_stored(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len() + 32);
+        out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
+        let chunks: Vec<&[u8]> = if data.is_empty() {
+            vec![&[]]
+        } else {
+            data.chunks(u16::MAX as usize).collect()
+        };
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let is_last = idx + 1 == chunks.len();
+            out.push(u8::from(is_last));
+            let len = chunk.len() as u16;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(chunk);
+        }
+        let mut crc: u32 = 0xffff_ffff;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        out.extend_from_slice(&(!crc).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out
+    }
+
     fn make_raw_tar_gz(entries: &[TestTarEntry<'_>], out_path: &Path) {
         let mut raw = Vec::new();
         for entry in entries {
@@ -652,20 +715,7 @@ mod tests {
             raw.resize(raw.len() + padding, 0);
         }
         raw.resize(raw.len() + 1024, 0);
-        let raw_path = out_path.with_extension("tar");
-        std::fs::write(&raw_path, raw).expect("write raw tar");
-        let output = Command::new("gzip")
-            .arg("-c")
-            .arg(&raw_path)
-            .output()
-            .expect("gzip");
-        assert!(
-            output.status.success(),
-            "gzip failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        std::fs::write(out_path, output.stdout).expect("write tar.gz");
-        std::fs::remove_file(raw_path).expect("remove raw tar");
+        std::fs::write(out_path, gzip_stored(&raw)).expect("write tar.gz");
     }
 
     #[test]
@@ -775,6 +825,7 @@ mod tests {
                     data: b"x",
                 },
             ),
+            #[cfg(unix)]
             (
                 "trailing carriage return",
                 TestTarEntry {
@@ -817,7 +868,7 @@ mod tests {
                 .path()
                 .join(format!("{}.tar.gz", label.replace(' ', "-")));
             make_raw_tar_gz(std::slice::from_ref(&entry), &archive);
-            let result = validate_tar_archive("tar", &archive);
+            let result = validate_tar_archive(&tar_program(), &archive);
             assert!(result.is_err(), "{label} was accepted: {result:?}");
         }
         assert!(!tmp.path().join("escape").exists());
@@ -856,7 +907,7 @@ mod tests {
             ],
             &archive,
         );
-        validate_tar_archive("tar", &archive).expect("valid release archive");
+        validate_tar_archive(&tar_program(), &archive).expect("valid release archive");
     }
 
     #[cfg(unix)]
@@ -892,9 +943,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let src = tmp.path().join("src");
         std::fs::create_dir_all(&src).expect("mkdir");
-        std::fs::write(src.join("zlo"), b"#!/bin/sh\necho hi\n").expect("write");
+        std::fs::write(src.join(STAGED_BINARY), b"#!/bin/sh\necho hi\n").expect("write");
         let archive = tmp.path().join("artifact.tar.gz");
-        let sha = make_tar_gz(&src, "zlo", &archive);
+        let sha = make_tar_gz(&src, STAGED_BINARY, &archive);
         let archive_bytes = std::fs::read(&archive).expect("read");
         let escape_archive = tmp.path().join("escape.tar.gz");
         make_raw_tar_gz(
@@ -955,7 +1006,7 @@ mod tests {
             .expect("join")
         });
         assert!(res.is_ok(), "download should succeed: {res:?}");
-        assert!(staging.join("zlo").is_file());
+        assert!(staging.join(STAGED_BINARY).is_file());
 
         // The same caller must reject a traversal archive before extraction.
         let mut escape_manifest = manifest.clone();
@@ -1018,7 +1069,7 @@ mod tests {
             })
             .expect_err("missing manifest");
         assert!(unavailable(&missing), "a missing release permits recovery");
-        assert!(!bad_staging.join("zlo").exists());
+        assert!(!bad_staging.join(STAGED_BINARY).exists());
 
         server_handle.abort();
     }

@@ -10,6 +10,12 @@ pub shareable extern service Native {
     fn name(conn: u64, mut out: [u8]) -> i64 = "zlo_tls_name";
     fn close(conn: u64) = "zlo_tls_close";
     fn release(conn: u64) = "zlo_tls_release";
+    // The socket's side of it, which Windows leaves to `windows.blood`.
+    @target(os: "windows") fn socket(conn: u64) -> i64 = "zlo_tls_socket";
+    @target(os: "windows") fn feed(conn: u64, data: [u8]) -> i64 = "zlo_tls_feed";
+    @target(os: "windows") fn pending(conn: u64, mut out: [u8]) -> i64 = "zlo_tls_pending";
+    @target(os: "windows") fn sent(conn: u64, n: u64) -> i64 = "zlo_tls_sent";
+    @target(os: "windows") fn bye(conn: u64) -> i64 = "zlo_tls_bye";
 }
 
 priv const WAITED: i64 = -1
@@ -74,9 +80,10 @@ priv fn slice(until: Option<u64>) -> Option<i64> needs { std.sys.Clock } {
     .Some(std.num.min<u64>((end - now + 999_999) / 1_000_000, SLICE_MS).to_i64())
 }
 
-priv fn begin(cap: http.TlsMintCap, raw_fd: u64, config: http.TlsConnectConfig) -> http.TlsStream needs { Native } fails { http.ClientError } {
+priv fn begin(cap: http.TlsMintCap, raw_fd: u64, config: http.TlsConnectConfig) -> http.TlsStream needs { Native, std.sys.Net } fails { http.ClientError } {
     let err = blank(ERR)
     if raw_fd > 0x7fff_ffffu64 { fail refused(-3, config.server_name, err) }
+    if std.os.target() is .Windows && !never_wait(raw_fd.to_i32()) { fail refused(-3, config.server_name, std.bytes.of_str("the socket could not be told not to wait")) }
     let conn = Native.open(raw_fd.to_i32(), std.bytes.of_str(config.server_name), config.timeout_ms, mut err)
     if conn < 0 { fail refused(conn, config.server_name, err) }
     let raw = conn.to_u64()
@@ -84,7 +91,7 @@ priv fn begin(cap: http.TlsMintCap, raw_fd: u64, config: http.TlsConnectConfig) 
 }
 
 /// The shim keeps the handshake's own deadline, so no wait here outlasts it.
-priv fn shake(conn: u64, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs { Native, std.sys.Clock } fails { http.ClientError } {
+priv fn shake(conn: u64, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs { Native, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { http.ClientError } {
     let err = blank(ERR)
     let end = until(timeout_ns)
     loop {
@@ -92,13 +99,16 @@ priv fn shake(conn: u64, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs 
         let .Some(ms) = slice(end) else { return .None }
         let r = Native.handshake(conn, ms, mut err)
         if r > 0 { return .Some(.Http11) }
-        if r != WAITED { fail refused(r, "", err) }
+        if !carried(conn, r, ms) { fail refused(r, "", err) }
     }
 }
 
+/// Whether to try again after the answer `r`: the shim waited, or it needs bytes carried to or from the socket.
+priv fn carried(conn: u64, r: i64, wait_ms: i64) -> bool needs { Native, std.sys.Net, std.sys.Poll } { r == WAITED || std.os.target() is .Windows && carry(conn, r, wait_ms) }
+
 /// TLS by the operating system's library. Certificates are checked against the system's trust
 /// store and the server's name, always.
-pub layer System: http.Tls needs { Native, std.sys.Clock } {
+pub layer System: http.Tls needs { Native, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let cap: http.TlsMintCap = http.TlsIssuer.next()
 
     fn connect(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } {
@@ -135,7 +145,7 @@ pub layer System: http.Tls needs { Native, std.sys.Clock } {
                 buf.truncate(r.to_u64())
                 return .Some(buf)
             }
-            if r != WAITED { fail refused(r, "", err) }
+            if !carried(conn, r, ms) { fail refused(r, "", err) }
         }
     }
 
@@ -149,7 +159,7 @@ pub layer System: http.Tls needs { Native, std.sys.Clock } {
             let .Some(ms) = slice(end) else { return .None }
             let r = Native.write(conn, data, ms, mut err)
             if r >= 0 { return .Some(r.to_u64()) }
-            if r != WAITED { fail refused(r, "", err) }
+            if !carried(conn, r, ms) { fail refused(r, "", err) }
         }
     }
 
@@ -164,6 +174,7 @@ pub layer System: http.Tls needs { Native, std.sys.Clock } {
     fn close(move s: http.TlsStream) {
         let .Some(at) = http.TlsStream.unpack(cap, move s) else { return }
         let (slot, gen) = at
-        Native.close((gen.to_u64() << 32) | slot.to_u64())
+        let conn = (gen.to_u64() << 32) | slot.to_u64()
+        if std.os.target() is .Windows { hang_up(conn) } else { Native.close(conn) }
     }
 }

@@ -149,8 +149,9 @@ mod tests {
     use super::*;
 
     fn sh(dir: &std::path::Path, line: &str) {
-        let ok = std::process::Command::new("sh")
-            .args(["-c", line])
+        use ironclaw_host_os::shell::Script as _;
+        let ok = std::process::Command::new(ironclaw_host_os::shell::program().unwrap())
+            .script(line)
             .current_dir(dir)
             .status()
             .unwrap()

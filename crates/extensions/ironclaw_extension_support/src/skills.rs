@@ -184,18 +184,23 @@ pub async fn resolve_install_input(
             if !payload.files.is_empty() {
                 rewritten.insert(
                     "files".to_string(),
-                    Value::Array(
-                        payload
-                            .files
-                            .into_iter()
-                            .map(|file| {
-                                json!({
-                                    "path": file.path.display().to_string(),
-                                    "bytes_base64": BASE64_STANDARD.encode(file.contents),
-                                })
-                            })
-                            .collect(),
-                    ),
+                    payload
+                        .files
+                        .into_iter()
+                        .map(|file| {
+                            let path =
+                                ironclaw_skills::bundle_path_text(&file.path).ok_or_else(|| {
+                                    SkillManagementCapabilityError::new(
+                                        RuntimeDispatchErrorKind::OperationFailed,
+                                    )
+                                })?;
+                            Ok(json!({
+                                "path": path,
+                                "bytes_base64": BASE64_STANDARD.encode(file.contents),
+                            }))
+                        })
+                        .collect::<Result<Vec<Value>, SkillManagementCapabilityError>>()?
+                        .into(),
                 );
             }
             Ok(Value::Object(rewritten))

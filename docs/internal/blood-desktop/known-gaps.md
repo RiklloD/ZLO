@@ -1,7 +1,7 @@
 # Known gaps and differences
 
 What is missing or different and known to be, for the whole app. A feature's own gaps are in its row under
-`inventory/`; `dev/inventory --open` lists every feature that is not done. State of 2026-12-24.
+`inventory/`; `dev/inventory --open` lists every feature that is not done. State of 2026-12-24, Windows of 2026-12-27.
 
 ## Blood and its toolkit
 
@@ -85,6 +85,19 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **A page in the desk's Browser** was opened in a window nobody saw (`dev/host-check`), not yet in the running app:
   `dev/window-page` does that once the screen is unlocked; it was locked at every try, on 2026-12-24 too. It appears at once where the Rune app's fades in.
 - "Restart to apply" after a change to the folders shows only for an engine this app started.
+
+## Windows
+
+- **No person has used it yet.** A build machine draws its scenes. Untried by hand: notifications, file dialogs, the clipboard, the
+  terminal, dropped files, input methods, touch, two monitors of different scale and Narrator.
+- **No voice.** Windows' speech engines are not wired up, so the app offers no microphone, as on Linux.
+- **Words have no soft shadow**, and the frost of a pane over the window's own ground is a plain tint: Blood's Windows renderer has
+  neither, and `patches/0039-ui-windows.patch` does not add them.
+- **The garden's shader** (`Shader` in `host/`) is not there; its place is drawn flat, as where a shader fails to compile.
+- **SVG** is drawn by Blood's `svg` (see above for what that leaves out). There is no reader for AVIF and HEIC photos.
+- **A notification pressed after ZLO was closed** does nothing.
+- **"Open" on a program or a script** shows it in Explorer instead, because Windows would run it.
+- **`blood test` on Windows** was not run as a whole: many tests start `/bin/sh`.
 
 ## Deliberate differences from the Rune app
 

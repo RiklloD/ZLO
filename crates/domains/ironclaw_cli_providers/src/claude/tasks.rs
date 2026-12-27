@@ -136,7 +136,7 @@ async fn read_entry(path: &Path, budget: u64) -> std::io::Result<(u64, Option<Va
         );
         return Ok((0, None));
     }
-    let file = files::open_regular(path, &files::info(&meta).id).await?;
+    let file = files::open_regular(path, &files::info_at(path)?.id).await?;
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes).await?;
     let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX); // silent-ok: usize always fits u64 here

@@ -1,12 +1,12 @@
-/// "Copy" on a right press on words that can be selected, as macOS has it under any text. A press inside what is
+/// "Copy" on a right press on words that can be selected, as macOS and Windows have it under any text. A press inside what is
 /// selected keeps it, one beside it takes the word there first.
 namespace zlo.pages.offer
 
 /// The menu, and what it copies.
 @derive(Eq, Show) pub enum Menu { Copy { text: str } }
 
-/// Elsewhere a right press on text does nothing, as in the Rune app.
-pub fn here() -> bool { std.os.target() is .MacOs }
+/// On Linux a right press on text does nothing, as in the Rune app.
+pub fn here() -> bool { !std.os.linux() }
 
 /// Asks for the menu at `at`, a point of the window (`zlo.kit.at_point`): the loop opens it.
 pub fn ask(mut acts: Vec<zlo.Act>, move text: str, at: ui.Rect) { if !text.is_empty() { acts.push(.Offer { text, at }) } }

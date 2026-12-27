@@ -915,7 +915,9 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
         "{granted}"
     );
     assert!(
-        granted.contains("/project/plan.md (8 bytes). Read it from disk."),
+        granted
+            .replace('\\', "/")
+            .contains("/project/plan.md (8 bytes). Read it from disk."),
         "{granted}"
     );
     // No folder granted: the file is not read, as on a send.

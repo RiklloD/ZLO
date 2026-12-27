@@ -241,7 +241,7 @@ impl Engine {
         expect: Option<&EngineId>,
         platform: EnginePlatform,
     ) -> Result<Self, EngineError> {
-        let root = std::fs::canonicalize(root)
+        let root = ironclaw_host_os::file::real_path(root)
             .map_err(|error| EngineError::new(format!("package folder unreadable: {error}")))?;
         let manifest: Manifest = serde_json::from_slice(&read_bounded(
             &root.join(MANIFEST_FILE),
@@ -408,7 +408,7 @@ fn inside(root: &Path, relative: &str) -> Result<PathBuf, EngineError> {
         return Err(bad());
     }
     let joined = root.join(path);
-    let real = std::fs::canonicalize(&joined)
+    let real = ironclaw_host_os::file::real_path(&joined)
         .map_err(|error| EngineError::new(format!("{relative:?} is missing: {error}")))?;
     if !real.starts_with(root) {
         return Err(bad());
@@ -483,4 +483,12 @@ fn check_tools(tools: &[ComputerUseToolSpec]) -> Result<(), EngineError> {
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]
+#[cfg_attr(
+    windows,
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "the engines most of these tests start are shell scripts, which Windows does not run"
+    )
+)]
 mod tests;

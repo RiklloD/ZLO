@@ -298,7 +298,9 @@ mod tests {
             out.index
         );
         assert!(
-            out.index.contains("skills/full-send/SKILL.md"),
+            out.index
+                .replace('\\', "/")
+                .contains("skills/full-send/SKILL.md"),
             "{}",
             out.index
         );

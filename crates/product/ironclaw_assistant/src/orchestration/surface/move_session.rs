@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
-use super::{CHUNK_RAW_BYTES, CarriedFile, FILE_MAX, FileChunk, invalid, landing_path, stable_file_key};
+use super::{
+    CHUNK_RAW_BYTES, CarriedFile, FILE_MAX, FileChunk, invalid, landing_path, stable_file_key,
+};
 
 /// A send part 0 froze (keyed by the source thread id): later parts are
 /// served from it, so the plan cannot shift under the send and nothing is
@@ -198,7 +200,9 @@ pub(super) fn staging_path(
     file: &ThreadMoveFile,
 ) -> PathBuf {
     attachments_root
-        .join(crate::orchestration::cli_attachments::safe_segment(thread.as_str()))
+        .join(crate::orchestration::cli_attachments::safe_segment(
+            thread.as_str(),
+        ))
         .join(".staging")
         .join(format!("{}.part", stable_file_key(&file.path)))
 }
@@ -218,10 +222,7 @@ pub(super) async fn publish_staged(staged: &Path, dest: &Path) -> Result<(), Orc
             let parent = dest.parent().ok_or_else(|| {
                 OrchestratorError::Store("attachment publish: destination has no parent".into())
             })?;
-            let sibling = parent.join(format!(
-                ".zlo-move-{}.tmp",
-                uuid::Uuid::new_v4().simple()
-            ));
+            let sibling = parent.join(format!(".zlo-move-{}.tmp", uuid::Uuid::new_v4().simple()));
             if let Err(copy_err) = tokio::fs::copy(staged, &sibling).await {
                 if let Err(error) = tokio::fs::remove_file(&sibling).await {
                     tracing::debug!(%error, "thread move: staging sibling cleanup failed");

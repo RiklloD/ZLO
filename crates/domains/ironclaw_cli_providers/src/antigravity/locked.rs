@@ -10,11 +10,9 @@
 //! rename on the blocking pool, never across agent or network I/O. The
 //! wait for it is bounded; a writer that cannot get it skips its update.
 
+use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg};
 
 /// How long a writer waits for another one to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -43,22 +41,22 @@ where
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut lock_file = std::fs::OpenOptions::new()
+    let lock_file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
         .open(path.with_file_name(format!("{name}.lock")))?;
     let deadline = Instant::now() + LOCK_WAIT;
-    let _held = loop {
-        match Flock::lock(lock_file, FlockArg::LockExclusiveNonblock) {
-            Ok(held) => break held,
-            Err((file, Errno::EWOULDBLOCK)) if Instant::now() < deadline => {
-                lock_file = file;
+    // Released when `lock_file` is closed, at the end.
+    loop {
+        match lock_file.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(LOCK_RETRY);
             }
-            Err((_, errno)) => return Err(std::io::Error::from(errno)),
+            Err(error) => return Err(std::io::Error::from(error)),
         }
-    };
+    }
     let current = match std::fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,

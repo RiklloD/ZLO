@@ -3,6 +3,7 @@
 //! (never started). Failures are injected at each write before the ledger
 //! commit.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Weak;
 
@@ -11,7 +12,9 @@ use ironclaw_orchestrator::runtime::TurnEventSink;
 
 use super::*;
 use crate::claude::{ClaudeCliConfig, ClaudeCliRuntime};
-use crate::codex::{CodexConfig, CodexRuntime, cwd_file_in, thread_file_in, transcript_in};
+use crate::codex::{CodexConfig, CodexRuntime, transcript_in};
+#[cfg(unix)]
+use crate::codex::{cwd_file_in, thread_file_in};
 
 const CODEX_ID: &str = "01a19dc0-9936-7d50-8808-84fea8a23fa6";
 
@@ -96,7 +99,7 @@ async fn harness_without_runtimes() -> Harness {
     );
     let claude_dir = root
         .join(".claude/projects")
-        .join(claude_codes::transcript::encode_project_dir(&app));
+        .join(crate::claude::project_dir_name(&app));
     let row = serde_json::json!({
         "type": "user", "sessionId": "c1", "cwd": app, "timestamp": "2026-10-01T10:00:00Z",
         "message": {"role": "user", "content": "Tidy the README"},
@@ -316,6 +319,7 @@ async fn a_torn_append_is_closed_off_and_completed_once() {
     assert_eq!(broken, [r#"{"role":"user","text":"Now the li"#]);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn imported_files_are_private() {
     let h = harness().await;
@@ -626,12 +630,13 @@ fn work_deferred_by_a_source_that_cannot_run_now_does_not_keep_runs_due() {
 
 #[test]
 fn the_apps_own_homes_are_never_imported_from() {
-    let home = Path::new("/Users/me");
+    let away = std::env::temp_dir();
+    let home = away.join("me");
     let roots = own_roots(
-        home,
+        &home,
         [
-            PathBuf::from("/Volumes/data/zlo"),
-            PathBuf::from("/Users/me/.zlo"),
+            away.join("data/zlo"),
+            home.join(".zlo"),
             PathBuf::from("relative"),
         ],
     );
@@ -640,7 +645,7 @@ fn the_apps_own_homes_are_never_imported_from() {
         vec![
             home.join(".ironclaw"),
             home.join(".zlo"),
-            PathBuf::from("/Volumes/data/zlo"),
+            away.join("data/zlo"),
         ]
     );
 }
@@ -653,7 +658,7 @@ async fn sessions_run_in_the_zlo_home_are_not_imported() {
     let dir = h
         .root
         .join(".claude/projects")
-        .join(claude_codes::transcript::encode_project_dir(&zlo));
+        .join(crate::claude::project_dir_name(&zlo));
     let row = serde_json::json!({
         "type": "user", "sessionId": "z1", "cwd": zlo, "timestamp": "2026-10-01T10:00:00Z",
         "message": {"role": "user", "content": "inside the app's own home"},
@@ -666,7 +671,7 @@ async fn sessions_run_in_the_zlo_home_are_not_imported() {
     let dir = h
         .root
         .join(".claude/projects")
-        .join(claude_codes::transcript::encode_project_dir(&sibling));
+        .join(crate::claude::project_dir_name(&sibling));
     let row = serde_json::json!({
         "type": "user", "sessionId": "s1", "cwd": sibling, "timestamp": "2026-10-01T10:00:00Z",
         "message": {"role": "user", "content": "an unrelated folder"},
@@ -718,7 +723,7 @@ async fn project_discovery_gives_codex_its_own_budget_when_claude_truncates() {
     let claude_dir = h
         .root
         .join(".claude/projects")
-        .join(claude_codes::transcript::encode_project_dir(&h.app));
+        .join(crate::claude::project_dir_name(&h.app));
     let pad = "x".repeat(4096);
     let big = serde_json::json!({
         "type": "user", "sessionId": "c2", "cwd": h.app, "timestamp": "2026-10-01T11:00:00Z",
@@ -829,7 +834,7 @@ async fn earlier_imports_get_their_app_from_the_file_that_was_imported() {
     let claude = h
         .root
         .join(".claude/projects")
-        .join(claude_codes::transcript::encode_project_dir(&h.app))
+        .join(crate::claude::project_dir_name(&h.app))
         .join("c1.jsonl");
     let row = serde_json::json!({
         "type": "user", "sessionId": "c1", "cwd": h.app, "entrypoint": "t3-code",
@@ -1024,6 +1029,7 @@ async fn agy_harness() -> Option<Harness> {
 /// A terminal agy session becomes an Antigravity thread: its prompts and
 /// replies (no tool steps) in the driver's journal, the conversation id as
 /// its agent session, its folder recorded, all private.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_agy_terminal_session_becomes_an_antigravity_thread() {
     let Some(h) = agy_harness().await else {
@@ -1159,6 +1165,7 @@ async fn a_rewritten_agy_log_is_reconciled_without_duplicates() {
 
 /// ZLO's own sessions (by agent id, or run under its home), empty ones,
 /// odd names and links are never imported.
+#[cfg(unix)]
 #[tokio::test]
 async fn agy_sessions_of_this_app_empty_ones_and_links_are_skipped() {
     let Some(h) = agy_harness().await else {

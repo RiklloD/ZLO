@@ -75,6 +75,7 @@ fn spawn_sighup_config_reload_with(
 
 /// Run one reload and record its report. Key names and redacted reasons
 /// only; the report never carries config values.
+#[cfg_attr(not(unix), allow(dead_code))] // only SIGHUP calls it
 async fn reload_and_record(
     reloader: &RebornConfigReloader,
     trigger: &'static str,

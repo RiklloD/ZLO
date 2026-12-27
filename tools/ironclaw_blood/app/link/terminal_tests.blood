@@ -7,15 +7,22 @@ test "a command is shown as it runs" {
 }
 
 test "paths are quoted only where a shell needs it" {
+    if std.os.windows() { assert quoted("C:/my apps/zlo.exe") == "\"C:\\my apps\\zlo.exe\""; return }
     assert quoted("/usr/bin/zlo") == "/usr/bin/zlo"
     assert quoted("/my apps/it's") == "'/my apps/it'\\''s'"
     assert quoted("") == "''"
     assert applescript("say \"hi\\\"") == "\"say \\\"hi\\\\\\\"\""
 }
 
+test "cmd.exe shows a command as it is, and then runs it" {
+    let line = script_win("\"C:\\my apps\\zlo.exe\" triage && echo a^b")
+    assert line.contains("echo   \"C:\\my apps\\zlo.exe\" triage ^&^& echo a^^b & ")
+    assert line.ends_with("& pause >nul & \"C:\\my apps\\zlo.exe\" triage && echo a^b")
+}
+
 test "a terminal only the login shell knows of is found, and runs the command on that PATH" {
-    if std.os.macos() { return }
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    if !std.os.linux() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, zlo.host.Win } {
         let tmp = std.test.TempDir.with_prefix("zlo-terminal")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()

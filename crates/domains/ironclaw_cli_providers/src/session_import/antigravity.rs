@@ -346,8 +346,8 @@ async fn agy_candidate(path: PathBuf, mut file: files::FileInfo) -> Option<Candi
     let wal = PathBuf::from(format!("{}-wal", path.display()));
     if let Ok(meta) = tokio::fs::symlink_metadata(&wal).await
         && meta.file_type().is_file()
+        && let Ok(wal) = files::info_at(&wal)
     {
-        let wal = files::info(&meta);
         file.size += wal.size;
         file.mtime_ms = file.mtime_ms.max(wal.mtime_ms);
     }

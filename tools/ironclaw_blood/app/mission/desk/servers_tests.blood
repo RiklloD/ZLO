@@ -21,3 +21,12 @@ test "lines that are not ASCII do no harm" {
     assert zlo.mission.desk.servers.listening("p501\ncnodé\néweird\nn*:3000\n")[0].process == "nodé"
     assert zlo.mission.desk.servers.folders_of("éx\np7\nn/a\n")[0].pid == 7
 }
+
+test "the listeners of Windows, once each and only under the home folder" {
+    let all: Vec<(u16, str, str)> = [
+        (5173u16, "node.exe", "C:/Users/you/code/app/"), (5173u16, "node.exe", "C:/Users/you/code/app/"), (3000u16, "Bun.exe", "c:/users/You/site")
+        (445u16, "svchost.exe", "C:/Users/you"), (8000u16, "python.exe", "D:/else")
+    ]
+    let got = zlo.mission.desk.servers.on_windows(all, "C:/Users/you")
+    assert [(x.port, x.folder.clone()) for x in got] == [(3000u16, "site"), (5173u16, "app")]
+}

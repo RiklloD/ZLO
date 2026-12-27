@@ -1031,7 +1031,7 @@ fn safe_display_path(path: &str) -> Option<String> {
         .or_else(|| path.strip_prefix("/project/"))
     {
         rel
-    } else if path.starts_with('/') {
+    } else if std::path::Path::new(path).has_root() {
         return None;
     } else {
         path
@@ -1048,7 +1048,7 @@ fn safe_preview_subtitle(subtitle: &str) -> Option<String> {
     if has_unsafe_path_chars(subtitle) {
         return None;
     }
-    if subtitle.starts_with('/')
+    if std::path::Path::new(subtitle).has_root()
         && !subtitle.starts_with("/workspace/")
         && !subtitle.starts_with("/project/")
     {

@@ -210,7 +210,7 @@ pub fn validate_settings(settings: &ProfileSettings) -> Result<()> {
     check_text("default_model", settings.default_model.as_deref())?;
     check_text("working_folder", settings.working_folder.as_deref())?;
     if let Some(folder) = settings.working_folder.as_deref()
-        && !(folder.starts_with('/') || folder.starts_with("~/"))
+        && !(std::path::Path::new(folder).has_root() || folder.starts_with("~/"))
     {
         return Err(OrchestratorError::invalid(
             "working_folder must be an absolute path or start with ~/",

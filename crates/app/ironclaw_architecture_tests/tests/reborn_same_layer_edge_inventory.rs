@@ -495,6 +495,42 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
         owner: "substrates/",
         decided_in: "WS6",
     },
+    // The one place that knows how the operating systems differ.
+    SameLayerEdge {
+        crate_name: "ironclaw_filesystem",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "substrates/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_safety",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "substrates/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_cli_providers",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "domains/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_usage",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "domains/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_orchestrator",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "domains/",
+        decided_in: "Windows port (2026-12-27)",
+    },
     // Embedding calls go through the policy egress, never a raw client
     // (`ironclaw_llm::embeddings`); chat providers are unaffected.
     SameLayerEdge {
@@ -751,7 +787,11 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
 /// The target is fewer, and every wave that deletes one must lower this number
 /// in the same PR — the equality below refuses both growth *and* slack, so a
 /// forgotten decrement is red rather than banked as headroom.
-const SAME_LAYER_EDGE_BASELINE: usize = 81;
+// 81 -> 86 (Windows port, 2026-12-27): five substrate crates start processes,
+// look up programs or read file identity, and each now asks the one new crate
+// that knows how Unix and Windows differ (`ironclaw_host_os`) rather than
+// holding its own copy of both halves.
+const SAME_LAYER_EDGE_BASELINE: usize = 86;
 
 /// Sanity floors for the metadata walk. A gate that scans nothing must never
 /// read as success; these are deliberately far below the live values (✎ **65**
@@ -810,6 +850,7 @@ const CRATE_LAYER_ORIGINS: &[(&str, &str)] = &[
     ("ironclaw_hooks", "substrates"),
     ("ironclaw_host_api", "contracts"),
     ("ironclaw_host_ingress", "products"),
+    ("ironclaw_host_os", "substrates"),
     ("ironclaw_host_runtime", "kernel"),
     ("ironclaw_libsql_runtime", "substrates"),
     ("ironclaw_llm", "substrates"),

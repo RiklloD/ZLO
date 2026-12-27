@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use ironclaw_host_api::script::ScriptError;
+use ironclaw_host_os::program::file_name;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -18,7 +19,7 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const BLOOD_ENV: &str = "ZLO_BLOOD";
 /// The versions ZLO is built and tried with, best first.
 const PREFERRED: [&str; 2] = ["blood-0.0.23", "blood-0.0.19"];
-const HOW_TO_INSTALL: &str = "run `tools/ironclaw_blood/bootstrap.sh --install` from ZLO's source folder, or set ZLO_BLOOD to a `blood` compiler";
+const HOW_TO_INSTALL: &str = "run `tools/ironclaw_blood/bootstrap.sh --install` (on Windows `bootstrap.ps1 -Install`) from ZLO's source folder, or set ZLO_BLOOD to a `blood` compiler";
 
 /// A compiler that answered, with what a build needs of its surroundings.
 #[derive(Debug, Clone)]
@@ -56,6 +57,8 @@ async fn find() -> Result<Toolchain, ScriptError> {
     let clang_dir = clang_dir().ok_or_else(|| ScriptError::Unavailable {
         reason: if cfg!(target_os = "macos") {
             "Clang is missing, which links a script's program: run `xcode-select --install`"
+        } else if cfg!(windows) {
+            "Clang is missing, which links a script's program: run `winget install LLVM.LLVM`"
         } else {
             "Clang is missing, which links a script's program: install the `clang` package"
         }
@@ -115,19 +118,20 @@ fn path_dirs() -> Vec<PathBuf> {
 }
 
 fn candidates() -> Vec<PathBuf> {
+    let blood = file_name("blood");
     let mut all = Vec::new();
     if let Some(home) = home() {
         let local = home.join(".local");
-        all.extend(PREFERRED.iter().map(|name| local.join(name).join("blood")));
+        all.extend(PREFERRED.iter().map(|name| local.join(name).join(&blood)));
         all.extend(
             other_versions(&local)
                 .into_iter()
-                .map(|dir| dir.join("blood")),
+                .map(|dir| dir.join(&blood)),
         );
-        all.push(home.join(".blood/bin/blood"));
-        all.push(local.join("blood/blood"));
+        all.push(home.join(".blood/bin").join(&blood));
+        all.push(local.join("blood").join(&blood));
     }
-    all.extend(path_dirs().into_iter().map(|dir| dir.join("blood")));
+    all.extend(path_dirs().into_iter().map(|dir| dir.join(&blood)));
     all
 }
 
@@ -178,6 +182,11 @@ fn is_program(path: &Path) -> bool {
 /// newest `clang-NN`) from the `PATH` we give it.
 fn clang_dir() -> Option<PathBuf> {
     let mut dirs = path_dirs();
+    if cfg!(windows)
+        && let Some(programs) = std::env::var_os("ProgramFiles")
+    {
+        dirs.push(PathBuf::from(programs).join(r"LLVM\bin"));
+    }
     // A service is often started with a shorter PATH than a person's shell.
     dirs.extend(
         [
@@ -195,17 +204,24 @@ fn clang_dir() -> Option<PathBuf> {
         return named.parent().map(Path::to_path_buf);
     }
     dirs.into_iter().find(|dir| {
-        is_program(&dir.join("clang"))
+        is_program(&dir.join(file_name("clang")))
             || (cfg!(target_os = "macos") && is_program(&dir.join("cc")))
             || (16..=40).any(|major| is_program(&dir.join(format!("clang-{major}"))))
     })
 }
 
+/// Looked in after `PATH`.
+const SYSTEM_DIRS: &[&str] = if cfg!(unix) {
+    &["/usr/local/bin", "/usr/bin", "/bin"]
+} else {
+    &[]
+};
+
 fn compiler_path(clang_dir: &Path) -> OsString {
     let mut dirs = vec![clang_dir.to_path_buf()];
     for dir in path_dirs()
         .into_iter()
-        .chain(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from))
+        .chain(SYSTEM_DIRS.iter().map(PathBuf::from))
     {
         if dir.is_absolute() && !dirs.contains(&dir) {
             dirs.push(dir);
@@ -213,7 +229,7 @@ fn compiler_path(clang_dir: &Path) -> OsString {
     }
     std::env::join_paths(&dirs).unwrap_or_else(|error| {
         tracing::debug!(%error, "PATH cannot be joined; the compiler gets the system's folders");
-        OsString::from("/usr/local/bin:/usr/bin:/bin")
+        std::env::join_paths(SYSTEM_DIRS).unwrap_or_default() // silent-ok: none of these holds a separator
     })
 }
 
@@ -222,6 +238,7 @@ async fn version(blood: &Path, path: &OsStr) -> Result<String, String> {
     command
         .arg("--version")
         .env_clear()
+        .envs(ironclaw_host_os::program::system_env())
         .env("PATH", path)
         .env("BLOOD_TOOLCHAIN", "local")
         .env("BLOOD_OFFLINE", "1")

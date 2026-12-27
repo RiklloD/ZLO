@@ -245,7 +245,7 @@ pub(super) struct SessionLog {
     file: String,
     /// `(dev, ino)` of the file first seen; `None` until the session
     /// creates it.
-    identity: Option<(u64, u64)>,
+    identity: Option<String>,
     /// The last step index already attributed to a prompt.
     cursor: i64,
     /// The last step index before the turn: whether the model answered
@@ -262,11 +262,13 @@ struct Span {
     max_idx: i64,
 }
 
-/// `(dev, ino)` of a plain file.
-async fn identity_of(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
+/// The identity of a plain file.
+async fn identity_of(path: &Path) -> Option<String> {
     let meta = tokio::fs::symlink_metadata(path).await.ok()?; // silent-ok: checked just before; gone means no log
-    meta.file_type().is_file().then(|| (meta.dev(), meta.ino()))
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    ironclaw_host_os::file::identity_at(path).ok() // silent-ok: as above
 }
 
 impl SessionLog {
@@ -335,8 +337,8 @@ impl SessionLog {
     async fn span(&mut self) -> Option<Span> {
         let path = self.checked_path().await?.found()?;
         let now = identity_of(&path).await?;
-        match self.identity {
-            Some(before) if before != now => {
+        match &self.identity {
+            Some(before) if *before != now => {
                 tracing::debug!("antigravity: session log was replaced during the turn");
                 return None;
             }
@@ -639,14 +641,17 @@ mod tests {
         // A session id that could leave the folder is never read.
         assert!(SessionLog::open(dir.path(), "../s-1").await.is_none());
         assert!(SessionLog::open(dir.path(), "").await.is_none());
-        // A link in place of the log is never followed.
-        std::os::unix::fs::symlink(&db, conversations.join("s-2.db")).unwrap();
-        assert!(SessionLog::open(dir.path(), "s-2").await.is_none());
-        // Nor a linked `conversations` folder.
-        let other = tempfile::tempdir().unwrap();
-        let acp = other.path().join(APP_DATA_DIR);
-        std::fs::create_dir_all(&acp).unwrap();
-        std::os::unix::fs::symlink(&conversations, acp.join("conversations")).unwrap();
-        assert!(SessionLog::open(other.path(), "s-1").await.is_none());
+        #[cfg(unix)]
+        {
+            // A link in place of the log is never followed.
+            std::os::unix::fs::symlink(&db, conversations.join("s-2.db")).unwrap();
+            assert!(SessionLog::open(dir.path(), "s-2").await.is_none());
+            // Nor a linked `conversations` folder.
+            let other = tempfile::tempdir().unwrap();
+            let acp = other.path().join(APP_DATA_DIR);
+            std::fs::create_dir_all(&acp).unwrap();
+            std::os::unix::fs::symlink(&conversations, acp.join("conversations")).unwrap();
+            assert!(SessionLog::open(other.path(), "s-1").await.is_none());
+        }
     }
 }

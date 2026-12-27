@@ -104,7 +104,7 @@ pub fn os_icon(os: str, ssh_only: bool) -> str {
 }
 
 /// This computer's own system, as `os_icon` and `os_badge` read it.
-pub fn own_os() -> str { if std.os.target() is .MacOs { "macos" } else { "linux" } }
+pub fn own_os() -> str { std.text.ascii_lower_str(zlo.system.os_name()) }
 
 // --- agents, each way ---
 

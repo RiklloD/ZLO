@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ironclaw_host_api::script::{ScriptBuild, ScriptError};
+use ironclaw_host_os::program::file_name;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -114,7 +115,7 @@ impl Compiler {
     ) -> Result<Compiled, ScriptError> {
         let toolchain = self.toolchain.get().await?;
         let key = key(&toolchain, build, &prepared.text);
-        let program = self.cache.join("programs").join(&key);
+        let program = self.cache.join("programs").join(file_name(&key));
         if self.cached(&program).await? {
             return Ok(Compiled {
                 program,
@@ -287,6 +288,7 @@ impl Compiler {
         let own_cache = self.cache.join("blood");
         command
             .env_clear()
+            .envs(ironclaw_host_os::program::system_env())
             .env("PATH", &toolchain.path)
             .env("XDG_CACHE_HOME", &own_cache)
             .env("BLOOD_CACHE_DIR", &own_cache)

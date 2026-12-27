@@ -890,7 +890,7 @@ mod tests {
                 .as_ref()
                 .and_then(ironclaw_config::UpdateSection::source)
                 .map(|s| s.repo),
-            Some(std::fs::canonicalize(&r.checkout).expect("canonical"))
+            Some(ironclaw_host_os::file::real_path(&r.checkout).expect("canonical"))
         );
         // The same running backend now checks and starts.
         push_upstream(&r, &["Second"]);

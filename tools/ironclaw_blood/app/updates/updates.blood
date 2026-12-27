@@ -523,7 +523,7 @@ priv fn over(mut s: zlo.State) {
         return
     }
     let here = has(run, HERE) && s.general.updates.rows.lookup(HERE) is .Some(r) && r is .Updated { .. }
-    // On Linux the install replaced this window's program too, and nothing else opens it again.
+    // On Linux and Windows the install replaced this window's program too, and nothing else opens it again.
     if here { zlo.relaunch.arm(mut s, true) } else if s.general.updates.fleet { zlo.everything.here_ended(mut s) }
 }
 

@@ -98,8 +98,7 @@ enum Seen {
 struct Signature {
     len: u64,
     modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    inode: (u64, u64),
+    identity: Option<String>,
 }
 
 impl Signature {
@@ -110,11 +109,7 @@ impl Signature {
             Ok(meta) => Seen::At(Self {
                 len: meta.len(),
                 modified: meta.modified().ok(), // silent-ok: platforms without mtime still compare length and identity
-                #[cfg(unix)]
-                inode: {
-                    use std::os::unix::fs::MetadataExt;
-                    (meta.dev(), meta.ino())
-                },
+                identity: ironclaw_host_os::file::identity_at(path).ok(), // silent-ok: replaced this instant; the next look differs
             }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Seen::Missing,
             Err(error) => {
@@ -389,12 +384,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
+    let mut file = ironclaw_host_os::file::private(&mut options).open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }

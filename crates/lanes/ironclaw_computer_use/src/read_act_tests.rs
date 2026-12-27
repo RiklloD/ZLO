@@ -271,7 +271,7 @@ fn generic_engine(dir: &Path, log: &Path) -> Engine {
         {"name": "run_steps", "description": "d", "inputSchema": schema, "annotations": {"destructiveHint": true}},
     ]});
     std::fs::write(root.join("catalog.json"), catalog.to_string()).unwrap();
-    Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap()
+    scripted(Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap())
 }
 
 /// A generic engine's tree comes back with its nested identical rows
@@ -463,7 +463,7 @@ done
         "result_dialect": "generic"
     });
     std::fs::write(dir.join("zlo-engine.json"), manifest.to_string()).unwrap();
-    Engine::load(&dir, None, EnginePlatform::current().unwrap()).unwrap()
+    scripted(Engine::load(&dir, None, EnginePlatform::current().unwrap()).unwrap())
 }
 
 /// Structured verdicts append concrete next-step guidance for non-confirmed

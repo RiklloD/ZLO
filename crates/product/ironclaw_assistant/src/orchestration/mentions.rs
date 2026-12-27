@@ -54,7 +54,11 @@
 //! the untrusted-content wrapper (the client-reported line inside it is
 //! labelled as data by the writer); leak redaction still applies.
 
+mod bounds;
 #[cfg(unix)]
+mod fs;
+#[cfg(windows)]
+#[path = "mentions/fs_windows.rs"]
 mod fs;
 pub(super) mod project_paths;
 
@@ -65,34 +69,17 @@ use ironclaw_product_contracts::mention::{
     LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_OPEN, MentionPart, MentionSpan, MentionUri,
     mention_parts, strip_mention_context,
 };
-#[cfg(unix)]
 use ironclaw_product_contracts::triage::{TRIAGE_CONTEXT_FILE_NAME, TRIAGE_PROMPT_FILE_NAME};
 use ironclaw_safety::LeakDetector;
-#[cfg(unix)]
 use tokio::io::AsyncReadExt as _;
 
-#[cfg(unix)]
-use self::fs::{Roots, Want};
+use self::bounds::{Limits, Want};
+use self::fs::Roots;
 
-/// Host paths are only read where descriptor-relative, no-follow opens
-/// exist; elsewhere path mentions stay links.
-#[cfg(not(unix))]
-struct Roots;
-
-#[cfg(not(unix))]
-impl Roots {
-    fn vet(_: &[String], _: Option<&Path>, _: &[(&str, &Path)]) -> Self {
-        Self
-    }
-}
-
-#[cfg(unix)]
 /// Largest slice of one file that is inlined.
 const FILE_BYTES: usize = 24 * 1024;
-#[cfg(unix)]
 /// Entries a folder listing shows.
 const TREE_ENTRIES: usize = 300;
-#[cfg(unix)]
 /// Folder levels a listing descends.
 const TREE_DEPTH: usize = 4;
 /// Exchanges (user + assistant messages) a thread mention carries.
@@ -355,55 +342,39 @@ pub(super) async fn expand(
 
 /// A whole-file link to a triage playbook.
 fn is_triage_link(span: &MentionSpan) -> bool {
-    #[cfg(unix)]
-    {
-        matches!(
-            &span.uri,
-            MentionUri::File { path, line_range: None }
-                if Path::new(path).file_name().is_some_and(|n| n == TRIAGE_PROMPT_FILE_NAME)
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = span;
-        false
-    }
+    matches!(
+        &span.uri,
+        MentionUri::File { path, line_range: None }
+            if Path::new(path).file_name().is_some_and(|n| n == TRIAGE_PROMPT_FILE_NAME)
+    )
 }
 
 /// Both files of the session `span` names, inline, when it is one this
 /// backend wrote; `None` otherwise (the link then expands like any other).
 async fn triage_block(span: &MentionSpan, sessions: &Path) -> Option<String> {
-    #[cfg(unix)]
-    {
-        let raw = span.uri.path()?;
-        let opened = match fs::open_triage_session(
-            sessions,
-            raw,
-            TRIAGE_PROMPT_FILE_NAME,
-            TRIAGE_CONTEXT_FILE_NAME,
-        ) {
-            Ok(opened) => opened,
-            Err(why) => {
-                tracing::debug!(why, "triage link is not a prepared session");
-                return None;
-            }
-        };
-        let [prompt, context] = opened;
-        let prompt = file_block(&span.label, prompt, None, MentionRuntime::Loop).await;
-        let context = file_block(
-            TRIAGE_CONTEXT_FILE_NAME,
-            context,
-            None,
-            MentionRuntime::Loop,
-        )
-        .await;
-        Some(format!("{TRIAGE_HEADING}\n\n{prompt}\n\n{context}"))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (span, sessions);
-        None
-    }
+    let raw = span.uri.path()?;
+    let opened = match fs::open_triage_session(
+        sessions,
+        raw,
+        TRIAGE_PROMPT_FILE_NAME,
+        TRIAGE_CONTEXT_FILE_NAME,
+    ) {
+        Ok(opened) => opened,
+        Err(why) => {
+            tracing::debug!(why, "triage link is not a prepared session");
+            return None;
+        }
+    };
+    let [prompt, context] = opened;
+    let prompt = file_block(&span.label, prompt, None, MentionRuntime::Loop).await;
+    let context = file_block(
+        TRIAGE_CONTEXT_FILE_NAME,
+        context,
+        None,
+        MentionRuntime::Loop,
+    )
+    .await;
+    Some(format!("{TRIAGE_HEADING}\n\n{prompt}\n\n{context}"))
 }
 
 /// One block waiting for its share of the budget.
@@ -529,16 +500,9 @@ async fn expand_one(
             None => format!("@{label}: thread not available."),
         };
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (roots, runtime);
-        format!("@{label}: not expanded (file mentions need macOS or Linux).")
-    }
-    #[cfg(unix)]
     path_block(span, roots, runtime).await
 }
 
-#[cfg(unix)]
 async fn path_block(span: &MentionSpan, roots: &Roots, runtime: MentionRuntime) -> String {
     let label = &span.label;
     let uri = &span.uri;
@@ -578,7 +542,6 @@ async fn path_block(span: &MentionSpan, roots: &Roots, runtime: MentionRuntime) 
     }
 }
 
-#[cfg(unix)]
 async fn file_block(
     label: &str,
     opened: fs::Opened,
@@ -625,7 +588,6 @@ async fn file_block(
     format!("{heading}\n{}{note}", fenced(&body, &ext))
 }
 
-#[cfg(unix)]
 async fn dir_block(label: &str, opened: fs::Opened, runtime: MentionRuntime) -> String {
     if runtime == MentionRuntime::Cli {
         let real = opened.path.display();
@@ -635,7 +597,7 @@ async fn dir_block(label: &str, opened: fs::Opened, runtime: MentionRuntime) -> 
     // Listed through descriptors from the opened folder, off the runtime.
     let fd = opened.fd;
     let walked = tokio::task::spawn_blocking(move || {
-        fs::list(&fd, fs::Limits::new(TREE_DEPTH, 20_000, TREE_ENTRIES * 4))
+        fs::list(&fd, Limits::new(TREE_DEPTH, 20_000, TREE_ENTRIES * 4))
     })
     .await;
     let Ok(listing) = walked else {
@@ -685,7 +647,6 @@ fn thread_block(label: &str, digest: &ThreadDigest) -> String {
     out
 }
 
-#[cfg(unix)]
 fn lines_of(text: &str, range: LineRange) -> String {
     let start = range.start as usize;
     let count = (range.end - range.start) as usize + 1;
@@ -709,7 +670,6 @@ fn truncate(text: &str, cap: usize) -> (String, bool) {
 }
 
 /// A code fence longer than any backtick run inside `body`.
-#[cfg(unix)]
 fn fenced(body: &str, lang: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
@@ -721,13 +681,11 @@ fn fenced(body: &str, lang: &str) -> String {
     format!("{fence}{lang}\n{}\n{fence}", body.trim_end_matches('\n'))
 }
 
-#[cfg(unix)]
 fn extension(path: &Path) -> &str {
     path.extension().and_then(|e| e.to_str()).unwrap_or("")
 }
 
 /// An indented tree from relative file paths, bounded by entries and depth.
-#[cfg(unix)]
 fn tree_from_files(files: &[String]) -> (Vec<String>, bool) {
     let mut lines: Vec<String> = Vec::new();
     let mut seen_dirs: std::collections::HashSet<String> = Default::default();

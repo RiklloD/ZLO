@@ -10,8 +10,8 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 
 /// Runs the app in one window until it closes. Answers the exit code. `door` is where later
 /// launches of the app knock.
-pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<std.os.Fd>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.host.Pictures, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
+pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<zlo.single.Door>) -> u8
+    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.host.Pictures, zlo.host.Win, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
     defer shut(move door)
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
@@ -37,10 +37,12 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
     // The name of its entry in a Linux desktop's app menu (`install-linux.sh`).
     if shown { let _ = zlo.host.Window.begin(std.bytes.of_str(if s.places.light { "zlo-light" } else { "zlo" }), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.bell()); zlo.menubar.fill() }
     if shown && !s.fixture { let _ = zlo.host.Window.notes() }
-    let doors = Doors { launches: if door is .Some(d) { d.borrow().raw_fd() } else { -1 } }
+    let doors = Doors { launches: if door is .Some(d) { d.fd() } else { -1 } }
     // Before the workers start: they inherit that the signal is held back.
-    let term: Option<std.sys.SignalWatcher> = if s.fixture { .None } else { try { .Some(std.sys.Signals.open([.Term])?) } catch { std.sys.IoError { .. } => .None } }
+    let term: Option<std.sys.SignalWatcher> = if s.fixture || std.os.windows() { .None } else { try { .Some(std.sys.Signals.open([.Term])?) } catch { std.sys.IoError { .. } => .None } }
     if term is .Some(t) && std.sys.Signals.poll_fd(t) is .Some(fd) { doors.signals = fd.raw_fd() }
+    // Windows has no such signal; what wants the app to end rings a bell of its name (`win_stop`).
+    if std.os.windows() && shown && !s.fixture { doors.signals = zlo.host.win_stop_door() }
     if !s.fixture { s.engine.bell = try { .Some(zlo.host.Wake.open()?) } catch { std.os.Errno { .. } => .None } }
     let code: u8 = 0
     // The system, not the person, ends the app.
@@ -168,6 +170,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
             }
         }
         for l in live { l.stop.cancel() }
+        // Its worker waits for the answer to a dialog.
+        zlo.host.win_choose_end()
         zlo.engine.leave(s)
         zlo.stand.save(s)
         orders.close()
@@ -178,7 +182,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
     code
 }
 
-pub fn shut(move door: Option<std.os.Fd>) needs { std.sys.Fs } { if move door is .Some(d) { std.sys.Fs.close_quiet(move d) } }
+pub fn shut(move door: Option<zlo.single.Door>) needs { std.sys.Fs } { if move door is .Some(d) { zlo.single.close(move d) } }
 
 /// How many turns a picture waits for what moves.
 priv const STILL_TURNS: u64 = 120
@@ -289,7 +293,7 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake,
     if !still.id.is_none() && !still.shown { sh.at("tip", still.since_ns + TIP_AFTER_NS, .ShowTip) }
 }
 
-fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
+fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, zlo.host.Win } {
     s.now_ns = if s.clock_at > 0 { s.clock_at } else { now_ns }
     if !(s.fixture && s.wall_ms != 0) {
         let before = s.wall_ms
@@ -540,8 +544,8 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
 /// as built in this repository).
 pub fn assets() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let given = std.sys.Env.var("ZLO_ASSETS") ?? ""
-    if !given.is_empty() { return given }
-    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    if !given.is_empty() { return zlo.client.slashes(given) }
+    let here = std.path.parent(zlo.client.own_path()) ?? "."
     for rel in ["assets", "../share/zlo/assets", "../assets", "../Resources/assets"] {
         let dir = std.path.normalize(std.path.join(here, rel))
         if zlo.client.is_there(std.path.join(dir, "fonts/ZLOIcons.ttf")) { return dir }

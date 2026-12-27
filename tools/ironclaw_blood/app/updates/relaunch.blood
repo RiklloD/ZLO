@@ -1,9 +1,9 @@
-/// Linux: opens the new ZLO after an install (`relaunch.rs`).
+/// Linux and Windows: opens the new ZLO after an install (`relaunch.rs`).
 ///
 /// An install replaces the program's file and restarts the engine, while this window goes on
 /// running the old program; on macOS the installer quits and opens the app itself. So once the
 /// file was replaced, something that outlives this process waits for it to end and opens what
-/// is installed, and the window quits. After its own update that happens at once; an install
+/// is installed, and the window quits: on Linux a small script, on Windows the new program itself. After its own update that happens at once; an install
 /// from elsewhere (another computer, `zlo update`) is announced first, with "Later".
 namespace zlo.relaunch
 
@@ -57,7 +57,7 @@ pub enum Msg {
 
 pub enum Job { Look { here: zlo.startup.Here }, Arm { here: zlo.startup.Here, own: bool } }
 
-pub fn start(mut s: zlo.State) { if std.os.target() is .Linux { look(mut s, EVERY_MS) } }
+pub fn start(mut s: zlo.State) { if std.os.target() != .MacOs { look(mut s, EVERY_MS) } }
 
 priv fn look(mut s: zlo.State, after_ms: u64) { s.later("relaunch", after_ms, .General(.Updates(.Reopen(.LookDue)))) }
 
@@ -107,8 +107,9 @@ priv fn say(mut s: zlo.State) {
 
 /// The installed program to open instead of this one: where this process's file was replaced
 /// (Linux then names it with ` (deleted)`) and there is one in its place again. Nothing for a
-/// program that runs from a build folder.
-priv fn replacement(here: zlo.startup.Here) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+/// program that runs from a build folder. Windows renames the running file and puts the new one in its place.
+priv fn replacement(here: zlo.startup.Here) -> Option<str> needs { std.sys.Fs, std.sys.Process, zlo.host.Win } {
+    if std.os.target() is .Windows { return if zlo.host.win_replaced(here.exe) { zlo.startup.bundle(here) } else { .None } }
     if !(std.os.target() is .Linux) { return .None }
     let exe = std.sys.Process.self_path() ?? ""
     let now = zlo.startup.installed_path(exe)
@@ -128,11 +129,12 @@ pub fn waiter(pid: u64, exe: str, systemd: bool, unit: str, carried: [str]) -> V
     head
 }
 
-pub fn run(move job: Job) -> Msg needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn run(move job: Job) -> Msg needs { std.sys.Fs, std.sys.Process, std.sys.Clock, zlo.host.Win } {
     match move job {
         .Look { here } => .Looked { replaced: replacement(here) is .Some(_) }
         .Arm { here, own } => {
             let .Some(exe) = replacement(here) else { return .Armed { ok: false, own } }
+            if std.os.target() is .Windows { return .Armed { ok: zlo.host.win_reopen(exe) is .None, own } }
             // A session may run on systemd and still have no manager of its own to ask.
             let systemd = std.sys.Fs.exists("/run/systemd/system") ?? false
             let unit = "zlo-relaunch-${std.sys.Clock.wall().ns / 1_000_000_000}"

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use ironclaw_host_os::process::GroupCommand as _;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -71,7 +72,7 @@ pub(crate) async fn installed_version(agent: CliAgent, path: &Path) -> Option<Ve
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
+        .lead_group()
         .kill_on_drop(true);
     // Asking the version must never set an update going.
     match agent {

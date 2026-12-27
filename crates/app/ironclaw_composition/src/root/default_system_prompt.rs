@@ -300,16 +300,14 @@ fn validate_default_system_prompt(
             reason: "path must be a regular file and must not be a symlink".to_string(),
         });
     }
-    let canonical_root =
-        storage_root
-            .canonicalize()
-            .map_err(|source| DefaultSystemPromptError::Io {
-                path: storage_root.to_path_buf(),
-                source,
-            })?;
-    let canonical_path = path
-        .canonicalize()
-        .map_err(|source| DefaultSystemPromptError::Io {
+    let canonical_root = ironclaw_host_os::file::real_path(storage_root).map_err(|source| {
+        DefaultSystemPromptError::Io {
+            path: storage_root.to_path_buf(),
+            source,
+        }
+    })?;
+    let canonical_path =
+        ironclaw_host_os::file::real_path(path).map_err(|source| DefaultSystemPromptError::Io {
             path: path.to_path_buf(),
             source,
         })?;

@@ -38,6 +38,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use ironclaw_config::{REBORN_HOME_ENV, REBORN_PROFILE_ENV, SourceUpdateSettings, UpdateSettings};
+use ironclaw_host_os::process::GroupCommand as _;
 use ironclaw_product_contracts::self_update::{
     StagedUpdate, UpdateCommit, UpdateJob, UpdateRunState,
 };
@@ -47,22 +48,41 @@ use super::records::{self, CheckRecord, RunRecord, StagedRecord, UpdatePaths};
 use super::release;
 
 /// Where `cargo build --release -p ironclaw --bin zlo` leaves the binary.
-const BUILT_BINARY: &str = "target/release/zlo";
+const BUILT_BINARY: &str = if cfg!(windows) {
+    "target/release/zlo.exe"
+} else {
+    "target/release/zlo"
+};
+/// A plain backend, in a release archive and the staging folder.
+pub(super) const STAGED_BINARY: &str = if cfg!(windows) { "zlo.exe" } else { "zlo" };
 /// The script that builds ZLO.app.
 const BUNDLE_SCRIPT: &str = "tools/ironclaw_blood/bundle.sh";
 /// Where `bundle.sh --no-install` leaves the app.
 const BUILT_APP: &str = "tools/ironclaw_blood/build/ZLO.app";
 /// The script that builds the Linux window and, with `--stage DIR`, lays
 /// its files out in a folder.
+#[cfg(not(windows))]
 const LINUX_WINDOW_SCRIPT: &str = "tools/ironclaw_blood/install-linux.sh";
+/// The same for Windows, with `-Stage DIR`.
+#[cfg(windows)]
+const LINUX_WINDOW_SCRIPT: &str = "tools/ironclaw_blood/build-windows.ps1";
 /// The two programs of a Linux desktop install (`install-linux.sh`): the
-/// window and the backend it starts, side by side.
-const LINUX_WINDOW: &str = "zlo";
-const LINUX_BACKEND: &str = "zlo-backend";
+/// window and the backend it starts, side by side. A Windows install
+/// (`install.ps1`) has the same shape under Windows' names.
+pub(super) const LINUX_WINDOW: &str = if cfg!(windows) { "ZLO.exe" } else { "zlo" };
+pub(super) const LINUX_BACKEND: &str = if cfg!(windows) {
+    "zlo-backend.exe"
+} else {
+    "zlo-backend"
+};
+/// The command people type, on Windows: a copy (a hard link, as installed)
+/// of the backend in a folder of its own, because the window beside the
+/// backend is `ZLO.exe`, which Windows takes for the same name as `zlo`.
+pub(super) const WINDOWS_COMMAND: &str = "bin/zlo.exe";
 /// The window's fonts and pictures beside it: a folder an install owns whole.
 const LINUX_WINDOW_ASSETS: &str = "assets";
 /// Where a staged Linux build keeps the window's files.
-const STAGED_WINDOW: &str = "window";
+pub(super) const STAGED_WINDOW: &str = "window";
 /// The scripts that swap a built ZLO.app in (quit, replace, reopen), as
 /// this updater was built with them: written next to the staged app at
 /// install time, so the install depends neither on the checkout (moved,
@@ -109,6 +129,7 @@ pub(crate) enum InstallKind {
     /// (`~/.local/share/zlo/app/`). Both programs and the files the window
     /// needs are rebuilt from the checkout and each replaced atomically;
     /// the window restarts the backend it supervises and reopens itself.
+    /// A Windows desktop install is the same (`ZLO.exe`, `zlo-backend.exe`).
     LinuxApp { dir: PathBuf },
 }
 
@@ -658,7 +679,9 @@ pub(crate) fn spawn_detached(
     reborn_home: &Path,
 ) -> anyhow::Result<()> {
     paths.ensure_dir()?;
-    let updater = paths.dir().join("zlo-updater");
+    let updater = paths
+        .dir()
+        .join(format!("zlo-updater{}", std::env::consts::EXE_SUFFIX));
     copy_executable(exe, &updater)?;
     let under_systemd = cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some();
     let spec = detached_command(
@@ -679,14 +702,13 @@ pub(crate) fn spawn_detached(
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(log_err);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
+    let mut started = command.detach().spawn();
+    if cfg!(windows) && started.is_err() {
+        // Started inside something that lets no program leave it (a CI
+        // runner, some terminals): the job then ends with that at worst.
+        started = command.apart().spawn();
     }
-    command
-        .spawn()
-        .with_context(|| format!("start the update job ({})", spec.program.display()))?;
+    started.with_context(|| format!("start the update job ({})", spec.program.display()))?;
     Ok(())
 }
 
@@ -723,9 +745,14 @@ fn copy_beside(src: &Path, dest: &Path) -> anyhow::Result<tempfile::NamedTempFil
 }
 
 fn rename_into(tmp: tempfile::NamedTempFile, dest: &Path) -> anyhow::Result<()> {
-    tmp.persist(dest)
-        .map_err(|e| e.error)
+    // Closed first: Windows renames no file that is open for writing.
+    let new = tmp.into_temp_path();
+    ironclaw_host_os::file::replace(&new, dest)
         .with_context(|| format!("replace {}", dest.display()))?;
+    // Renamed away: there is nothing left for the guard to delete.
+    if let Err(error) = new.keep() {
+        tracing::debug!(%error, "update: could not let go of a temporary name");
+    }
     Ok(())
 }
 
@@ -777,7 +804,7 @@ pub(crate) fn refuse_symlinked_binary(target: &Path) -> anyhow::Result<()> {
         .map(|meta| meta.file_type().is_symlink())
         .unwrap_or(false); // silent-ok: a missing target is created by the copy; nothing to refuse
     if is_link {
-        let real = std::fs::canonicalize(target)
+        let real = ironclaw_host_os::file::real_path(target)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "its target".into()); // silent-ok: only names the target in the message
         anyhow::bail!(
@@ -808,6 +835,7 @@ const BACKEND_BUILD_ARGS: [&str; 7] = [
 /// everything of its version, and one still running keeps its open files.
 /// `install-linux.sh` does the same.
 pub(crate) fn install_linux_app(dir: &Path, staging: &Path) -> anyhow::Result<()> {
+    sweep_replaced_files(dir);
     let built_window = staging.join(STAGED_WINDOW);
     for (file, built) in [
         (LINUX_BACKEND, staging.join(LINUX_BACKEND)),
@@ -824,6 +852,10 @@ pub(crate) fn install_linux_app(dir: &Path, staging: &Path) -> anyhow::Result<()
     }
     copy_executable(&staging.join(LINUX_BACKEND), &dir.join(LINUX_BACKEND))?;
     copy_executable(&built_window.join(LINUX_WINDOW), &dir.join(LINUX_WINDOW))?;
+    let command = dir.join(WINDOWS_COMMAND);
+    if cfg!(windows) && command.is_file() {
+        copy_executable(&staging.join(LINUX_BACKEND), &command)?;
+    }
     // The new version is in place; what only the old one had is litter.
     let assets = dir.join(LINUX_WINDOW_ASSETS);
     if !assets.is_dir() {
@@ -838,6 +870,16 @@ pub(crate) fn install_linux_app(dir: &Path, staging: &Path) -> anyhow::Result<()
         }
     }
     Ok(())
+}
+
+/// Delete the programs an update replaced in the desktop install `dir`
+/// while they ran (Windows; elsewhere nothing is left behind).
+pub(crate) fn sweep_replaced_files(dir: &Path) {
+    if cfg!(windows) {
+        for folder in [dir.to_path_buf(), dir.join("bin")] {
+            ironclaw_host_os::file::sweep_replaced(&folder);
+        }
+    }
 }
 
 /// Every file under `root`, relative to it. Links are not followed.
@@ -866,7 +908,7 @@ fn files_under(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
 /// `<dir>/zlo-backend` as the kernel names a running one (`/proc/<pid>/exe`
 /// is the resolved path).
 fn canonical_backend(dir: &Path) -> PathBuf {
-    std::fs::canonicalize(dir)
+    ironclaw_host_os::file::real_path(dir)
         .unwrap_or_else(|_| dir.to_path_buf()) // silent-ok: an unresolvable folder is compared as written
         .join(LINUX_BACKEND)
 }
@@ -883,22 +925,23 @@ pub(crate) fn window_backend_pid(
     let text = std::fs::read_to_string(pid_file).ok()?; // silent-ok: no pid file means no window runs a backend here
     let pid = text.trim().parse::<u32>().ok().filter(|pid| *pid > 1)?;
     let exe = exe_of(pid)?;
-    let runs_backend = exe == backend
-        || exe
-            .to_str()
-            .and_then(|exe| exe.strip_suffix(" (deleted)"))
-            .is_some_and(|exe| Path::new(exe) == backend);
+    let runs_backend = same_program(&exe, backend) || runs_replaced(&exe, backend);
     runs_backend.then_some(pid)
 }
 
-/// What process `pid` runs, from `/proc` (Linux only; elsewhere unknown,
-/// so no process is ever stopped on a guess).
+/// Whether two paths name one program file. Windows ignores case.
+fn same_program(a: &Path, b: &Path) -> bool {
+    a == b || (cfg!(windows) && a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
+}
+
+/// What process `pid` runs (Linux and Windows; elsewhere unknown, so no
+/// process is ever stopped on a guess).
 fn process_exe(pid: u32) -> Option<PathBuf> {
-    if cfg!(target_os = "linux") {
-        std::fs::read_link(format!("/proc/{pid}/exe")).ok() // silent-ok: a gone or foreign process is not the window's backend
-    } else {
-        None
-    }
+    let exe = ironclaw_host_os::process::program_of(pid)?;
+    // A replaced program's old name leads nowhere: kept as it is.
+    #[cfg(windows)]
+    let exe = ironclaw_host_os::file::real_path(&exe).unwrap_or(exe); // silent-ok: see above
+    Some(exe)
 }
 
 /// How long a backend gets to exit by itself after an install (its window
@@ -912,11 +955,20 @@ const BACKEND_TERM_GRACE: Duration = Duration::from_secs(10);
 /// `zlo`), not the detached updater (`zlo-updater`) or whatever else took
 /// the pid over.
 pub(crate) fn names_backend(comm: &str) -> bool {
-    let name = comm.trim().rsplit('/').next().unwrap_or_default();
+    let name = comm.trim().rsplit(['/', '\\']).next().unwrap_or_default();
+    // Windows: with its extension, and a mark once an update replaced it.
+    let name = name.split_once(".exe").map_or(name, |(name, _)| name);
     matches!(name, "zlo-backend" | "zlo" | "ironclaw")
 }
 
+/// What process `pid` runs; `None` once it is gone.
+#[cfg(windows)]
+fn process_name(pid: u32) -> Option<String> {
+    Some(process_exe(pid)?.to_string_lossy().into_owned())
+}
+
 /// What `ps` calls process `pid`; `None` once it is gone.
+#[cfg(not(windows))]
 fn process_name(pid: u32) -> Option<String> {
     let out = Command::new("ps")
         .args(["-o", "comm=", "-p", &pid.to_string()])
@@ -966,36 +1018,18 @@ pub(crate) fn retire_backend_with(
     true
 }
 
-#[cfg(unix)]
 fn force_kill(pid: u32) {
-    if let Ok(raw) = libc::pid_t::try_from(pid) {
-        // SAFETY: `kill` takes plain integers.
-        unsafe {
-            libc::kill(raw, libc::SIGKILL);
-        }
+    if let Err(error) = ironclaw_host_os::process::kill_process(pid) {
+        tracing::debug!(%error, pid, "update: could not end the old backend");
     }
 }
 
-#[cfg(not(unix))]
-fn force_kill(_pid: u32) {}
-
-#[cfg(unix)]
+/// Ask the backend `pid` to stop, as the desktop app does. One that exited
+/// on its own meanwhile is no error: the window restarts it all the same.
 fn terminate(pid: u32) -> anyhow::Result<()> {
-    let raw = libc::pid_t::try_from(pid).context("backend pid out of range")?;
-    // SAFETY: `kill` takes plain integers.
-    if unsafe { libc::kill(raw, libc::SIGTERM) } != 0 {
-        let error = std::io::Error::last_os_error();
-        // Exited on its own meanwhile: the window restarts it all the same.
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(error).with_context(|| format!("stop the backend (pid {pid})"));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn terminate(pid: u32) -> anyhow::Result<()> {
-    anyhow::bail!("cannot stop the backend (pid {pid}) on this platform")
+    ironclaw_host_os::stop::request(pid)
+        .map(|_heard| ())
+        .with_context(|| format!("stop the backend (pid {pid})"))
 }
 
 /// Runs the real build, install and restart.
@@ -1031,11 +1065,15 @@ fn build_path() -> OsString {
     if let Some(home) = std::env::var_os("HOME") {
         dirs.push(PathBuf::from(home).join(".cargo/bin"));
     }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    if cfg!(unix) {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
-    dirs.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
+    if cfg!(unix) {
+        dirs.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
+    }
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|d| seen.insert(d.clone()));
     std::env::join_paths(dirs).unwrap_or_default() // silent-ok: a PATH entry with ':' is dropped to the default lookup.
@@ -1090,7 +1128,7 @@ impl UpdateHost for SystemUpdateHost {
                 let mut command = Self::command("cargo", repo, log)?;
                 command.args(BACKEND_BUILD_ARGS);
                 run_checked(command, "cargo build")?;
-                copy_executable(&repo.join(BUILT_BINARY), &staging.join("zlo"))
+                copy_executable(&repo.join(BUILT_BINARY), &staging.join(STAGED_BINARY))
             }
             InstallKind::LinuxApp { dir } => {
                 for file in [LINUX_BACKEND, LINUX_WINDOW] {
@@ -1107,11 +1145,25 @@ impl UpdateHost for SystemUpdateHost {
                     .args(BACKEND_BUILD_ARGS)
                     // The window is the desktop app; the web SPA is not needed.
                     .env("SKIP_FRONTEND_BUILD", "1");
-                let mut window = Self::command("/bin/sh", repo, log)?;
-                window
-                    .arg(window_script)
-                    .arg("--stage")
-                    .arg(staging.join(STAGED_WINDOW));
+                let mut window = if cfg!(windows) {
+                    let mut window = Self::command("powershell.exe", repo, log)?;
+                    window
+                        .args([
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                        ])
+                        .arg("-File")
+                        .arg(window_script)
+                        .arg("-Stage");
+                    window
+                } else {
+                    let mut window = Self::command("/bin/sh", repo, log)?;
+                    window.arg(window_script).arg("--stage");
+                    window
+                };
+                window.arg(staging.join(STAGED_WINDOW));
                 let mut backend_child = backend
                     .spawn()
                     .context("could not run cargo build (backend)")?;
@@ -1128,18 +1180,20 @@ impl UpdateHost for SystemUpdateHost {
                             reason = "reap sibling build after spawn failure"
                         )]
                         let _ = backend_child.wait();
-                        return Err(error).context("could not run install-linux.sh");
+                        return Err(error).context("could not run the window's build script");
                     }
                 };
                 let backend_status = backend_child
                     .wait()
                     .context("wait for cargo build (backend)")?;
-                let window_status = window_child.wait().context("wait for install-linux.sh")?;
+                let window_status = window_child
+                    .wait()
+                    .context("wait for the window's build script")?;
                 if !backend_status.success() {
                     anyhow::bail!("cargo build (backend) exited with {backend_status}");
                 }
                 if !window_status.success() {
-                    anyhow::bail!("install-linux.sh exited with {window_status}");
+                    anyhow::bail!("the window's build script exited with {window_status}");
                 }
                 copy_executable(&repo.join(BUILT_BINARY), &staging.join(LINUX_BACKEND))
             }
@@ -1178,7 +1232,7 @@ impl UpdateHost for SystemUpdateHost {
             }
             InstallKind::Binary { target } => {
                 refuse_symlinked_binary(target)?;
-                let built = staging.join("zlo");
+                let built = staging.join(STAGED_BINARY);
                 if !built.is_file() {
                     anyhow::bail!("the downloaded binary is missing ({})", built.display());
                 }
@@ -1252,7 +1306,7 @@ impl UpdateHost for SystemUpdateHost {
         let InstallKind::LinuxApp { dir } = kind else {
             return;
         };
-        let window = std::fs::canonicalize(dir)
+        let window = ironclaw_host_os::file::real_path(dir)
             .unwrap_or_else(|_| dir.to_path_buf()) // silent-ok: an unresolvable folder is compared as written
             .join(LINUX_WINDOW);
         let reopened = reopen_stale_windows_with(
@@ -1310,7 +1364,7 @@ pub(crate) fn restart_linux_app(
 mod stale_windows;
 use stale_windows::{
     STALE_WINDOW_GRACE, STALE_WINDOW_POLL, reopen_stale_windows_with, reopen_window,
-    replaced_windows,
+    replaced_windows, runs_replaced,
 };
 
 #[cfg(test)]

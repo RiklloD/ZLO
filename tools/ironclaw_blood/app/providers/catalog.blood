@@ -102,21 +102,37 @@ pub struct KnownCli {
     pub binary: str
     /// The vendor's own installer, where there is a public one; empty otherwise.
     pub install: str = ""
+    /// The one for Windows, where that is another.
+    pub install_win: str = ""
     /// Signs it in; empty when it has no command for that.
     pub login: str = ""
     /// The engine can also find it through an older runtime that has no sign-in command of its own.
     pub legacy_runtime: bool = false
 }
 
-pub fn known_clis() -> Vec<KnownCli> {
+fn powershell(url: str) -> str { "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm $url | iex\"" }
+
+/// `k` with the installer for the computer its engine runs on, `windows` or not.
+fn suited(move k: KnownCli, windows: bool) -> KnownCli {
+    if windows && !k.install_win.is_empty() { k.install = k.install_win.clone() }
+    k
+}
+
+/// The list as this computer installs them.
+pub fn known_clis() -> Vec<KnownCli> { [suited(k.clone(), std.os.windows()) for k in every()] }
+
+/// The same for the computer of the engine `s` is connected to.
+pub fn known_for(s: zlo.State) -> Vec<KnownCli> { let windows = zlo.target.on_windows(s); [suited(k.clone(), windows) for k in every()] }
+
+fn every() -> Vec<KnownCli> {
     [
         KnownCli {
             runtime: "claude-cli", name: "Claude Code", blurb: "Anthropic's agent on your Claude Pro or Max plan.", binary: "claude"
-            install: "curl -fsSL https://claude.ai/install.sh | bash", login: "claude auth login"
+            install: "curl -fsSL https://claude.ai/install.sh | bash", install_win: powershell("https://claude.ai/install.ps1"), login: "claude auth login"
         },
         KnownCli {
             runtime: "antigravity", name: "Antigravity", blurb: "Google's agent over ACP, on your Google account.", binary: "agy"
-            install: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+            install: "curl -fsSL https://antigravity.google/cli/install.sh | bash", install_win: powershell("https://antigravity.google/cli/install.ps1")
             // Signs in with Google in the browser, then exits. On the engine's own computer the app
             // runs it itself (`zlo.providers.agy`); this is the command for another computer.
             login: "agy acp --login", legacy_runtime: true
@@ -124,16 +140,16 @@ pub fn known_clis() -> Vec<KnownCli> {
         KnownCli { runtime: "muse", name: "Muse Code", blurb: "Meta's coding agent.", binary: "muse" },
         KnownCli {
             runtime: "codex", name: "Codex CLI", blurb: "OpenAI's agent on your ChatGPT plan, in its own harness.", binary: "codex"
-            install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", login: "codex login"
+            install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", install_win: powershell("https://chatgpt.com/codex/install.ps1"), login: "codex login"
         },
         // One driver in the engine runs all of these, over the Agent Client Protocol.
         KnownCli {
             runtime: "opencode-cli", name: "OpenCode", blurb: "The open source agent, on any provider you signed it in to.", binary: "opencode"
-            install: "curl -fsSL https://opencode.ai/install | bash", login: "opencode auth login"
+            install: "curl -fsSL https://opencode.ai/install | bash", install_win: "npm install -g opencode-ai", login: "opencode auth login"
         },
         KnownCli {
             runtime: "cursor-cli", name: "Cursor", blurb: "Cursor's agent on your Cursor plan.", binary: "cursor-agent"
-            install: "curl -fsS https://cursor.com/install | bash", login: "cursor-agent login"
+            install: "curl -fsS https://cursor.com/install | bash", install_win: powershell("https://cursor.com/install?win32=true"), login: "cursor-agent login"
         },
         KnownCli {
             runtime: "copilot-cli", name: "Copilot CLI", blurb: "GitHub's agent on your Copilot plan.", binary: "copilot"
@@ -157,7 +173,7 @@ pub fn known_clis() -> Vec<KnownCli> {
         },
         KnownCli {
             runtime: "kiro-cli", name: "Kiro", blurb: "AWS's coding agent.", binary: "kiro-cli"
-            install: "curl -fsSL https://cli.kiro.dev/install | bash", login: "kiro-cli login"
+            install: "curl -fsSL https://cli.kiro.dev/install | bash", install_win: powershell("https://cli.kiro.dev/install.ps1"), login: "kiro-cli login"
         },
     ]
 }

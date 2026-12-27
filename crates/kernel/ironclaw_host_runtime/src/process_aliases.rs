@@ -92,6 +92,10 @@ pub(crate) fn resolve_local_host_workdir(
             alias.host_path.join(relative)
         });
     }
+    #[cfg(windows)]
+    if let Some(folder) = from_shell_spelling(workdir) {
+        return Ok(folder);
+    }
     Ok(PathBuf::from(workdir))
 }
 
@@ -167,6 +171,10 @@ pub(crate) fn rewrite_local_host_output_aliases(
         let Some(host_path) = alias.host_path.to_str() else {
             continue;
         };
+        #[cfg(windows)]
+        for spelling in windows_spellings(host_path) {
+            result = rewrite_host_path_prefix(&result, &spelling, &alias.alias);
+        }
         result = rewrite_host_path_prefix(&result, host_path, &alias.alias);
     }
     result
@@ -190,13 +198,48 @@ fn rewrite_host_path_prefix(haystack: &str, host_path: &str, alias: &str) -> Str
         if command_alias_start_boundary(haystack, idx) && command_alias_end_boundary(haystack, end)
         {
             result.push_str(alias);
+            search_start = end;
+            // The rest of a Windows path is spelled as the alias is.
+            if cfg!(windows) && haystack[end..].starts_with('\\') {
+                let rest = &haystack[end..];
+                let length = rest
+                    .find(|ch| !command_path_char(ch) && ch != '\\')
+                    .unwrap_or(rest.len());
+                result.push_str(&rest[..length].replace('\\', "/"));
+                search_start = end + length;
+            }
         } else {
             result.push_str(host_path);
+            search_start = end;
         }
-        search_start = end;
     }
     result.push_str(&haystack[search_start..]);
     result
+}
+
+/// The other ways programs on Windows write a host path: `C:/Users/x`, and
+/// `/c/Users/x` in the shell's own tools.
+#[cfg(windows)]
+fn windows_spellings(host_path: &str) -> Vec<String> {
+    let slashes = host_path.replace('\\', "/");
+    let shells = slashes
+        .split_once(":/")
+        .map(|(drive, rest)| format!("/{}/{rest}", drive.to_ascii_lowercase()));
+    shells.into_iter().chain([slashes]).collect()
+}
+
+/// A folder the shell's own tools name `/c/Users/x`, as Windows names it.
+#[cfg(windows)]
+fn from_shell_spelling(workdir: &str) -> Option<PathBuf> {
+    let (drive, rest) = workdir.strip_prefix('/')?.split_once('/')?;
+    let letter = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    letter.then(|| {
+        PathBuf::from(format!(
+            "{}:\\{}",
+            drive.to_ascii_uppercase(),
+            rest.replace('/', "\\")
+        ))
+    })
 }
 
 fn normalize_alias(alias: String) -> Result<String, String> {
@@ -235,6 +278,10 @@ fn push_rewritten_alias(
     in_double_quote: bool,
 ) {
     let raw = alias.host_path.display().to_string();
+    // Both the shell and Windows programs read `C:/x`; a backslash that a
+    // program unescapes once more would be lost.
+    #[cfg(windows)]
+    let raw = raw.replace('\\', "/");
     if in_single_quote {
         rewritten.push_str(&escape_for_single_quote_context(&raw));
     } else if in_double_quote {
@@ -307,7 +354,12 @@ mod tests {
     use super::*;
 
     fn alias(alias: &str, host_path: &str) -> HostWorkdirAlias {
-        HostWorkdirAlias::try_new(alias, host_path).expect("valid alias")
+        // Not `try_new`: to Windows the paths below, which name no drive, are
+        // not absolute, and what is tested is how they are written.
+        HostWorkdirAlias {
+            alias: normalize_alias(alias.to_string()).expect("valid alias"),
+            host_path: PathBuf::from(host_path),
+        }
     }
 
     #[test]
@@ -316,7 +368,7 @@ mod tests {
         assert!(HostWorkdirAlias::try_new("/", "/tmp/workspace").is_err());
         assert!(HostWorkdirAlias::try_new("/workspace/..", "/tmp/workspace").is_err());
         assert_eq!(
-            HostWorkdirAlias::try_new("/workspace/", "/tmp/workspace")
+            HostWorkdirAlias::try_new("/workspace/", std::env::temp_dir())
                 .expect("valid alias")
                 .alias,
             "/workspace"
@@ -471,6 +523,30 @@ mod tests {
             "/Users/alice/proj/out.pdf"
         );
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_rewritten_in_every_spelling() {
+        let aliases = [alias("/workspace", r"C:\Users\al\proj")];
+        assert_eq!(
+            rewrite_local_host_command_aliases("cat /workspace/a.txt", &aliases),
+            "cat 'C:/Users/al/proj'/a.txt"
+        );
+        for printed in [
+            r"saved C:\Users\al\proj\out\a.pdf now",
+            "saved C:/Users/al/proj/out/a.pdf now",
+            "saved /c/Users/al/proj/out/a.pdf now",
+        ] {
+            assert_eq!(
+                rewrite_local_host_output_aliases(printed, &aliases),
+                "saved /workspace/out/a.pdf now"
+            );
+        }
+        assert_eq!(
+            resolve_local_host_workdir(Some("/c/Users/al"), &aliases).unwrap(),
+            PathBuf::from(r"C:\Users\al")
+        );
+    }
 }
 
 #[cfg(test)]
@@ -486,6 +562,11 @@ mod per_caller_workspace_tests {
             .expect("scope")
     }
 
+    /// A folder the system calls absolute.
+    fn srv() -> PathBuf {
+        std::env::temp_dir().join("workspace")
+    }
+
     /// The shell's `/workspace` must name the same directory the file tools write to.
     ///
     /// It did not. `scoped_workspace_mount_view` resolves `/workspace` to
@@ -496,7 +577,7 @@ mod per_caller_workspace_tests {
     #[test]
     fn the_workspace_alias_is_narrowed_to_the_caller() {
         let scope = scope();
-        let alias = HostWorkdirAlias::try_new("/workspace", "/srv/workspace").expect("alias");
+        let alias = HostWorkdirAlias::try_new("/workspace", srv()).expect("alias");
 
         let scoped = alias
             .scoped_to_caller(&scope)
@@ -505,10 +586,10 @@ mod per_caller_workspace_tests {
         assert_eq!(
             resolve_local_host_workdir(Some("/workspace"), std::slice::from_ref(&scoped))
                 .expect("resolves"),
-            PathBuf::from(format!(
-                "/srv/workspace/tenants/{}/users/ada",
-                scope.tenant_id.as_str()
-            )),
+            srv()
+                .join("tenants")
+                .join(scope.tenant_id.as_str())
+                .join("users/ada"),
             "the shell must land in the caller's own subtree, the one the file tools write to"
         );
 
@@ -527,7 +608,7 @@ mod per_caller_workspace_tests {
     /// Only the workspace is per-caller. `/host` is ambient by construction and has no subtree.
     #[test]
     fn ambient_aliases_are_not_scoped() {
-        let alias = HostWorkdirAlias::try_new("/host", "/Users/ada").expect("alias");
+        let alias = HostWorkdirAlias::try_new("/host", srv()).expect("alias");
         assert!(alias.scoped_to_caller(&scope()).is_none());
     }
 }

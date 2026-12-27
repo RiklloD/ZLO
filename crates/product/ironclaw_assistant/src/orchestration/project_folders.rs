@@ -58,7 +58,7 @@ impl std::fmt::Debug for ProjectFolders {
 
 /// `path` as it is on disk, if an agent may work in it.
 fn project_at(path: &Path, kept_out: &[PathBuf]) -> Option<PathBuf> {
-    let folder = std::fs::canonicalize(path).ok()?; // silent-ok: a folder that is gone is no project
+    let folder = ironclaw_host_os::file::real_path(path).ok()?; // silent-ok: a folder that is gone is no project
     let ours = |own: &PathBuf| folder.starts_with(own) || own.starts_with(&folder);
     let usable = folder.is_dir() && folder.parent().is_some() && !kept_out.iter().any(ours);
     if !usable {
@@ -82,7 +82,9 @@ impl ProjectFolders {
         disk: Arc<DiskFilesystem>,
         own: &[PathBuf],
     ) -> Self {
-        let own = own.iter().filter_map(|p| std::fs::canonicalize(p).ok()); // silent-ok: what is not there holds nothing
+        let own = own
+            .iter()
+            .filter_map(|p| ironclaw_host_os::file::real_path(p).ok()); // silent-ok: what is not there holds nothing
         Self {
             engine: Arc::downgrade(engine),
             home,
@@ -163,7 +165,7 @@ mod tests {
     #[test]
     fn zlos_own_data_is_no_project() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = ironclaw_host_os::file::real_path(dir.path()).unwrap();
         for at in ["home/.zlo/local-dev", "home/project", "other"] {
             std::fs::create_dir_all(root.join(at)).unwrap();
         }
@@ -176,7 +178,7 @@ mod tests {
         }
         assert_eq!(project_at(Path::new("/"), &own), None);
         // By way of a link it is what the link leads to.
-        std::os::unix::fs::symlink(root.join("home/.zlo"), root.join("way")).unwrap();
+        ironclaw_host_os::file::link_dir(&root.join("home/.zlo"), &root.join("way")).unwrap();
         assert_eq!(at("way"), None);
         assert_eq!(target_of(Path::new("/a")), target_of(Path::new("/a")));
         assert_ne!(target_of(Path::new("/a")), target_of(Path::new("/b")));

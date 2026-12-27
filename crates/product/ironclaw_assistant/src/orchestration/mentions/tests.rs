@@ -523,7 +523,7 @@ async fn workspace_mentions_resolve_under_the_hosts_folder() {
     let out = run_ws(link("/workspace/src/main.rs"), MentionRuntime::Loop).await;
     assert!(context(&out).contains("fn remote() {}"), "{out}");
     assert!(context(&out).contains("/workspace/src/main.rs"), "{out}");
-    let real = std::fs::canonicalize(folder.join("src/main.rs")).unwrap();
+    let real = ironclaw_host_os::file::real_path(folder.join("src/main.rs")).unwrap();
     assert!(!out.contains(&*real.to_string_lossy()), "{out}");
 
     let cli = run_ws(link("/workspace/src/main.rs"), MentionRuntime::Cli).await;

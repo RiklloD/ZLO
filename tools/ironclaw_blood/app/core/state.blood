@@ -19,7 +19,8 @@ pub enum Conn {
     Ready
 }
 
-priv const FRAMED: bool = if std.os.macos() { false } else { true }
+/// Linux leaves the title bar to the app; macOS and Windows have their own.
+priv const FRAMED: bool = if std.os.linux() { true } else { false }
 
 /// What the window tells about itself.
 @derive(Copy)

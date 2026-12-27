@@ -18,11 +18,18 @@ layer = "substrates"
 dist = false
 
 [dependencies]
+# Real paths without Windows' `\\?\` prefix. This crate stays free of workspace
+# crates, so it asks for this itself rather than through `ironclaw_host_os`.
+dunce = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 toml_edit = "0.25"
+
+[target.'cfg(windows)'.dependencies]
+# Folder links that need no special right.
+junction = { workspace = true }
 
 [lints]
 workspace = true

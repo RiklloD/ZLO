@@ -55,7 +55,7 @@ impl Drop for CheckoutOp<'_> {
 /// `path` with symlinks resolved (`/var` vs `/private/var` on macOS), or
 /// as given when it cannot be resolved.
 async fn canonical(path: &Path) -> PathBuf {
-    tokio::fs::canonicalize(path)
+    ironclaw_host_os::file::real_path_async(path)
         .await
         .unwrap_or_else(|_| path.to_path_buf()) // silent-ok: a missing folder compares as written
 }

@@ -24,8 +24,10 @@ use ironclaw_host_api::{
     },
     resource::ResourceScope,
 };
-#[cfg(unix)]
-use libc::{SIGKILL, kill};
+use ironclaw_host_os::{
+    process::{self, GroupCommand as _},
+    shell::{self, Script as _},
+};
 use secrecy::ExposeSecret;
 use tokio::process::Command;
 
@@ -491,7 +493,7 @@ impl HostProcessPort {
             home: home_for(&aliases, &cwd),
         };
         let env = self.env_for(&request.scope, request.extra_env);
-        let mut command = local_command(&command, at, &env, self.env_mode);
+        let mut command = local_command(&command, at, &env, self.env_mode)?;
         let child = command.spawn().map_err(|e| {
             RuntimeProcessError::ExecutionFailed(format!("Failed to spawn command: {e}"))
         })?;
@@ -501,22 +503,17 @@ impl HostProcessPort {
     }
 }
 
-/// SIGKILL the process group `pid` leads (best-effort; it may be gone).
-pub(crate) fn kill_process_group(pid: u32) {
-    #[cfg(unix)]
-    // SAFETY: the child was spawned into its own process group with
-    // pgid == pid; a negative pid targets only that group.
-    unsafe {
-        let _ = kill(-(pid as i32), SIGKILL);
+/// End the process group `group` (best-effort; it may be gone).
+pub(crate) fn kill_process_group(group: i32) {
+    if let Err(error) = process::kill_group(group) {
+        tracing::debug!(%error, "ending a command's process group failed");
     }
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 #[async_trait]
 impl RuntimeProcessPort for HostProcessPort {
     fn supports_background(&self) -> bool {
-        cfg!(unix)
+        true
     }
     async fn run_command(
         &self,
@@ -691,7 +688,7 @@ fn sanitize_path(raw: &str) -> String {
     }
 }
 
-/// `sh -c <cmd>` at `at` in its own process group, with the port's
+/// `cmd` run by a POSIX shell at `at` in its own process group, with the port's
 /// environment (scrubbed to `SAFE_ENV_VARS` unless inherited) plus
 /// `extra_env`, stdin closed and both output streams piped. Shared by the
 /// run-to-completion path and [`HostProcessPort::spawn_streaming`].
@@ -700,19 +697,11 @@ fn local_command(
     at: Place<'_>,
     extra_env: &HashMap<String, String>,
     env_mode: HostProcessEnvMode,
-) -> Command {
-    let mut command = if cfg!(target_os = "windows") {
-        let mut c = Command::new("cmd");
-        c.args(["/C", cmd]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-
-    #[cfg(unix)]
-    command.process_group(0);
+) -> Result<Command, RuntimeProcessError> {
+    let shell = shell::program()
+        .map_err(|error| RuntimeProcessError::ExecutionFailed(error.to_string()))?;
+    let mut command = Command::new(shell);
+    command.lead_group();
 
     match env_mode {
         HostProcessEnvMode::Scrubbed => {
@@ -733,12 +722,13 @@ fn local_command(
     }
     command.envs(extra_env);
     command
+        .script(cmd)
         .current_dir(at.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    command
+    Ok(command)
 }
 
 async fn execute_local_command(
@@ -749,13 +739,13 @@ async fn execute_local_command(
     extra_env: &HashMap<String, String>,
     env_mode: HostProcessEnvMode,
 ) -> Result<(CapturedCommandOutput, i32), RuntimeProcessError> {
-    let mut command = local_command(cmd, at, extra_env, env_mode);
+    let mut command = local_command(cmd, at, extra_env, env_mode)?;
     let mut child = command.spawn().map_err(|e| {
         RuntimeProcessError::ExecutionFailed(format!("Failed to spawn command: {e}"))
     })?;
     // A cancelled run drops this future mid-await; the guard then kills the
     // whole process group so Stop ends the command instead of orphaning it.
-    let mut group_guard = ChildGroupKillGuard::new(child.id());
+    let mut group_guard = ChildGroupKillGuard::new(process::group_of(&child));
 
     let stdout_handle = child.stdout.take();
     let stderr_handle = child.stderr.take();
@@ -802,41 +792,31 @@ async fn execute_local_command(
 
 /// Kills the spawned command's process group when dropped while armed.
 struct ChildGroupKillGuard {
-    pid: Option<u32>,
+    group: Option<i32>,
 }
 
 impl ChildGroupKillGuard {
-    fn new(pid: Option<u32>) -> Self {
-        Self { pid }
+    fn new(group: Option<i32>) -> Self {
+        Self { group }
     }
 
     fn disarm(&mut self) {
-        self.pid = None;
+        self.group = None;
     }
 }
 
 impl Drop for ChildGroupKillGuard {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.pid.take() {
-            // SAFETY: Child was spawned into its own process group with
-            // pgid == pid and has not been reaped (the guard is disarmed once
-            // it is). Best-effort; the group may already be gone.
-            unsafe {
-                let _ = kill(-(pid as i32), SIGKILL);
-            }
+        // The leader has not been reaped: the guard is disarmed once it is.
+        if let Some(group) = self.group.take() {
+            kill_process_group(group);
         }
     }
 }
 
 async fn terminate_child_tree(child: &mut tokio::process::Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        // SAFETY: Child was spawned into its own process group with pgid == pid.
-        // Negative pid targets only that process group; result is best-effort.
-        unsafe {
-            let _ = kill(-(pid as i32), SIGKILL);
-        }
+    if let Some(group) = process::group_of(child) {
+        kill_process_group(group);
     }
     if let Err(error) = child.kill().await {
         tracing::debug!(?error, "best-effort child termination failed");
@@ -1499,10 +1479,8 @@ mod tests {
         // (`HostWorkdirAlias::try_new` requires a canonical host_path);
         // honor that here so the alias prefix matches the canonical `$PWD` the
         // OS reports (macOS resolves `/var/...` -> `/private/var/...`).
-        let workspace_root = workspace
-            .path()
-            .canonicalize()
-            .expect("canonical workspace");
+        let workspace_root =
+            ironclaw_host_os::file::real_path(workspace.path()).expect("canonical workspace");
         std::fs::create_dir_all(workspace_root.join("qa-coding-smoke"))
             .expect("nested workspace dir");
         let port =
@@ -1534,10 +1512,8 @@ mod tests {
         // caller's first file write, so a fresh caller's first shell command failed
         // to spawn with "No such file or directory".
         let workspace = tempfile::tempdir().expect("workspace tempdir");
-        let workspace_root = workspace
-            .path()
-            .canonicalize()
-            .expect("canonical workspace");
+        let workspace_root =
+            ironclaw_host_os::file::real_path(workspace.path()).expect("canonical workspace");
         let port = HostProcessPort::new_inherited_env()
             .with_workdir_alias("/workspace", workspace_root.clone())
             .with_workspace_scoped_per_caller(true);
@@ -1585,7 +1561,7 @@ mod tests {
         // that, and leaves nothing there it did not mean to: what programs
         // keep in a home goes to the workspace.
         let project = tempfile::tempdir().expect("project");
-        let project = project.path().canonicalize().expect("project");
+        let project = ironclaw_host_os::file::real_path(project.path()).expect("project");
         std::fs::write(project.join("beds.txt"), "leeks").expect("the person's file");
         #[derive(Debug)]
         struct Works(PathBuf);
@@ -1669,12 +1645,12 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn execute_local_command_runs_through_windows_cmd() {
+    async fn execute_local_command_runs_through_a_posix_shell_on_windows() {
         let workdir = tempfile::tempdir().expect("tempdir");
 
         let (output, exit_code) = execute_local_command(
             &ResourceScope::system(),
-            "echo %HOME%",
+            "printf '%s' '%HOME% & exit 3'",
             here(workdir.path()),
             Duration::from_secs(5),
             &HashMap::new(),
@@ -1684,7 +1660,7 @@ mod tests {
         .expect("command succeeds");
 
         assert_eq!(exit_code, 0);
-        assert_eq!(output.preview.trim(), workdir.path().display().to_string());
+        assert_eq!(output.preview, "%HOME% & exit 3");
         assert_eq!(output.saved_output, None);
     }
 }

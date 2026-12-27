@@ -357,7 +357,12 @@ fn push_raw_alias_mounts(
                 reason: format!("{label} must be valid UTF-8"),
             });
         };
-        let raw_alias = MountAlias::new(alias.to_string())?;
+        // A mount is named as on Unix, which `C:\Users\ana` is not. The file
+        // tools read a path from there the same way.
+        let raw_alias = match ironclaw_host_os::shell::spelling(alias) {
+            Some(alias) if cfg!(windows) => MountAlias::new(alias)?,
+            _ => MountAlias::new(alias.to_string())?,
+        };
         if !seen_aliases.insert(raw_alias.as_str().to_string()) {
             continue;
         }
@@ -426,6 +431,27 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_folders_are_mounted_as_the_shell_names_them() {
+        let mounts = ambient_workspace_mount_view(
+            MountPermissions::read_write(),
+            &[Path::new(r"C:\Users\alice\project")],
+            &[Path::new(r"C:\Users\alice")],
+        )
+        .expect("mount view builds");
+        let target = |alias: &str| {
+            let mount = mounts.mounts.iter().find(|m| m.alias.as_str() == alias);
+            mount.map(|m| m.target.as_str().to_string())
+        };
+        assert_eq!(
+            target("/c/Users/alice/project").as_deref(),
+            Some(WORKSPACE_TARGET)
+        );
+        assert_eq!(target("/c/Users/alice").as_deref(), Some(HOST_TARGET));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn ambient_workspace_mount_rejects_invalid_workspace_alias() {
         let err = ambient_workspace_mount_view(
@@ -441,6 +467,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn workspace_mount_rejects_host_home_alias_that_is_not_mount_shaped() {
         let err = workspace_mount_view(
@@ -653,7 +680,7 @@ mod project_folder_tests {
         use ironclaw_product_contracts::profiles::ProfileSettings;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = ironclaw_host_os::file::real_path(dir.path()).unwrap();
         let (home, storage) = (root.join("home"), root.join("home/.zlo"));
         let project = home.join("garden");
         for at in [&storage.join("workspace"), &project.join("src")] {

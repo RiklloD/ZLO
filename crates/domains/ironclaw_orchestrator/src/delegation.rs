@@ -1423,7 +1423,7 @@ pub(crate) fn brief_paths(text: &str) -> Vec<std::path::PathBuf> {
         .map(|w| w.trim_end_matches(|c: char| wrap(c) || c == '.'));
     let mut out: Vec<std::path::PathBuf> = Vec::new();
     for candidate in quoted.chain(words) {
-        let is_path = (candidate.starts_with('/') || candidate.starts_with("~/"))
+        let is_path = (std::path::Path::new(candidate).has_root() || candidate.starts_with("~/"))
             && candidate.len() > 2
             && !candidate.contains('\n');
         // A word cut from a quoted path with spaces is not a path of its own.

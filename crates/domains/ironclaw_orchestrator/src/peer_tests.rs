@@ -745,6 +745,7 @@ mod workspace {
             .arg("-c")
             .arg(line)
             .current_dir(dir)
+            .envs(crate::repo_tests::PLAIN_GIT)
             .output()
             .unwrap();
         assert!(
@@ -782,8 +783,8 @@ mod workspace {
         std::fs::write(origin.join("a.txt"), "one\n").unwrap();
         sh(&origin, &format!("git add -A && {GIT} commit -q -m first"));
         sh(dir, "git clone -q origin here && git clone -q origin there");
-        let here = std::fs::canonicalize(dir.join("here")).unwrap();
-        let there = std::fs::canonicalize(dir.join("there")).unwrap();
+        let here = ironclaw_host_os::file::real_path(dir.join("here")).unwrap();
+        let there = ironclaw_host_os::file::real_path(dir.join("there")).unwrap();
         // Only here: an edit and a new file.
         std::fs::write(here.join("a.txt"), "one\nlocal\n").unwrap();
         std::fs::write(here.join("u.txt"), "untracked\n").unwrap();

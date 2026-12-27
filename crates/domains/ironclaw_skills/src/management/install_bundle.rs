@@ -8,7 +8,7 @@ use ironclaw_host_api::path::ScopedPath;
 
 use crate::{
     INSTALL_METADATA_FILE_NAME, InstalledSkillMetadata, MAX_INSTALL_METADATA_BYTES,
-    normalize_safe_relative_path, validate_skill_name,
+    bundle_path_text, normalize_safe_relative_path, validate_skill_name,
 };
 
 use super::{
@@ -901,9 +901,7 @@ fn normalize_snapshot_relative_path(path: &str) -> Result<String, SkillManagemen
 
     let normalized = normalize_safe_relative_path(std::path::Path::new(path))
         .map_err(|_| SkillManagementError::new(SkillManagementErrorKind::InvalidInput))?;
-    normalized
-        .to_str()
-        .map(str::to_string)
+    bundle_path_text(&normalized)
         .ok_or_else(|| SkillManagementError::new(SkillManagementErrorKind::InvalidInput))
 }
 

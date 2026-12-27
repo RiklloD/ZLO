@@ -516,11 +516,13 @@ impl RebornScopedSandboxCommandTransport {
                 ))
             })?;
         }
-        tokio::fs::canonicalize(&workspace).await.map_err(|error| {
-            RuntimeProcessError::ExecutionFailed(format!(
-                "sandbox workspace could not be resolved: {error}"
-            ))
-        })
+        ironclaw_host_os::file::real_path_async(&workspace)
+            .await
+            .map_err(|error| {
+                RuntimeProcessError::ExecutionFailed(format!(
+                    "sandbox workspace could not be resolved: {error}"
+                ))
+            })
     }
 
     fn resolve_container_workdir(
@@ -539,7 +541,8 @@ impl RebornScopedSandboxCommandTransport {
         }
 
         let requested = Path::new(workdir);
-        if requested.is_absolute() {
+        // `/x` too: the container's, and to Windows not absolute.
+        if requested.is_absolute() || requested.has_root() {
             Err(RuntimeProcessError::ExecutionFailed(
                 "sandbox working directory must be workspace-relative or under /workspace"
                     .to_string(),
@@ -1186,6 +1189,8 @@ mod tests {
         assert!(config.managed_egress.is_some());
     }
 
+    // Broker sockets are refused on Windows.
+    #[cfg(unix)]
     #[test]
     fn validate_credential_env_accepts_valid_caller_values_and_bound_placeholders() {
         let caller_env = HashMap::from([("FEATURE_FLAG".to_string(), "enabled".to_string())]);

@@ -138,6 +138,8 @@ impl ServeCommand {
     pub(crate) fn execute(self, context: RebornCliContext) -> anyhow::Result<()> {
         crate::runtime::init_tracing();
         let _sleep_inhibitor = crate::commands::sleep_inhibitor::inhibit_system_sleep();
+        // On Windows an update cannot delete the backend it replaced.
+        crate::commands::update::sweep_replaced();
         // Folders the desktop app was given one at a time: opened in this
         // process before anything reads files (`folder_grants.rs`).
         if self.folder_grants_stdin {
@@ -1038,7 +1040,9 @@ async fn start_hosted_single_tenant_startup_listener(
 /// (Ctrl-C). Handling SIGTERM is what lets the graceful path
 /// (`runtime.shutdown()`, including its in-memory turn-state flush) run on a
 /// deploy; without it the process is killed on SIGTERM and in-flight turns are
-/// lost. On non-unix, only Ctrl-C is available.
+/// lost. On Windows the same path runs when the desktop app or `zlo update`
+/// sets the stop event ([`ironclaw_host_os::stop`]), and when the console
+/// closes or the person signs out.
 async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
@@ -1059,10 +1063,35 @@ async fn wait_for_shutdown_signal() {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            tracing::debug!(error = %error, "Ctrl-C handler unavailable; shutting down");
+        /// Resolves with what ended the wait; never when its listener failed.
+        async fn heard<T, F: Future<Output = Option<T>>>(listener: std::io::Result<F>) {
+            match listener {
+                Ok(listener) => {
+                    listener.await;
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "a shutdown listener is unavailable");
+                    std::future::pending::<()>().await;
+                }
+            }
+        }
+        async fn asked_to_stop() -> Option<()> {
+            if let Err(error) = ironclaw_host_os::stop::requested().await {
+                tracing::debug!(%error, "the stop event is unavailable");
+                std::future::pending::<()>().await;
+            }
+            Some(())
+        }
+        use tokio::signal::windows;
+        tokio::select! {
+            () = heard(windows::ctrl_c().map(|mut s| async move { s.recv().await })) => {}
+            () = heard(windows::ctrl_break().map(|mut s| async move { s.recv().await })) => {}
+            () = heard(windows::ctrl_close().map(|mut s| async move { s.recv().await })) => {}
+            () = heard(windows::ctrl_logoff().map(|mut s| async move { s.recv().await })) => {}
+            () = heard(windows::ctrl_shutdown().map(|mut s| async move { s.recv().await })) => {}
+            () = heard(Ok(asked_to_stop())) => {}
         }
     }
 }

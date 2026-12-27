@@ -5,6 +5,7 @@
 
 /// A sensor reading outside this range is a sensor that is not wired up
 /// (Apple's PMU reports one at -9199 °C), not a temperature.
+#[cfg(any(unix, test))]
 const BELIEVABLE: std::ops::Range<f64> = 1.0..150.0;
 
 /// The hottest CPU die right now.
@@ -13,6 +14,7 @@ pub(crate) fn cpu_celsius() -> Option<f64> {
 }
 
 /// The hottest of the readings that are believable.
+#[cfg(any(unix, test))]
 fn hottest(readings: impl IntoIterator<Item = f64>) -> Option<f64> {
     readings
         .into_iter()

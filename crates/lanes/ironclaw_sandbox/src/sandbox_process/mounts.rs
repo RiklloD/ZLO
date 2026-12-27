@@ -19,7 +19,7 @@ pub(super) fn workspace_bind(
     }
     let source = workspace.to_string_lossy();
     reject_nul("sandbox bind source", &source)?;
-    if source.contains(':') {
+    if without_drive(&source).contains(':') {
         return Err(RuntimeProcessError::ExecutionFailed(
             "sandbox bind paths cannot contain ':'".to_string(),
         ));
@@ -28,6 +28,17 @@ pub(super) fn workspace_bind(
         "{}:{CONTAINER_WORKSPACE_ROOT}:rw",
         workspace.display()
     ))
+}
+
+/// `path` without the `C:` it begins with on Windows, which Docker there takes
+/// as part of the path.
+fn without_drive(path: &str) -> &str {
+    match path.as_bytes() {
+        [drive, b':', b'\\' | b'/', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => {
+            &path[2..]
+        }
+        _ => path,
+    }
 }
 
 #[cfg(test)]
@@ -45,5 +56,16 @@ mod tests {
             expected
         );
         assert!(workspace_bind(Path::new("/srv/a:b"), None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_letter_is_allowed_in_workspace_bind() {
+        let workspace = Path::new(r"C:\Users\alice\work");
+        assert_eq!(
+            workspace_bind(workspace, None),
+            Ok(r"C:\Users\alice\work:/workspace:rw".to_string())
+        );
+        assert!(workspace_bind(Path::new(r"C:\Users\a:b"), None).is_err());
     }
 }

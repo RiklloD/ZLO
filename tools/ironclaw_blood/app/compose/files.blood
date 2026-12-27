@@ -3,7 +3,7 @@
 ///
 /// There is no file dialog in Blood's `ui`, and its clipboard is text only, so both are asked of
 /// the system's own programs: `zenity` or `kdialog`, `wl-paste` or `xclip`, and `osascript` on
-/// macOS.
+/// macOS. Windows has them for any program (`zlo.host.win_choose`, `win_clip`).
 namespace zlo.compose.files
 
 /// What staging one file gave.
@@ -186,7 +186,7 @@ fn only_paths(text: str) -> bool {
     for line in lines.split("\n") {
         let l = line.trim()
         if l.is_empty() { continue }
-        if !l.starts_with("/") && !l.starts_with("file://") { return false }
+        if !zlo.client.absolute(l) && !l.starts_with("file://") { return false }
         any = true
     }
     any
@@ -234,7 +234,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
         .DroppedOne { thread, path } => {
             // One message a file: they are staged together, in their order, once the last is here.
             if s.compose.dropped_on != thread { s.compose.dropped_on = thread; s.compose.dropped = [] }
-            s.compose.dropped.push(path)
+            s.compose.dropped.push(zlo.client.slashes(path))
             s.later("drop-files", 0, .Compose(.Files(.DroppedAll)))
         }
         .DroppedAll => {
@@ -295,13 +295,13 @@ fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, canc
         .Clipboard { thread, sheet, text, limits, backend } => {
             // What is offered decides, not what the text looks like: some programs answer with a
             // picture's bytes when asked for words.
-            let kinds = shell(CLIP_KINDS)
-            let files = if kinds.contains("text/uri-list") { uri_paths(shell(CLIP_FILES)) }
+            let kinds = clip_kinds()
+            let files = if std.os.windows() { [zlo.client.slashes(f) for f in zlo.host.win_clip_files()] } else if kinds.contains("text/uri-list") { uri_paths(shell(CLIP_FILES)) }
                 else if kinds.contains("x-special/gnome-copied-files") { uri_paths(shell(CLIP_GNOME)) } else { [] }
             if !files.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, sheet, all: each(files, limits, backend) }))); return }
             let format = picture_format(kinds)
             if !format.is_empty() {
-                let path = shell(CLIP_PICTURE, format).trim()
+                let path = if std.os.windows() { zlo.host.win_clip_picture() ?? "" } else { shell(CLIP_PICTURE, format).trim() }
                 let all: Vec<Staged> = []
                 if !path.is_empty() {
                     for one in move each([path.clone()], limits, backend) { match move one { .File(f) => all.push(.File(zlo.client.attachments.StagedFile { filename: "Pasted image.$format", ..move f })), other => all.push(move other) } }
@@ -337,6 +337,12 @@ fn each(paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backen
         }
     }
     out
+}
+
+fn clip_kinds() -> str needs { std.sys.Process, zlo.host.Win } {
+    if !std.os.windows() { return shell(CLIP_KINDS) }
+    let has = zlo.host.win_clip()
+    "${if has.files { "text/uri-list\n" } else { "" }}${if has.picture { "image/png\n" } else { "" }}${if has.text { "text/plain\n" } else { "" }}"
 }
 
 /// Whether the clipboard offers text.
@@ -417,7 +423,10 @@ priv fn shell(script: str, format: str = "") -> str needs { std.sys.Process } {
 }
 
 /// Shows the file dialog until the person answers it, the app quits or another one is asked for.
-priv fn dialog(cancel: std.tasks.CancelToken) -> Result<Vec<str>, str> needs { zlo.crew.Hands } {
+priv fn dialog(cancel: std.tasks.CancelToken) -> Result<Vec<str>, str> needs { zlo.crew.Hands, std.tasks.Tasks, std.sys.Clock } {
+    if std.os.windows() {
+        return match zlo.host.win_choose(.Files, "Attach", "", "", [], .Some(cancel)) { .Ok(all) => .Ok([zlo.client.slashes(p) for p in all]), .Err(why) => .Err(why.clone()) }
+    }
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, DIALOG)

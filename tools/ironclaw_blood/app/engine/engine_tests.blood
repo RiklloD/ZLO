@@ -66,7 +66,7 @@ test "a serve of the person's own is used, a stranger on the port is not" {
 test "a process is told with its parent" {
     assert zlo.keeper.parse_proc("   4260 zlo-backend\n") == p(4260, "zlo-backend")
     assert zlo.keeper.parse_proc("") is .None
-    provide { std.sys.SystemProcess } {
+    provide { std.sys.SystemProcess, zlo.host.Win } {
         let me = zlo.keeper.proc(std.sys.Process.pid().to_u64())
         assert me is .Some(_)
         assert zlo.keeper.proc(std.sys.Process.pid().to_u64()) is .Some(_)

@@ -13,7 +13,7 @@ impl SessionImporter {
             .paths
             .own_roots
             .iter()
-            .map(|r| claude_codes::transcript::encode_project_dir(r))
+            .map(|r| crate::claude::project_dir_name(r))
             .collect();
         let cap = self.limits.files;
         let mut out = Vec::new();

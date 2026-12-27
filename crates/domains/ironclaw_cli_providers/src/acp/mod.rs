@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_host_os::process::GroupCommand as _;
 use ironclaw_orchestrator::model::{RuntimeId, ThreadRecord, ThreadScope, now_ms};
 use ironclaw_orchestrator::runtime::*;
 use ironclaw_orchestrator::telemetry::TurnTelemetry;
@@ -169,7 +170,7 @@ impl Host {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
+            .lead_group()
             .kill_on_drop(true);
         let mut child =
             rpc::start(&mut command).map_err(|e| unavailable(format!("spawn: {}", e.kind())))?;
@@ -990,5 +991,6 @@ impl TurnRuntime for AcpRuntime {
     }
 }
 
-#[cfg(test)]
+// The agent here is a shell script, which Windows starts as no program.
+#[cfg(all(test, unix))]
 mod tests;

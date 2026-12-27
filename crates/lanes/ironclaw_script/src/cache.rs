@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use ironclaw_host_api::script::ScriptError;
+use ironclaw_host_os::program::file_name;
 
 use crate::sdk;
 
@@ -123,7 +124,7 @@ impl SlotFolder {
     }
 
     pub(crate) fn output(&self) -> PathBuf {
-        self.root.join("out").join("program")
+        self.root.join("out").join(file_name("program"))
     }
 
     /// Take the slot from any other ZLO on this cache folder; `None` while

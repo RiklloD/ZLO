@@ -95,9 +95,7 @@ fn approval(tool: &str) -> SyntheticApproval {
         if name == "t3_schedule" && programs {
             "Keep a program that runs by itself, with nobody present".to_string()
         } else {
-            format!(
-                "Run the T3 orchestrator tool {name} (it can start, message, or stop threads)"
-            )
+            format!("Run the T3 orchestrator tool {name} (it can start, message, or stop threads)")
         }
     })
 }

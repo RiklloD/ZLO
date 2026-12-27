@@ -1,0 +1,23 @@
+/// A path as ZLO has it: `/` between its folders on every system. Windows takes that everywhere a program opens a
+/// file, but hands paths out with `\`; those are turned once, where they come in (`slashes`).
+namespace zlo.client
+
+/// A path of the system's as ZLO has it.
+pub fn slashes(path: str) -> str { if std.os.windows() { path.replace("\\", "/") } else { path.clone() } }
+
+/// This program's own file, as the platform names it.
+pub fn own_path() -> str needs { std.sys.Process } { slashes(std.sys.Process.self_path() ?? "") }
+
+/// Whether a path names its place from the top: `/home/me`, on Windows `C:/Users/me` or `//server/share`.
+pub fn absolute(path: str) -> bool { if std.os.windows() { drive_path(path) || path.starts_with("//") || path.starts_with("\\\\") } else { path.starts_with("/") } }
+
+/// `C:/...` or `C:\...`, whatever system this is.
+pub fn drive_path(path: str) -> bool {
+    path.len() >= 3 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':' && (path.byte(2) == '/' || path.byte(2) == '\\')
+}
+
+/// A path as a person of this system writes it.
+pub fn written(path: str) -> str { if std.os.windows() && absolute(path) { path.replace("/", "\\") } else { path.clone() } }
+
+/// A program's file name on this system.
+pub fn program(name: str) -> str { if std.os.windows() { "$name.exe" } else { name.clone() } }

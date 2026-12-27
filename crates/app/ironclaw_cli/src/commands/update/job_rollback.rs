@@ -2,7 +2,7 @@
 //! succeeds. The macOS installer owns its bundle transaction separately.
 use super::{
     InstallKind, LINUX_BACKEND, LINUX_WINDOW_ASSETS, Restarted, STAGED_WINDOW, UpdatePaths,
-    canonical_backend, files_under, process_exe, window_backend_pid,
+    WINDOWS_COMMAND, canonical_backend, files_under, process_exe, window_backend_pid,
 };
 use anyhow::Context as _;
 use std::{
@@ -30,6 +30,9 @@ pub(super) fn replace(
                 .into_iter()
                 .collect();
             names.insert(LINUX_BACKEND.into());
+            if cfg!(windows) && dir.join(WINDOWS_COMMAND).is_file() {
+                names.insert(WINDOWS_COMMAND.into());
+            }
             let assets = dir.join(LINUX_WINDOW_ASSETS);
             if assets.is_dir() {
                 names.extend(
@@ -73,7 +76,7 @@ pub(super) fn replace(
     let mut failures = Vec::new();
     for (file, backup) in undo.into_iter().rev() {
         let result = match backup {
-            Some(copy) => fs::rename(copy, &file),
+            Some(copy) => ironclaw_host_os::file::replace(&copy, &file),
             None => match fs::remove_file(&file) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 result => result,
@@ -108,8 +111,13 @@ pub(super) fn verify(
         let current = match (kind, restarted) {
             (InstallKind::LinuxApp { dir }, Restarted::ByWindow) => {
                 let target = canonical_backend(dir);
-                window_backend_pid(&paths.desktop_backend_pid_file(), &target, process_exe)
-                    .filter(|pid| process_exe(*pid).as_deref() == Some(target.as_path()))
+                window_backend_pid(&paths.desktop_backend_pid_file(), &target, process_exe).filter(
+                    |pid| {
+                        process_exe(*pid)
+                            .as_deref()
+                            .is_some_and(|exe| super::same_program(exe, &target))
+                    },
+                )
             }
             (_, Restarted::Service) => {
                 (ServicePlatform::detect()?.current_state()? == ServiceState::Running).then_some(0)

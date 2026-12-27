@@ -61,7 +61,8 @@ async fn list_dir_page_refills_when_a_candidate_vanishes_before_stat() {
             if entry.file_name() == "b" {
                 tokio::fs::remove_file(entry.path()).await?;
             }
-            entry.metadata().await
+            // Asked by its path: Windows lists a file with what is known of it.
+            tokio::fs::symlink_metadata(entry.path()).await
         })
         .await
         .unwrap();

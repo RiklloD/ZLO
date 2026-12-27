@@ -10,6 +10,9 @@
 //! - one holder per session: a prompt or action during a review is `Busy`,
 //!   while a compaction yields to a new turn;
 //! - `thread/compact/start`.
+// The agent CLIs here are stand-ins written in `sh`, which Windows cannot
+// start as programs.
+#![cfg(unix)]
 #![deny(clippy::let_underscore_must_use)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -266,7 +269,10 @@ fn git_repo(dir: &Path) -> String {
         .unwrap()
         .success();
     assert!(ok, "git init");
-    std::fs::canonicalize(dir).unwrap().display().to_string()
+    ironclaw_host_os::file::real_path(dir)
+        .unwrap()
+        .display()
+        .to_string()
 }
 
 fn review(repo: &str, target: ReviewTarget) -> ThreadAction {
@@ -284,7 +290,7 @@ fn started(admission: TurnAdmission) -> String {
 }
 
 fn work_root(dir: &Path) -> String {
-    std::fs::canonicalize(dir.join("work"))
+    ironclaw_host_os::file::real_path(dir.join("work"))
         .unwrap()
         .display()
         .to_string()

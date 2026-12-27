@@ -236,11 +236,14 @@ async fn files_require_operate_access_and_secrets_are_refused() {
         .await;
         assert_eq!(refused["error"], "file_refused", "{secret}: {refused}");
     }
-    // Through a symlink too: the canonical path is what is checked.
-    let alias = dir.path().join("innocent.txt");
-    std::os::unix::fs::symlink(dir.path().join(".env"), &alias).unwrap();
-    let via_link = call(json!({"action": "read", "path": alias, "environment": "vps"})).await;
-    assert_eq!(via_link["error"], "file_refused", "{via_link}");
+    #[cfg(unix)]
+    {
+        // Through a symlink too: the canonical path is what is checked.
+        let alias = dir.path().join("innocent.txt");
+        std::os::unix::fs::symlink(dir.path().join(".env"), &alias).unwrap();
+        let via_link = call(json!({"action": "read", "path": alias, "environment": "vps"})).await;
+        assert_eq!(via_link["error"], "file_refused", "{via_link}");
+    }
 
     let dest = dir.path().join("copy.txt");
     let fetched = call(json!({
@@ -486,13 +489,16 @@ async fn files_are_sent_at_operate_never_over_existing_files_or_secrets() {
     assert_eq!(secret["error"], "file_refused", "{secret}");
     let into_secret = send(source.clone(), dir.path().join("there/.env")).await;
     assert_eq!(into_secret["error"], "file_refused", "{into_secret}");
-    // A symlink in the destination's place is not followed.
-    let target = dir.path().join("elsewhere.txt");
-    let alias = dir.path().join("there/alias.md");
-    std::os::unix::fs::symlink(&target, &alias).unwrap();
-    let via_link = send(source.clone(), alias).await;
-    assert_eq!(via_link["error"], "write_failed", "{via_link}");
-    assert!(!target.exists());
+    #[cfg(unix)]
+    {
+        // A symlink in the destination's place is not followed.
+        let target = dir.path().join("elsewhere.txt");
+        let alias = dir.path().join("there/alias.md");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let via_link = send(source.clone(), alias).await;
+        assert_eq!(via_link["error"], "write_failed", "{via_link}");
+        assert!(!target.exists());
+    }
 
     // The receiving end refuses a database, whatever its name.
     let (_, there) = linked(PeerLinkAccess::Operate).await;

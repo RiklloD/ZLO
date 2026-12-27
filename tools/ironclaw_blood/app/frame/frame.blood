@@ -8,8 +8,8 @@ pub const SIDEBAR_MIN: f32 = 220.0
 pub const SIDEBAR_MAX: f32 = 520.0
 /// Two presses on the bar's edge within this time are a double click.
 const TWICE_NS: u64 = 400_000_000
-/// Room for the three window buttons.
-pub const LIGHTS: f32 = 86.0
+/// Room for the three window buttons, which Windows has in a title bar of its own.
+pub const LIGHTS: f32 = if std.os.windows() { 12.0 } else { 86.0 }
 pub const STATUS: f32 = 24.0
 
 /// A setting to bring into view. Its row may wait for the page to be read; after `until_ns` the

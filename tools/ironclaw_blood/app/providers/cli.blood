@@ -23,7 +23,7 @@ fn rows(s: zlo.State) -> Vec<Row> {
     let k = s.providers
     let wanted = k.search.trim()
     let out: Vec<Row> = []
-    for known in zlo.providers.catalog.known_clis() {
+    for known in zlo.providers.catalog.known_for(s) {
         if !zlo.kit.has_fold(known.name, wanted) { continue }
         let found: Vec<zlo.client.orchestration.RouteProvider> = if k.runtimes is .Some(all) { [r.clone() for r in all if known.owns(r)] } else { [] }
         // While its installer runs the row stays the installer's, with its Cancel, even once the

@@ -119,7 +119,7 @@ pub(super) fn read_optional(path: &Path) -> anyhow::Result<Option<String>> {
 /// through to its target).
 pub(super) fn write_config(path: &Path, contents: &str) -> anyhow::Result<()> {
     let target = if path.is_symlink() {
-        std::fs::canonicalize(path)
+        ironclaw_host_os::file::real_path(path)
             .with_context(|| format!("resolve symlink {}", path.display()))?
     } else {
         path.to_path_buf()

@@ -202,9 +202,13 @@ fn a_composer_action_names_a_computer_and_needs_no_render_tool() {
 
 #[test]
 fn a_composer_action_environment_is_fail_closed() {
-    let no_environment = "[[ui.slots]]\nid = \"cloud\"\nslot = \"composer.action\"\ntitle = \"Send\"\n";
+    let no_environment =
+        "[[ui.slots]]\nid = \"cloud\"\nslot = \"composer.action\"\ntitle = \"Send\"\n";
     let error = parse(&plugin("", no_environment)).expect_err("no environment");
-    assert!(error.contains("must declare [ui.slots.environment]"), "{error}");
+    assert!(
+        error.contains("must declare [ui.slots.environment]"),
+        "{error}"
+    );
 
     for bad in [
         COMPOSER.replace("https://probe.example/zlo", "http://probe.example/zlo"),

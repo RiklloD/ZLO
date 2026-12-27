@@ -231,7 +231,8 @@ async fn usage_limit_parks_task_and_resumes_after_reset() {
         .await
         .unwrap();
     let child = tid(task["childThreadId"].as_str().unwrap());
-    let reset = now_ms() + 300;
+    // Far enough that a slow computer gets to the check before it.
+    let reset = now_ms() + 3_000;
     let limited = TurnOutcome {
         usage_limit_resets_at: Some(reset),
         usage: Some(TurnUsage {
@@ -273,7 +274,8 @@ async fn usage_limit_parks_task_and_resumes_after_reset() {
         1,
         "no resume before the reset"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let left = u64::try_from(reset - now_ms()).unwrap_or_default();
+    tokio::time::sleep(std::time::Duration::from_millis(left + 100)).await;
     h.engine.tick().await;
     assert_eq!(
         h.rt.starts_on(&child).last().map(String::as_str),

@@ -170,9 +170,10 @@ impl ScopedPath {
                 "Windows host paths are not scoped paths",
             ));
         }
-        if RAW_HOST_PREFIXES
+        if (RAW_HOST_PREFIXES
             .iter()
             .any(|prefix| raw.starts_with(prefix))
+            || (cfg!(windows) && looks_like_shell_drive_path(&raw)))
             && !raw_host_aliases
                 .into_iter()
                 .any(|alias| path_matches_alias(alias, &raw))
@@ -270,6 +271,11 @@ fn invalid_path_error_value(raw: &str, kind: PathKind) -> String {
 
 fn looks_like_url(value: &str) -> bool {
     value.contains("://")
+}
+
+/// `/c/Users/ana`: how the shell on Windows writes a path on a drive.
+fn looks_like_shell_drive_path(value: &str) -> bool {
+    matches!(value.as_bytes(), [b'/', drive, b'/', ..] if drive.is_ascii_alphabetic())
 }
 
 fn looks_like_windows_path(value: &str) -> bool {

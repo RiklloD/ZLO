@@ -63,7 +63,10 @@ pub(crate) fn self_update_routes(
 }
 
 /// How to turn self-update on, shown wherever it is off.
+#[cfg(not(windows))]
 pub(crate) const ENABLE_HINT: &str = "Self-update is not set up. Run `zlo update enable` (add `--repo /path/to/checkout` if it does not find its source checkout), or update by running the installer again: curl -fsSL https://raw.githubusercontent.com/RiklloD/ZLO/main/install.sh | sh";
+#[cfg(windows)]
+pub(crate) const ENABLE_HINT: &str = "Self-update is not set up. Run `zlo update enable --release`, or update by running the installer again: irm https://raw.githubusercontent.com/RiklloD/ZLO/main/install.ps1 | iex";
 
 /// What to do when this binary knows no usable source checkout.
 pub(crate) const NO_CHECKOUT_HINT: &str = "This ZLO does not know a source checkout it was built from. On this computer, clone the source and run `zlo update enable --repo /path/to/checkout`.";
@@ -169,9 +172,29 @@ pub(crate) fn running_binary() -> anyhow::Result<PathBuf> {
 }
 
 fn install_path_for(exe: PathBuf) -> PathBuf {
-    match std::fs::canonicalize(&exe) {
+    // Windows: `<app>\bin\zlo.exe` is the backend of the app above it.
+    if cfg!(windows)
+        && exe.ends_with(job::WINDOWS_COMMAND)
+        && let Some(app) = exe.parent().and_then(Path::parent)
+    {
+        let backend = app.join(job::LINUX_BACKEND);
+        if job::InstallKind::scope_of(&backend) == git::Scope::App {
+            return backend;
+        }
+    }
+    match ironclaw_host_os::file::real_path(&exe) {
         Ok(real) if job::InstallKind::scope_of(&real) == git::Scope::App => real,
         _ => exe, // silent-ok: an unresolvable path is no bundle; update keeps the path as invoked
+    }
+}
+
+/// Delete what earlier updates had to leave behind because it still ran
+/// (see [`job::sweep_replaced_files`]). For the start of a backend.
+pub(crate) fn sweep_replaced() {
+    if let Ok(exe) = running_binary()
+        && let Some(dir) = exe.parent()
+    {
+        job::sweep_replaced_files(dir);
     }
 }
 
@@ -192,7 +215,7 @@ pub(crate) fn enable_source(
     repo: &Path,
     branch: Option<String>,
 ) -> anyhow::Result<(SourceUpdateSettings, git::Tracking)> {
-    let repo = std::fs::canonicalize(repo)
+    let repo = ironclaw_host_os::file::real_path(repo)
         .map_err(|_| git::GitRefusal::RepoMissing(repo.to_path_buf()))?;
     let tracking =
         git::Checkout::open(&repo).and_then(|checkout| checkout.tracking(branch.as_deref()))?;
@@ -208,7 +231,7 @@ pub(crate) fn enable_from_build_checkout(
     build_commit: Option<&str>,
 ) -> anyhow::Result<(SourceUpdateSettings, git::Tracking)> {
     let (_, tracking) = git::Checkout::open_build_checkout(checkout, build_commit)?;
-    let repo = std::fs::canonicalize(checkout)
+    let repo = ironclaw_host_os::file::real_path(checkout)
         .map_err(|_| git::GitRefusal::RepoMissing(checkout.to_path_buf()))?;
     write_source_section(config_path, repo, None, tracking)
 }
@@ -272,7 +295,7 @@ pub(crate) fn enable_release(
     {
         match git::Checkout::open_build_checkout(dir, build_commit) {
             Ok((checked, tracking)) if checked.follows_release(&tracking, &repo)? => {
-                existing.repo = Some(std::fs::canonicalize(dir)?);
+                existing.repo = Some(ironclaw_host_os::file::real_path(dir)?);
                 existing.branch = Some(tracking.branch);
             }
             Ok(_) => {}

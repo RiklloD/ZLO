@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use ironclaw_host_os::{process::GroupCommand as _, program};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -43,6 +44,9 @@ const KEPT_ENV: [&str; 10] = [
     "HTTP_PROXY",
     "NO_PROXY",
 ];
+
+/// What programs read the temp folder from.
+const TEMP_VARS: [&str; 3] = ["TMPDIR", "TEMP", "TMP"];
 
 /// What `SSH_CONNECTION` the native CLI gets, if any. agy 1.5 ignores
 /// `AGY_ACP_FORCE_FILE_STORAGE` and keeps an account sign-in in one OS
@@ -110,7 +114,8 @@ pub(super) fn agent_command(c: &AntigravityConfig, cwd: &Path) -> Command {
             cmd.env(key, value);
         }
     }
-    cmd.env("GEMINI_HOME", &c.profile_dir)
+    cmd.envs(program::system_env())
+        .env("GEMINI_HOME", &c.profile_dir)
         .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
         .env("PYTHONUNBUFFERED", "1")
         .env("ELECTRON_RUN_AS_NODE", "1")
@@ -119,13 +124,13 @@ pub(super) fn agent_command(c: &AntigravityConfig, cwd: &Path) -> Command {
         // agy reads "true"; with "1" it kept self-updating (t3code 4da8d19d08).
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", AUTO_UPDATE_OFF)
         // A background turn never opens a browser on its own.
-        .env("BROWSER", "/usr/bin/true");
+        .env("BROWSER", program::NO_BROWSER);
     match &c.launch {
         // The legacy runtime unpacks itself per launch; keep that under the
         // profile, where it can be reclaimed.
         AgentLaunch::Runtime { harness, .. } => {
             cmd.env("ANTIGRAVITY_HARNESS_PATH", harness)
-                .env("TMPDIR", c.profile_dir.join(APP_DATA_DIR).join("tmp"));
+                .envs(TEMP_VARS.map(|key| (key, c.profile_dir.join(APP_DATA_DIR).join("tmp"))));
         }
         // agy's shell commands keep the host's temp folder (t3code #45979):
         // a temp folder inside the private profile is not where the
@@ -143,7 +148,7 @@ pub(super) fn agent_command(c: &AntigravityConfig, cwd: &Path) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
+        .lead_group()
         .kill_on_drop(true);
     cmd
 }
@@ -153,14 +158,18 @@ pub(super) fn agent_command(c: &AntigravityConfig, cwd: &Path) -> Command {
 /// browser opener on PATH (it names no absolute `/usr/bin/open`), so with
 /// this folder first on PATH a sign-in that wants a browser fails instead
 /// of opening one. Each stub is written beside its final name and renamed
-/// over it, so a concurrent start never sees a torn file.
+/// over it, so a concurrent start never sees a torn file. Windows opens a
+/// browser through the system, not a program on PATH, so there the folder
+/// stays empty and `SSH_CONNECTION` alone keeps agy from trying.
 pub(super) async fn browser_stubs(config: &AntigravityConfig) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     const STUB: &str =
         "#!/bin/sh\n# ZLO: an agent started in the background never opens a browser.\nexit 1\n";
     let dir = config.state_dir.join("no-browser");
     private_dir_all(&dir).await?;
+    #[cfg(unix)]
     for name in ["open", "xdg-open"] {
+        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         let current = tokio::fs::symlink_metadata(&path).await.ok(); // silent-ok: missing is rewritten
         let intact = match current {
@@ -227,15 +236,16 @@ pub(super) async fn prepare_dirs(config: &AntigravityConfig) -> std::io::Result<
 
 /// `create_dir_all`, with every folder it creates 0700.
 pub(super) async fn private_dir_all(path: &Path) -> std::io::Result<()> {
-    tokio::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .await
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path).await
 }
 
 /// Drop group and other access from a real folder ZLO owns; a missing
 /// folder or a symlink is left alone.
+#[cfg(unix)]
 async fn tighten(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let meta = match tokio::fs::symlink_metadata(path).await {
@@ -247,6 +257,12 @@ async fn tighten(path: &Path) -> std::io::Result<()> {
     if meta.is_dir() && !meta.file_type().is_symlink() && mode & 0o077 != 0 {
         tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o700)).await?;
     }
+    Ok(())
+}
+
+/// Windows: a folder is as private as the profile it is in.
+#[cfg(windows)]
+async fn tighten(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -314,13 +330,15 @@ async fn link_one(profile: &Path, rel: &Path, target: &Path) -> std::io::Result<
             }
             if !target_exists {
                 // Ours, and now dangling.
-                tokio::fs::remove_file(&link).await?;
+                ironclaw_host_os::file::unlink_dir(&link)?;
             }
             return Ok(());
         }
         // `remove_dir` refuses a folder with content: only the placeholder
         // goes.
         Ok(meta) if meta.is_dir() && target_exists => tokio::fs::remove_dir(&link).await?,
+        #[cfg(windows)]
+        Ok(meta) if meta.is_file() => return copy_one(&link, target).await,
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
@@ -331,7 +349,50 @@ async fn link_one(profile: &Path, rel: &Path, target: &Path) -> std::io::Result<
     if let Some(parent) = link.parent() {
         private_dir_all(parent).await?;
     }
-    tokio::fs::symlink(target, &link).await
+    #[cfg(windows)]
+    if tokio::fs::metadata(target).await?.is_file() {
+        return copy_one(&link, target).await;
+    }
+    ironclaw_host_os::file::link_dir(target, &link)
+}
+
+/// A link to a file needs a right on Windows that people do not have, so
+/// there `copy` is one, made anew at every start. What was copied is kept
+/// beside it: a file that is no longer that is the profile's own, and stays.
+#[cfg(windows)]
+async fn copy_one(copy: &Path, target: &Path) -> std::io::Result<()> {
+    async fn read(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        match tokio::fs::read(path).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    let mut kept = copy.as_os_str().to_owned();
+    kept.push(".zlo-copied");
+    let kept = PathBuf::from(kept);
+    let (now, was, wanted) = (read(copy).await?, read(&kept).await?, read(target).await?);
+    if now.is_some() && now != was && now != wanted {
+        return Ok(());
+    }
+    match wanted {
+        Some(wanted) => {
+            if now.as_ref() != Some(&wanted) {
+                tokio::fs::write(copy, &wanted).await?;
+            }
+            if was.as_ref() != Some(&wanted) {
+                tokio::fs::write(&kept, &wanted).await?;
+            }
+        }
+        None if was.is_some() => {
+            if now.is_some() {
+                tokio::fs::remove_file(copy).await?;
+            }
+            tokio::fs::remove_file(&kept).await?;
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 /// `major.minor.patch` at the start of `raw`.
@@ -449,12 +510,13 @@ async fn cli_version(agy: &Path) -> VersionProbe {
                 .iter()
                 .filter_map(|k| Some((k, std::env::var_os(k)?))),
         )
+        .envs(program::system_env())
         // Killed after its deadline: never mid-way through replacing itself.
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", AUTO_UPDATE_OFF)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
+        .lead_group()
         .kill_on_drop(true);
     let mut child = match crate::rpc::start(&mut probe) {
         Ok(child) => child,
@@ -579,6 +641,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -587,6 +650,7 @@ mod tests {
     // Review (2nd round, C): the profile and its `config` folder are
     // private (0700) when ZLO creates them, and tightened when ZLO owns the
     // profile; a shared profile someone else made keeps its mode.
+    #[cfg(unix)]
     #[tokio::test]
     async fn profile_folders_are_private() {
         use std::os::unix::fs::PermissionsExt;
@@ -659,12 +723,25 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         link_user_skills(&profile, &user).await;
         for rel in ["AGENTS.md", "GEMINI.md", "config/skills.json"] {
+            #[cfg(unix)]
             assert_eq!(
                 std::fs::read_link(profile.join(rel)).unwrap(),
                 user.join(rel),
                 "{rel}"
             );
+            assert_eq!(
+                std::fs::read(profile.join(rel)).unwrap(),
+                std::fs::read(user.join(rel)).unwrap(),
+                "{rel}"
+            );
         }
+        // What the person changes is there at the next start.
+        std::fs::write(user.join("config/skills.json"), "[]").unwrap();
+        link_user_skills(&profile, &user).await;
+        assert_eq!(
+            std::fs::read_to_string(profile.join("config/skills.json")).unwrap(),
+            "[]"
+        );
         std::fs::remove_file(user.join("AGENTS.md")).unwrap();
         std::fs::remove_file(profile.join("GEMINI.md")).unwrap();
         std::fs::write(profile.join("GEMINI.md"), "profile's own rule").unwrap();
@@ -772,6 +849,7 @@ mod tests {
 
     // Review: a link the user made (pointing anywhere but the managed
     // target) is theirs, present target or not.
+    #[cfg(unix)]
     #[tokio::test]
     async fn user_skills_link_keeps_foreign_links() {
         let dir = tempfile::tempdir().unwrap();
@@ -796,6 +874,7 @@ mod tests {
 
     // Review: a symlinked parent inside the profile is never followed, so
     // nothing lands outside the private profile.
+    #[cfg(unix)]
     #[tokio::test]
     async fn user_skills_link_never_follows_a_symlinked_parent() {
         let dir = tempfile::tempdir().unwrap();
@@ -814,6 +893,7 @@ mod tests {
 
     // Review: the version probe is bounded even when a descendant keeps
     // its stdout open, and the descendant goes with the probe's group.
+    #[cfg(unix)]
     #[tokio::test]
     async fn version_probe_is_bounded_when_a_descendant_holds_stdout() {
         let dir = tempfile::tempdir().unwrap();

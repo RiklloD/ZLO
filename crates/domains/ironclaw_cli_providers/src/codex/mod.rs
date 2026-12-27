@@ -49,8 +49,6 @@ use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::model::{RuntimeId, ThreadRecord, ThreadScope, now_ms};
 use ironclaw_orchestrator::runtime::*;
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::process::Child;
 use tokio::sync::{mpsc, watch};
@@ -499,15 +497,14 @@ impl CodexRuntime {
         {
             return;
         }
-        let group = Pid::from_raw(pgid);
-        if let Err(error) = killpg(group, Signal::SIGTERM) {
+        if let Err(error) = ironclaw_host_os::process::terminate_group(pgid) {
             tracing::debug!(%error, "codex: SIGTERM failed");
         }
         if tokio::time::timeout(rpc::KILL_GRACE, done.wait_for(|d| *d))
             .await
             .is_err()
         {
-            if let Err(error) = killpg(group, Signal::SIGKILL) {
+            if let Err(error) = ironclaw_host_os::process::kill_group(pgid) {
                 tracing::debug!(%error, "codex: SIGKILL failed");
             }
             #[expect(

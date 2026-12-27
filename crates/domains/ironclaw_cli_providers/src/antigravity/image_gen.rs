@@ -334,10 +334,12 @@ async fn check(request: &ImageGenRequest) -> Result<Checked, ImageGenError> {
             "reference_images",
             "each must be an existing PNG, JPEG or WebP file of at most 20 MiB",
         );
-        let canonical = tokio::fs::canonicalize(path).await.map_err(|error| {
-            tracing::debug!(%error, "antigravity image gen: reference not found");
-            unreadable.clone()
-        })?;
+        let canonical = ironclaw_host_os::file::real_path_async(path)
+            .await
+            .map_err(|error| {
+                tracing::debug!(%error, "antigravity image gen: reference not found");
+                unreadable.clone()
+            })?;
         match read_image(&canonical).await {
             Ok(Some((_, mime))) => references.push((canonical, mime)),
             Ok(None) => return Err(unreadable),
@@ -356,7 +358,7 @@ async fn check(request: &ImageGenRequest) -> Result<Checked, ImageGenError> {
     tokio::fs::create_dir_all(&request.output_dir)
         .await
         .map_err(|e| ImageGenError::workspace(&e, "output dir"))?;
-    let output_dir = tokio::fs::canonicalize(&request.output_dir)
+    let output_dir = ironclaw_host_os::file::real_path_async(&request.output_dir)
         .await
         .map_err(|e| ImageGenError::workspace(&e, "output dir"))?;
     Ok(Checked {
@@ -429,7 +431,7 @@ async fn one_shot_permission(call: &Value, roots: &SessionRoots) -> bool {
         if !path.is_absolute() {
             return false;
         }
-        match tokio::fs::canonicalize(&path).await {
+        match ironclaw_host_os::file::real_path_async(&path).await {
             Ok(canonical) if roots.contains(&canonical) => {}
             _ => return false,
         }
@@ -565,7 +567,7 @@ impl AntigravityImageGenerator {
         launch::private_dir_all(&scratch_root.join(REFERENCES_DIR))
             .await
             .map_err(|e| ImageGenError::workspace(&e, "scratch dir"))?;
-        let scratch = tokio::fs::canonicalize(&scratch_root)
+        let scratch = ironclaw_host_os::file::real_path_async(&scratch_root)
             .await
             .map_err(|e| ImageGenError::workspace(&e, "scratch dir"))?;
         let landed = self.generate_in(&checked, request.timeout, &scratch).await;
@@ -900,7 +902,9 @@ async fn brain_dir(profile: &Path, id: &str) -> Option<PathBuf> {
     if !plain {
         return None;
     }
-    let profile = tokio::fs::canonicalize(profile).await.ok()?; // silent-ok: without a profile folder there is no brain folder to read
+    let profile = ironclaw_host_os::file::real_path_async(profile)
+        .await
+        .ok()?; // silent-ok: without a profile folder there is no brain folder to read
     Some(profile.join(APP_DATA_DIR).join("brain").join(id))
 }
 
@@ -1015,9 +1019,14 @@ async fn scan(root: &Path, skip: Option<&Path>) -> Vec<PathBuf> {
 fn mentioned_paths(text: &str) -> Vec<PathBuf> {
     text.split(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ')' | '<' | '>'))
         .map(|token| token.trim_start_matches("file://"))
+        // `file:///C:/x` names `C:/x`.
+        .map(|token| match token.strip_prefix('/') {
+            Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest,
+            _ => token,
+        })
         .map(|token| token.trim_end_matches(['.', ',', ';', ':']))
-        .filter(|token| token.starts_with('/'))
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .collect()
 }
 
@@ -1029,7 +1038,7 @@ async fn land_outputs(
     let references = run.roots.scratch.join(REFERENCES_DIR);
     let mut candidates: BTreeSet<PathBuf> = BTreeSet::new();
     for path in mentioned_paths(&run.mentions) {
-        if let Ok(canonical) = tokio::fs::canonicalize(&path).await
+        if let Ok(canonical) = ironclaw_host_os::file::real_path_async(&path).await
             && run.roots.contains(&canonical)
             && !canonical.starts_with(&references)
         {
@@ -1038,7 +1047,7 @@ async fn land_outputs(
     }
     candidates.extend(scan(&run.roots.scratch, Some(&references)).await);
     if let Some(brain) = &run.roots.brain
-        && let Ok(brain) = tokio::fs::canonicalize(brain).await
+        && let Ok(brain) = ironclaw_host_os::file::real_path_async(brain).await
     {
         candidates.extend(scan(&brain, None).await);
     }
@@ -1048,7 +1057,7 @@ async fn land_outputs(
             break;
         }
         // A link out of the session's folders is never followed.
-        let inside = match tokio::fs::canonicalize(&candidate).await {
+        let inside = match ironclaw_host_os::file::real_path_async(&candidate).await {
             Ok(canonical) => canonical == candidate && run.roots.contains(&canonical),
             Err(_) => false,
         };
@@ -1136,6 +1145,7 @@ async fn write_new(
     Err(ImageGenError::Workspace)
 }
 
-#[cfg(test)]
+// The agent here is a shell script, which Windows starts as no program.
+#[cfg(all(test, unix))]
 #[path = "image_gen_tests.rs"]
 mod tests;

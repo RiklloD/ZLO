@@ -5034,13 +5034,11 @@ mod tests {
         let host_home = dir.path().join("home");
         std::fs::create_dir_all(&host_home).expect("host home"); // safety: test-only setup in #[cfg(test)] module.
         std::fs::write(host_home.join("safe.txt"), "safe host file\n").expect("host file"); // safety: test-only setup in #[cfg(test)] module.
-        let raw_workspace = workspace_root
-            .canonicalize()
+        let raw_workspace = ironclaw_host_os::file::real_path(&workspace_root)
             .expect("canonical workspace root")
             .to_string_lossy()
             .into_owned();
-        let raw_host_home = host_home
-            .canonicalize()
+        let raw_host_home = ironclaw_host_os::file::real_path(&host_home)
             .expect("canonical host home")
             .to_string_lossy()
             .into_owned();
@@ -5379,8 +5377,7 @@ mod tests {
         std::fs::create_dir_all(&workspace_root).expect("workspace root"); // safety: test-only setup in #[cfg(test)] module.
         std::fs::write(workspace_root.join("note.txt"), "hidden workspace file\n")
             .expect("workspace file"); // safety: test-only setup in #[cfg(test)] module.
-        let raw_workspace = workspace_root
-            .canonicalize()
+        let raw_workspace = ironclaw_host_os::file::real_path(&workspace_root)
             .expect("canonical workspace root")
             .to_string_lossy()
             .into_owned();

@@ -42,6 +42,7 @@ ironclaw_event_projections = { path = "../../events/ironclaw_event_projections",
 ironclaw_event_streams = { path = "../../events/ironclaw_event_streams", version = "0.1.0" }
 ironclaw_event_log = { path = "../../events/ironclaw_event_log", version = "0.1.0" }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api", version = "0.1.0" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts", version = "0.1.0" }
 ironclaw_extension_contracts = { path = "../../contracts/ironclaw_extension_contracts", version = "0.1.0" }
 ironclaw_loop_host = { path = "../../loop/ironclaw_loop_host", version = "0.1.0" }

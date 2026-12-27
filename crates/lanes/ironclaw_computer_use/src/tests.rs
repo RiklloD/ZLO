@@ -53,7 +53,20 @@ fn fake_engine(dir: &Path, engine: &str, dialect: &str, log: &Path) -> Engine {
         FAKE_SERVER,
         &[&log.display().to_string()],
     );
-    Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap()
+    scripted(Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap())
+}
+
+/// Windows runs no script by itself: there the shell is given it.
+fn scripted(engine: Engine) -> Engine {
+    #[cfg(windows)]
+    let engine = {
+        let mut engine = engine;
+        let script = engine.executable.to_string_lossy().replace('\\', "/");
+        engine.args.insert(0, script);
+        engine.executable = ironclaw_host_os::shell::program().unwrap();
+        engine
+    };
+    engine
 }
 
 fn fake(tune: impl FnOnce(&mut ComputerUseConfig)) -> Fake {
@@ -1100,7 +1113,7 @@ async fn stop_ends_helpers_the_engine_started() {
         &script,
         &[&log.display().to_string()],
     );
-    let engine = Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap();
+    let engine = scripted(Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap());
     let cu = ComputerUse::from_engine(ComputerUseConfig::default(), engine);
     let alice = key("alice");
     click(&cu, &alice).await;

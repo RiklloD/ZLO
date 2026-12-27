@@ -198,9 +198,9 @@ pub(crate) async fn export_setup(request: ExportRequest<'_>) -> anyhow::Result<E
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let out_parent = std::fs::canonicalize(out_parent)
+    let out_parent = ironclaw_host_os::file::real_path(out_parent)
         .with_context(|| format!("the folder for {} does not exist", request.out.display()))?;
-    let canonical_data = std::fs::canonicalize(data_folder)
+    let canonical_data = ironclaw_host_os::file::real_path(data_folder)
         .with_context(|| format!("could not resolve {}", data_folder.display()))?;
     if out_parent.starts_with(&canonical_data) {
         anyhow::bail!(

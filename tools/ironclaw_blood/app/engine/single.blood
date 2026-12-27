@@ -5,29 +5,52 @@
 /// The first launch listens on a socket in the person's runtime folder, which only they can reach.
 /// A later one connects, says its activation token and waits for the answer. A socket left by an
 /// app that died refuses the connection and is taken over, and so is one whose app does not answer.
+///
+/// On Windows it is a named event of the person's session instead (`host/system_win.c`), which goes with the app.
 namespace zlo.single
 
 priv const ANSWER_NS: u64 = 5_000_000_000
 priv const TAKEN: u8 = 'A'
 priv const MAX_WORDS: u64 = 4_096
 
+/// Where later launches knock: a socket's listener, or on Windows an event's handle.
+pub linear enum Door { Socket(std.os.Fd), Event(i32) }
+
+/// What the window's loop waits on.
+pub fn Door.fd(d: Door) -> i32 { match d { .Socket(listener) => listener.borrow().raw_fd(), .Event(handle) => handle } }
+
+/// The event of Windows is left to the system, which takes it back with the process.
+pub fn close(move d: Door) needs { std.sys.Fs } { match move d { .Socket(listener) => std.sys.Fs.close_quiet(move listener), .Event(_) => {} } }
+
 pub enum Claim {
-    /// This is the first: it gets the launches that follow, through this listener.
-    First { listener: std.os.Fd }
+    /// This is the first: it gets the launches that follow, through this door.
+    First { door: Door }
     /// Another window took this launch over.
     HandedOver
     /// No socket can be made here; the window opens all the same.
     Alone
 }
 
-/// The socket for the data in `home` with the settings in `config`. The usual folders share one
-/// name; a window on other data (a test, a second ZLO) is an app of its own, and so is a `light` one.
-pub fn socket_path(runtime: str, home: str, config: str, user_home: str, light: bool) -> str {
+/// The name for the data in `home` with the settings in `config`. The usual folders share one; a
+/// window on other data (a test, a second ZLO) is an app of its own, and so is a `light` one.
+fn name(home: str, config: str, user_home: str, light: bool) -> str {
     let usual = home == std.path.join(user_home, ".zlo") || home == std.path.join(user_home, ".ironclaw/reborn")
-    let own = config == std.path.join(user_home, ".config") || config == std.path.join(user_home, "Library/Application Support")
+    let own = config == std.path.join(user_home, ".config") || config == std.path.join(user_home, "Library/Application Support") || config == std.path.join(user_home, "AppData/Roaming")
     let app = if light { "zlo-light" } else { "zlo" }
-    let name = if usual && own { app.clone() } else { "$app-${mark("$home\n$config")}" }
-    std.path.join(runtime, "$name.sock")
+    if usual && own { app.clone() } else { "$app-${mark("$home\n$config")}" }
+}
+
+pub fn socket_path(runtime: str, home: str, config: str, user_home: str, light: bool) -> str { std.path.join(runtime, "${name(home, config, user_home, light)}.sock") }
+
+/// Claims the window for the data `f` names.
+pub fn first(f: zlo.finding.Facts) -> Claim needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, zlo.host.Win } {
+    if std.os.windows() {
+        let handle = zlo.host.win_single(name(f.home, f.config, f.user_home, f.light))
+        return if handle > 0 { .First { door: .Event(handle) } } else if handle == 0 { .HandedOver } else { .Alone }
+    }
+    let runtime = runtime_dir(std.sys.Env.var("USER") ?? "")
+    let token = std.sys.Env.var_non_empty("XDG_ACTIVATION_TOKEN") ?? (std.sys.Env.var("DESKTOP_STARTUP_ID") ?? "")
+    claim(if runtime.is_empty() { "" } else { socket_path(runtime, f.home, f.config, f.user_home, f.light) }, token)
 }
 
 /// A short, stable name for a text (FNV-1a).
@@ -80,7 +103,7 @@ fn claimed(path: str, token: str) -> Claim needs { std.sys.Fs, std.sys.Unix, std
     // One that waits would stop the window's loop at the first knock.
     let quick = try { std.sys.Net.set_nonblocking(listener, true)?; true } catch { std.sys.IoError { .. } => false }
     if !quick { std.sys.Net.close_quiet(move listener); return .Alone }
-    .First { listener }
+    .First { door: .Socket(listener) }
 }
 
 /// What a socket that never waits has for us: some bytes, nothing yet, or the end.
@@ -114,9 +137,13 @@ fn hand_over(path: str, token: str) -> bool needs { std.sys.Unix, std.sys.Net, s
     taken
 }
 
-/// Takes the launches that wait on `listener`: whether there was one, and its activation token.
+/// Takes the launches that wait at `door`: whether there was one, and its activation token.
 /// Called when the window's loop finds it readable.
-pub fn knocked(listener: std.os.Fd) -> Option<str> needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+pub fn knocked(door: Door) -> Option<str> needs { std.sys.Unix, std.sys.Net, std.sys.Clock, zlo.host.Win } {
+    match door { .Socket(listener) => heard_on(listener), .Event(handle) => { zlo.host.win_knocked(handle); .Some("") } }
+}
+
+fn heard_on(listener: std.os.Fd) -> Option<str> needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let got: Option<str> = .None
     loop {
         let peer = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return got }

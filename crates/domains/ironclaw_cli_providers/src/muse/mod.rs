@@ -37,10 +37,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_host_os::process::GroupCommand as _;
 use ironclaw_orchestrator::model::{RuntimeId, ThreadRecord, ThreadScope, now_ms};
 use ironclaw_orchestrator::runtime::*;
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -240,7 +239,7 @@ impl MuseRuntime {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
+            .lead_group()
             .kill_on_drop(true);
         let child = rpc::start(&mut cmd)
             .map_err(|e| RuntimeError::Unavailable(format!("spawn muse: {}", e.kind())))?;
@@ -472,15 +471,14 @@ impl MuseRuntime {
         {
             return;
         }
-        let group = Pid::from_raw(pgid);
-        if let Err(error) = killpg(group, Signal::SIGTERM) {
+        if let Err(error) = ironclaw_host_os::process::terminate_group(pgid) {
             tracing::debug!(%error, "muse: SIGTERM failed");
         }
         if tokio::time::timeout(rpc::KILL_GRACE, done.wait_for(|d| *d))
             .await
             .is_err()
         {
-            if let Err(error) = killpg(group, Signal::SIGKILL) {
+            if let Err(error) = ironclaw_host_os::process::kill_group(pgid) {
                 tracing::debug!(%error, "muse: SIGKILL failed");
             }
             #[expect(
@@ -1260,7 +1258,7 @@ fn open_failed(error: &RpcError) -> TurnOutcome {
 /// `turn/start` and `session/start` take the canonical path (macOS `/tmp`
 /// is `/private/tmp`).
 fn workspace_root(dir: &Path) -> String {
-    std::fs::canonicalize(dir)
+    ironclaw_host_os::file::real_path(dir)
         .unwrap_or_else(|_| dir.to_path_buf()) // silent-ok: Muse rejects a bad root itself
         .display()
         .to_string()

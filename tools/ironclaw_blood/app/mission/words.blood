@@ -329,12 +329,16 @@ fn below_roots(word: str) -> str {
 fn named(line: str) -> str {
     let parts = line.split("`")
     for i in 0..parts.len() {
-        if i % 2 == 0 || !(parts[i].starts_with("/") || parts[i].starts_with("~/")) { continue }
-        let end = after_last(parts[i].clone(), "/")
+        let path = slashed(parts[i])
+        if i % 2 == 0 || !(path.starts_with("/") || path.starts_with("~/") || zlo.client.drive_path(path)) { continue }
+        let end = after_last(path, "/")
         if end.contains(".") { parts[i] = end }
     }
     std.text.join(parts, "`")
 }
+
+/// A path of Windows with the slashes any other has.
+fn slashed(path: str) -> str { if zlo.client.drive_path(path) { path.replace("\\", "/") } else { path.clone() } }
 
 fn after_last(s: str, sep: str) -> str {
     let at = std.text.rfind(s, sep) catch { NotFound => return s.clone() }
@@ -381,10 +385,11 @@ fn address(word: str) -> str {
         for i in 0..site.len() { if site.byte(i) == '/' || site.byte(i) == '?' || site.byte(i) == '#' { to = i; break } }
         short = site[0..to].clone()
         if short.starts_with("www.") { short = short[4..short.len()].clone() }
-    } else if (core.starts_with("/") || core.starts_with("~/")) && std.text.count(core, "/") > 2 {
-        let end = core.len()
-        while end > 0 && core.byte(end - 1) == '/' { end -= 1 }
-        short = after_last(core[0..end].clone(), "/").clone()
+    } else if (core.starts_with("/") || core.starts_with("~/") || zlo.client.drive_path(core)) && std.text.count(slashed(core), "/") > 2 {
+        let path = slashed(core)
+        let end = path.len()
+        while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+        short = after_last(path[0..end].clone(), "/").clone()
     } else { return word.clone() }
     let at = word.find(core) catch { NotFound => return word.clone() }
     "${word[0..at]}$short${word[at + core.len()..word.len()]}"

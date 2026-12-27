@@ -4,6 +4,9 @@
 //! usage and telemetry, Stop killing the whole process group, and the
 //! approval bridge (hook registration, allow and timeout-deny answers, live
 //! text, the per-turn MCP token).
+// The agent CLIs here are stand-ins written in `sh`, which Windows cannot
+// start as programs.
+#![cfg(unix)]
 #![deny(clippy::let_underscore_must_use)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -311,7 +314,7 @@ async fn turns_start_then_resume_fail_closed_and_report_telemetry() {
     let transcript_dir =
         dir.path()
             .join("projects")
-            .join(claude_codes::transcript::encode_project_dir(
+            .join(ironclaw_cli_providers::claude::project_dir_name(
                 &dir.path().join("work"),
             ));
     // SAFETY: only this test reads these variables, and they are set before its first spawn.
@@ -620,12 +623,12 @@ async fn profile_soul_skills_and_folder_reach_the_cli() {
     // A session already started in the shared work dir keeps running there.
     let legacy = thread(&rt).await;
     let session = legacy.native_session_id.clone().unwrap();
-    let shared = dir
-        .path()
-        .join("projects")
-        .join(claude_codes::transcript::encode_project_dir(
-            &dir.path().join("work"),
-        ));
+    let shared =
+        dir.path()
+            .join("projects")
+            .join(ironclaw_cli_providers::claude::project_dir_name(
+                &dir.path().join("work"),
+            ));
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join(format!("{session}.jsonl")), "").unwrap();
     let profile_for_worktree = profile.clone();
@@ -649,19 +652,29 @@ async fn profile_soul_skills_and_folder_reach_the_cli() {
     assert!(
         dir.path()
             .join("projects")
-            .join(claude_codes::transcript::encode_project_dir(&worktree))
+            .join(ironclaw_cli_providers::claude::project_dir_name(&worktree))
             .join(format!("{session}.jsonl"))
             .is_file()
     );
 
     let args = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = args.lines().collect();
-    let in_worktree = format!("PWD={} ", worktree.canonicalize().unwrap().display());
+    let in_worktree = format!(
+        "PWD={} ",
+        ironclaw_host_os::file::real_path(&worktree)
+            .unwrap()
+            .display()
+    );
     for line in &lines[3..5] {
         assert!(line.starts_with(&in_worktree), "{line}");
         assert!(line.contains(&format!("--resume {session}")), "{line}");
     }
-    let in_folder = format!("PWD={} ", folder.canonicalize().unwrap().display());
+    let in_folder = format!(
+        "PWD={} ",
+        ironclaw_host_os::file::real_path(&folder)
+            .unwrap()
+            .display()
+    );
     let plugin_arg = format!("--plugin-dir {}", plugin.display());
     for line in &lines[..2] {
         assert!(line.starts_with(&in_folder), "{line}");
@@ -688,7 +701,7 @@ async fn profile_soul_skills_and_folder_reach_the_cli() {
     let theirs = dir
         .path()
         .join("projects")
-        .join(claude_codes::transcript::encode_project_dir(&folder));
+        .join(ironclaw_cli_providers::claude::project_dir_name(&folder));
     std::fs::create_dir_all(&theirs).unwrap();
     std::fs::write(
         theirs.join(format!("{fresh_session}.jsonl")),
@@ -724,7 +737,7 @@ async fn a_session_follows_its_worktree_and_back_with_every_message() {
     let project = |folder: &Path| {
         dir.path()
             .join("projects")
-            .join(claude_codes::transcript::encode_project_dir(folder))
+            .join(ironclaw_cli_providers::claude::project_dir_name(folder))
             .join(&file)
     };
     let line = |text: &str| {
@@ -783,7 +796,7 @@ async fn an_older_duplicate_transcript_never_shadows_the_session() {
     let project = |folder: &Path| {
         dir.path()
             .join("projects")
-            .join(claude_codes::transcript::encode_project_dir(folder))
+            .join(ironclaw_cli_providers::claude::project_dir_name(folder))
     };
     let line = |text: &str| {
         format!("{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n")
@@ -2758,7 +2771,7 @@ async fn a_native_fork_resumes_a_copy_of_its_parents_session() {
     let project = dir
         .path()
         .join("projects")
-        .join(claude_codes::transcript::encode_project_dir(&work));
+        .join(ironclaw_cli_providers::claude::project_dir_name(&work));
     std::fs::create_dir_all(&project).unwrap();
     let cwd = work.display();
     let rows = [

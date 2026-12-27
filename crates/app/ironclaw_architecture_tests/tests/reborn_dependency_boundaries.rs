@@ -1960,6 +1960,10 @@ fn reborn_cli_binary_crate_stays_separate_from_v1_root() {
             "ironclaw_extension_manager",
             "ironclaw_extension_support",
             "ironclaw_host_api",
+            // The process, program and file differences between Unix and
+            // Windows. The binary installs, updates and supervises itself, so
+            // it needs them directly; the crate holds no IronClaw types.
+            "ironclaw_host_os",
             "ironclaw_operator",
             // Same class again — the product tier's half of the neutral
             // contracts, added by WS1.4. The `models` command speaks the

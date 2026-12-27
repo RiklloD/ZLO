@@ -103,7 +103,7 @@ BLOOD=$(find_blood)
 [ "$(uname -s)" != Linux ] || [ -e "$WGPU/lib/libwgpu_native.a" ] || die "wgpu-native $WGPU_VERSION is missing; run ./bootstrap.sh --install"
 
 # What vendor/ was made from: the revision and the exact patches.
-stamp="$BLOOD_REV $(cat patches/*.patch bootstrap.sh | cksum)"
+stamp="$BLOOD_REV $(cat patches/*.patch patches/*.inc bootstrap.sh | cksum)"
 if [ "$(cat vendor/.stamp 2>/dev/null || true)" != "$stamp" ]; then
   rm -rf vendor
   mkdir -p vendor
@@ -116,6 +116,8 @@ if [ "$(cat vendor/.stamp 2>/dev/null || true)" != "$stamp" ]; then
     [ -e "$p" ] || continue
     git -C vendor/blood apply --whitespace=nowarn "../../$p" || die "$p does not apply"
   done
+  # What 0039-ui-windows.patch says of the compiled shaders.
+  cp patches/win-shaders_dxil.inc vendor/blood/pkg/ui/win/shaders_dxil.inc
   # Blood's own tests and other platforms' packages are not part of ZLO's build.
   find vendor/blood/pkg -name '*_tests.blood' -delete
   rm -rf vendor/blood/.git vendor/blood/pkg/ui/{android,examples,web,terminal,inbox,desktop}

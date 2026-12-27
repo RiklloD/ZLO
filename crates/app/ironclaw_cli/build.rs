@@ -16,6 +16,12 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=IRONCLAW_BUILD_COMMIT");
     println!("cargo:rerun-if-changed=build.rs");
+    // Windows gives a program's first thread 1 MiB of stack, Unix 8 MiB, and
+    // the command line's parser alone comes close to the first in a debug
+    // build.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     let Some(manifest_dir) = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) else {
         return;
     };

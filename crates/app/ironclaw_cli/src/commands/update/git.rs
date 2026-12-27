@@ -15,6 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ironclaw_config::is_safe_branch_name;
+use ironclaw_host_os::process::{GroupCommand as _, group_of_std, kill_group};
 use ironclaw_product_contracts::self_update::{MAX_UPDATE_SUBJECTS, bound_subject};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -604,7 +605,7 @@ impl Checkout {
             .git(&["rev-parse", "--git-common-dir"], LOCAL_TIMEOUT)
             .map_err(|e| e.refusal("rev-parse"))?;
         let dir = self.repo.join(out.trim());
-        std::fs::canonicalize(&dir).map_err(|e| GitRefusal::GitFailed {
+        ironclaw_host_os::file::real_path(&dir).map_err(|e| GitRefusal::GitFailed {
             command: "rev-parse".into(),
             reason: format!("resolve {}: {e}", dir.display()),
         })
@@ -742,14 +743,10 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// full pipe cannot stall the child, and reading stops after
 /// [`DRAIN_GRACE`] even if a pipe is never closed.
 fn run_bounded(mut command: Command, timeout: Duration) -> Result<String, GitRun> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command.spawn().map_err(|e| GitRun {
+    let mut child = command.lead_group().spawn().map_err(|e| GitRun {
         stderr: format!("could not run git: {e}"),
     })?;
+    let group = group_of_std(&child);
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
     let deadline = Instant::now() + timeout;
@@ -757,12 +754,12 @@ fn run_bounded(mut command: Command, timeout: Duration) -> Result<String, GitRun
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) if Instant::now() >= deadline => {
-                kill_group(&mut child);
+                end_group(&mut child, group);
                 break Err(format!("timed out after {}s", timeout.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
-                kill_group(&mut child);
+                end_group(&mut child, group);
                 break Err(format!("wait failed: {e}"));
             }
         }
@@ -782,16 +779,11 @@ fn run_bounded(mut command: Command, timeout: Duration) -> Result<String, GitRun
 }
 
 /// Kill git's whole process group, then reap git itself.
-fn kill_group(child: &mut std::process::Child) {
-    #[cfg(unix)]
+fn end_group(child: &mut std::process::Child, group: Option<i32>) {
+    if let Some(group) = group
+        && let Err(error) = kill_group(group)
     {
-        if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
-            // SAFETY: `kill` takes plain integers; a negative pid names the
-            // process group git leads (`process_group(0)` above).
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-        }
+        tracing::debug!(%error, "update: ending the timed-out git's helpers failed");
     }
     if let Err(error) = child.kill() {
         tracing::debug!(%error, "update: killing the timed-out git failed");

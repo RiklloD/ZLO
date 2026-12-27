@@ -137,7 +137,13 @@ fn cpu_ticks() -> Option<CpuTicks> {
     })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn cpu_ticks() -> Option<CpuTicks> {
+    let (busy, total) = ironclaw_host_os::machine::cpu_time().ok()?; // silent-ok: best effort, see the module docs
+    Some(CpuTicks { busy, total })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn cpu_ticks() -> Option<CpuTicks> {
     None
 }
@@ -168,7 +174,13 @@ fn disk() -> (u64, u64) {
     )
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn disk() -> (u64, u64) {
+    let home = std::env::var_os("USERPROFILE").unwrap_or_else(|| r"C:\".into());
+    ironclaw_host_os::machine::disk(home.as_ref()).unwrap_or_default() // silent-ok: best effort, see the module docs
+}
+
+#[cfg(not(any(unix, windows)))]
 fn disk() -> (u64, u64) {
     (0, 0)
 }
@@ -270,7 +282,19 @@ fn vm_stat_available() -> Option<u64> {
     Some(free.saturating_mul(page_size))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// Windows keeps no load average: the CPU share says how busy it is.
+#[cfg(windows)]
+fn read() -> EnvironmentResources {
+    let (total, available) = ironclaw_host_os::machine::memory().unwrap_or_default(); // silent-ok: best effort, see the module docs
+    EnvironmentResources {
+        cpu_count: cpu_count(),
+        memory_total_bytes: total,
+        memory_available_bytes: available,
+        ..EnvironmentResources::default()
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn read() -> EnvironmentResources {
     EnvironmentResources {
         cpu_count: cpu_count(),
@@ -284,7 +308,7 @@ mod tests {
     async fn the_probe_reports_this_machines_cpus() {
         let r = super::probe().await;
         assert!(r.cpu_count > 0);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             assert!(r.memory_total_bytes > 0);
             let cpu = r.cpu_usage.expect("a CPU share");

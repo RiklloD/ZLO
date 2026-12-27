@@ -78,6 +78,7 @@ members = [
     # substrates
     "crates/substrates/ironclaw_documents",
     "crates/substrates/ironclaw_filesystem",
+    "crates/substrates/ironclaw_host_os",
     "crates/substrates/ironclaw_libsql_runtime",
     "crates/substrates/ironclaw_network",
     "crates/substrates/ironclaw_observability",
@@ -126,6 +127,8 @@ chrono = { version = "0.4", default-features = false }
 chrono-tz = "0.10"
 deadpool-postgres = "0.15"
 dirs = "7"
+# Real paths without Windows' `\\?\` prefix.
+dunce = "1.0.5"
 ed25519-dalek = "2.2.0"
 futures = "0.3"
 futures-util = { version = "0.3", default-features = false }
@@ -134,6 +137,8 @@ hmac = "0.13"
 http = "1"
 http-body-util = "0.1"
 jsonschema = { version = "0.64", default-features = false }
+# Windows folder links that need no special right.
+junction = "1.3"
 libc = "0.2"
 # libSQL driver. Only the two crates that open Turso/remote databases
 # (`Builder::new_remote`) add `remote` + `tls`: `ironclaw_libsql_runtime` and
@@ -190,6 +195,8 @@ wasmtime-wasi = { version = "51.0.0", default-features = false, features = ["p2"
 # the lockfile carries one copy of each; `wat` is capped with `~` because a
 # bare "1.x" floats to the newest wasm-tools release and re-adds the duplicates.
 # Move all three together with wasmtime.
+# Windows system calls; each crate names the features it uses.
+windows-sys = "0.101"
 wat = "~1.264.0"
 wit-component = "0.264.0"
 wit-parser = "0.264.0"
@@ -366,6 +373,7 @@ ironclaw_extension_host = { path = "crates/extensions/ironclaw_extension_host", 
 # test drives moved to the manager with the product face it builds.
 ironclaw_extension_manager = { path = "crates/extensions/ironclaw_extension_manager", version = "0.1.0", features = ["test-support"] }
 ironclaw_filesystem = { path = "crates/substrates/ironclaw_filesystem", version = "0.1.0", features = ["test-support"] }
+ironclaw_host_os = { path = "crates/substrates/ironclaw_host_os" }
 ironclaw_notifications = { path = "crates/domains/ironclaw_notifications", version = "0.1.0" }
 ironclaw_mcp = { path = "crates/lanes/ironclaw_mcp", version = "0.1.0" }
 ironclaw_extension_support = { path = "crates/extensions/ironclaw_extension_support", version = "0.1.0" }

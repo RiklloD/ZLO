@@ -35,7 +35,7 @@ pub struct HostProcessStream {
     child: Child,
     /// The process group leader while it has not been reaped (a reaped pid
     /// may be reused, so it is never signalled after that).
-    group: Option<u32>,
+    group: Option<i32>,
     stdout: Option<ChildStdout>,
     stderr: Option<ChildStderr>,
     deadline: Instant,
@@ -55,7 +55,7 @@ async fn read_some<R: AsyncRead + Unpin>(
 
 impl HostProcessStream {
     pub(crate) fn new(mut child: Child, timeout: Duration) -> Self {
-        let group = child.id();
+        let group = ironclaw_host_os::process::group_of(&child);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         Self {
@@ -140,8 +140,8 @@ impl HostProcessStream {
     /// Kill the command and everything in its process group. Idempotent;
     /// [`Self::next`] then reports the exit.
     pub fn kill(&mut self) {
-        if let Some(pid) = self.group {
-            kill_process_group(pid);
+        if let Some(group) = self.group {
+            kill_process_group(group);
         }
         if let Err(error) = self.child.start_kill() {
             tracing::debug!(%error, "streamed command already ended");

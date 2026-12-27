@@ -269,7 +269,7 @@ fn find_in_dir(dir: &Path, names: &[String]) -> Option<PathBuf> {
     names
         .iter()
         .map(|name| dir.join(name))
-        .find(|candidate| is_executable(candidate))
+        .find(|candidate| ironclaw_host_os::program::is_executable(candidate))
 }
 
 /// Where the native installers put an agent CLI in the user's home without
@@ -407,21 +407,6 @@ pub(crate) fn profile_or_diagnostic(
                 )),
             )
         }
-    }
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false; // silent-ok: an unreadable candidate is not a match
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
     }
 }
 
@@ -757,7 +742,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmp");
         let bin = tmp.path().join("bin");
         std::fs::create_dir(&bin).expect("bin");
-        let agent = bin.join("codex");
+        let agent = bin.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&agent, "#!/bin/sh\n").expect("write");
         #[cfg(unix)]
         {
@@ -771,8 +756,13 @@ mod tests {
             );
         }
         assert_eq!(
-            find_on_path("codex", OsStr::new("bin"), tmp.path(), &[]),
-            Some(tmp.path().join("bin").join("codex"))
+            find_on_path(
+                "codex",
+                OsStr::new("bin"),
+                tmp.path(),
+                &[std::env::consts::EXE_SUFFIX.to_string()]
+            ),
+            Some(agent)
         );
         assert_eq!(
             find_on_path("agy", OsStr::new("bin"), tmp.path(), &[]),

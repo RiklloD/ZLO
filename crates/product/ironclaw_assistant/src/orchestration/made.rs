@@ -162,6 +162,11 @@ fn named(answer: &str) -> Vec<String> {
             .trim_start_matches(edges)
             .trim_end_matches(|c| edges(c) || c == '.');
         let part = part.strip_prefix("file://").unwrap_or(part);
+        // `file:///C:/x` names `C:/x`.
+        let part = match part.strip_prefix('/') {
+            Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest,
+            _ => part,
+        };
         if part.contains("://") || part.contains('\n') || part.len() > 1_024 {
             continue;
         }
@@ -201,7 +206,7 @@ impl Places {
         if let Some(rest) = in_project(name).filter(|_| !self.free) {
             return within(&self.folder, rest).into_iter().collect();
         }
-        if name.starts_with('/') {
+        if Path::new(name).has_root() {
             return vec![PathBuf::from(name)];
         }
         let name = name.strip_prefix("./").unwrap_or(name);
@@ -215,7 +220,7 @@ impl Places {
             || [&self.folder, &self.workspace]
                 .into_iter()
                 .flatten()
-                .filter_map(|root| root.canonicalize().ok()) // silent-ok: a folder that is gone holds nothing
+                .filter_map(|root| ironclaw_host_os::file::real_path(root).ok()) // silent-ok: a folder that is gone holds nothing
                 .any(|root| path.starts_with(root))
     }
 
@@ -228,7 +233,8 @@ impl Places {
             // One file under two names is one document, and a name that leads
             // nowhere is none.
             let mut leads = self.lead(&name).into_iter();
-            let Some(path) = leads.find_map(|lead| lead.canonicalize().ok()) else {
+            let Some(path) = leads.find_map(|lead| ironclaw_host_os::file::real_path(&lead).ok())
+            else {
                 continue;
             };
             let Ok(meta) = path.metadata() else { continue }; // silent-ok: as above
@@ -272,7 +278,8 @@ pub(super) async fn read(
     request: &RebornProjectFsReadRequest,
 ) -> Result<Option<ProjectFsFile>, ProductSurfaceError> {
     let mut path = PathBuf::from(&request.path);
-    if !path.is_absolute() || path.starts_with(WORKSPACE_ALIAS) {
+    // Not `is_absolute`: to Windows `/project/a` is not.
+    if !path.has_root() || path.starts_with(WORKSPACE_ALIAS) {
         return Ok(None);
     }
     let Ok(thread) = ThreadId::new(&request.thread_id) else {
@@ -284,7 +291,11 @@ pub(super) async fn read(
     if let Some(rest) = in_project(&request.path)
         && let Some(folder) = folders.project_folder(&thread.thread_id).await
     {
-        path = folder.join(rest);
+        let named = folder.join(rest);
+        // Kept under its real name; one that is gone is refused below.
+        path = ironclaw_host_os::file::real_path_async(&named)
+            .await
+            .unwrap_or(named);
     }
     let kept = engine.store().made_by(&thread.thread_id).await;
     let kept = kept.map_err(ProductSurfaceError::internal_from)?;
@@ -312,7 +323,7 @@ pub(super) async fn read(
 /// in its place, up to what an attachment may be.
 fn take(path: &Path) -> std::io::Result<Vec<u8>> {
     let other = |what: &str| std::io::Error::other(what.to_string());
-    if path.canonicalize()? != path {
+    if ironclaw_host_os::file::real_path(path)? != path {
         return Err(other("it leads elsewhere now"));
     }
     let file = std::fs::File::open(path)?;
@@ -378,7 +389,7 @@ mod tests {
     #[test]
     fn only_what_is_there_and_new_counts_and_the_finished_kinds_go_first() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = ironclaw_host_os::file::real_path(dir.path()).unwrap();
         for at in ["work/out", "space", "home"] {
             std::fs::create_dir_all(root.join(at)).unwrap();
         }
@@ -428,6 +439,7 @@ mod tests {
 
         // An agent kept to its workspace names what it likes: only what is in
         // there is handed over, and nothing says whether the rest exists.
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("home/plan.pdf"), root.join("space/way.pdf")).unwrap();
         let kept = Places {
             free: false,

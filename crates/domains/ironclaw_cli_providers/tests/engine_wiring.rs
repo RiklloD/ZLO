@@ -3,6 +3,9 @@
 //! engine's admission path into `steer_message`, under the engine's steer
 //! id, and the runtime's reports (read, unconfirmed) land in the engine's
 //! steer ledger, which decides what is shown and what is sent again.
+// The agent CLIs here are stand-ins written in `sh`, which Windows cannot
+// start as programs.
+#![cfg(unix)]
 #![deny(clippy::let_underscore_must_use)]
 
 use std::os::unix::fs::PermissionsExt;

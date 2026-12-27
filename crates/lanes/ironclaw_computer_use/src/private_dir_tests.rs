@@ -180,3 +180,39 @@ mod unix {
         assert_eq!(stale, vec![ours]);
     }
 }
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    #[test]
+    fn files_are_read_only_from_the_folder_itself() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = PrivateDir::open(home.path(), &CAPTURE_DIR, current_uid()).unwrap();
+        PrivateDir::open(home.path(), &CAPTURE_DIR, current_uid()).unwrap();
+        fs::write(dir.path().join("a.jpg"), b"picture").unwrap();
+        assert_eq!(dir.read_owned_file("a.jpg", true).unwrap(), b"picture");
+        assert_eq!(
+            dir.stale_files(&|name| name == "a.jpg", std::time::Duration::ZERO),
+            vec!["a.jpg".to_string()]
+        );
+        fs::hard_link(dir.path().join("a.jpg"), home.path().join("b.jpg")).unwrap();
+        assert!(dir.read_owned_file("a.jpg", true).is_err());
+        assert!(dir.read_owned_file("a.jpg", false).is_ok());
+        fs::write(home.path().join("cache/outside.jpg"), b"x").unwrap();
+        assert!(dir.read_owned_file(r"..\..\outside.jpg", false).is_err());
+        dir.remove("a.jpg").unwrap();
+        assert!(dir.read_owned_file("a.jpg", false).is_err());
+    }
+
+    #[test]
+    fn a_junction_on_the_way_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        ironclaw_host_os::file::link_dir(elsewhere.path(), &home.path().join("cache")).unwrap();
+        assert!(matches!(
+            PrivateDir::open(home.path(), &CAPTURE_DIR, current_uid()),
+            Err(PrivateDirError::NotADirectory(_))
+        ));
+    }
+}

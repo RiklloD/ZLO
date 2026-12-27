@@ -2175,7 +2175,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3479,6 +3479,7 @@ dependencies = [
  "ironclaw_extension_support",
  "ironclaw_filesystem",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_operator",
  "ironclaw_product_contracts",
  "ironclaw_secrets",
@@ -3594,6 +3595,7 @@ dependencies = [
  "ironclaw_filesystem",
  "ironclaw_hooks",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_host_runtime",
  "ironclaw_identity",
  "ironclaw_libsql_runtime",
@@ -3740,6 +3742,7 @@ dependencies = [
  "futures",
  "ironclaw_filesystem",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_libsql_runtime",
  "ironclaw_network",
  "ironclaw_orchestrator",
@@ -3808,6 +3811,7 @@ dependencies = [
  "ironclaw_hooks",
  "ironclaw_host_api",
  "ironclaw_host_ingress",
+ "ironclaw_host_os",
  "ironclaw_host_runtime",
  "ironclaw_identity",
  "ironclaw_libsql_runtime",
@@ -3878,6 +3882,7 @@ dependencies = [
  "hex",
  "image",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_mcp",
  "ironclaw_product_contracts",
  "regex",
@@ -3897,6 +3902,8 @@ dependencies = [
 name = "ironclaw_config"
 version = "0.1.0"
 dependencies = [
+ "dunce",
+ "junction",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -4053,6 +4060,7 @@ dependencies = [
  "ironclaw_filesystem",
  "ironclaw_host_api",
  "ironclaw_host_ingress",
+ "ironclaw_host_os",
  "ironclaw_host_runtime",
  "ironclaw_llm",
  "ironclaw_loop_contracts",
@@ -4183,6 +4191,7 @@ dependencies = [
  "ironclaw_extractors",
  "ironclaw_filesystem",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_loop_contracts",
  "ironclaw_observability",
  "ironclaw_safety",
@@ -4219,6 +4228,7 @@ dependencies = [
  "blake3",
  "deadpool-postgres",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_libsql_runtime",
  "ironclaw_observability",
  "ironclaw_safety",
@@ -4296,6 +4306,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironclaw_host_os"
+version = "0.1.0"
+dependencies = [
+ "dunce",
+ "junction",
+ "libc",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "ironclaw_host_runtime"
 version = "0.1.0"
 dependencies = [
@@ -4322,6 +4345,7 @@ dependencies = [
  "ironclaw_extractors",
  "ironclaw_filesystem",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_loop_contracts",
  "ironclaw_mcp",
  "ironclaw_memory",
@@ -4426,6 +4450,7 @@ dependencies = [
  "ironclaw_hooks",
  "ironclaw_host_api",
  "ironclaw_host_ingress",
+ "ironclaw_host_os",
  "ironclaw_host_runtime",
  "ironclaw_libsql_runtime",
  "ironclaw_llm",
@@ -4799,6 +4824,7 @@ dependencies = [
  "hex",
  "hmac",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_libsql_runtime",
  "ironclaw_product_contracts",
  "ironclaw_safety",
@@ -4852,6 +4878,7 @@ dependencies = [
  "ironclaw_event_log",
  "ironclaw_filesystem",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_resources",
  "libsql",
  "nix 0.32.0",
@@ -4927,6 +4954,7 @@ version = "0.2.2"
 dependencies = [
  "aho-corasick",
  "criterion",
+ "ironclaw_host_os",
  "ironclaw_secrets",
  "regex",
  "serde_json",
@@ -4950,11 +4978,11 @@ dependencies = [
  "ironclaw_extension_contracts",
  "ironclaw_extension_registry",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_network",
  "ironclaw_resources",
  "ironclaw_safety",
  "ironclaw_secrets",
- "libc",
  "rcgen",
  "secrecy",
  "serde",
@@ -4980,6 +5008,7 @@ dependencies = [
  "chrono",
  "hex",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_network",
  "libc",
  "serde",
@@ -5305,9 +5334,9 @@ dependencies = [
  "chrono",
  "futures",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_network",
  "ironclaw_product_contracts",
- "nix 0.32.0",
  "secrecy",
  "serde_json",
  "sha2 0.11.3",
@@ -5705,6 +5734,16 @@ dependencies = [
  "signature 3.0.0",
  "simple_asn1",
  "zeroize",
+]
+
+[[package]]
+name = "junction"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cfc352a66ba903c23239ef51e809508b6fc2b0f90e3476ac7a9ff47e863ae95"
+dependencies = [
+ "scopeguard",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

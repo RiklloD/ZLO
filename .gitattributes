@@ -1,1 +1,5 @@
+# Files are the same bytes on every system. Git for Windows would otherwise
+# write CRLF, which breaks the shell scripts, the prompts compiled into the
+# binary and every test that compares text.
+* -text
 crates/app/ironclaw_cli/wix/main.wxs whitespace=cr-at-eol,-blank-at-eol

@@ -25,6 +25,17 @@ test "a path on this computer links once it is known to be there" {
     assert zlo.chat.links.link_paths(text, mut k) == "See [summary.pdf](/home/me/out/summary.pdf) for details"
 }
 
+test "a path of Windows is one of its computer's files" {
+    let k = zlo.chat.links.Known { home: "C:/Users/me" }
+    let text = "See `C:\\Users\\me\\out\\a b.pdf`"
+    assert zlo.chat.links.link_paths(text, mut k) == text
+    assert k.ask == ["C:/Users/me/out/a b.pdf"]
+    k.there.insert("C:/Users/me/out/a b.pdf", true)
+    assert zlo.chat.links.link_paths(text, mut k) == "See [a b.pdf](C:/Users/me/out/a%20b.pdf)"
+    assert zlo.chat.links.target("C:/Users/me/out/a%20b.pdf", "") == .Local { path: "C:/Users/me/out/a b.pdf" }
+    assert zlo.chat.links.target("file:///C:/Users/me/a.txt", "") == .Local { path: "C:/Users/me/a.txt" }
+}
+
 test "links say what they point at" {
     assert zlo.chat.links.target("https://zlo.dev/a", "") == .Web { url: "https://zlo.dev/a" }
     assert zlo.chat.links.target("report.pdf", "") == .Agent { path: "/workspace/report.pdf" }

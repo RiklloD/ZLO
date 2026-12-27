@@ -85,8 +85,6 @@ use ironclaw_host_api::turn::DenialFeedback;
 use ironclaw_orchestrator::model::{RuntimeId, ThreadRecord, ThreadScope, now_ms};
 use ironclaw_orchestrator::runtime::*;
 use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcome};
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, watch};
@@ -641,15 +639,14 @@ impl AntigravityRuntime {
         {
             return;
         }
-        let group = Pid::from_raw(pgid);
-        if let Err(error) = killpg(group, Signal::SIGTERM) {
+        if let Err(error) = ironclaw_host_os::process::terminate_group(pgid) {
             tracing::debug!(%error, "antigravity: SIGTERM failed");
         }
         if tokio::time::timeout(rpc::KILL_GRACE, done.wait_for(|d| *d))
             .await
             .is_err()
         {
-            if let Err(error) = killpg(group, Signal::SIGKILL) {
+            if let Err(error) = ironclaw_host_os::process::kill_group(pgid) {
                 tracing::debug!(%error, "antigravity: SIGKILL failed");
             }
             #[expect(

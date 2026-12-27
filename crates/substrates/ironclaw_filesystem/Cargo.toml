@@ -28,6 +28,7 @@ async-trait = { workspace = true }
 blake3 = { workspace = true }
 deadpool-postgres = { workspace = true }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api", version = "0.1.0" }
+ironclaw_host_os = { path = "../ironclaw_host_os" }
 ironclaw_libsql_runtime = { path = "../ironclaw_libsql_runtime", version = "0.1.0" }
 ironclaw_observability = { path = "../ironclaw_observability" }
 ironclaw_safety = { path = "../ironclaw_safety", version = "0.2.2" }
@@ -43,7 +44,7 @@ tracing = { workspace = true }
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

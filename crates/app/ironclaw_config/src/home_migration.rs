@@ -197,7 +197,10 @@ impl Paths {
             return Ok(true);
         }
         // A relative or otherwise-spelled link: compare where both resolve.
-        match (self.legacy.canonicalize(), self.current.canonicalize()) {
+        match (
+            dunce::canonicalize(&self.legacy),
+            dunce::canonicalize(&self.current),
+        ) {
             (Ok(legacy), Ok(current)) => Ok(legacy == current),
             // A dangling link, or no `~/.zlo` yet: not linked to it.
             _ => Ok(false), // silent-ok: canonicalize failure means "not the same folder"
@@ -333,7 +336,7 @@ impl Paths {
 
     /// Create `~/.ironclaw/reborn → ~/.zlo`, then drop the pending marker.
     fn link(&self) -> Result<(), RebornConfigError> {
-        symlink_dir(&self.current, &self.legacy).map_err(|error| {
+        link_dir(&self.current, &self.legacy).map_err(|error| {
             self.error(format_args!(
                 "the data is now in {} but linking {} to it failed: {error}",
                 self.current.display(),
@@ -345,14 +348,17 @@ impl Paths {
     }
 }
 
-#[cfg(unix)]
-fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(windows)]
-fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::windows::fs::symlink_dir(target, link)
+/// Make `link` lead to the folder `target`. A symbolic link; on Windows a
+/// junction, which unlike a symbolic link needs no special right there.
+fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        junction::create(target, link)
+    }
 }
 
 #[cfg(test)]

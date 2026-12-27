@@ -411,11 +411,22 @@ pub(crate) mod test_support {
 
     /// A host program that only records that it was launched.
     pub(crate) fn marker_host(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let marker = dir.join("launched");
-        let host = dir.join("host");
-        std::fs::write(&host, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        let host = {
+            use std::os::unix::fs::PermissionsExt;
+            let host = dir.join("host");
+            std::fs::write(&host, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+            std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+            host
+        };
+        #[cfg(windows)]
+        let host = {
+            let host = dir.join("host.cmd");
+            let script = format!("@type nul > \"{}\"\r\n", marker.display());
+            std::fs::write(&host, script).unwrap();
+            host
+        };
         (host, marker)
     }
 
@@ -458,6 +469,7 @@ pub(crate) mod test_support {
     }
 
     /// Wait (at most 5 s) until `count` turns were reported finished.
+    #[cfg(unix)]
     pub(crate) async fn finished(recorder: &Recorder, count: usize) -> Vec<TurnOutcome> {
         for _ in 0..500 {
             let seen = recorder.0.lock().unwrap().len(); // safety: test support
@@ -509,6 +521,8 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use ironclaw_host_os::process::GroupCommand as _;
+
     use super::*;
 
     #[test]
@@ -580,7 +594,7 @@ mod tests {
         let claim = slots.claim(&thread).unwrap();
         let mut child = tokio::process::Command::new("sleep")
             .arg("30")
-            .process_group(0)
+            .lead_group()
             .spawn()
             .unwrap();
         let group = GroupGuard::new(crate::rpc::group_of(&child).unwrap(), "test");
@@ -695,7 +709,7 @@ mod tests {
     async fn a_dropped_group_guard_kills_the_group() {
         let mut child = tokio::process::Command::new("sleep")
             .arg("30")
-            .process_group(0)
+            .lead_group()
             .spawn()
             .unwrap();
         let pgid = crate::rpc::group_of(&child).unwrap();
@@ -709,7 +723,7 @@ mod tests {
         // A disarmed guard leaves the group alone.
         let mut child = tokio::process::Command::new("sleep")
             .arg("30")
-            .process_group(0)
+            .lead_group()
             .kill_on_drop(true)
             .spawn()
             .unwrap();

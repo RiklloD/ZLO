@@ -120,10 +120,50 @@ jobs:
           path: dist/*.tar.gz
           retention-days: 1
 
+  build-windows-x86_64:
+    name: Build Windows (x86_64)
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+        with:
+          shared-key: zlo-prebuilt-windows-x86_64
+      - name: Cache Blood toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/blood*
+          key: blood-windows-x86_64-${{ hashFiles('tools/ironclaw_blood/bootstrap.ps1') }}
+      - name: Build and stage the Windows window
+        shell: powershell
+        run: ./tools/ironclaw_blood/build-windows.ps1 -Stage "$PWD\windows-stage\window"
+      - name: Build backend binary
+        shell: bash
+        env:
+          SKIP_FRONTEND_BUILD: "1"
+        run: |
+          cargo build --release --locked -p ironclaw --bin zlo
+          python scripts/ci/smoke-release-binary.py --binary target/release/zlo.exe
+          cp target/release/zlo.exe windows-stage/zlo-backend.exe
+      - name: Package Windows artifacts
+        shell: cmd
+        run: |
+          mkdir dist
+          %SystemRoot%\System32\tar.exe -C windows-stage -czf dist\zlo-windows-x86_64-desktop.tar.gz zlo-backend.exe window
+          %SystemRoot%\System32\tar.exe -C target\release -czf dist\zlo-windows-x86_64-backend.tar.gz zlo.exe
+          dir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x86_64
+          path: dist/*.tar.gz
+          retention-days: 1
+
   publish:
     name: Publish rolling release
     if: github.ref == 'refs/heads/main'
-    needs: [build-macos-arm64, build-linux-x86_64]
+    needs: [build-macos-arm64, build-linux-x86_64, build-windows-x86_64]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -162,6 +202,8 @@ jobs:
               "macos-arm64-backend": "zlo-macos-arm64-backend.tar.gz",
               "linux-x86_64-desktop": "zlo-linux-x86_64-desktop.tar.gz",
               "linux-x86_64-backend": "zlo-linux-x86_64-backend.tar.gz",
+              "windows-x86_64-desktop": "zlo-windows-x86_64-desktop.tar.gz",
+              "windows-x86_64-backend": "zlo-windows-x86_64-backend.tar.gz",
           }
 
           dist = pathlib.Path("dist")
@@ -201,7 +243,7 @@ jobs:
           SHORT="${GITHUB_SHA:0:9}"
           NOTES="Rolling prebuilt ZLO binaries for \`$SHORT\` (built by zlo-prebuilt-release.yml)."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # Upload immutable archives first. Only switch the index once all four exist.
+            # Upload immutable archives first. Only switch the index once all of them exist.
             gh release view "$TAG" --json assets --jq '.assets[].name' > previous-assets
             for archive in dist/*.tar.gz; do
               if ! grep -Fxq "$(basename "$archive")" previous-assets; then
@@ -212,7 +254,7 @@ jobs:
             gh release edit "$TAG" --title "ZLO Latest ($SHORT)" --notes "$NOTES"
             # Retain the latest two sets so in-flight downloads can finish.
             gh release view "$TAG" --json assets --jq '.assets | sort_by(.createdAt) | reverse | .[].name' > published-assets
-            for key in macos-arm64-app macos-arm64-backend linux-x86_64-desktop linux-x86_64-backend; do
+            for key in macos-arm64-app macos-arm64-backend linux-x86_64-desktop linux-x86_64-backend windows-x86_64-desktop windows-x86_64-backend; do
               grep -E "^zlo-${key}-[0-9a-f]{64}\.tar\.gz$" published-assets | tail -n +3 | while read -r name; do
                 if [ ! -f "dist/$name" ]; then
                   gh release delete-asset "$TAG" "$name" --yes

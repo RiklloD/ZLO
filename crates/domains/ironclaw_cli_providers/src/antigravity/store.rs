@@ -443,7 +443,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(outside.path().join("probe2")).unwrap();
         std::fs::remove_dir_all(acp.join("brain")).unwrap();
-        std::os::unix::fs::symlink(outside.path(), acp.join("brain")).unwrap();
+        ironclaw_host_os::file::link_dir(outside.path(), &acp.join("brain")).unwrap();
         session_db(&conversations.join("probe2.db"), &probe_cwd, "probe2");
         remove_probe_session(dir.path(), "probe2", &probe_cwd).await;
         assert!(outside.path().join("probe2").exists());
@@ -512,6 +512,7 @@ mod tests {
 
     /// A refresh dropped while the agent hangs (its runtime shut down)
     /// still ends the agent's whole process group.
+    #[cfg(unix)]
     #[test]
     fn a_dropped_refresh_ends_the_agents_group() {
         use std::os::unix::fs::PermissionsExt;

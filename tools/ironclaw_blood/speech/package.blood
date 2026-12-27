@@ -12,6 +12,10 @@ Package {
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-pthread"]
             libs: ["m"]
         }
+        windows: Link {
+            c_sources: ["queue.c", "level.c", "speech_none.c"]
+            c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]
+        }
         macos: Link {
             c_sources: ["queue.c", "level.c", "speech_mac.m"]
             c_flags: ["-Wall", "-Wextra", "-O2", "-fobjc-arc"]

@@ -165,7 +165,12 @@ pub fn normalize_safe_relative_path(path: &Path) -> Result<PathBuf, SafeRelative
     Ok(normalized)
 }
 
-// safety: hardcoded literal
+/// `path` as a bundle names its files: with `/` between the parts, on every
+/// system. `None` when it is not UTF-8.
+pub fn bundle_path_text(path: &Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = path.iter().map(std::ffi::OsStr::to_str).collect();
+    Some(parts?.join("/"))
+}
 
 /// Normalize line endings to LF before hashing to ensure cross-platform consistency.
 pub fn normalize_line_endings(content: &str) -> String {

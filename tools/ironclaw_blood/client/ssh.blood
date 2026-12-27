@@ -18,7 +18,7 @@
 namespace zlo.client.ssh
 
 /// The system client (never one found on `PATH`).
-pub const SSH: str = "/usr/bin/ssh"
+pub const SSH: str = if std.os.windows() { "C:/Windows/System32/OpenSSH/ssh.exe" } else { "/usr/bin/ssh" }
 /// `zlo serve`'s default port, on the computer's loopback.
 pub const DEFAULT_BACKEND_PORT: u16 = 3000
 priv const DEFAULT_SSH_PORT: u16 = 22

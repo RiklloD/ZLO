@@ -17,6 +17,7 @@ async-trait = { workspace = true }
 chrono = { workspace = true, features = ["clock", "std"] }
 hex = { workspace = true }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 # `HttpScriptOps`: a script's `http` call leaves through the policy egress.
 ironclaw_network = { path = "../../substrates/ironclaw_network" }
 serde = { workspace = true, features = ["derive"] }

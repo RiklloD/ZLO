@@ -120,13 +120,17 @@ pub(crate) fn install_on_disk(
         #[cfg(unix)]
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    write_package(
-        &plugin.join("engines").join(generation),
-        engine,
-        dialect,
-        script,
-        args,
-    );
+    let root = plugin.join("engines").join(generation);
+    write_package(&root, engine, dialect, script, args);
+    // Windows starts no script by itself: there a `.cmd` hands it to the shell.
+    #[cfg(windows)]
+    {
+        let shell = ironclaw_host_os::shell::program().unwrap();
+        let start = format!("@\"{}\" \"%~dp0engine.sh\" %*\r\n", shell.display());
+        std::fs::write(root.join("bin/engine.cmd"), start).unwrap();
+        let manifest = manifest(engine, dialect, args).replace("engine.sh", "engine.cmd");
+        std::fs::write(root.join("zlo-engine.json"), manifest).unwrap();
+    }
     std::fs::write(plugin.join("current"), generation).unwrap();
 }
 

@@ -2,9 +2,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
-use ironclaw_orchestrator::runtime::{TurnAdmission, TurnEndStatus, TurnRuntime};
+#[cfg(unix)]
+use ironclaw_orchestrator::runtime::TurnEndStatus;
+use ironclaw_orchestrator::runtime::{TurnAdmission, TurnRuntime};
 
 use super::{
     ClaudeCliConfig, ClaudeCliRuntime, SECOND_ACCOUNT_DIR, SkillListing, autocompact_setting,
@@ -12,9 +15,9 @@ use super::{
 };
 use crate::skill_listing::CliSkillUsage;
 use crate::slot::PrepGate;
-use crate::slot::test_support::{
-    Recorder, finished, marker_host, stop_before_launch, thread_and_input,
-};
+#[cfg(unix)]
+use crate::slot::test_support::finished;
+use crate::slot::test_support::{Recorder, marker_host, stop_before_launch, thread_and_input};
 
 /// Test seams of one runtime.
 #[derive(Default)]
@@ -50,6 +53,7 @@ fn runtime(dir: &Path, binary: PathBuf, recorder: &Arc<Recorder>) -> ClaudeCliRu
 
 /// A CLI that starts a tool subprocess (its pid goes to `pid_file`),
 /// prints one line and then hangs.
+#[cfg(unix)]
 fn hanging_cli(dir: &Path) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let pid_file = dir.join("tool.pid");
@@ -63,6 +67,7 @@ fn hanging_cli(dir: &Path) -> (PathBuf, PathBuf) {
     (cli, pid_file)
 }
 
+#[cfg(unix)]
 async fn gone(pid: i32) -> bool {
     use nix::errno::Errno;
     use nix::sys::signal::kill;
@@ -82,6 +87,7 @@ async fn gone(pid: i32) -> bool {
 /// and orphaned the CLI's tool subprocesses (`kill_on_drop` reaches only the
 /// CLI). Now the slot is freed, the process group is ended and the turn is
 /// reported failed, and the thread takes its next turn.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_panicking_turn_task_frees_the_thread_and_is_reported_failed() {
     let dir = tempfile::tempdir().unwrap();
@@ -222,6 +228,7 @@ fn autocompact_takes_only_what_the_cli_accepts() {
     assert_eq!(autocompact_setting(None), None);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn catalog_probes_cli_models_caches_success_and_does_not_cache_failure() {
     use ironclaw_orchestrator::model::ThreadScope;

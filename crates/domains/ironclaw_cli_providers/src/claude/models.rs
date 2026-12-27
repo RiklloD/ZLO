@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use ironclaw_host_os::process::GroupCommand as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -147,11 +148,11 @@ pub(super) async fn probe(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
+        .lead_group()
         .kill_on_drop(true);
 
     let mut child = cmd.spawn().map_err(|e| format!("spawn: {}", e.kind()))?;
-    let pgid = child.id().unwrap_or(0) as i32;
+    let pgid = rpc::group_of(&child).ok_or("exited at spawn")?;
 
     let result = async {
         let mut stdin = child

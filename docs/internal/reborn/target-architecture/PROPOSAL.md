@@ -233,6 +233,8 @@ crates/
 │   ├── ironclaw_secrets              ▣ [substrates]             encrypted secret store, leases, one-shot consumption
 │   ├── ironclaw_network              ▣ [substrates]             network policy + hardened egress transport
 │   ├── ironclaw_safety               ▣ [substrates]             injection detection, redaction, leak scanning
+│   ├── ironclaw_host_os              ▣ [substrates]             what differs by operating system: process groups,
+│   │                                                            programs, shell, files (added 2026-12-27)
 │   └── ironclaw_observability        ▣ [substrates]             latency-trace macros (cross-cutting leaf)
 ├── events/                           ▢ evidence → derived views → transport streams (three contracts)
 │   ├── ironclaw_event_log            ▣ [substrates] (renamed)   typed redacted event/audit vocabulary + log traits

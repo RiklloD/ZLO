@@ -13,7 +13,7 @@ fn fake(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.I
 }
 
 /// Signs in with `code`; answers what was said, the link, and what the stand-in noted.
-fn sign_in(code: str) -> (str, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.tasks.Tasks, std.sys.Clock, zlo.host.Pipe } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+fn sign_in(code: str) -> (str, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.tasks.Tasks, std.sys.Clock, zlo.host.Pipe, zlo.host.Win } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let dir = std.test.TempDir.with_prefix("zlo-agy")?
     defer std.test.TempDir.close_quiet(move dir)
     let root = std.test.TempDir.path(dir).clone()
@@ -24,12 +24,12 @@ fn sign_in(code: str) -> (str, str, str) needs { std.sys.Fs, std.sys.Process, st
     defer std.tasks.CancelSource.close(move stop)
     let link = ""
     let argv = zlo.providers.agy.command(agy, "$root/pro file", "/usr/bin:/bin")
-    let why = zlo.providers.agy.sign_in(argv, 20_000_000_000, stop.token(), line, { url => { link = url.clone(); let _ = line.send("$code\n") } })
+    let why = zlo.providers.agy.sign_in(std.sys.argv_command(argv), 20_000_000_000, stop.token(), line, { url => { link = url.clone(); let _ = line.send("$code\n") } })
     (why, link, std.sys.Fs.read_text(std.path.join(root, "log"))?.replace(root, "ROOT"))
 }
 
 test "the code goes to agy, and its clean exit is the sign-in" {
-    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe } {
+    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.Win } {
         let (why, link, log) = sign_in("good-code")?
         assert why.is_empty()
         assert link == LINK
@@ -41,19 +41,19 @@ test "the code goes to agy, and its clean exit is the sign-in" {
 }
 
 test "a refused code fails with what agy said" {
-    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe } {
+    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.Win } {
         let (why, _, _) = sign_in("bad-code")?
         assert why == "Antigravity could not finish Google sign-in: Error: invalid_grant"
     }
 }
 
 test "a sign-in that gets no code expires" {
-    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe } {
+    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.Win } {
         let line = zlo.host.Line.open()?
         defer line.close()
         let stop = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move stop)
-        let why = zlo.providers.agy.sign_in(["/bin/sh", "-c", "echo waiting; read code"], 300_000_000, stop.token(), line, { url => { let _ = url.len() } })
+        let why = zlo.providers.agy.sign_in(std.sys.argv_command(["/bin/sh", "-c", "echo waiting; read code"]), 300_000_000, stop.token(), line, { url => { let _ = url.len() } })
         assert why == "Google sign-in expired. Start sign-in again."
     }
 }

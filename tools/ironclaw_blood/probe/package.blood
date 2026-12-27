@@ -12,5 +12,6 @@ Package {
     ffi: Ffi {
         symbols: ["zlo_tls_test_anchors"]
         macos: Link { c_sources: ["anchor.c"], frameworks: ["Security", "CoreFoundation"] }
+        windows: Link { c_sources: ["anchor.c"], libs: ["crypt32"] }
     }
 }

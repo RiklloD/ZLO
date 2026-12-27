@@ -132,7 +132,7 @@ impl TriagePaths {
                 .filter(|log| *log != update_log)
                 .collect(),
             update_log,
-            desktop_app_log: cfg!(target_os = "macos")
+            desktop_app_log: cfg!(any(target_os = "macos", windows))
                 .then(|| user_home.join(DESKTOP_APP_LOG_RELATIVE_PATH)),
             desktop_backend_pid_file: home.desktop_backend_pid_file_path(),
             service: crate::commands::service::service_definition(),
@@ -170,13 +170,22 @@ pub(crate) fn read_pid_file(path: &Path, alive: impl Fn(u32) -> bool) -> PidFile
 /// Whether `pid` runs a ZLO backend (`zlo`, `zlo-backend`, or a pre-ZLO
 /// `ironclaw`), the same test the desktop app uses before stopping one.
 pub(crate) fn is_zlo_process(pid: u32) -> bool {
+    #[cfg(windows)]
+    let name = ironclaw_host_os::process::program_of(pid)
+        .and_then(|exe| Some(exe.file_name()?.to_string_lossy().to_lowercase()));
+    #[cfg(not(windows))]
+    let name = process_name(pid);
+    name.is_some_and(|comm| comm.contains("zlo") || comm.contains("ironclaw"))
+}
+
+#[cfg(not(windows))]
+fn process_name(pid: u32) -> Option<String> {
     std::process::Command::new("ps")
         .args(["-o", "comm=", "-p", &pid.to_string()])
         .output()
         .ok() // silent-ok: no `ps` reads as "not running"; the line says so
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        .is_some_and(|comm| comm.contains("zlo") || comm.contains("ironclaw"))
 }
 
 /// The "Backend process" line of a `zlo triage` context.
@@ -208,8 +217,14 @@ pub(crate) fn describe_backend(pid_file: &PidFileState, service: ServiceStateDto
 
 /// The OS, architecture and kernel release.
 pub(crate) fn describe_os() -> String {
-    let release = std::process::Command::new("uname")
-        .arg("-r")
+    // `ver` is `cmd`'s own: "Microsoft Windows [Version 10.0.26100.1]".
+    let (program, args): (_, &[&str]) = if cfg!(windows) {
+        ("cmd.exe", &["/D", "/C", "ver"])
+    } else {
+        ("uname", &["-r"])
+    };
+    let release = std::process::Command::new(program)
+        .args(args)
         .output()
         .ok() // silent-ok: the release is decoration; OS and arch still print
         .filter(|out| out.status.success())
@@ -413,6 +428,7 @@ mod tests {
             home_dir.join("webui-token"),
             home_dir.join("source"),
         ] {
+            let path: PathBuf = path.components().collect();
             assert!(
                 context.contains(&path.display().to_string()),
                 "context names {}:\n{context}",

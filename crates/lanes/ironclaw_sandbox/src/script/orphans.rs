@@ -381,31 +381,9 @@ pub(crate) fn reap_previous_instances(
     Ok(removed)
 }
 
-/// Whether a process with `pid` exists (owned by anyone).
-pub(crate) fn process_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        // silent-ok: an unrepresentable pid cannot be checked; keep the container.
-        return true;
-    };
-    // SAFETY: signal 0 performs only the existence/permission check.
-    let result = unsafe { libc::kill(pid, 0) };
-    // EPERM: the process exists but belongs to someone else.
-    result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
 fn host_name() -> String {
-    let mut buffer = [0_u8; 256];
-    // SAFETY: the buffer is valid for its full length; gethostname writes at
-    // most that many bytes.
-    let result = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
-    if result != 0 {
-        return "unknown-host".to_string();
-    }
-    let end = buffer
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(buffer.len());
-    String::from_utf8_lossy(&buffer[..end])
+    ironclaw_host_os::host_name()
+        .unwrap_or_else(|| "unknown-host".to_string())
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
         .collect()

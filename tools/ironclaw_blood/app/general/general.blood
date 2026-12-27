@@ -222,7 +222,7 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
     refresh(mut s)
 }
 
-fn login_now(h: zlo.startup.Here) -> Login needs { std.sys.Fs } {
+fn login_now(h: zlo.startup.Here) -> Login needs { std.sys.Fs, zlo.host.Win } {
     Login { on: zlo.startup.login_enabled(h), installed: zlo.startup.bundle(h) is .Some(_), gdm: zlo.startup.gdm_config() is .Some(_), auto: zlo.startup.auto_login_enabled(h) }
 }
 
@@ -282,12 +282,12 @@ priv fn startup(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let mac = std.os.target() is .MacOs
     zlo.pages.rows(mut v, l, "startup") { mut v =>
         let words = if !g.installed {
-            if mac { "Available when ZLO runs from ZLO.app (tools/ironclaw_blood/bundle.sh)." } else { "Available when ZLO runs from its install (install-linux.sh)." }
+            if mac { "Available when ZLO runs from ZLO.app (tools/ironclaw_blood/bundle.sh)." } else if std.os.windows() { "Available when ZLO runs from its install." } else { "Available when ZLO runs from its install (install-linux.sh)." }
         } else if mac { "Starts ZLO when you log in to your Mac." } else { "Starts ZLO when you log in to this computer." }
         zlo.pages.setting(mut v, l, "Open at login", words) { mut v =>
             zlo.pages.toggle(mut v, l, "sw", "Open at login", g.on, .General(.ToggleLogin), !g.installed)
         }
-        if mac { return }
+        if !std.os.linux() { return }
         zlo.pages.rule(mut v, l, "r1")
         let says = if !g.gdm { "Needs GDM, GNOME's login screen." } else if g.busy { "Waiting for the admin password…" }
             else { "Signs you in whenever this computer turns on, so ZLO starts with no one at the keyboard. Also turns on Open at login. Anyone at the computer gets your desktop; asks for the admin password." }

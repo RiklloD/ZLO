@@ -40,7 +40,8 @@ priv fn env_text(name: str) -> str needs { std.sys.Env } {
 /// Whether something is at `path`; a folder that cannot be read counts as nothing.
 pub fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
-pub fn home_dir() -> str needs { std.sys.Env } { env_text("HOME") }
+/// The person's own folder.
+pub fn home_dir() -> str needs { std.sys.Env } { if std.os.windows() { slashes(env_text("USERPROFILE")) } else { env_text("HOME") } }
 
 /// The data folder, for reading: `$ZLO_HOME`, the older `$IRONCLAW_REBORN_HOME`,
 /// else `~/.zlo`, or `~/.ironclaw/reborn` while the data still sits there. It
@@ -49,12 +50,12 @@ pub fn zlo_home() -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     for name in ["ZLO_HOME", "IRONCLAW_REBORN_HOME"] {
         let v = env_text(name)
         if v.len() > 0 {
-            if !v.starts_with("/") { fail Failure.config("$name must be an absolute path") }
-            return v
+            if !absolute(v) { fail Failure.config("$name must be an absolute path") }
+            return slashes(v)
         }
     }
     let home = home_dir()
-    if home.is_empty() { fail Failure.config("HOME is not set") }
+    if home.is_empty() { fail Failure.config(if std.os.windows() { "USERPROFILE is not set" } else { "HOME is not set" }) }
     let new_home = std.path.join(home, ".zlo")
     let old_home = std.path.join(home, ".ironclaw/reborn")
     if !is_there(new_home) && is_there(old_home) { return old_home }

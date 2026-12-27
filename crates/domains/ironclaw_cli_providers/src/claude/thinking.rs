@@ -174,7 +174,8 @@ impl super::ClaudeCliRuntime {
     }
 }
 
-#[cfg(test)]
+// The agent here is a shell script, which Windows starts as no program.
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;

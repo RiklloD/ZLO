@@ -44,10 +44,22 @@ const READ_ONLY_INVOCATIONS: &[&str] = &["--version", "doctor", "status"];
 pub(crate) fn shell_runs_engine(command: &str) -> bool {
     shell_segments(command).iter().any(|words| {
         words.iter().enumerate().any(|(at, word)| {
-            let name = word.rsplit('/').next().unwrap_or(word);
-            ENGINE_PROGRAMS.contains(&name) && !reads_only(name, &words[at + 1..])
+            let name = program_name(word);
+            ENGINE_PROGRAMS.contains(&name.as_str()) && !reads_only(&name, &words[at + 1..])
         })
     })
+}
+
+/// The program a word names: its file name, without the extension Windows
+/// lets a shell leave out.
+fn program_name(word: &str) -> String {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word); // silent-ok: `rsplit` always yields a piece
+    let lower = name.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat", ".ps1"]
+        .iter()
+        .find_map(|ext| lower.strip_suffix(ext))
+        .unwrap_or(&lower) // silent-ok: no such extension: the name as it is
+        .to_string()
 }
 
 /// A read: the program is `cua-driver` and its only argument is one
@@ -185,6 +197,8 @@ mod tests {
             "T=$(cua-driver get_window_state '{}' | jq -r .x); echo $T",
             "/Users/x/.local/bin/cua-driver click '{}'",
             "~/.zlo/plugins/computer-use/engines/e/cua-driver-mcp",
+            r"C:\Users\x\.zlo\plugins\cua-driver.exe click",
+            "& CUA-Driver.exe click",
             "open-computer-use call click",
             "cua-driver status click",
             "cua-driver doctor --fix",

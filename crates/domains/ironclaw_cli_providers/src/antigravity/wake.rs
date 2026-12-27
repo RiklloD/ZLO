@@ -239,10 +239,11 @@ mod tests {
         // `brain` itself is a link out of the profile.
         let brain = root.parent().unwrap().parent().unwrap().to_path_buf();
         std::fs::remove_dir_all(&brain).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), &brain).unwrap();
+        ironclaw_host_os::file::link_dir(elsewhere.path(), &brain).unwrap();
         assert!(!pending_reply(dir.path(), "s-1").await);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn links_are_never_followed() {
         let (dir, root) = setup();

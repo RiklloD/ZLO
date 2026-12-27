@@ -11,6 +11,7 @@ use ironclaw_host_api::action::{
     NetworkMethod, NetworkPolicy, NetworkScheme, NetworkTargetPattern,
 };
 use ironclaw_host_api::resource::ResourceScope;
+use ironclaw_host_os::process::GroupCommand as _;
 use ironclaw_network::{NetworkHttpEgress, NetworkHttpRequest};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -126,7 +127,7 @@ async fn homebrew(brew: &Path, name: &str, cask: bool) -> Option<Version> {
         .stderr(Stdio::null())
         // Its own group, killed afterwards: brew's Ruby and git helpers go
         // with it, also on a timeout.
-        .process_group(0)
+        .lead_group()
         .kill_on_drop(true);
     let mut child = match command.spawn() {
         Ok(child) => child,

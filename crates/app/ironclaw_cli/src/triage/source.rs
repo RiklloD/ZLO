@@ -30,6 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use ironclaw_host_os::process::{self, GroupCommand as _};
 
 use crate::commands::update::is_full_hash;
 use crate::triage::prompt::{SourceClone, SourceRef, SourceRefKind, ZLO_REPOSITORY_URL};
@@ -279,18 +280,14 @@ impl ProcessGit {
 /// times out or the request awaiting it goes away. Stray children
 /// (`git-remote-https`, a helper) die with it. Disarmed once git has exited
 /// and been reaped, so a reused pid is never signalled.
-struct ProcessGroup(Option<u32>);
+struct ProcessGroup(Option<i32>);
 
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pgid) = self.0.and_then(|id| libc::pid_t::try_from(id).ok()) {
-            // SAFETY: `kill` takes plain integers; a negative pid names the
-            // process group this git leads (`process_group(0)` at spawn), so
-            // nothing outside that group is signalled.
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
+        if let Some(group) = self.0
+            && let Err(error) = process::kill_group(group)
+        {
+            tracing::debug!(%error, "git's processes could not be ended");
         }
     }
 }
@@ -314,13 +311,12 @@ impl GitRunner for ProcessGit {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        #[cfg(unix)]
-        command.process_group(0);
+        command.lead_group();
         let child = command.spawn().map_err(|error| GitError::Spawn {
             operation: operation.clone(),
             reason: error.to_string(),
         })?;
-        let mut group = ProcessGroup(child.id());
+        let mut group = ProcessGroup(process::group_of(&child));
         let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
             Err(_elapsed) => {
                 return Err(GitError::TimedOut {
@@ -348,25 +344,6 @@ impl GitRunner for ProcessGit {
             });
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-}
-
-/// Whether `pid` still runs (a staging folder's owner).
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        let Ok(pid) = libc::pid_t::try_from(pid) else {
-            return false;
-        };
-        // SAFETY: signal 0 only checks the pid exists and may be signalled.
-        let result = unsafe { libc::kill(pid, 0) };
-        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(not(unix))]
-    {
-        // Unknown: only age reclaims a folder here.
-        let _ = pid;
-        true
     }
 }
 
@@ -469,7 +446,7 @@ impl SourceCache {
         build_commit: Option<String>,
     ) -> Self {
         let staging = staging_dir(home);
-        reclaim_abandoned_staging(&staging, SystemTime::now(), pid_alive);
+        reclaim_abandoned_staging(&staging, SystemTime::now(), process::is_running);
         Self {
             dir: source_cache_dir(home),
             staging,

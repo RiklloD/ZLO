@@ -33,7 +33,15 @@ const SENSITIVE_PATH_PATTERNS: &[&str] = &[
     "/.config/op/",
     "/.claude/.credentials.json",
     "/.codex/auth.json",
+    // The same on Windows: gcloud, gpg, `gh` (in a folder "... CLI") and
+    // PostgreSQL keep theirs under AppData, curl reads `_netrc`.
+    "/appdata/roaming/gcloud/",
+    "/appdata/roaming/gnupg/",
+    " cli/hosts.yml",
+    "/postgresql/pgpass.conf",
+    "/_netrc",
     // Shell history files
+    "/consolehost_history.txt",
     "/.bash_history",
     "/.zsh_history",
     "/.histfile",
@@ -71,7 +79,7 @@ const SENSITIVE_FILENAMES: &[&str] = &[
 /// (NFS, CIFS) it could block the tokio runtime. If this becomes a problem,
 /// make this function async and use `tokio::fs::canonicalize`.
 pub fn is_sensitive_path(path: &Path) -> bool {
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let resolved = ironclaw_host_os::file::real_path(path).unwrap_or_else(|_| path.to_path_buf());
     is_sensitive_path_str(&resolved.to_string_lossy())
 }
 
@@ -129,6 +137,23 @@ pub fn is_sensitive_path_str(path: &str) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn what_windows_keeps_secrets_in_is_sensitive() {
+        for path in [
+            r"C:\Users\ana\AppData\Roaming\gcloud\credentials.db",
+            "/c/Users/ana/AppData/Roaming/GitHub CLI/hosts.yml",
+            r"C:\Users\ana\AppData\Roaming\postgresql\pgpass.conf",
+            r"C:\Users\ana\_netrc",
+            r"C:\Users\ana\.ssh\config",
+            r"C:\Users\ana\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt",
+        ] {
+            assert!(is_sensitive_path_str(path), "{path}");
+        }
+        assert!(!is_sensitive_path_str(
+            r"C:\Users\ana\AppData\Local\Temp\notes.txt"
+        ));
+    }
 
     #[test]
     fn pure_scoped_path_check_uses_same_sensitive_patterns_without_canonicalize() {

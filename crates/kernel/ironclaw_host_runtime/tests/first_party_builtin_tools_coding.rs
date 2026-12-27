@@ -633,7 +633,7 @@ async fn builtin_coding_blocks_sensitive_host_paths_like_v1() {
         "created\n"
     );
 
-    let raw_host_home = temp.path().canonicalize().unwrap();
+    let raw_host_home = ironclaw_host_os::file::real_path(temp.path()).unwrap();
     let raw_host_home = raw_host_home.to_string_lossy();
     let raw_sensitive_path = format!("{raw_host_home}/.ssh/id_rsa");
     let error = invoke_with_context(

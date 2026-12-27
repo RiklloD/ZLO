@@ -264,7 +264,7 @@ pub(crate) async fn scan(
         if !dir.is_dir() {
             continue;
         }
-        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+        let dir = ironclaw_host_os::file::real_path(&dir).unwrap_or(dir);
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -422,9 +422,7 @@ pub(crate) fn sqlite_tool() -> Option<PathBuf> {
     if system.is_file() {
         return Some(system);
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join("sqlite3"))
-        .find(|p| p.is_file())
+    ironclaw_host_os::program::on_path(std::env::var_os("PATH").as_deref(), "sqlite3")
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -457,6 +455,7 @@ async fn query(
         .arg(db)
         .arg(sql)
         .env_clear()
+        .envs(ironclaw_host_os::program::system_env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -128,7 +128,7 @@ pub enum Job {
     Devices { generation: u64, client: zlo.client.Client }
     Revoke { generation: u64, id: str, client: zlo.client.Client }
     /// Turns Tailscale access on or off with the engine's own command.
-    Access { on: bool, engine: str, home: str }
+    Access { on: bool, engine: str, home: str, env: Vec<str> }
     Look { on: bool, left: u64, client: zlo.client.Client }
     StartTailscale { path: str }
 }
@@ -146,8 +146,8 @@ priv const NO_BACKEND_ROUTE: str = "This computer's ZLO is too old for pairing. 
 /// What this computer tells another about itself when pairing.
 pub fn me(s: zlo.State) -> zlo.client.environment_access.PairClient {
     let mac = std.os.target() is .MacOs
-    let host = if !s.computers.here_name.is_empty() { s.computers.here_name.clone() } else if !s.places.host.is_empty() { s.places.host.clone() } else if mac { "Mac" } else { "Linux" }
-    zlo.client.environment_access.PairClient { label: host, os: if mac { "macOS" } else { "Linux" }, app_version: "0.1.0", environment_id: zlo.computers.here_id(s) }
+    let host = if !s.computers.here_name.is_empty() { s.computers.here_name.clone() } else if !s.places.host.is_empty() { s.places.host.clone() } else if mac { "Mac" } else { zlo.system.os_name() }
+    zlo.client.environment_access.PairClient { label: host, os: zlo.system.os_name(), app_version: "0.1.0", environment_id: zlo.computers.here_id(s) }
 }
 
 /// The page opened.
@@ -387,7 +387,7 @@ pub fn access_on(s: zlo.State) -> bool { !zlo.computers.focus.remote(s) && s.com
 pub fn set_access(mut s: zlo.State, on: bool) {
     if s.computers.pair.access.busy { return }
     s.computers.pair.access = Access { busy: true }
-    s.run("", .Computers(.Pair(.Access { on, engine: s.places.engine.clone(), home: s.places.home.clone() })))
+    s.run("", .Computers(.Pair(.Access { on, engine: s.places.engine.clone(), home: s.places.home.clone(), env: if std.os.windows() { s.engine.facts.env.clone() } else { [] } })))
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
@@ -536,7 +536,7 @@ pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) 
             let why: Option<zlo.client.Failure> = try { zlo.client.environment_calls.revoke_device(client, id)?; .None } catch { f => .Some(f) }
             let _ = tell(msgs, wake, .Revoked { generation, why })
         }
-        .Access { on, engine, home } => { let _ = tell(msgs, wake, .AccessDone { on, got: access(on, engine, home) }) }
+        .Access { on, engine, home, env } => { let _ = tell(msgs, wake, .AccessDone { on, got: access(on, engine, home, env) }) }
         .Look { on, left, client } => {
             let descriptor: Option<zlo.client.environment_access.EnvironmentDescriptor> = try { .Some(zlo.client.environment_calls.descriptor(client)?) } catch { zlo.client.Failure { .. } => .None }
             let _ = tell(msgs, wake, .Looked { on, left, descriptor })
@@ -592,13 +592,10 @@ fn ssh_code(t: zlo.client.ssh.SshTarget) -> zlo.client.ssh.RemoteCode needs { zl
 }
 
 /// `zlo remote enable --json` or `zlo remote disable`, with the engine ZLO runs.
-fn access(on: bool, engine: str, home: str) -> Result<Option<Enabled>, str> needs { zlo.crew.Hands } {
+fn access(on: bool, engine: str, home: str, env: [str]) -> Result<Option<Enabled>, str> needs { zlo.crew.Hands } {
     if engine.is_empty() { return .Err(zlo.client.os_words.mac_or("ZLO cannot find its backend program on this Mac.", "ZLO cannot find its backend program on this computer.")) }
     let args: Vec<str> = if on { ["remote", "enable", "--json"] } else { ["remote", "disable"] }
-    // `env` adds the data folder, so this needs no copy of the environment.
-    let cmd = std.sys.command("/usr/bin/env")
-    if !home.is_empty() { cmd.args.push("ZLO_HOME=$home") }
-    cmd.args.push(engine.clone())
+    let cmd = zlo.system.with_home([engine.clone()], home, env)
     for a in args { cmd.args.push(a.clone()) }
     let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return .Err("Could not run ZLO's backend ($engine): ${kind.message()}") }
     if !(out.status is .Code { code: 0 }) {

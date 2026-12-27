@@ -102,7 +102,7 @@ pub(super) async fn workspace_root(dir: &Path) -> String {
 /// `path` resolved (`/tmp` is `/private/tmp` on macOS); unresolvable paths
 /// stay as given, so they never match a real root by accident of spelling.
 pub(super) fn canonical(path: &Path) -> String {
-    std::fs::canonicalize(path)
+    ironclaw_host_os::file::real_path(path)
         .unwrap_or_else(|_| path.to_path_buf()) // silent-ok: compared, or sent to Codex, which rejects a bad cwd itself
         .display()
         .to_string()
@@ -132,6 +132,8 @@ mod tests {
         let err = append(dir.path(), "s", &turn_record("r", "t", "/w")).await;
         assert!(err.is_err());
         // Reading it back fails loudly too, rather than as an empty session.
+        // Windows calls a path through a file not found.
+        #[cfg(unix)]
         assert!(load(dir.path(), "s").await.is_err());
         // A session with no turns yet has no root.
         let empty = tempfile::tempdir().unwrap();

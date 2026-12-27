@@ -25,6 +25,7 @@ const FALLBACK_TAILSCALE_PATHS: &[&str] = &[
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",
     "/usr/bin/tailscale",
+    r"C:\Program Files\Tailscale\tailscale.exe",
 ];
 
 /// Captured output of one Tailscale CLI run.
@@ -73,15 +74,12 @@ impl TailscaleCli for SystemTailscale {
 }
 
 fn locate_binary_in(path_var: &std::ffi::OsStr, fallbacks: &[&Path]) -> Option<PathBuf> {
-    std::env::split_paths(path_var)
-        .map(|dir| dir.join("tailscale"))
-        .find(|candidate| candidate.is_file())
-        .or_else(|| {
-            fallbacks
-                .iter()
-                .find(|candidate| candidate.is_file())
-                .map(|candidate| candidate.to_path_buf())
-        })
+    ironclaw_host_os::program::on_path(Some(path_var), "tailscale").or_else(|| {
+        fallbacks
+            .iter()
+            .find(|candidate| candidate.is_file())
+            .map(|candidate| candidate.to_path_buf())
+    })
 }
 
 /// What `remote enable` needs from `tailscale status --json`.
@@ -415,10 +413,16 @@ pub(crate) mod tests {
         );
         let bin_dir = dir.path().join("bin");
         std::fs::create_dir(&bin_dir).expect("bin");
-        std::fs::write(bin_dir.join("tailscale"), b"").expect("cli");
+        let cli = bin_dir.join(format!("tailscale{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&cli, b"").expect("cli");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
         assert_eq!(
             locate_binary_in(bin_dir.as_os_str(), &[app.as_path()]),
-            Some(bin_dir.join("tailscale"))
+            Some(cli)
         );
     }
 }

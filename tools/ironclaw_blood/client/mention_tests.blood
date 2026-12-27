@@ -46,12 +46,22 @@ test "known uri shapes are stable" {
     assert std.json.encode(known[1]) == "{\"kind\":\"file\",\"path\":\"/repo/a.rs\",\"line_range\":{\"start\":10,\"end\":20}}"
 }
 
+test "a path of Windows is written as a file address and read back" {
+    let named = MentionUri.File { path: "C:\\Users\\me\\a b.rs", line_range: .None }
+    assert named.to_uri() == "file:///C%3A/Users/me/a%20b.rs"
+    let read = MentionUri.parse(named.to_uri())?
+    assert read == MentionUri.File { path: "C:/Users/me/a b.rs", line_range: .None }
+    assert read.to_uri() == named.to_uri()
+    assert MentionUri.parse("file:///C%3A/work/")? == MentionUri.Directory { path: "C:/work" }
+}
+
 test "traversal and relative paths are rejected" {
     let bad: Vec<str> = [
         "file://relative/x", "file:///repo/../etc/passwd", "file:///repo/%2E%2E/etc/passwd", "file:///repo/./x",
         "file:///repo/a%00b", "zlo://git-diff../x", "zlo://selection/repo/x", "zlo://thread/a%2Fb", "zlo://thread/",
         "zlo://profile/", "zlo://profile/a%2Fb", "zlo://profile/x#L1", "zlo://nope/x", "https://example.com",
         "file:///repo/a.rs#L0", "file:///repo/a.rs#L5-2", "file:///repo/%ZZ", "file:///repo/%4", "file:///repo/#L1",
+        "file:///C%3A/a/../b", "file:///C%3A/a%5C..%5Cb",
     ]
     for uri in bad { assert (try MentionUri.parse(uri)) is .Err(_) }
 }

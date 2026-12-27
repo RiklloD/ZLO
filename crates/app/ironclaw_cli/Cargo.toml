@@ -57,6 +57,7 @@ clap_complete = "4.5.0"
 crossterm = "0.29"
 dotenvy = "0.15"
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api", version = "0.1.0" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts", version = "0.1.0" }
 ironclaw_extension_contracts = { path = "../../contracts/ironclaw_extension_contracts", version = "0.1.0" }
 ironclaw_operator = { path = "../../product/ironclaw_operator", version = "0.1.0" }

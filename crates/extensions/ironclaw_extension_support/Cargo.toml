@@ -40,6 +40,7 @@ ironclaw_extractors = { path = "../../domains/ironclaw_extractors" }
 ironclaw_documents = { path = "../../substrates/ironclaw_documents", version = "0.1.0" }
 ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem" }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 ironclaw_observability = { path = "../../substrates/ironclaw_observability" }
 ironclaw_safety = { path = "../../substrates/ironclaw_safety" }
 ironclaw_skills = { path = "../../domains/ironclaw_skills" }

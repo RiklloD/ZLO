@@ -6,11 +6,10 @@
 //! workspace records) is private: folders 0700, files 0600, since session
 //! text may hold anything the person pasted.
 
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use ironclaw_host_os::file as os_file;
 use ironclaw_orchestrator::model::Millis;
-use nix::fcntl::OFlag;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
@@ -23,11 +22,24 @@ pub(crate) const FINGERPRINT_WINDOW: u64 = 4096;
 pub(crate) struct FileInfo {
     pub(crate) size: u64,
     pub(crate) mtime_ms: Millis,
-    /// `dev:ino`: the same name over a different file reads as another file.
+    /// The file's identity: the same name over a different file reads as another file.
     pub(crate) id: String,
 }
 
-pub(crate) fn info(meta: &std::fs::Metadata) -> FileInfo {
+/// Info of an open file.
+pub(crate) fn info(file: &std::fs::File) -> std::io::Result<FileInfo> {
+    Ok(describe(&file.metadata()?, os_file::identity(file)?))
+}
+
+/// Info of what `path` names (a link as itself).
+pub(crate) fn info_at(path: &Path) -> std::io::Result<FileInfo> {
+    Ok(describe(
+        &std::fs::symlink_metadata(path)?,
+        os_file::identity_at(path)?,
+    ))
+}
+
+fn describe(meta: &std::fs::Metadata, id: String) -> FileInfo {
     let mtime_ms = meta
         .modified()
         .ok() // silent-ok: a filesystem without mtimes compares on identity and digest
@@ -36,7 +48,7 @@ pub(crate) fn info(meta: &std::fs::Metadata) -> FileInfo {
     FileInfo {
         size: meta.len(),
         mtime_ms,
-        id: format!("{}:{}", meta.dev(), meta.ino()),
+        id,
     }
 }
 
@@ -54,7 +66,8 @@ pub(crate) async fn regular_files(dir: &Path, cap: usize) -> Vec<(PathBuf, FileI
     entries(dir, cap, |m| m.file_type().is_file())
         .await
         .into_iter()
-        .map(|(p, m)| (p, info(&m)))
+        // Gone since it was listed: not there.
+        .filter_map(|(p, _)| info_at(&p).ok().map(|info| (p, info)))
         .collect()
 }
 
@@ -87,15 +100,13 @@ async fn entries(
 /// names: not through a symlink, never blocking on a FIFO or device.
 pub(crate) async fn open_regular(path: &Path, expect: &str) -> std::io::Result<tokio::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits());
+    os_file::no_follow(options.read(true));
     let path = path.to_path_buf();
     let file = tokio::task::spawn_blocking(move || options.open(path))
         .await
         .map_err(std::io::Error::other)??;
     let meta = file.metadata()?;
-    if !meta.file_type().is_file() || info(&meta).id != expect {
+    if !meta.file_type().is_file() || info(&file)?.id != expect {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "not the regular file that was listed",
@@ -123,7 +134,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// Create `dir` (and parents) and make it private.
 pub(crate) async fn private_dir(dir: &Path) -> std::io::Result<()> {
     tokio::fs::create_dir_all(dir).await?;
-    tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).await
+    os_file::make_dir_private(dir)
 }
 
 /// Open `path` for writing, private (0600), its folder private (0700).
@@ -131,17 +142,16 @@ pub(crate) async fn private_writer(path: &Path, append: bool) -> std::io::Result
     if let Some(dir) = path.parent() {
         private_dir(dir).await?;
     }
-    let file = tokio::fs::OpenOptions::new()
+    let mut options = std::fs::OpenOptions::new();
+    options
         .create(true)
         .write(true)
         .append(append)
-        .truncate(!append)
-        .mode(0o600)
-        .open(path)
-        .await?;
+        .truncate(!append);
+    os_file::private(&mut options);
+    let file = tokio::fs::OpenOptions::from(options).open(path).await?;
     // An existing file keeps its mode on open: make it private too.
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .await?;
+    os_file::make_private(path)?;
     Ok(file)
 }
 

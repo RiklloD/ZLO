@@ -10,7 +10,8 @@
 namespace zlo.client.tailnet
 
 /// Paths checked when `tailscale` is not on `PATH`.
-priv const FALLBACK_CLIS: [str; 4] = [
+priv const FALLBACK_CLIS: [str; 5] = [
+    "C:/Program Files/Tailscale/tailscale.exe",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",
@@ -22,6 +23,12 @@ priv const FALLBACK_CLIS: [str; 4] = [
 /// to open the Tailscale GUI, prints nothing and fails, and a running Tailscale
 /// reads as stopped. `env` adds it, so this needs no copy of the environment.
 pub fn command(cli: str, args: [str]) -> std.sys.Command {
+    if std.os.windows() {
+        let cmd = std.sys.command(cli)
+        for a in args { cmd.args.push(a.clone()) }
+        cmd.stderr = .Null
+        return cmd
+    }
     let cmd = std.sys.command("/usr/bin/env")
     cmd.args = ["TAILSCALE_BE_CLI=1", cli.clone()]
     for a in args { cmd.args.push(a.clone()) }

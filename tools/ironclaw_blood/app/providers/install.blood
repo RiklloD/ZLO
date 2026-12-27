@@ -100,7 +100,7 @@ pub enum Job {
     InTerminal { command: str, user: str, home: str }
     Look { watch: u64, before: Option<Vec<str>> }
     Back { runtime: str, generation: u64 }
-    Present { runtime: str, generation: u64, binary: str, user: str }
+    Present { runtime: str, generation: u64, binary: str, user: str, home: str }
 }
 
 pub fn Installs.find(x: Installs, runtime: str) -> Option<u64> {
@@ -227,7 +227,7 @@ pub fn after_terminal(mut s: zlo.State, runtime: str) {
     if s.fixture || !zlo.pages.engine_host.here(s) { return }
     if s.providers.installs.find(runtime) is .Some(i) { if s.providers.installs.all[i].phase.is_busy() { return } }
     let generation = s.providers.installs.put(runtime, .Finding, [])
-    s.run("", .Providers(.Install(.Present { runtime: runtime.clone(), generation, binary: k.binary.clone(), user: s.here.user.clone() })))
+    s.run("", .Providers(.Install(.Present { runtime: runtime.clone(), generation, binary: k.binary.clone(), user: s.here.user.clone(), home: s.here.home.clone() })))
 }
 
 /// Runs `command` as the installer of `runtime`, unless one still holds the row.
@@ -377,19 +377,18 @@ pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>,
             let got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.providers(c)?) } catch { f => .Err(f) }
             .CameBack { runtime, generation, got: move got }
         }
-        .Present { runtime, generation, binary, user } => .Present { runtime, generation, there: zlo.providers.shell.has(binary, user) }
+        .Present { runtime, generation, binary, user, home } => .Present { runtime, generation, there: zlo.providers.shell.has(binary, user, home) }
     }
     let _ = zlo.crew.tell(msgs, wake, .Providers(.Install(move told)))
 }
 
 /// Runs `command` to its end, a stop or the deadline; whatever its process group still holds then
 /// ends with it. `show` gets the last lines as they change.
-fn install(command: str, limits: Limits, cancel: std.tasks.CancelToken, show: |Vec<str>| -> ()) -> Exit needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+fn install(command: str, limits: Limits, cancel: std.tasks.CancelToken, show: |Vec<str>| -> ()) -> Exit needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, std.sys.Clock, zlo.host.Win } {
     // Cancel was pressed before the worker got here: nothing to start.
     if cancel.is_cancelled() { return .Stopped }
-    let sh = zlo.providers.shell.script_shell()
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
-    let child = std.sys.spawn_io(std.sys.argv_command([sh.program, "-lc", "${sh.strict}$command"]), opts) catch {
+    let child = std.sys.spawn_io(zlo.providers.shell.script(command), opts) catch {
         std.sys.IoError { kind, .. } => return .Failed { why: "Could not start the installer: ${kind.message()}" }
     }
     let group = child.pid()
