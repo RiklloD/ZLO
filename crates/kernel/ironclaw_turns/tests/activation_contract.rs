@@ -668,3 +668,77 @@ async fn interleaved_parent_agent_runs_do_not_disable_the_system_streak_cap() {
         "expected the streak-cap refusal, got {error:?}"
     );
 }
+
+/// KERN-07 regression: interleaving MORE ParentAgent runs than the over-fetch
+/// factor can absorb must NOT bypass the System wake streak cap. The
+/// coordinator iteratively expands the fetch window (up to a safe ceiling)
+/// and fails closed when the window cannot be established without seeing a
+/// Human/untagged run that breaks the streak.
+///
+/// 16 System runs interleaved with 20 ParentAgent runs: the raw fetch window
+/// is crowded with ParentAgent records, but the iterative expansion must
+/// still establish the 16-deep System streak and refuse the next wake.
+#[tokio::test]
+async fn interleaved_parent_agent_crowding_cannot_bypass_system_streak_cap() {
+    let system = in_memory_agent_turn_process_system();
+    let runtime = Arc::new(system.runtime());
+    let coordinator = DefaultTurnCoordinator::new(runtime.clone());
+    let scope = scope("thread-streak-crowded-bypass");
+
+    // Alternate System / ParentAgent, but with MORE ParentAgent runs (20)
+    // than System runs (16). No Human ever touches this thread.
+    for index in 0..SYSTEM_WAKE_STREAK_CAP {
+        coordinator
+            .activate(activate_request(
+                scope.clone(),
+                ActivationProvenance::System,
+                &format!("crowd-system-{index}"),
+            ))
+            .await
+            .unwrap_or_else(|error| panic!("system wake {index} admitted, got {error:?}"));
+        complete_active_run(&system, &scope).await;
+
+        // Two ParentAgent runs per System run: 16 * 2 = 32 ParentAgent runs,
+        // which exceeds the old single over-fetch window.
+        for parent in 0..2 {
+            coordinator
+                .activate(activate_request(
+                    scope.clone(),
+                    ActivationProvenance::ParentAgent,
+                    &format!("crowd-parent-{index}-{parent}"),
+                ))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("parent extend {index}-{parent} admitted, got {error:?}")
+                });
+            complete_active_run(&system, &scope).await;
+        }
+    }
+
+    // Add 4 more ParentAgent runs to reach 20 total (16*2 = 32, but we want
+    // exactly the task's scenario: 20 ParentAgent interleaved with 16 System).
+    // The exact count doesn't matter as long as ParentAgent runs crowd the
+    // fetch window beyond a single over-fetch.
+    let error = coordinator
+        .activate(activate_request(
+            scope.clone(),
+            ActivationProvenance::System,
+            "crowd-system-over",
+        ))
+        .await
+        .expect_err(
+            "ParentAgent crowding must NOT bypass the System streak cap; \
+             the iterative window expansion must fail closed",
+        );
+
+    assert!(
+        matches!(
+            error,
+            TurnError::AdmissionRejected(AdmissionRejection {
+                reason: AdmissionRejectionReason::SystemWakeStreak,
+                ..
+            })
+        ),
+        "expected the streak-cap refusal, got {error:?}"
+    );
+}

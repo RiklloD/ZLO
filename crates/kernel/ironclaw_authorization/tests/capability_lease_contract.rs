@@ -732,11 +732,11 @@ async fn filesystem_lease_store_persists_and_reloads_issued_leases() {
     let lease = CapabilityLease::new(context.resource_scope.clone(), grant);
     let lease_id = lease.grant.id;
 
-    CapabilityLeaseStore::new(Arc::clone(&fs))
+    CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs))
         .issue(lease.clone())
         .await
         .unwrap();
-    let reloaded = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let reloaded = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
 
     assert_eq!(
         reloaded.get(&context.resource_scope, lease_id).await,
@@ -770,7 +770,7 @@ async fn filesystem_lease_store_lists_from_owner_index_without_scanning_invocati
     );
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let store = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let store = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     let mut expected = Vec::new();
 
     for _ in 0..3 {
@@ -825,7 +825,7 @@ async fn filesystem_lease_store_persists_revoke_claim_and_consume() {
     let mut lease = CapabilityLease::new(context.resource_scope.clone(), grant);
     lease.invocation_fingerprint = Some(fingerprint.clone());
     let lease_id = lease.grant.id;
-    let store = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let store = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     store.issue(lease).await.unwrap();
 
     let claimed = store
@@ -834,7 +834,7 @@ async fn filesystem_lease_store_persists_revoke_claim_and_consume() {
         .unwrap();
     assert_eq!(claimed.status, CapabilityLeaseStatus::Claimed);
     assert_eq!(
-        CapabilityLeaseStore::new(Arc::clone(&fs))
+        CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs))
             .get(&context.resource_scope, lease_id)
             .await
             .unwrap()
@@ -842,20 +842,20 @@ async fn filesystem_lease_store_persists_revoke_claim_and_consume() {
         CapabilityLeaseStatus::Claimed
     );
 
-    let consumed = CapabilityLeaseStore::new(Arc::clone(&fs))
+    let consumed = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs))
         .consume(&context.resource_scope, lease_id)
         .await
         .unwrap();
     assert_eq!(consumed.status, CapabilityLeaseStatus::Consumed);
     assert_eq!(consumed.grant.constraints.max_invocations, Some(0));
 
-    let revoked = CapabilityLeaseStore::new(Arc::clone(&fs))
+    let revoked = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs))
         .revoke(&context.resource_scope, lease_id)
         .await
         .unwrap();
     assert_eq!(revoked.status, CapabilityLeaseStatus::Revoked);
     assert_eq!(
-        CapabilityLeaseStore::new(Arc::clone(&fs))
+        CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs))
             .get(&context.resource_scope, lease_id)
             .await
             .unwrap()
@@ -886,7 +886,7 @@ async fn filesystem_fingerprinted_lease_cannot_be_consumed_before_claim() {
     );
     lease.invocation_fingerprint = Some(fingerprint);
     let lease_id = lease.grant.id;
-    let store = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let store = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     store.issue(lease).await.unwrap();
 
     let err = store
@@ -899,7 +899,7 @@ async fn filesystem_fingerprinted_lease_cannot_be_consumed_before_claim() {
         CapabilityLeaseError::UnclaimedFingerprintLease { lease_id: id } if id == lease_id
     ));
     assert_eq!(
-        CapabilityLeaseStore::new(Arc::clone(&fs))
+        CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs))
             .get(&context.resource_scope, lease_id)
             .await
             .unwrap()
@@ -930,21 +930,21 @@ async fn filesystem_fingerprinted_lease_without_invocation_limit_is_consumed_aft
     );
     lease.invocation_fingerprint = Some(fingerprint.clone());
     let lease_id = lease.grant.id;
-    let store = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let store = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     store.issue(lease).await.unwrap();
 
     store
         .claim(&context.resource_scope, lease_id, &fingerprint)
         .await
         .unwrap();
-    let consumed = CapabilityLeaseStore::new(Arc::clone(&fs))
+    let consumed = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs))
         .consume(&context.resource_scope, lease_id)
         .await
         .unwrap();
 
     assert_eq!(consumed.status, CapabilityLeaseStatus::Consumed);
     assert!(matches!(
-        CapabilityLeaseStore::new(Arc::clone(&fs))
+        CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs))
             .claim(&context.resource_scope, lease_id, &fingerprint)
             .await
             .unwrap_err(),
@@ -971,7 +971,7 @@ async fn filesystem_lease_store_is_tenant_user_invocation_scoped() {
         ),
     );
     let lease_id = lease.grant.id;
-    let store = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let store = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     store.issue(lease.clone()).await.unwrap();
 
     assert_eq!(store.get(&other_invocation_scope, lease_id).await, None);
@@ -1334,7 +1334,7 @@ async fn filesystem_lease_store_persists_dispatching_begin_abort_and_consume() {
     let lease_id = lease.grant.id;
 
     // Issue + claim the lease (Claimed state).
-    let store = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let store = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     store.issue(lease).await.unwrap();
     let claimed = store
         .claim(&context.resource_scope, lease_id, &fingerprint)
@@ -1354,7 +1354,7 @@ async fn filesystem_lease_store_persists_dispatching_begin_abort_and_consume() {
     );
 
     // Reload from the same shared filesystem backend and assert Dispatching is persisted.
-    let reloaded = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let reloaded = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     assert_eq!(
         reloaded
             .get(&context.resource_scope, lease_id)
@@ -1377,7 +1377,7 @@ async fn filesystem_lease_store_persists_dispatching_begin_abort_and_consume() {
     );
 
     // Reload and assert Claimed is persisted.
-    let reloaded2 = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let reloaded2 = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     assert_eq!(
         reloaded2
             .get(&context.resource_scope, lease_id)
@@ -1405,7 +1405,7 @@ async fn filesystem_lease_store_persists_dispatching_begin_abort_and_consume() {
     );
 
     // Reload and assert Consumed is persisted.
-    let reloaded3 = CapabilityLeaseStore::new(Arc::clone(&fs));
+    let reloaded3 = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
     assert_eq!(
         reloaded3
             .get(&context.resource_scope, lease_id)
@@ -1415,4 +1415,84 @@ async fn filesystem_lease_store_persists_dispatching_begin_abort_and_consume() {
         CapabilityLeaseStatus::Consumed,
         "Consumed status must survive store reload after consume-from-Dispatching"
     );
+}
+
+/// KERN-04: When the default `new` store is used with a backend that
+/// rejects `CasExpectation::Version(_)` with `Unsupported` (e.g.
+/// `DiskFilesystem`), `claim()` must fail closed — it must NOT silently
+/// downgrade to `CasExpectation::Any`. The downgrade is only permitted for
+/// stores explicitly constructed via `new_local_single_process`.
+#[tokio::test]
+async fn default_store_fails_closed_on_unsupported_cas_version() {
+    let fs = engine_filesystem();
+    let context = execution_context(CapabilitySet::default());
+    let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
+    let fingerprint = InvocationFingerprint::for_dispatch(
+        &context.resource_scope,
+        &descriptor.id,
+        &ResourceEstimate::default(),
+        &serde_json::json!({"message": "approved"}),
+    )
+    .unwrap();
+    let mut grant = grant_for(
+        descriptor.id.clone(),
+        Principal::Extension(context.extension_id.clone()),
+        vec![EffectKind::DispatchCapability],
+    );
+    grant.constraints.max_invocations = Some(1);
+    let mut lease = CapabilityLease::new(context.resource_scope.clone(), grant);
+    lease.invocation_fingerprint = Some(fingerprint.clone());
+    let lease_id = lease.grant.id;
+
+    // Default `new` — fail-closed on non-CAS backends for Version expectations.
+    let store = CapabilityLeaseStore::new(Arc::clone(&fs));
+    // Issue uses CasExpectation::Any — should succeed even on DiskFilesystem.
+    store.issue(lease).await.unwrap();
+
+    // claim() uses CasExpectation::Version — DiskFilesystem returns
+    // Unsupported. The default store must fail closed, NOT downgrade to Any.
+    let result = store
+        .claim(&context.resource_scope, lease_id, &fingerprint)
+        .await;
+    assert!(
+        matches!(result, Err(CapabilityLeaseError::Persistence { .. })),
+        "default store must fail closed when CAS Version is unsupported, got: {result:?}"
+    );
+}
+
+/// KERN-04 companion: `new_local_single_process` explicitly opts into the
+/// `CasExpectation::Any` fallback for single-process local-disk backends, so
+/// `claim()` succeeds on `DiskFilesystem`.
+#[tokio::test]
+async fn local_single_process_store_allows_cas_fallback_on_disk() {
+    let fs = engine_filesystem();
+    let context = execution_context(CapabilitySet::default());
+    let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
+    let fingerprint = InvocationFingerprint::for_dispatch(
+        &context.resource_scope,
+        &descriptor.id,
+        &ResourceEstimate::default(),
+        &serde_json::json!({"message": "approved"}),
+    )
+    .unwrap();
+    let mut grant = grant_for(
+        descriptor.id.clone(),
+        Principal::Extension(context.extension_id.clone()),
+        vec![EffectKind::DispatchCapability],
+    );
+    grant.constraints.max_invocations = Some(1);
+    let mut lease = CapabilityLease::new(context.resource_scope.clone(), grant);
+    lease.invocation_fingerprint = Some(fingerprint.clone());
+    let lease_id = lease.grant.id;
+
+    // Explicit single-process local-disk opt-in.
+    let store = CapabilityLeaseStore::new_local_single_process(Arc::clone(&fs));
+    store.issue(lease).await.unwrap();
+
+    // claim() on DiskFilesystem succeeds via the explicit fallback.
+    let claimed = store
+        .claim(&context.resource_scope, lease_id, &fingerprint)
+        .await
+        .unwrap();
+    assert_eq!(claimed.status, CapabilityLeaseStatus::Claimed);
 }
