@@ -86,11 +86,19 @@ mod tests {
                 name: None,
                 tool_calls: None,
             },
+            ChatCompletionMessage {
+                role: "assistant".to_string(),
+                content: Some(MessageContent::Text("Hi".to_string())),
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+            },
         ];
         let result = flatten_tool_messages(messages);
-        assert_eq!(result.len(), 2);
+        assert_eq!(result.len(), 3);
         assert_eq!(result[0].role, "system");
         assert_eq!(result[1].role, "user");
+        assert_eq!(result[2].role, "assistant");
     }
 
     #[test]
@@ -278,58 +286,6 @@ mod tests {
         assert_eq!(first_result, "Tool result from search: found");
         let second_result = result[1].content.as_ref().unwrap().as_text().unwrap();
         assert_eq!(second_result, "Tool result from fetch: fetched");
-    }
-
-    #[test]
-    fn flatten_applied_on_text_only_path() {
-        let messages = vec![
-            ChatCompletionMessage {
-                role: "user".to_string(),
-                content: Some(MessageContent::Text("run it".to_string())),
-                tool_call_id: None,
-                name: None,
-                tool_calls: None,
-            },
-            ChatCompletionMessage {
-                role: "tool".to_string(),
-                content: Some(MessageContent::Text("ok".to_string())),
-                tool_call_id: Some("call_1".to_string()),
-                name: Some("run_cmd".to_string()),
-                tool_calls: None,
-            },
-        ];
-        let flattened = flatten_tool_messages(messages);
-        assert_eq!(flattened.len(), 2);
-        assert_eq!(flattened[1].role, "user");
-        let text = flattened[1]
-            .content
-            .as_ref()
-            .and_then(|c| c.as_text())
-            .unwrap();
-        assert_eq!(text, "Tool result from run_cmd: ok");
-    }
-
-    #[test]
-    fn no_flatten_when_no_tool_messages() {
-        let messages = vec![
-            ChatCompletionMessage {
-                role: "user".to_string(),
-                content: Some(MessageContent::Text("hi".to_string())),
-                tool_call_id: None,
-                name: None,
-                tool_calls: None,
-            },
-            ChatCompletionMessage {
-                role: "assistant".to_string(),
-                content: Some(MessageContent::Text("hello".to_string())),
-                tool_call_id: None,
-                name: None,
-                tool_calls: None,
-            },
-        ];
-        let result = flatten_tool_messages(messages);
-        assert_eq!(result[0].role, "user");
-        assert_eq!(result[1].role, "assistant");
     }
 
     fn tool_call(id: &str, name: &str, arguments: &str) -> ChatCompletionToolCall {

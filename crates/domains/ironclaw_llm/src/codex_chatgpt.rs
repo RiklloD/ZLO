@@ -2139,28 +2139,6 @@ data: {"response":{"usage":{"input_tokens":20,"output_tokens":15}}}
     }
 
     #[tokio::test]
-    async fn test_parse_sse_stream_data_only_type_field_response() {
-        let stream = stream::iter(vec![
-            Ok(Bytes::from_static(
-                b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n",
-            )),
-            Ok(Bytes::from_static(
-                b"data: {\"type\":\"response.output_text.delta\",\"delta\":\" world\"}\n\n",
-            )),
-            Ok(Bytes::from_static(
-                b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n",
-            )),
-        ]);
-
-        let result = CodexChatGptProvider::parse_sse_stream(stream, Duration::from_secs(1), None)
-            .await
-            .unwrap();
-        assert_eq!(result.text, "Hello world");
-        assert_eq!(result.input_tokens, 3);
-        assert_eq!(result.output_tokens, 2);
-    }
-
-    #[tokio::test]
     async fn test_parse_sse_done_marker_stops_parsing_after_completed() {
         // `[DONE]` stops parsing and ignores later events, but only AFTER a
         // terminal `response.completed`. With the completion present, the

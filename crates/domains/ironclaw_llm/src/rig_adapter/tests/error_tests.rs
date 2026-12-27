@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::is_auth_error_message;
 
 #[test]
 fn map_rig_error_auth_401_unauthorized() {

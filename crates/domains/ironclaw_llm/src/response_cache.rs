@@ -115,11 +115,6 @@ impl CachedProvider {
         self.total_hit_count.load(Ordering::Relaxed)
     }
 
-    /// Clear all cached entries.
-    pub fn clear(&self) {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-
     /// Emit a cache statistics log line if `req_no` is a multiple of
     /// [`STATS_LOG_EVERY_N`]. `total_hits` must come from the `total_hit_count`
     /// atomic so it accurately reflects hits that occurred on since-evicted
@@ -381,10 +376,6 @@ impl LlmProvider for CachedProvider {
         // Entries for the old model remain valid: if we switch back, they will be
         // hit again rather than wasted. Natural TTL / LRU eviction cleans them up.
         self.inner.set_model(model)
-    }
-
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
     }
 }
 
@@ -876,18 +867,6 @@ mod tests {
         stub.set_failing(false);
         cached.complete(simple_request()).await.unwrap();
         assert_eq!(cached.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn clear_empties_cache() {
-        let stub = Arc::new(StubLlm::new("cached response"));
-        let cached = CachedProvider::new(stub.clone(), ResponseCacheConfig::default());
-
-        cached.complete(simple_request()).await.unwrap();
-        assert_eq!(cached.len(), 1);
-
-        cached.clear();
-        assert!(cached.is_empty());
     }
 
     #[tokio::test]

@@ -4,18 +4,13 @@
 
 use super::*;
 use rig::completion::CompletionError;
-use rig::streaming::{RawStreamingChoice, RawStreamingToolCall, StreamingCompletionResponse};
+use rig::streaming::StreamingCompletionResponse;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 const LOOPBACK_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
-
-fn with_native_streaming<M: CompletionModel>(mut adapter: RigAdapter<M>) -> RigAdapter<M> {
-    adapter.native_streaming = true;
-    adapter
-}
 
 async fn capture_one_http_request() -> (String, oneshot::Receiver<String>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

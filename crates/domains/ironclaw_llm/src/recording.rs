@@ -1412,10 +1412,6 @@ impl LlmProvider for RecordingLlm {
     fn set_model(&self, model: &str) -> Result<(), LlmError> {
         self.inner.set_model(model)
     }
-
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
-    }
 }
 
 #[cfg(test)]
@@ -1637,32 +1633,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn captures_text_response_correctly() {
-        let stub = Arc::new(StubLlm::new("test response"));
-        let recorder = make_recorder(stub);
-
-        let request = CompletionRequest::new(vec![ChatMessage::user("question")]);
-        recorder.complete(request).await.unwrap();
-
-        let steps = recorder.steps.lock().await;
-        // user_input + text
-        assert_eq!(steps.len(), 2);
-        match &steps[1].response {
-            TraceResponse::Text {
-                content,
-                input_tokens,
-                output_tokens,
-                ..
-            } => {
-                assert_eq!(content, "test response");
-                // StubLlm returns 0s for tokens, which is fine
-                let _ = (*input_tokens, *output_tokens);
-            }
-            _ => panic!("Expected Text response"),
-        }
-    }
-
-    #[tokio::test]
     async fn complete_flushes_incrementally_without_explicit_flush() {
         // The serve/run turn path never holds the recorder handle to call
         // `flush()` at shutdown, and the process is signalled (not gracefully
@@ -1755,6 +1725,7 @@ mod tests {
             &std::fs::read_to_string(path).expect("tool trace is flushed incrementally"),
         )
         .expect("tool trace parses");
+        assert_eq!(trace.steps.len(), 2, "user_input step and response");
         assert!(matches!(
             &trace.steps.last().expect("recorded response").response,
             TraceResponse::Text { content, .. } if content == "tool-aware answer"
@@ -1881,20 +1852,6 @@ mod tests {
             &trace.steps.last().expect("recorded response").response,
             TraceResponse::Text { content, .. } if content == "tool answer"
         ));
-    }
-
-    #[tokio::test]
-    async fn captures_tool_calls_response() {
-        let stub = Arc::new(StubLlm::new("tool result"));
-        let recorder = make_recorder(stub);
-
-        // complete_with_tools on StubLlm returns text, not tool_calls.
-        // But we can still verify the recording captures it as text.
-        let request = ToolCompletionRequest::new(vec![ChatMessage::user("use a tool")], vec![]);
-        recorder.complete_with_tools(request).await.unwrap();
-
-        let steps = recorder.steps.lock().await;
-        assert_eq!(steps.len(), 2); // user_input + text (StubLlm doesn't return tool_calls)
     }
 
     #[tokio::test]
@@ -2402,7 +2359,6 @@ mod tests {
         let hint_text = hint.last_user_message_contains.as_deref().unwrap();
         // Must be valid UTF-8 and not longer than 80 bytes
         assert!(hint_text.len() <= 80);
-        assert!(hint_text.is_ascii() || hint_text.chars().count() > 0);
     }
 
     #[test]
@@ -2497,21 +2453,6 @@ mod tests {
         assert_eq!(coerce_python_repr_to_json("{'flag': '🚀'}"), None);
         // Sanity: an empty string still returns None for an unrelated reason.
         assert_eq!(coerce_python_repr_to_json(""), None);
-    }
-
-    #[test]
-    fn redact_url_scrubs_userinfo() {
-        let url = "https://user:pat_secret@api.example.com/v1/repos";
-        let redacted = redact_url(url);
-        assert!(
-            !redacted.contains("pat_secret"),
-            "password leaked: {redacted}"
-        );
-        assert!(!redacted.contains("user@"), "username leaked: {redacted}");
-        assert!(
-            redacted.contains("api.example.com"),
-            "host lost: {redacted}"
-        );
     }
 
     #[test]
@@ -2635,14 +2576,7 @@ mod tests {
     fn redact_url_strips_stale_at_from_userinfo() {
         let url = "https://user:pat_secret@api.example.com/v1/repos";
         let redacted = redact_url(url);
-        assert!(
-            !redacted.contains('@'),
-            "stale @ separator should be removed: {redacted}"
-        );
-        assert!(
-            redacted.starts_with("https://api.example.com"),
-            "host should follow scheme directly: {redacted}"
-        );
+        assert_eq!(redacted, "https://api.example.com/v1/repos");
     }
 
     #[tokio::test]

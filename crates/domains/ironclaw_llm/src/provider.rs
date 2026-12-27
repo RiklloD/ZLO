@@ -784,15 +784,6 @@ pub fn generate_tool_call_id(seed_a: usize, seed_b: usize) -> String {
     buf.iter().map(|&b| b as char).collect::<String>()
 }
 
-/// Result of a tool execution to send back to the LLM.
-#[derive(Debug, Clone)]
-pub struct ToolResult {
-    pub tool_call_id: String,
-    pub name: String,
-    pub content: String,
-    pub is_error: bool,
-}
-
 /// Request for a completion with tool use.
 #[derive(Debug, Clone)]
 pub struct ToolCompletionRequest {
@@ -1111,12 +1102,6 @@ pub trait LlmProvider: Send + Sync {
             provider: "unknown".to_string(),
             reason: "Runtime model switching not supported by this provider".to_string(),
         })
-    }
-
-    /// Calculate cost for a completion.
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        let (input_cost, output_cost) = self.cost_per_token();
-        input_cost * Decimal::from(input_tokens) + output_cost * Decimal::from(output_tokens)
     }
 
     /// Cost multiplier for cache-creation tokens (Anthropic prompt caching).
@@ -1553,30 +1538,6 @@ mod tests {
     }
 
     #[test]
-    fn generate_tool_call_id_is_deterministic_for_same_seeds() {
-        let pairs = [
-            (0usize, 0usize),
-            (1usize, 2usize),
-            (123usize, 456usize),
-            (usize::MAX, 0usize),
-        ];
-
-        for (a, b) in pairs {
-            let id1 = generate_tool_call_id(a, b);
-            let id2 = generate_tool_call_id(a, b);
-            let id3 = generate_tool_call_id(a, b);
-            assert_eq!(
-                id1, id2,
-                "tool-call ID must be deterministic for seeds ({a}, {b})"
-            );
-            assert_eq!(
-                id2, id3,
-                "tool-call ID must be deterministic across multiple calls for seeds ({a}, {b})"
-            );
-        }
-    }
-
-    #[test]
     fn generate_tool_call_id_differs_for_different_seeds_in_small_sample() {
         let seed_pairs = [
             (0usize, 1usize),
@@ -1680,52 +1641,6 @@ mod tests {
             err.to_string().contains("url"),
             "expected error to mention missing url, got: {err}"
         );
-    }
-
-    #[test]
-    fn test_sanitize_preserves_valid_pairs() {
-        let tc = ToolCall {
-            id: "call_1".to_string(),
-            name: "echo".to_string(),
-            arguments: serde_json::json!({}),
-            reasoning: None,
-            signature: None,
-            arguments_parse_error: None,
-        };
-        let mut messages = vec![
-            ChatMessage::user("hello"),
-            ChatMessage::assistant_with_tool_calls(None, vec![tc]),
-            ChatMessage::tool_result("call_1", "echo", "result"),
-        ];
-        sanitize_tool_messages(&mut messages);
-        assert_eq!(messages[2].role, Role::Tool);
-        assert_eq!(messages[2].tool_call_id, Some("call_1".to_string()));
-    }
-
-    #[test]
-    fn test_sanitize_rewrites_orphaned_tool_result() {
-        let mut messages = vec![
-            ChatMessage::user("hello"),
-            ChatMessage::assistant("I'll use a tool"),
-            ChatMessage::tool_result("call_missing", "search", "some result"),
-        ];
-        sanitize_tool_messages(&mut messages);
-        assert_eq!(messages[2].role, Role::User);
-        assert!(messages[2].content.contains("[Tool `search` returned:"));
-        assert!(messages[2].tool_call_id.is_none());
-        assert!(messages[2].name.is_none());
-    }
-
-    #[test]
-    fn test_sanitize_handles_no_tool_messages() {
-        let mut messages = vec![
-            ChatMessage::system("prompt"),
-            ChatMessage::user("hello"),
-            ChatMessage::assistant("hi"),
-        ];
-        let original_len = messages.len();
-        sanitize_tool_messages(&mut messages);
-        assert_eq!(messages.len(), original_len);
     }
 
     #[test]

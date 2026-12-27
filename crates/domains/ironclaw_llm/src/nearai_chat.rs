@@ -37,17 +37,6 @@ use crate::session::SessionManager;
 use crate::tool_schema::{ToolSchemaPolicy, shape_tool_schema};
 use ironclaw_common::llm_costs as costs;
 
-/// Information about an available model from NEAR AI API.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelInfo {
-    /// Model identifier.
-    #[serde(alias = "id", alias = "model")]
-    pub name: String,
-    /// Optional provider name.
-    #[serde(default)]
-    pub provider: Option<String>,
-}
-
 /// Parse a NEAR AI `/models` response body into provider-neutral catalog entries.
 ///
 /// Accepts `{models: [...]}`, `{data: [...]}`, or a bare `[...]` array, and
@@ -247,18 +236,6 @@ fn is_public_nearai_model_catalog(base_url: &str) -> bool {
 
 /// Default NEAR AI model used when no model is configured.
 pub const DEFAULT_MODEL: &str = "deepseek-ai/DeepSeek-V4-Flash";
-
-/// Fallback model list used by the setup wizard when the `/models` API is
-/// unreachable. Returns `(model_id, display_label)` pairs.
-pub fn default_models() -> Vec<(String, String)> {
-    vec![
-        (DEFAULT_MODEL.into(), "DeepSeek V4 Flash (default)".into()),
-        (
-            "Qwen/Qwen3-32B".into(),
-            "Qwen 3 32B (smaller, faster)".into(),
-        ),
-    ]
-}
 
 /// NEAR AI provider (Chat Completions API, dual auth).
 pub struct NearAiChatProvider {
@@ -795,22 +772,6 @@ impl NearAiChatProvider {
         Ok(parsed)
     }
 
-    /// Fetch available models from the NEAR AI API.
-    ///
-    /// Handles session renewal on 401 (same pattern as `send_request`).
-    /// Supports multiple response formats: `{models: [...]}`, `{data: [...]}`, and plain array.
-    pub async fn list_models_full(&self) -> Result<Vec<ModelInfo>, LlmError> {
-        Ok(self
-            .list_model_catalog_full()
-            .await?
-            .into_iter()
-            .map(|model| ModelInfo {
-                name: model.id,
-                provider: None,
-            })
-            .collect())
-    }
-
     async fn list_model_catalog_full(&self) -> Result<Vec<DiscoveredModel>, LlmError> {
         match self.list_model_catalog_inner().await {
             Ok(models) => Ok(models),
@@ -1244,8 +1205,8 @@ impl LlmProvider for NearAiChatProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        let models = self.list_models_full().await?;
-        Ok(models.into_iter().map(|m| m.name).collect())
+        let models = self.list_model_catalog_full().await?;
+        Ok(models.into_iter().map(|model| model.id).collect())
     }
 
     async fn list_model_catalog(&self) -> Result<Vec<DiscoveredModel>, LlmError> {
@@ -1336,34 +1297,6 @@ impl Serialize for MessageContent {
     }
 }
 
-impl<'de> Deserialize<'de> for MessageContent {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de;
-        use serde_json::Value;
-
-        let val = Value::deserialize(deserializer)?;
-        match val {
-            Value::String(s) => Ok(MessageContent::Text(s)),
-            Value::Array(arr) => Ok(MessageContent::Text(
-                // For deserialization (responses), we only need the text content
-                arr.iter()
-                    .find_map(|v| {
-                        if v.get("type")?.as_str()? == "text" {
-                            v.get("text")?.as_str().map(String::from)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_default(),
-            )),
-            Value::Null => Ok(MessageContent::Text(String::new())),
-            _ => Err(de::Error::custom(
-                "expected string, array, or null for content",
-            )),
-        }
-    }
-}
-
 impl MessageContent {
     fn as_text(&self) -> Option<&str> {
         match self {
@@ -1374,7 +1307,7 @@ impl MessageContent {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct ChatCompletionMessage {
     role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1661,9 +1594,6 @@ struct ChatCompletionOutputOptions {
 
 #[derive(Debug, Deserialize)]
 struct ChatCompletionResponse {
-    #[allow(dead_code)]
-    #[serde(default)]
-    id: Option<String>,
     choices: Vec<ChatCompletionChoice>,
     #[serde(default)]
     usage: Option<ChatCompletionUsage>,
@@ -1677,8 +1607,6 @@ struct ChatCompletionChoice {
 
 #[derive(Debug, Deserialize)]
 struct ChatCompletionResponseMessage {
-    #[allow(dead_code)]
-    role: String,
     content: Option<String>,
     /// Some models return chain-of-thought reasoning here instead of in
     /// `content`. vLLM/SGLang backends (used by NEAR AI) return the field
@@ -1694,7 +1622,6 @@ struct ChatCompletionResponseMessage {
 struct ChatCompletionToolCall {
     id: String,
     #[serde(rename = "type")]
-    #[allow(dead_code)]
     call_type: String,
     function: ChatCompletionToolCallFunction,
 }
@@ -1770,9 +1697,6 @@ struct ChatCompletionStreamToolCall {
     index: usize,
     #[serde(default)]
     id: Option<String>,
-    #[allow(dead_code)]
-    #[serde(default, rename = "type")]
-    call_type: Option<String>,
     #[serde(default)]
     function: Option<ChatCompletionStreamToolFunction>,
 }
@@ -2123,15 +2047,8 @@ mod tests {
             api_key: Some(secrecy::SecretString::from("test-key".to_string())),
             cheap_model: None,
             fallback_model: None,
-            max_retries: 0,
-            circuit_breaker_threshold: None,
-            circuit_breaker_recovery_secs: 30,
-            response_cache_enabled: false,
-            response_cache_ttl_secs: 3600,
-            response_cache_max_entries: 1000,
             failover_cooldown_secs: 300,
             failover_cooldown_threshold: 3,
-            smart_routing_cascade: true,
             unsupported_params,
         }
     }
@@ -3247,30 +3164,6 @@ data: [DONE]
     }
 
     #[test]
-    fn context_length_error_detects_provider_longer_than_context_wording() {
-        let body = r#"{"error":{"message":"Provider failed for model 'Qwen/Qwen3.6-35B-A3B-FP8': The input (314325 tokens) is longer than the model's context length (262144 tokens).","type":"invalid_request_error"}}"#;
-        match crate::error::context_length_error(400, body) {
-            Some(LlmError::ContextLengthExceeded { used, limit }) => {
-                assert_eq!(used, 314325);
-                assert_eq!(limit, 262144);
-            }
-            other => panic!("expected context-length error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn context_length_error_detects_provider_prompt_too_long_wording() {
-        let body = r#"{"error":{"message":"Provider failed for model 'anthropic/claude-sonnet-4-5': prompt is too long: 234872 tokens > 200000 maximum","type":"invalid_request_error","param":null,"code":null}}"#;
-        match crate::error::context_length_error(400, body) {
-            Some(LlmError::ContextLengthExceeded { used, limit }) => {
-                assert_eq!(used, 234872);
-                assert_eq!(limit, 200000);
-            }
-            other => panic!("expected context-length error, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn context_length_error_does_not_treat_all_bad_requests_as_overflow() {
         let body = r#"{"error":{"message":"invalid tool schema"}}"#;
         assert!(crate::error::context_length_error(400, body).is_none());
@@ -4274,18 +4167,6 @@ data: [DONE]
         assert_eq!(tool_calls.len(), 1);
     }
 
-    /// Smoke test: non-empty reasoning content produces a trace event on the
-    /// dedicated `ironclaw_llm::reasoning` target.
-    #[test]
-    #[tracing_test::traced_test]
-    fn reasoning_content_emits_trace_event() {
-        emit_reasoning_trace(Some("step 1: weigh the options carefully"));
-        assert!(
-            logs_contain("step 1: weigh the options carefully"),
-            "expected reasoning emission to appear in captured logs"
-        );
-    }
-
     /// Empty and absent reasoning emit nothing — subscribers shouldn't see
     /// noise events for responses where no reasoning was returned.
     #[test]
@@ -4656,45 +4537,6 @@ data: [DONE]
         assert!(parameters.get("properties").is_some());
     }
 
-    // -- ModelInfo serde alias tests ------------------------------------------
-
-    #[test]
-    fn test_model_info_deserialize_with_name_field() {
-        let json = r#"{"name": "claude-3-5-sonnet"}"#;
-        let info: ModelInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(info.name, "claude-3-5-sonnet");
-        assert!(info.provider.is_none());
-    }
-
-    #[test]
-    fn test_model_info_deserialize_with_id_alias() {
-        let json = r#"{"id": "gpt-4o", "provider": "openai"}"#;
-        let info: ModelInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(info.name, "gpt-4o");
-        assert_eq!(info.provider, Some("openai".to_string()));
-    }
-
-    #[test]
-    fn test_model_info_deserialize_with_model_alias() {
-        let json = r#"{"model": "llama-3.1-70b"}"#;
-        let info: ModelInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(info.name, "llama-3.1-70b");
-    }
-
-    #[test]
-    fn test_model_info_roundtrip_serializes_as_name() {
-        let info = ModelInfo {
-            name: "test-model".to_string(),
-            provider: Some("nearai".to_string()),
-        };
-        let json = serde_json::to_value(&info).unwrap();
-        // Serialization always uses the field name "name", not the aliases
-        assert_eq!(json["name"], "test-model");
-        assert_eq!(json["provider"], "nearai");
-        assert!(json.get("id").is_none());
-        assert!(json.get("model").is_none());
-    }
-
     // -- ChatCompletionRequest serialization ----------------------------------
 
     #[test]
@@ -4948,7 +4790,6 @@ data: [DONE]
             }
         });
         let resp: ChatCompletionResponse = serde_json::from_value(json).unwrap();
-        assert_eq!(resp.id, Some("chatcmpl-abc123".to_string()));
         assert_eq!(resp.choices.len(), 1);
         assert_eq!(resp.choices[0].message.content, Some("Hello!".to_string()));
         assert_eq!(resp.choices[0].finish_reason, Some("stop".to_string()));
@@ -4960,7 +4801,7 @@ data: [DONE]
 
     #[test]
     fn test_response_deserialize_missing_optional_fields() {
-        // Minimal response: no id, no usage, no finish_reason
+        // Minimal response: no usage, no finish_reason
         let json = serde_json::json!({
             "choices": [{
                 "message": {
@@ -4971,7 +4812,6 @@ data: [DONE]
             }]
         });
         let resp: ChatCompletionResponse = serde_json::from_value(json).unwrap();
-        assert!(resp.id.is_none());
         assert!(resp.usage.is_none());
         assert!(resp.choices[0].finish_reason.is_none());
     }
@@ -5304,18 +5144,6 @@ data: [DONE]
     }
 
     #[test]
-    fn test_usage_without_details_still_parses_token_counts() {
-        let json = r#"{
-            "prompt_tokens": 10,
-            "completion_tokens": 5,
-            "total_tokens": 15
-        }"#;
-        let usage: ChatCompletionUsage = serde_json::from_str(json).unwrap();
-        assert_eq!(parse_usage(Some(&usage)), (10, 5));
-        assert_eq!(parse_cached_tokens(Some(&usage)), None);
-    }
-
-    #[test]
     fn test_usage_deserialize_empty_object() {
         let json = "{}";
         let usage: ChatCompletionUsage = serde_json::from_str(json).unwrap();
@@ -5369,33 +5197,6 @@ data: [DONE]
         assert_eq!(
             provider.api_url("chat/completions"),
             "http://example.com/api/proxy/v1/chat/completions"
-        );
-    }
-
-    /// The default request budget must leave room for the shared connection
-    /// handshake cap; streaming then applies it as a progress/idle budget.
-    #[test]
-    fn default_request_timeout_exceeds_connect_timeout() {
-        const {
-            assert!(
-                crate::config::CONNECT_TIMEOUT_SECS < crate::config::DEFAULT_REQUEST_TIMEOUT_SECS,
-                "the request budget must exceed the connection timeout",
-            );
-        }
-    }
-
-    /// Builder-config smoke test: provider constructs successfully with the
-    /// default timeout and the hardened client options (connect timeout,
-    /// keepalive) applied. reqwest does not expose builder values for readback,
-    /// so this asserts a successful build rather than the individual settings.
-    #[test]
-    fn nearai_provider_builds_with_default_timeout() {
-        let cfg = test_nearai_config("http://example.com/v1");
-        let result = NearAiChatProvider::new(cfg, test_session());
-        assert!(
-            result.is_ok(),
-            "NearAiChatProvider::new should succeed with default timeout: {:?}",
-            result.err()
         );
     }
 }

@@ -435,10 +435,6 @@ impl LlmProvider for SuccessfulFallbackLlm {
         self.inner.set_model(model)
     }
 
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         self.inner.cache_write_multiplier()
     }
@@ -535,10 +531,6 @@ impl LlmProvider for ParkingLlm {
 
     fn set_model(&self, model: &str) -> Result<(), LlmError> {
         self.inner.set_model(model)
-    }
-
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
     }
 
     fn cache_write_multiplier(&self) -> Decimal {
@@ -648,10 +640,6 @@ impl LlmProvider for StreamingToolCallsLlm {
         self.inner.set_model(model)
     }
 
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         self.inner.cache_write_multiplier()
     }
@@ -745,10 +733,6 @@ impl LlmProvider for DelayedLlm {
 
     fn set_model(&self, model: &str) -> Result<(), LlmError> {
         self.inner.set_model(model)
-    }
-
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
     }
 
     fn cache_write_multiplier(&self) -> Decimal {
@@ -1035,10 +1019,6 @@ impl LlmProvider for RecordingLlm {
         self.inner.set_model(model)
     }
 
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         self.inner.cache_write_multiplier()
     }
@@ -1251,10 +1231,6 @@ impl LlmProvider for RecoverableFailureLlm {
 
     fn set_model(&self, model: &str) -> Result<(), LlmError> {
         self.inner.set_model(model)
-    }
-
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
     }
 
     fn cache_write_multiplier(&self) -> Decimal {

@@ -19,7 +19,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use regex::Regex;
@@ -56,16 +55,6 @@ impl Tier {
             16..=40 => Tier::Standard,
             41..=65 => Tier::Pro,
             _ => Tier::Frontier,
-        }
-    }
-
-    /// Get a representative score for this tier (used when score is not computed).
-    pub fn to_score(self) -> u32 {
-        match self {
-            Tier::Flash => 8,
-            Tier::Standard => 28,
-            Tier::Pro => 52,
-            Tier::Frontier => 80,
         }
     }
 
@@ -496,29 +485,6 @@ fn score_complexity_internal(
     let mut hints = Vec::new();
     let mut components = HashMap::new();
 
-    // Check for explicit tier hint (e.g. "[tier:flash]")
-    if let Some(caps) = RE_TIER_HINT.captures(prompt) {
-        let tier_str = caps.get(1).expect("capture group 1 exists").as_str(); // safety: RE_TIER_HINT has group 1
-        let tier = match tier_str.to_lowercase().as_str() {
-            "flash" => Tier::Flash,
-            "standard" => Tier::Standard,
-            "pro" => Tier::Pro,
-            "frontier" => Tier::Frontier,
-            // The regex only captures valid tiers, so this is defensive.
-            other => {
-                tracing::error!(tier = %other, "Unexpected tier in hint despite regex constraint");
-                Tier::Standard
-            }
-        };
-        hints.push(format!("Explicit tier hint: {tier}"));
-        return ScoreBreakdown {
-            total: tier.to_score(),
-            tier,
-            components,
-            hints,
-        };
-    }
-
     // Token estimate (based on char count): <20 chars = 0, >=520 chars = 100
     let char_count = prompt.len();
     let token_score = ((char_count as i32 - 20).max(0) as f32 / 5.0).min(100.0) as u32;
@@ -707,34 +673,6 @@ impl Default for SmartRoutingConfig {
     }
 }
 
-/// Atomic counters for routing observability.
-struct SmartRoutingStats {
-    total_requests: AtomicU64,
-    cheap_requests: AtomicU64,
-    primary_requests: AtomicU64,
-    cascade_escalations: AtomicU64,
-}
-
-impl SmartRoutingStats {
-    fn new() -> Self {
-        Self {
-            total_requests: AtomicU64::new(0),
-            cheap_requests: AtomicU64::new(0),
-            primary_requests: AtomicU64::new(0),
-            cascade_escalations: AtomicU64::new(0),
-        }
-    }
-}
-
-/// Snapshot of routing statistics for external consumption.
-#[derive(Debug, Clone)]
-pub struct SmartRoutingSnapshot {
-    pub total_requests: u64,
-    pub cheap_requests: u64,
-    pub primary_requests: u64,
-    pub cascade_escalations: u64,
-}
-
 /// Smart routing provider that classifies task complexity and routes to the appropriate model.
 ///
 /// - `complete()` — scores complexity across 13 dimensions, checks pattern overrides, then
@@ -747,7 +685,6 @@ pub struct SmartRoutingProvider {
     scorer_config: ScorerConfig,
     /// Pre-compiled domain regex (built once at construction time).
     domain_regex: Regex,
-    stats: SmartRoutingStats,
 }
 
 impl SmartRoutingProvider {
@@ -774,17 +711,6 @@ impl SmartRoutingProvider {
             config,
             scorer_config,
             domain_regex,
-            stats: SmartRoutingStats::new(),
-        }
-    }
-
-    /// Get a snapshot of routing statistics.
-    pub fn stats(&self) -> SmartRoutingSnapshot {
-        SmartRoutingSnapshot {
-            total_requests: self.stats.total_requests.load(Ordering::Relaxed),
-            cheap_requests: self.stats.cheap_requests.load(Ordering::Relaxed),
-            primary_requests: self.stats.primary_requests.load(Ordering::Relaxed),
-            cascade_escalations: self.stats.cascade_escalations.load(Ordering::Relaxed),
         }
     }
 
@@ -922,8 +848,6 @@ impl LlmProvider for SmartRoutingProvider {
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
-        self.stats.total_requests.fetch_add(1, Ordering::Relaxed);
-
         let complexity = self.classify(&request);
 
         match complexity {
@@ -932,7 +856,6 @@ impl LlmProvider for SmartRoutingProvider {
                     model = %self.cheap.model_name(),
                     "Smart routing: Simple task -> cheap model"
                 );
-                self.stats.cheap_requests.fetch_add(1, Ordering::Relaxed);
                 self.cheap.complete(request).await
             }
             TaskComplexity::Complex => {
@@ -940,7 +863,6 @@ impl LlmProvider for SmartRoutingProvider {
                     model = %self.primary.model_name(),
                     "Smart routing: Complex task -> primary model"
                 );
-                self.stats.primary_requests.fetch_add(1, Ordering::Relaxed);
                 self.primary.complete(request).await
             }
             TaskComplexity::Moderate => {
@@ -949,8 +871,6 @@ impl LlmProvider for SmartRoutingProvider {
                         model = %self.cheap.model_name(),
                         "Smart routing: Moderate task -> cheap model (cascade enabled)"
                     );
-                    self.stats.cheap_requests.fetch_add(1, Ordering::Relaxed);
-
                     let response = self.cheap.complete(request.clone()).await?;
 
                     if Self::response_is_uncertain(&response) {
@@ -959,10 +879,6 @@ impl LlmProvider for SmartRoutingProvider {
                             primary_model = %self.primary.model_name(),
                             "Smart routing: Escalating to primary (cheap model response uncertain)"
                         );
-                        self.stats
-                            .cascade_escalations
-                            .fetch_add(1, Ordering::Relaxed);
-                        self.stats.primary_requests.fetch_add(1, Ordering::Relaxed);
                         self.primary.complete(request).await
                     } else {
                         Ok(response)
@@ -973,7 +889,6 @@ impl LlmProvider for SmartRoutingProvider {
                         model = %self.cheap.model_name(),
                         "Smart routing: Moderate task -> cheap model (cascade disabled)"
                     );
-                    self.stats.cheap_requests.fetch_add(1, Ordering::Relaxed);
                     self.cheap.complete(request).await
                 }
             }
@@ -985,27 +900,17 @@ impl LlmProvider for SmartRoutingProvider {
         request: CompletionRequest,
         sink: Arc<dyn CompletionStreamSink>,
     ) -> Result<CompletionResponse, LlmError> {
-        self.stats.total_requests.fetch_add(1, Ordering::Relaxed);
-
         match self.classify(&request) {
-            TaskComplexity::Simple => {
-                self.stats.cheap_requests.fetch_add(1, Ordering::Relaxed);
-                self.cheap.complete_streaming(request, sink).await
-            }
-            TaskComplexity::Complex => {
-                self.stats.primary_requests.fetch_add(1, Ordering::Relaxed);
-                self.primary.complete_streaming(request, sink).await
-            }
+            TaskComplexity::Simple => self.cheap.complete_streaming(request, sink).await,
+            TaskComplexity::Complex => self.primary.complete_streaming(request, sink).await,
             TaskComplexity::Moderate if self.config.cascade_enabled => {
                 if !sink.supports_text_replacement() {
                     // A visible cheap-model stream cannot be retracted safely if
                     // the cascade escalates. Use the primary route so append-only
                     // callers still receive one coherent response.
-                    self.stats.primary_requests.fetch_add(1, Ordering::Relaxed);
                     return self.primary.complete_streaming(request, sink).await;
                 }
 
-                self.stats.cheap_requests.fetch_add(1, Ordering::Relaxed);
                 let response = self
                     .cheap
                     .complete_streaming(request.clone(), Arc::clone(&sink))
@@ -1014,10 +919,6 @@ impl LlmProvider for SmartRoutingProvider {
                     return Ok(response);
                 }
 
-                self.stats
-                    .cascade_escalations
-                    .fetch_add(1, Ordering::Relaxed);
-                self.stats.primary_requests.fetch_add(1, Ordering::Relaxed);
                 sink.replace_on_next_text_delta().await;
                 let response = self
                     .primary
@@ -1028,10 +929,7 @@ impl LlmProvider for SmartRoutingProvider {
                 }
                 response
             }
-            TaskComplexity::Moderate => {
-                self.stats.cheap_requests.fetch_add(1, Ordering::Relaxed);
-                self.cheap.complete_streaming(request, sink).await
-            }
+            TaskComplexity::Moderate => self.cheap.complete_streaming(request, sink).await,
         }
     }
 
@@ -1040,8 +938,6 @@ impl LlmProvider for SmartRoutingProvider {
         &self,
         request: ToolCompletionRequest,
     ) -> Result<ToolCompletionResponse, LlmError> {
-        self.stats.total_requests.fetch_add(1, Ordering::Relaxed);
-        self.stats.primary_requests.fetch_add(1, Ordering::Relaxed);
         tracing::trace!(
             model = %self.primary.model_name(),
             "Smart routing: Tool use -> primary model (always)"
@@ -1054,8 +950,6 @@ impl LlmProvider for SmartRoutingProvider {
         request: ToolCompletionRequest,
         sink: Arc<dyn CompletionStreamSink>,
     ) -> Result<ToolCompletionResponse, LlmError> {
-        self.stats.total_requests.fetch_add(1, Ordering::Relaxed);
-        self.stats.primary_requests.fetch_add(1, Ordering::Relaxed);
         self.primary
             .complete_with_tools_streaming(request, sink)
             .await
@@ -1102,10 +996,6 @@ impl LlmProvider for SmartRoutingProvider {
     fn set_model(&self, model: &str) -> Result<(), LlmError> {
         self.primary.set_model(model)
     }
-
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.primary.calculate_cost(input_tokens, output_tokens)
-    }
 }
 
 #[cfg(test)]
@@ -1114,7 +1004,7 @@ mod tests {
     use crate::ChatMessage;
     use crate::testing::StubLlm;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     fn default_config() -> SmartRoutingConfig {
         SmartRoutingConfig::default()
@@ -1340,34 +1230,6 @@ mod tests {
             "Expected multi-dimensional boost, hints: {:?}",
             result.hints
         );
-    }
-
-    // -----------------------------------------------------------------------
-    // Score complexity: explicit tier hint
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn score_explicit_tier_hint_flash() {
-        let result = score_complexity("[tier:flash] This looks complex but override to flash");
-        assert_eq!(result.tier, Tier::Flash);
-        assert!(
-            result
-                .hints
-                .iter()
-                .any(|h| h.contains("Explicit tier hint"))
-        );
-    }
-
-    #[test]
-    fn score_explicit_tier_hint_frontier() {
-        let result = score_complexity("[tier:frontier] Simple question but I want the best");
-        assert_eq!(result.tier, Tier::Frontier);
-    }
-
-    #[test]
-    fn score_explicit_tier_hint_case_insensitive() {
-        let result = score_complexity("[tier:PRO] some message");
-        assert_eq!(result.tier, Tier::Pro);
     }
 
     // -----------------------------------------------------------------------
@@ -2008,40 +1870,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stats_increment_correctly() {
-        let primary = Arc::new(StubLlm::new("primary").with_model_name("primary"));
-        let cheap = Arc::new(StubLlm::new("cheap").with_model_name("cheap"));
-
-        let router = SmartRoutingProvider::new(
-            primary,
-            cheap,
-            SmartRoutingConfig {
-                cascade_enabled: false,
-                ..default_config()
-            },
-        );
-
-        // Simple → cheap (greeting pattern override)
-        router.complete(make_request("hello")).await.unwrap();
-        // Complex → primary (security audit pattern override → Frontier)
-        router
-            .complete(make_request("security audit review"))
-            .await
-            .unwrap();
-        // Tool use → primary
-        router
-            .complete_with_tools(make_tool_request())
-            .await
-            .unwrap();
-
-        let stats = router.stats();
-        assert_eq!(stats.total_requests, 3);
-        assert_eq!(stats.cheap_requests, 1);
-        assert_eq!(stats.primary_requests, 2);
-        assert_eq!(stats.cascade_escalations, 0);
-    }
-
-    #[tokio::test]
     async fn cascade_escalates_on_uncertain_response() {
         let primary = Arc::new(StubLlm::new("primary-response").with_model_name("primary"));
         let cheap = Arc::new(StubLlm::new("I'm not sure about that.").with_model_name("cheap"));
@@ -2065,9 +1893,6 @@ mod tests {
         assert_eq!(resp.content, "primary-response");
         assert_eq!(cheap.calls(), 1);
         assert_eq!(primary.calls(), 1);
-
-        let stats = router.stats();
-        assert_eq!(stats.cascade_escalations, 1);
     }
 
     #[tokio::test]
@@ -2095,9 +1920,6 @@ mod tests {
         assert!(resp.content.contains("Deployed successfully"));
         assert_eq!(cheap.calls(), 1);
         assert_eq!(primary.calls(), 0);
-
-        let stats = router.stats();
-        assert_eq!(stats.cascade_escalations, 0);
     }
 
     #[tokio::test]
@@ -2147,11 +1969,6 @@ mod tests {
         let sinks = cheap.sinks.lock().expect("stream sinks lock");
         assert_eq!(sinks.len(), 1);
         assert!(Arc::ptr_eq(&sinks[0], &sink));
-        let stats = router.stats();
-        assert_eq!(stats.total_requests, 1);
-        assert_eq!(stats.cheap_requests, 1);
-        assert_eq!(stats.primary_requests, 0);
-        assert_eq!(stats.cascade_escalations, 0);
     }
 
     #[tokio::test]
@@ -2198,11 +2015,6 @@ mod tests {
         let sinks = primary.sinks.lock().expect("stream sinks lock");
         assert_eq!(sinks.len(), 1);
         assert!(Arc::ptr_eq(&sinks[0], &sink));
-        let stats = router.stats();
-        assert_eq!(stats.total_requests, 1);
-        assert_eq!(stats.cheap_requests, 0);
-        assert_eq!(stats.primary_requests, 1);
-        assert_eq!(stats.cascade_escalations, 0);
     }
 
     #[tokio::test]
@@ -2248,11 +2060,6 @@ mod tests {
         let sinks = primary.sinks.lock().expect("stream sinks lock");
         assert_eq!(sinks.len(), 1);
         assert!(Arc::ptr_eq(&sinks[0], &sink));
-        let stats = router.stats();
-        assert_eq!(stats.total_requests, 1);
-        assert_eq!(stats.cheap_requests, 0);
-        assert_eq!(stats.primary_requests, 1);
-        assert_eq!(stats.cascade_escalations, 0);
     }
 
     #[tokio::test]
@@ -2282,10 +2089,6 @@ mod tests {
         );
         assert_eq!(primary.calls(), 1);
         assert_eq!(cheap.calls(), 0);
-        let stats = router.stats();
-        assert_eq!(stats.primary_requests, 1);
-        assert_eq!(stats.cheap_requests, 0);
-        assert_eq!(stats.cascade_escalations, 0);
     }
 
     #[tokio::test]
@@ -2354,7 +2157,6 @@ mod tests {
         assert_eq!(cheap.calls(), 1);
         assert_eq!(sink.replacements.load(Ordering::Relaxed), 0);
         assert_eq!(sink.finishes.load(Ordering::Relaxed), 0);
-        assert_eq!(router.stats().cascade_escalations, 0);
     }
 
     #[tokio::test]
@@ -2388,9 +2190,6 @@ mod tests {
         assert_eq!(primary.calls(), 0);
         assert_eq!(cheap.calls(), 1);
         assert_eq!(sink.replacements.load(Ordering::Relaxed), 0);
-        let stats = router.stats();
-        assert_eq!(stats.cheap_requests, 1);
-        assert_eq!(stats.cascade_escalations, 0);
     }
 
     #[tokio::test]
@@ -2462,6 +2261,18 @@ mod tests {
         // Tier hint → Flash → Simple → cheap model
         assert_eq!(cheap.calls(), 1);
         assert_eq!(primary.calls(), 0);
+
+        // Every tier, in any letter case, beats the pattern override.
+        for (prompt, expected) in [
+            (
+                "[tier:standard] security audit review",
+                TaskComplexity::Simple,
+            ),
+            ("[tier:PRO] security audit review", TaskComplexity::Moderate),
+            ("[tier:frontier] hello", TaskComplexity::Complex),
+        ] {
+            assert_eq!(router.classify(&make_request(prompt)), expected, "{prompt}");
+        }
     }
 
     #[tokio::test]

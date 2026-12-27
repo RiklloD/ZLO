@@ -21,8 +21,8 @@ use tokio::sync::RwLock;
 use crate::error::LlmError;
 use crate::provider::{
     ChatMessage, CompletionRequest, CompletionResponse, CompletionStreamSink, ContentPart,
-    FinishReason, LlmProvider, ModelMetadata, Role, ToolCall, ToolCompletionRequest,
-    ToolCompletionResponse, ToolDefinition, prompt_cache_key_from_metadata,
+    FinishReason, LlmProvider, Role, ToolCall, ToolCompletionRequest, ToolCompletionResponse,
+    ToolDefinition, prompt_cache_key_from_metadata,
 };
 
 /// OpenAI Codex Responses API provider.
@@ -652,11 +652,6 @@ impl LlmProvider for OpenAiCodexProvider {
         }
     }
 
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        let (input, output) = self.cost_per_token();
-        input * Decimal::from(input_tokens) + output * Decimal::from(output_tokens)
-    }
-
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
         self.complete_inner(request, None).await
     }
@@ -689,13 +684,6 @@ impl LlmProvider for OpenAiCodexProvider {
             Some(endpoint) => endpoint.fetch_models().await,
             None => Ok(plan_models(&self.model).await),
         }
-    }
-
-    async fn model_metadata(&self) -> Result<ModelMetadata, LlmError> {
-        Ok(ModelMetadata {
-            id: self.model.clone(),
-            context_length: None,
-        })
     }
 
     fn set_model(&self, _model: &str) -> Result<(), LlmError> {
@@ -2410,7 +2398,6 @@ data: {"type":"response.output_item.done","item":{"type":"function_call","id":"f
         let provider = provider.unwrap();
         assert_eq!(provider.model_name(), "gpt-5.3-codex");
         assert_eq!(provider.cost_per_token(), (Decimal::ZERO, Decimal::ZERO));
-        assert_eq!(provider.calculate_cost(1000, 500), Decimal::ZERO);
     }
 
     #[tokio::test]

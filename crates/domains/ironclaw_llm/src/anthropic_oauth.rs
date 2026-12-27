@@ -88,17 +88,6 @@ fn parse_oauth_access_token(json: &str) -> Option<String> {
     }
     Some(token.to_string())
 }
-/// Map an HTTP error status + response body to a context-length error when it
-/// indicates the prompt exceeded the model's context window.
-///
-/// Returns `Some(LlmError::ContextLengthExceeded { .. })` for HTTP 413 or for
-/// an HTTP 400 whose body matches a context-overflow pattern, and `None`
-/// otherwise. Delegates to the shared `crate::error::context_length_error`
-/// helper so detection stays consistent across direct-HTTP providers.
-#[cfg(test)]
-fn context_length_error_for_status(status_code: u16, response_text: &str) -> Option<LlmError> {
-    crate::error::context_length_error(status_code, response_text)
-}
 
 const ANTHROPIC_DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 /// OAuth beta requires 2023-06-01; the 2024-10-22 version is not valid with the beta flag.

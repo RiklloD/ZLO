@@ -506,10 +506,6 @@ impl LlmProvider for RetryProvider {
     fn set_model(&self, model: &str) -> Result<(), LlmError> {
         self.inner.set_model(model)
     }
-
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
-    }
 }
 
 #[cfg(test)]
@@ -1102,7 +1098,6 @@ mod tests {
         assert_eq!(retry.model_name(), "my-model");
         assert_eq!(retry.active_model_name(), "my-model");
         assert_eq!(retry.cost_per_token(), (Decimal::ZERO, Decimal::ZERO));
-        assert_eq!(retry.calculate_cost(100, 50), Decimal::ZERO);
     }
 
     // Regression test: Rate limiter fallback when Retry-After header is missing
