@@ -229,6 +229,37 @@ fn cron_schedule_rejects_exhausted_finite_year() {
 }
 
 #[test]
+fn stored_cron_with_a_past_year_decodes_and_has_no_next_slot() {
+    let stored = TriggerSchedule::from_storage("cron", "0 0 8 1 1 * 2020", None, "UTC")
+        .expect("a stored schedule decodes after its last slot");
+    let last_slot = Utc.with_ymd_and_hms(2020, 1, 1, 8, 0, 0).unwrap();
+
+    assert_eq!(
+        stored
+            .next_slot_after(last_slot - chrono::Duration::hours(1))
+            .expect("last slot"),
+        Some(last_slot)
+    );
+    assert_eq!(stored.next_slot_after(last_slot).expect("no slot"), None);
+    assert_eq!(
+        stored
+            .elapsed_occurrences_between(last_slot - chrono::Duration::hours(1), Utc::now(), 99)
+            .expect("elapsed count")
+            .count,
+        1
+    );
+    assert!(matches!(
+        stored.validate_new(),
+        Err(TriggerError::InvalidSchedule {
+            kind: TriggerScheduleValidationKind::NoUpcomingFireTime,
+            ..
+        })
+    ));
+    TriggerSchedule::from_storage("cron", "*/30 * * * * *", None, "UTC")
+        .expect_err("a malformed stored schedule is still rejected");
+}
+
+#[test]
 fn cron_schedule_rejects_wrong_field_count() {
     let error = TriggerSchedule::cron("0 8 * *").expect_err("cron field count rejected");
     assert!(
