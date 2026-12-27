@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use ironclaw_auth::RuntimeCredentialAccountSelectionService;
-use ironclaw_extension_contracts::hosted_mcp::RegisterHostedMcpRequest;
 use ironclaw_extension_contracts::state::InstallationState;
 use ironclaw_product_contracts::error::ProductOperationFailure;
 use ironclaw_product_contracts::lifecycle_service::{
@@ -24,9 +23,6 @@ use ironclaw_skills::ScopedSkillManagementPort;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RebornExtensionLifecycleCommand {
-    RegisterHostedMcp {
-        request: RegisterHostedMcpRequest,
-    },
     Search {
         query: String,
     },
@@ -54,8 +50,6 @@ pub enum RebornExtensionLifecycleCommand {
 
 #[derive(Debug, Error)]
 pub enum RebornExtensionLifecycleCommandError {
-    #[error("extension lifecycle is available only for standalone Reborn services")]
-    LocalRuntimeUnavailable,
     #[error("extension lifecycle command is invalid: {0}")]
     ProductCommand(#[from] ProductOperationFailure),
     #[error("extension lifecycle failed: {0}")]
@@ -126,7 +120,29 @@ pub async fn execute_reborn_extension_lifecycle_service_command(
             }
             granted
         }
-        command => service.execute(context, command.into_action()?).await?,
+        RebornExtensionLifecycleCommand::Search { query } => {
+            service
+                .execute(context, LifecycleProductAction::ExtensionSearch { query })
+                .await?
+        }
+        RebornExtensionLifecycleCommand::Activate { id } => {
+            let package_ref = extension_package_ref(id)?;
+            service
+                .execute(
+                    context,
+                    LifecycleProductAction::ExtensionActivate { package_ref },
+                )
+                .await?
+        }
+        RebornExtensionLifecycleCommand::Remove { id } => {
+            let package_ref = extension_package_ref(id)?;
+            service
+                .execute(
+                    context,
+                    LifecycleProductAction::ExtensionRemove { package_ref },
+                )
+                .await?
+        }
     })
 }
 
@@ -279,35 +295,6 @@ fn consent_kind_label(kind: LifecycleConsentRequestKind) -> &'static str {
     kind.as_str()
 }
 
-impl RebornExtensionLifecycleCommand {
-    fn into_action(self) -> Result<LifecycleProductAction, ProductOperationFailure> {
-        Ok(match self {
-            Self::RegisterHostedMcp { request } => {
-                LifecycleProductAction::ExtensionRegisterHostedMcp { request }
-            }
-            Self::Search { query } => LifecycleProductAction::ExtensionSearch { query },
-            Self::Install { id } => LifecycleProductAction::ExtensionInstall {
-                package_ref: extension_package_ref(id)?,
-            },
-            Self::InstallFiles { .. } => {
-                return Err(ProductOperationFailure::InvalidBindingRequest {
-                    reason: "folder install is handled before action dispatch".to_string(),
-                });
-            }
-            Self::GrantConsent { id, digest } => LifecycleProductAction::ExtensionGrantConsent {
-                package_ref: extension_package_ref(id)?,
-                digest: PackageConsentDigest::new(digest)?,
-            },
-            Self::Activate { id } => LifecycleProductAction::ExtensionActivate {
-                package_ref: extension_package_ref(id)?,
-            },
-            Self::Remove { id } => LifecycleProductAction::ExtensionRemove {
-                package_ref: extension_package_ref(id)?,
-            },
-        })
-    }
-}
-
 fn extension_package_ref(
     id: impl Into<String>,
 ) -> Result<LifecyclePackageRef, ProductOperationFailure> {
@@ -429,7 +416,7 @@ mod tests {
         let owner = "extension-lifecycle-command-owner";
         let tenant = "extension-lifecycle-command-tenant";
         let agent = "extension-lifecycle-command-agent";
-        let services = build_lifecycle_test_services(owner, None, false).await;
+        let services = build_lifecycle_test_services(owner, None).await;
         let product_auth = &services.product_auth;
         let scope = AuthProductScope::new(
             ResourceScope {

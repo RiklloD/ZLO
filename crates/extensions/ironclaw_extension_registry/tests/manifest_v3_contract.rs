@@ -673,8 +673,8 @@ effects = ["network", "use_secret"]
 // ---------------------------------------------------------------------------
 
 /// A non-`UserRegistered` source declaring an `mcp-`-prefixed id must be
-/// rejected — through the public `ExtensionManifestRecord::from_toml` entry
-/// point (one of the two import paths the single `parse_v3` arm must cover).
+/// rejected through the public `ExtensionManifestRecord::from_toml` entry
+/// point.
 #[test]
 fn reserved_mcp_namespace_rejects_non_user_registered_source_via_from_toml() {
     for source in [
@@ -1698,14 +1698,7 @@ fn strip_standard_op_from_tools(resolved_json: &mut serde_json::Value) {
 ///
 /// Note on what actually guards this: both fields are spelled literally as
 /// `Option<StandardMessagingOp>`, and serde's derive macro treats a missing
-/// key on an `Option<_>`-typed field as `None` even without `#[serde(default)]`
-/// (verified directly: temporarily removing the attribute from
-/// `CapabilityDeclV2::standard_op` left this test green). The attribute is
-/// therefore documentation of intent here, not the load-bearing mechanism —
-/// this test's real teeth are against a *type-shape* regression (the field
-/// stops being a literal `Option<_>`, gets wrapped in a newtype, or the
-/// container gains a stricter deserialize contract), which is exactly the
-/// class of change most likely to silently break old rows.
+/// key on an `Option<_>`-typed field as `None` even without `#[serde(default)]`.
 #[test]
 fn legacy_resolved_record_without_standard_op_rehydrates_to_none() {
     // The zeta fixture (not acme-messenger) deliberately: acme-messenger

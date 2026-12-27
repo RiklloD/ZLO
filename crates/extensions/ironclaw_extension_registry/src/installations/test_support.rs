@@ -51,25 +51,6 @@ pub(super) fn installation(extension_id: &str, hash: Option<&str>) -> ExtensionI
     .expect("installation")
 }
 
-pub(super) fn pending_installation(
-    extension_id: &str,
-    hash: Option<&str>,
-) -> ExtensionInstallation {
-    let extension_id = ExtensionId::new(extension_id.to_string()).expect("extension id");
-    ExtensionInstallation::new(
-        ExtensionInstallationId::new(extension_id.as_str().to_string()).expect("installation id"),
-        extension_id.clone(),
-        ExtensionManifestRef::new(
-            extension_id,
-            hash.map(|value| ManifestHash::new(value).expect("hash")),
-        ),
-        Vec::new(),
-        Utc::now(),
-        InstallationOwner::Tenant,
-    )
-    .expect("pending installation")
-}
-
 /// A "not yet discovered" manifest: declares no capabilities, matching
 /// the CAS guards in `take_v2_preparation_lease` / `finish_v2_preparation`
 /// / `finish_v2_preparation_checkpoint`, which treat an empty `tools` list

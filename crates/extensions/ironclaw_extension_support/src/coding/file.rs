@@ -1,8 +1,3 @@
-//! Reborn first-party port of the v1 file coding tools.
-//!
-//! The v1 `Tool`/`JobContext`/local-filesystem boundary is replaced here with
-//! `CodingCapabilityRequest`, scoped mounts, and `RootFilesystem`.
-
 use futures_util::StreamExt;
 use ironclaw_filesystem::{FileType, FilesystemOperation};
 use ironclaw_host_api::dispatch::RuntimeDispatchErrorKind;
@@ -24,7 +19,7 @@ use super::{
     paths::{
         create_parent_dir_unless_sensitive, filesystem_error, filesystem_error_with_summary,
         is_excluded_name, is_sensitive_scoped_path, is_workspace_path,
-        list_dir_empty_if_missing_root, operation_allowed, resolve_optional_path, resolve_path_str,
+        list_dir_empty_if_missing_root, operation_allowed, resolve_optional_path, resolve_path,
         resolve_required_path, safe_summary_path, scoped_child_path, stat_optional,
         virtual_to_relative,
     },
@@ -174,7 +169,7 @@ async fn read_one_file(
     path: &str,
     render: ReadRender,
 ) -> Result<Value, CodingCapabilityError> {
-    let resolved = resolve_path_str(request, path, FilesystemOperation::ReadFile)?;
+    let resolved = resolve_path(request, path, FilesystemOperation::ReadFile)?;
     let has_explicit_range = render.has_explicit_range();
     let stat = request
         .filesystem

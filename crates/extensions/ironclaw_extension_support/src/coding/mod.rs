@@ -219,18 +219,7 @@ fn trace_coding_latency(
     result: &Result<CodingCapabilityOutput, CodingCapabilityError>,
 ) {
     // `output_bytes` feeds nothing but the latency trace, and both `trace_tool_*`
-    // return immediately on `None` fields — so measuring first paid a full
-    // serialization pass over every successful `read_file` / `write_file` /
-    // `apply_patch` / `list_dir` / `grep` result on every deployment that has
-    // not turned the `ironclaw_latency` TRACE target on, which is all of them
-    // by default. `ironclaw_observability`'s charter is zero-cost-when-off; the
-    // trace was, this field was not (#7103). The two neighbouring constructors
-    // in `latency.rs` already check before measuring; this now matches them.
-    //
-    // Not the same as `web_access.rs` / `gsuite/handlers.rs`, which also call
-    // `json_bytes` unconditionally: there the value feeds
-    // `ResourceUsage::set_output_bytes`, i.e. resource accounting, which must
-    // happen whether or not anyone is tracing. Those are correct as written.
+    // return immediately on `None` fields, so do not serialize the output first (#7103).
     if fields.is_none() {
         return;
     }

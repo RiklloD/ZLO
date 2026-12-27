@@ -28,9 +28,8 @@ use ironclaw_memory::{
 
 /// Map a sanitizer severity to the contract's sanitized severity bucket.
 ///
-/// Replaces the former `From<Severity> for PromptSafetySeverity` impl: now that
-/// `PromptSafetySeverity` lives in `ironclaw_memory` (a foreign type)
-/// and `Severity` is foreign too, the orphan rule forbids the `From` impl here.
+/// A free function because the orphan rule forbids a `From` impl between two
+/// foreign types.
 fn severity_from(severity: Severity) -> PromptSafetySeverity {
     match severity {
         Severity::Low => PromptSafetySeverity::Low,

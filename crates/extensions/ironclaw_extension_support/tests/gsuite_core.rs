@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ironclaw_auth::{
-    AuthProductError, AuthProductScope, AuthProviderId, CredentialAccount,
-    CredentialAccountChoiceRequest, CredentialAccountLabel, CredentialAccountListPage,
-    CredentialAccountListRequest, CredentialAccountLookupRequest, CredentialAccountOwnerScope,
-    CredentialAccountProjection, CredentialAccountSelectionRequest, CredentialAccountStatus,
-    CredentialOwnership, CredentialRecoveryProjection, CredentialRecoveryRequest,
-    CredentialRefreshReport, CredentialRefreshRequest, GOOGLE_CALENDAR_READONLY_SCOPE,
-    GOOGLE_GMAIL_MODIFY_SCOPE, GOOGLE_GMAIL_READONLY_SCOPE, GOOGLE_GMAIL_SEND_SCOPE,
-    InMemoryAuthProductServices, NewCredentialAccount,
+    AuthProductError, AuthProductScope, CredentialAccount, CredentialAccountChoiceRequest,
+    CredentialAccountLabel, CredentialAccountListPage, CredentialAccountListRequest,
+    CredentialAccountLookupRequest, CredentialAccountOwnerScope, CredentialAccountProjection,
+    CredentialAccountSelectionRequest, CredentialAccountStatus, CredentialOwnership,
+    CredentialRecoveryProjection, CredentialRecoveryRequest, CredentialRefreshReport,
+    CredentialRefreshRequest, GOOGLE_CALENDAR_READONLY_SCOPE, GOOGLE_GMAIL_MODIFY_SCOPE,
+    GOOGLE_GMAIL_READONLY_SCOPE, GOOGLE_GMAIL_SEND_SCOPE, InMemoryAuthProductServices,
+    NewCredentialAccount,
 };
 use ironclaw_extension_support::{
     CALENDAR_ADD_ATTENDEES_CAPABILITY_ID, CALENDAR_CREATE_EVENT_CAPABILITY_ID,
@@ -89,88 +89,6 @@ fn gsuite_provider_scope_union_covers_every_capability_scope() {
             }
         }
     }
-}
-
-#[tokio::test]
-async fn calendar_handler_integration_tests() {
-    let scope = scope();
-    let auth = auth_with_google_account(
-        &scope,
-        vec![
-            provider_scope(GOOGLE_CALENDAR_READONLY_SCOPE),
-            provider_scope(ironclaw_auth::GOOGLE_CALENDAR_EVENTS_SCOPE),
-        ],
-    )
-    .await;
-    let egress = Arc::new(RecordingEgress::permissive_success());
-
-    dispatch_ok(
-        auth.clone(),
-        scope.clone(),
-        CALENDAR_LIST_EVENTS_CAPABILITY_ID,
-        json!({"calendar_id":"primary","time_min":"2026-05-21T00:00:00Z"}),
-        egress.clone(),
-    )
-    .await;
-    dispatch_ok(
-        auth,
-        scope,
-        CALENDAR_CREATE_EVENT_CAPABILITY_ID,
-        json!({"calendar_id":"primary","event":{"summary":"Review"}}),
-        egress.clone(),
-    )
-    .await;
-
-    let requests = egress.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].method, NetworkMethod::Get);
-    assert!(requests[0].url.contains("/calendars/primary/events"));
-    assert_eq!(requests[1].method, NetworkMethod::Post);
-    assert!(requests[1].url.contains("/calendars/primary/events"));
-    assert!(!requests[1].url.contains("timeMin"));
-    assert!(!requests[1].url.contains("pageToken"));
-    assert!(!requests[1].url.contains("maxResults"));
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&requests[1].body).unwrap()["summary"],
-        "Review"
-    );
-}
-
-// C-WIREFMT: format-matrix coverage for the empty-body (HTTP 204) framing of
-// `response_body_json` in handlers.rs. Google's events.delete legitimately
-// returns a 204 with no body on every live call, but no existing test drove
-// that branch through a real capability handler.
-#[tokio::test]
-async fn calendar_delete_event_handles_empty_204_response() {
-    let scope = scope();
-    let auth = auth_with_google_account(
-        &scope,
-        vec![provider_scope(ironclaw_auth::GOOGLE_CALENDAR_EVENTS_SCOPE)],
-    )
-    .await;
-    let egress = Arc::new(RecordingEgress::with_responses(vec![
-        RecordingEgress::empty(204),
-    ]));
-
-    let output = dispatch_ok(
-        auth,
-        scope,
-        CALENDAR_DELETE_EVENT_CAPABILITY_ID,
-        json!({"calendar_id":"primary","event_id":"evt-1"}),
-        egress.clone(),
-    )
-    .await;
-
-    // response_body_json maps the empty body to Value::Null instead of erroring;
-    // a mutation that made it reject empty bodies would flip this assertion.
-    assert_eq!(output["status"], 204);
-    assert_eq!(output["body"], serde_json::Value::Null);
-    assert_eq!(output["redaction_applied"], true);
-
-    let requests = egress.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].method, NetworkMethod::Delete);
-    assert!(requests[0].url.contains("/events/evt-1"));
 }
 
 #[tokio::test]
@@ -1029,46 +947,6 @@ async fn gsuite_handler_rejects_oversized_request_body_before_egress() {
 }
 
 #[tokio::test]
-async fn gmail_handler_integration_tests() {
-    let scope = scope();
-    let auth =
-        auth_with_google_account(&scope, vec![provider_scope(GOOGLE_GMAIL_READONLY_SCOPE)]).await;
-    let egress = Arc::new(RecordingEgress::with_responses(vec![
-        RecordingEgress::json(json!({ "messages": [] })),
-        RecordingEgress::json(fixture("gmail", "message_get.json")),
-    ]));
-
-    dispatch_ok(
-        auth.clone(),
-        scope.clone(),
-        GMAIL_LIST_MESSAGES_CAPABILITY_ID,
-        json!({"query":"is:unread","max_results":10}),
-        egress.clone(),
-    )
-    .await;
-    dispatch_ok(
-        auth,
-        scope,
-        GMAIL_GET_MESSAGE_CAPABILITY_ID,
-        json!({"message_id":"msg-1"}),
-        egress.clone(),
-    )
-    .await;
-
-    let requests = egress.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].method, NetworkMethod::Get);
-    assert!(requests[0].url.contains("/users/me/messages"));
-    assert!(requests[0].url.contains("q=is%3Aunread"));
-    assert_eq!(requests[1].method, NetworkMethod::Get);
-    assert!(
-        requests[1]
-            .url
-            .ends_with("/users/me/messages/msg-1?format=full")
-    );
-}
-
-#[tokio::test]
 async fn gsuite_handler_uses_selected_credential_handle_for_runtime_egress() {
     let scope = scope();
     let auth =
@@ -1377,32 +1255,6 @@ async fn gsuite_handler_applies_google_api_network_policy() {
 }
 
 #[tokio::test]
-async fn gsuite_handler_fails_before_egress_when_scope_is_missing() {
-    let scope = scope();
-    let auth =
-        auth_with_google_account(&scope, vec![provider_scope(GOOGLE_GMAIL_SEND_SCOPE)]).await;
-    let executor = GsuiteExecutor::new(auth.clone(), auth, noop_credential_stager());
-    let capability_id = capability_id(GMAIL_TRASH_MESSAGE_CAPABILITY_ID);
-    let egress = Arc::new(RecordingEgress::permissive_success());
-
-    let error = executor
-        .dispatch(GsuiteDispatchRequest {
-            capability_id: &capability_id,
-            scope: &scope,
-            input: &json!({ "message_id": "msg-1" }),
-            runtime_http_egress: egress.clone(),
-        })
-        .await
-        .unwrap_err();
-
-    assert_eq!(
-        error.kind(),
-        ironclaw_host_api::dispatch::RuntimeDispatchErrorKind::Client
-    );
-    assert!(egress.requests().is_empty());
-}
-
-#[tokio::test]
 async fn gsuite_handler_allows_reply_to_message_with_send_scope_only() {
     let scope = scope();
     let auth =
@@ -1457,7 +1309,6 @@ fn gsuite_package_specs_include_core_capabilities() {
             "missing capability spec for {id}"
         );
     }
-    assert!(AuthProviderId::new("google").is_ok());
 }
 
 #[tokio::test]

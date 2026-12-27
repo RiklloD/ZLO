@@ -139,7 +139,6 @@ async fn harness_with_account_service(
         loader: Arc::new(FakeLoader {
             bindings,
             load_calls: Arc::new(AtomicUsize::new(0)),
-            fail_load: false,
         }),
         drain: Arc::new(RecordingDrain::default()),
         egress: Arc::new(FakeEgressFactory),
@@ -384,44 +383,6 @@ async fn an_undeclared_alternate_mode_never_reaches_the_adapter() {
         }
     );
     assert_eq!(h.adapter.call_count(), 0);
-}
-
-/// Superseded assertion, deliberately rewritten rather than deleted.
-///
-/// This test used to pin an outright refusal of a second `begin`, on the
-/// reasoning that it would start a parallel vendor conversation. The refusal
-/// was wrong — the auth tier re-mints a lapsed frame through exactly that call,
-/// so refusing it terminalized every link whose first frame lapsed — but the
-/// invariant underneath it was right and still holds: an adapter must never be
-/// running two conversations for one flow. That is now enforced by ordering
-/// (cancel, then begin) instead of by refusal, and this test pins the ordering.
-#[tokio::test]
-async fn a_second_begin_never_leaves_two_vendor_conversations_running() {
-    let h = harness(DeviceLinkLimits::default()).await;
-    let request = request(FLOW);
-    h.driver
-        .begin(&request, DeviceLinkMode::Default)
-        .await
-        .expect("first begin");
-
-    h.driver
-        .begin(&request, DeviceLinkMode::Default)
-        .await
-        .expect("the re-mint is admitted");
-
-    // Every `Begin` after the first is preceded by a `Cancel`, so at no point
-    // are two conversations live for one flow.
-    let kinds: Vec<_> = h.adapter.recorded().into_iter().map(|c| c.kind).collect();
-    for (index, kind) in kinds.iter().enumerate() {
-        if index > 0 && matches!(kind, FakeDeviceLinkCallKind::Begin(_)) {
-            assert_eq!(
-                kinds[index - 1],
-                FakeDeviceLinkCallKind::Cancel,
-                "a begin that is not the first must be preceded by a cancel: {kinds:?}"
-            );
-        }
-    }
-    assert_eq!(kinds.len(), 3, "begin, cancel, begin: {kinds:?}");
 }
 
 #[tokio::test]

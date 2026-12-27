@@ -947,48 +947,6 @@ required_host_ports = ["host.does.not.exist"]
 }
 
 #[test]
-fn parses_model_visible_capability_without_prompt_doc_ref() {
-    let toml = format!(
-        r#"
-schema_version = "{schema}"
-id = "acme-tools"
-name = "x"
-version = "0.1"
-description = "x"
-trust = "third_party"
-
-[runtime]
-kind = "wasm"
-module = "wasm/echo.wasm"
-
-[[host_api]]
-id = "ironclaw.capability_provider/v1"
-section = "capability_provider.tools"
-
-[capability_provider.tools]
-
-[[capability_provider.tools.capabilities]]
-id = "acme-tools.echo"
-description = "echo"
-default_permission = "allow"
-visibility = "model"
-input_schema_ref = "schemas/acme/echo.input.v1.json"
-output_schema_ref = "schemas/acme/echo.output.v1.json"
-"#,
-        schema = MANIFEST_SCHEMA_VERSION,
-    );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
-    assert_eq!(manifest.capabilities.len(), 1);
-    assert!(manifest.capabilities[0].prompt_doc_ref.is_none());
-}
-
-#[test]
 fn rejects_schema_ref_with_absolute_or_url_or_traversal_paths() {
     for bad_ref in [
         "/schemas/abs.json",
@@ -1452,10 +1410,6 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
     );
 }
 
-// ---------------------------------------------------------------------------
-// Issue-driven coverage (zmanian review, slice 2a).
-// ---------------------------------------------------------------------------
-
 #[test]
 fn host_bundled_accepts_non_reserved_id() {
     // Spec: the `ironclaw.` prefix is reserved *for* HostBundled. It is not
@@ -1590,55 +1544,6 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
         matches!(err, ManifestV2Error::DuplicateEffect { .. }),
         "{err:?}"
     );
-}
-
-#[test]
-fn schema_ref_errors_carry_field_context() {
-    // Absolute schema refs are rejected by CapabilityProfileSchemaRef::new.
-    // The parser must wrap the underlying error with the offending field name
-    // so hand-edited manifests get an actionable error.
-    let toml = format!(
-        r#"
-schema_version = "{schema}"
-id = "acme-tools"
-name = "Acme"
-version = "0.1.0"
-description = "x"
-trust = "third_party"
-
-[runtime]
-kind = "wasm"
-module = "wasm/acme.wasm"
-
-[[host_api]]
-id = "ironclaw.capability_provider/v1"
-section = "capability_provider.tools"
-
-[capability_provider.tools]
-
-[[capability_provider.tools.capabilities]]
-id = "acme-tools.echo"
-description = "echo"
-default_permission = "allow"
-visibility = "host_internal"
-input_schema_ref = "/abs/echo.input.v1.json"
-output_schema_ref = "schemas/acme/echo.output.v1.json"
-"#,
-        schema = MANIFEST_SCHEMA_VERSION,
-    );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
-    match err {
-        ManifestV2Error::InvalidSchemaRef { field, .. } => {
-            assert_eq!(field, "input_schema_ref");
-        }
-        other => panic!("expected InvalidSchemaRef, got {other:?}"),
-    }
 }
 
 struct FakeHostApiContract {

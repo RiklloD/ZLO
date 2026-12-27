@@ -100,7 +100,6 @@ const FROZEN_OTHER_MODE_TYPES: &[&str] = &[
     "HostedMcpAuthSelection",
     "HostedMcpDiscoveredTool",
     "HostedMcpDiscoveredToolAnnotations",
-    "HostedMcpDiscoveryEgress",
     "HostedMcpDiscoveryError",
     // Branch-side hosted-MCP discovery test double (network script fake for the
     // discovery egress) — same Bucket-3 domain-name class as its siblings.

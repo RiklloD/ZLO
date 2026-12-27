@@ -4,7 +4,7 @@ use ironclaw_assistant::{
     EXTENSION_INSTALL_CAPABILITY, EXTENSION_REMOVE_CAPABILITY, OPERATOR_SERVICE_LIFECYCLE_COMMAND,
     ProductCapabilityDescriptor,
 };
-use ironclaw_extension_registry::{ExtensionInstallationId, ExtensionInstallationStorePort};
+use ironclaw_extension_registry::ExtensionInstallationId;
 use ironclaw_filesystem::InMemoryBackend;
 use ironclaw_host_api::{
     ids::{ActivityId, TenantId, UserId},

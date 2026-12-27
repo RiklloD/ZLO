@@ -551,7 +551,7 @@ impl ExtensionPackage {
         digest: Option<String>,
         signer: Option<String>,
     ) -> Result<PackageIdentity, ExtensionError> {
-        crate::registry::validate_package_consistency(self)?;
+        self.validate_consistency()?;
         Ok(PackageIdentity::new(
             PackageId::new(self.manifest.id.as_str().to_string())?,
             source,

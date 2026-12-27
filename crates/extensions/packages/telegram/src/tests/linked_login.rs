@@ -20,10 +20,6 @@ use ironclaw_host_api::ids::{ExtensionId, UserId};
 use super::pending::should_logout_on_abandon;
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Fail-closed without an application identity
-// ---------------------------------------------------------------------------
-
 /// A deployment that never supplied `telegram_api_id` / `telegram_api_hash`
 /// fails closed before any socket or custody handle is touched, and says so
 /// with the `not_configured` code. It used to say `internal`, which the card
@@ -80,10 +76,6 @@ async fn a_deployment_without_an_app_identity_fails_closed_as_not_configured() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Poll cadence and the rendered payload
-// ---------------------------------------------------------------------------
 
 #[test]
 fn expiry_is_judged_against_the_servers_clock_not_the_local_one() {
@@ -161,10 +153,6 @@ fn the_payload_redacts_under_debug_because_it_is_the_login_token() {
     assert!(rendered.contains("redacted"));
     assert!(!rendered.contains("tg://login"));
 }
-
-// ---------------------------------------------------------------------------
-// What the user is shown after completion
-// ---------------------------------------------------------------------------
 
 fn raw_user(username: Option<&str>, first: Option<&str>, last: Option<&str>) -> tl::enums::User {
     tl::enums::User::User(tl::types::User {
@@ -301,10 +289,6 @@ fn a_completed_but_unfinalized_login_is_still_logged_out_when_abandoned() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Attempt bounds
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_flow_stops_accepting_input_after_a_bounded_number_of_attempts() {
     let mut state = PendingState::default();
@@ -320,10 +304,6 @@ fn a_flow_stops_accepting_input_after_a_bounded_number_of_attempts() {
         "exhausting attempts means start over, not give up forever"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Where the login code actually arrives
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_code_prompt_says_where_telegram_delivers_the_code() {

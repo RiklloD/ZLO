@@ -66,7 +66,7 @@ fn cloud_mcp_server() -> McpScript {
 }
 
 async fn boot_with_cloud_plugin(owner: &str, server: &McpScript) -> ExtensionLifecycleTestServices {
-    let first = build_lifecycle_test_services(owner, egress(server), false).await;
+    let first = build_lifecycle_test_services(owner, egress(server)).await;
     for (path, bytes) in [
         ("manifest.toml", CLOUD_PLUGIN_MANIFEST.as_bytes()),
         (

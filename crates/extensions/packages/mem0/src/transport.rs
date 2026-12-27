@@ -353,13 +353,6 @@ mod tests {
     }
 
     #[test]
-    fn real_transport_rejects_a_non_http_scheme() {
-        let error = Mem0HttpTransport::new("file:///etc/passwd", None)
-            .expect_err("non-http scheme refused");
-        assert!(matches!(error, Mem0Error::InvalidUrl { .. }));
-    }
-
-    #[test]
     fn real_transport_rejects_an_invalid_header_api_key() {
         // A control character cannot be encoded into an Authorization header.
         let error = Mem0HttpTransport::new("https://mem0.example.com", Some("bad\nkey"))

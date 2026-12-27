@@ -1,7 +1,7 @@
 //! An in-crate fake of the Slack Web API surface the reply sink and the
 //! delivery half call: a state machine per streaming message
-//! (`chat.startStream` → `chat.appendStream` → `chat.stopStream`), session
-//! status per (channel, thread) (`agents.sessions.setStatus`), posted
+//! (`chat.startStream` → `chat.appendStream` → `chat.stopStream`), the
+//! sequence of session statuses (`agents.sessions.setStatus`), posted
 //! messages (`chat.postMessage`), the external upload flow, and the
 //! `conversations.replies` read-back of a stream's accumulated text — with
 //! fault injection per method.
@@ -20,7 +20,6 @@ use async_trait::async_trait;
 use ironclaw_extension_contracts::tool_adapter::{
     RestrictedEgress, RestrictedEgressError, RestrictedEgressRequest, RestrictedEgressResponse,
 };
-use ironclaw_host_api::action::NetworkMethod;
 use ironclaw_slack_extension::SlackWebApiMethod;
 use serde_json::{Value, json};
 
@@ -38,9 +37,6 @@ pub(crate) enum StreamState {
 #[derive(Debug, Clone)]
 pub(crate) struct FakeStream {
     pub channel: String,
-    pub thread_ts: Option<String>,
-    pub recipient_user_id: Option<String>,
-    pub recipient_team_id: Option<String>,
     pub task_display_mode: Option<String>,
     /// Concatenation of every markdown chunk, in order — what
     /// `conversations.replies` reads back as the message `text`.
@@ -52,13 +48,10 @@ pub(crate) struct FakeStream {
     /// Every `blocks` chunk received, in order.
     pub block_chunks: Vec<Value>,
     pub state: StreamState,
-    pub append_calls: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionCall {
-    pub channel_id: Option<String>,
-    pub thread_ts: Option<String>,
     pub status: String,
 }
 
@@ -382,8 +375,6 @@ fn handle(
                 return Ok(slack_error("invalid_arguments"));
             };
             state.sessions.push(SessionCall {
-                channel_id: field("channel_id"),
-                thread_ts: field("thread_ts"),
                 status: status.clone(),
             });
             ok(json!({ "ok": true, "status": status, "agent_status": status }))
@@ -409,16 +400,12 @@ fn handle(
             let ts = format!("1710000100.{:06}", state.next_ts);
             let mut stream = FakeStream {
                 channel: channel.clone(),
-                thread_ts: field("thread_ts"),
-                recipient_user_id: field("recipient_user_id"),
-                recipient_team_id: field("recipient_team_id"),
                 task_display_mode: field("task_display_mode"),
                 text: String::new(),
                 task_updates: Vec::new(),
                 plan_updates: Vec::new(),
                 block_chunks: Vec::new(),
                 state: StreamState::Streaming,
-                append_calls: 0,
             };
             if let Err(error) = absorb_chunks(&mut stream, &body) {
                 return Ok(slack_error(error));
@@ -443,7 +430,6 @@ fn handle(
             if body.get("markdown_text").is_none() && body.get("chunks").is_none() {
                 return Ok(slack_error("markdown_text_or_chunks_required"));
             }
-            stream.append_calls += 1;
             if let Err(error) = absorb_chunks(stream, &body) {
                 return Ok(slack_error(error));
             }
@@ -470,8 +456,6 @@ fn handle(
             let channel = stream.channel.clone();
             let text = stream.text.clone();
             state.sessions.push(SessionCall {
-                channel_id: Some(channel.clone()),
-                thread_ts: state.streams[&ts].thread_ts.clone(),
                 status: session_status,
             });
             ok(json!({
@@ -657,9 +641,4 @@ fn absorb_chunks(stream: &mut FakeStream, body: &Value) -> Result<(), &'static s
         }
     }
     Ok(())
-}
-
-/// The `NetworkMethod` an endpoint expects, for tests asserting on requests.
-pub(crate) fn expected_method(method: SlackWebApiMethod) -> NetworkMethod {
-    method.http_method()
 }

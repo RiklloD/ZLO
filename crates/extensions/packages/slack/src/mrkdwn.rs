@@ -198,7 +198,7 @@ fn render_slack_table_record(headers: &[String], row: &[String]) -> String {
     }
 
     let mut output = String::new();
-    for (index, (header, cell)) in headers.iter().zip(row.iter()).enumerate() {
+    for (header, cell) in headers.iter().zip(row.iter()) {
         let cell = render_slack_mrkdwn_line(cell).trim().to_string();
         if cell.is_empty() || cell == "-" {
             continue;
@@ -215,9 +215,6 @@ fn render_slack_table_record(headers: &[String], row: &[String]) -> String {
             output.push_str(&header);
             output.push_str(":* ");
             output.push_str(&cell);
-        }
-        if index == 0 && headers.len() == 1 {
-            break;
         }
     }
     if output.is_empty() {
@@ -329,9 +326,6 @@ fn convert_markdown_links(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut index = 0;
     while index < line.len() {
-        if !line.is_char_boundary(index) {
-            break;
-        }
         let Some((_, ch)) = line[index..].char_indices().next() else {
             break;
         };
@@ -354,12 +348,6 @@ fn convert_markdown_links(line: &str) -> String {
 }
 
 fn markdown_link_at(line: &str, start: usize) -> Option<(usize, &str, &str)> {
-    if !line.is_char_boundary(start) {
-        return None;
-    }
-    if line[start..].char_indices().next()?.1 != '[' {
-        return None;
-    }
     let label_start = start + '['.len_utf8();
     let label_end = line[label_start..]
         .char_indices()

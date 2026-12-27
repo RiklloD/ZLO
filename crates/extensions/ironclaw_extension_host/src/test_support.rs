@@ -556,21 +556,8 @@ impl ToolAdapter for FakeToolAdapter {
 
 /// A channel fake implementing all three halves, so a fixture can hand
 /// `check_binding` whichever subset its manifest declares.
-///
-/// It records nothing about activation any more: vendor-side ingress wiring
-/// stopped being adapter behavior when `activate`/`cleanup` became the
-/// `[channel.ingress.registration]` recipes, so the host-side executor is
-/// what a lifecycle test observes now — through the egress it drives.
 #[derive(Default)]
-pub struct FakeChannelAdapter {
-    /// Counts `ReplySink::reconcile` calls, so a test can prove the
-    /// coordinator picked the reply axis rather than that "something was
-    /// sent".
-    pub reply_calls: Arc<AtomicUsize>,
-    /// Counts `ChannelDelivery::deliver` calls — the delivery axis, kept
-    /// apart from `reply_calls` for the same reason.
-    pub delivery_calls: Arc<AtomicUsize>,
-}
+pub struct FakeChannelAdapter {}
 
 #[async_trait]
 impl ChannelIngress for FakeChannelAdapter {
@@ -590,7 +577,6 @@ impl ChannelDelivery for FakeChannelAdapter {
         _envelope: OutboundEnvelope,
         _egress: &dyn RestrictedEgress,
     ) -> Result<DeliveryReport, ChannelError> {
-        self.delivery_calls.fetch_add(1, Ordering::SeqCst);
         Ok(DeliveryReport::default())
     }
 }
@@ -602,7 +588,6 @@ impl ironclaw_extension_contracts::reply::ReplySink for FakeChannelAdapter {
         request: ironclaw_extension_contracts::reply::ReplyReconcileRequest,
         _egress: &dyn RestrictedEgress,
     ) -> Result<ironclaw_extension_contracts::reply::ReplySinkReport, ChannelError> {
-        self.reply_calls.fetch_add(1, Ordering::SeqCst);
         let checkpoint = ironclaw_extension_contracts::reply::ReplySinkCheckpoint::new(
             1,
             format!("fake:{}", request.revision.revision),
@@ -827,19 +812,12 @@ impl ExtensionEntrypoint for FakeEntrypoint {
 pub struct FakeLoader {
     pub bindings: ExtensionBindings,
     pub load_calls: Arc<AtomicUsize>,
-    /// When set, `load` fails (to test skip-invalid-at-restore).
-    pub fail_load: bool,
 }
 
 #[async_trait]
 impl ExtensionLoader for FakeLoader {
     async fn load(&self, _ctx: &LoadContext) -> Result<LoadedExtension, BindError> {
         self.load_calls.fetch_add(1, Ordering::SeqCst);
-        if self.fail_load {
-            return Err(BindError::Load {
-                reason: "scripted load failure".to_string(),
-            });
-        }
         Ok(LoadedExtension::new(Box::new(FakeEntrypoint {
             bindings: self.bindings.clone(),
         })))

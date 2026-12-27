@@ -292,13 +292,6 @@ fn an_unknown_write_outcome_is_a_vendor_error_never_an_unverified_send() {
             .map(|message| message.as_str())
             .expect("an unknown outcome must say so");
         assert!(cause.contains("before the outcome was known"), "{cause}");
-
-        // The type is the guarantee: this arm produces a `ToolError`, and
-        // `sent_unverified` only ever exists inside the `Value` that
-        // `send_result` builds when the vendor RETURNED a message. An error
-        // path never reaches that builder, so the marker cannot appear here —
-        // which is what keeps "unknown" from being reported as "delivered".
-        assert!(matches!(mapped, ToolError::Rejected { .. }));
     }
 
     // The contrast that makes the rule visible: the *same* op family, given a

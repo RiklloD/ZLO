@@ -243,7 +243,7 @@ impl ExtensionInstallationStore {
         let incarnation_id = incarnation_id.clone();
         let expected_manifest_ref = expected_manifest_ref.clone();
         let lease_id = uuid::Uuid::new_v4();
-        let taken_at = cas_update(
+        cas_update(
             self.scoped_filesystem.as_ref(),
             &ResourceScope::system(),
             &path,
@@ -288,9 +288,8 @@ impl ExtensionInstallationStore {
                         expected_manifest_ref,
                         lease_id,
                     ));
-                    let taken_at = now;
-                    record.updated_at = taken_at;
-                    Ok(CasApply::new(record, taken_at))
+                    record.updated_at = now;
+                    Ok(CasApply::new(record, ()))
                 }
             },
         )
@@ -301,7 +300,6 @@ impl ExtensionInstallationStore {
             incarnation_id: token_incarnation_id,
             expected_manifest_ref: token_manifest_ref,
             lease_id,
-            taken_at,
         })
     }
 

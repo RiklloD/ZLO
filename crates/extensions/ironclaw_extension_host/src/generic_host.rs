@@ -109,11 +109,6 @@ pub enum BootInstallationRecordsError {
         #[source]
         source: ChannelConfigError,
     },
-    #[error("extension channel config could not be loaded: {source}")]
-    ChannelConfig {
-        #[source]
-        source: ExtensionInstallationError,
-    },
 }
 
 /// Build the host-owned installation records for every durable enabled
@@ -150,14 +145,13 @@ pub async fn boot_installation_records(
             installation.installation_id().as_str(),
             &extension_id,
             manifest_record.resolved(),
-            effective_channel_config(installation_store, channel_config, &extension_id).await?,
+            effective_channel_config(channel_config, &extension_id).await?,
         ));
     }
     Ok(records)
 }
 
 async fn effective_channel_config(
-    _installation_store: &Arc<dyn ExtensionInstallationStorePort>,
     channel_config: Option<&Arc<ChannelConfigService>>,
     extension_id: &ironclaw_host_api::ids::ExtensionId,
 ) -> Result<Vec<(String, String)>, BootInstallationRecordsError> {

@@ -697,9 +697,7 @@ fn normalize_user_message(
     };
     // `kind` was derived from `channel_type` and `thread_ts` in
     // `normalize_slack_event`, this function's only caller, so re-checking
-    // either here could only ever agree. The checks are gone rather than
-    // restated, which is what lets `MissingField` only ever name a field
-    // that is genuinely absent.
+    // either here could only ever agree.
     let Some(ts) = event.ts.as_deref() else {
         return Ok(SlackInboundEvent::Ignore {
             reason: SlackIgnoreReason::MissingField("ts"),

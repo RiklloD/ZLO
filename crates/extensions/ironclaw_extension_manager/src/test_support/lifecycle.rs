@@ -23,7 +23,7 @@ use ironclaw_host_api::{
     capability::CapabilityDescriptor,
     decision::{Decision, Obligation, Obligations},
     dispatch::CredentialStageError,
-    ids::{CapabilityId, VendorId},
+    ids::CapabilityId,
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
     resource::{ResourceEstimate, ResourceScope, ResourceUsage},
@@ -51,10 +51,9 @@ use ironclaw_extension_host::extension_lifecycle::{
 };
 use ironclaw_extension_host::{
     ActiveExtensionPublisher, AvailableExtensionCatalog, ExtensionLifecycleManager,
-    ExtensionRemovalCleanupRegistry, ProviderInstanceReadinessInput, boot_installation_records,
-    build_generic_extension_host, first_party_reserved_extension_ids, hosted_http_mcp_runtime,
-    product_extension_host_api_contract_registry, provider_instance_readiness_map,
-    restore_extension_lifecycle_state,
+    ExtensionRemovalCleanupRegistry, boot_installation_records, build_generic_extension_host,
+    first_party_reserved_extension_ids, hosted_http_mcp_runtime,
+    product_extension_host_api_contract_registry, restore_extension_lifecycle_state,
 };
 use ironclaw_product_contracts::lifecycle_service::LifecycleProductContext;
 use ironclaw_product_contracts::package_lifecycle::{LifecyclePackageKind, LifecyclePackageRef};
@@ -104,12 +103,10 @@ impl ExtensionLifecycleTestServices {
 pub async fn build_lifecycle_test_services(
     owner_id: &str,
     network_http_egress: Option<Arc<dyn ironclaw_network::NetworkHttpEgress>>,
-    google_oauth_configured: bool,
 ) -> ExtensionLifecycleTestServices {
     build_lifecycle_test_services_with_auth_provider(
         owner_id,
         network_http_egress,
-        google_oauth_configured,
         Arc::new(UnavailableAuthProviderClient),
     )
     .await
@@ -122,14 +119,12 @@ pub async fn build_lifecycle_test_services(
 pub async fn build_lifecycle_test_services_with_auth_provider(
     owner_id: &str,
     network_http_egress: Option<Arc<dyn ironclaw_network::NetworkHttpEgress>>,
-    google_oauth_configured: bool,
     auth_provider_client: Arc<dyn ironclaw_auth::AuthProviderClient>,
 ) -> ExtensionLifecycleTestServices {
     build_lifecycle_test_services_over_backing(
         owner_id,
         LifecycleHarnessOptions {
             network_http_egress,
-            google_oauth_configured,
             auth_provider_client,
             oauth_client_profiles: Arc::new(ironclaw_auth::EmptyOAuthClientProfileRegistry),
             filesystem: Arc::new(FaultInjecting::new(InMemoryBackend::new())),
@@ -147,14 +142,12 @@ pub async fn build_lifecycle_test_services_with_auth_provider(
 pub async fn build_lifecycle_test_services_with_oauth_client_profiles(
     owner_id: &str,
     network_http_egress: Option<Arc<dyn ironclaw_network::NetworkHttpEgress>>,
-    google_oauth_configured: bool,
     oauth_client_profiles: Arc<dyn ironclaw_auth::OAuthClientProfileRegistry>,
 ) -> ExtensionLifecycleTestServices {
     build_lifecycle_test_services_over_backing(
         owner_id,
         LifecycleHarnessOptions {
             network_http_egress,
-            google_oauth_configured,
             auth_provider_client: Arc::new(UnavailableAuthProviderClient),
             oauth_client_profiles,
             filesystem: Arc::new(FaultInjecting::new(InMemoryBackend::new())),
@@ -175,14 +168,12 @@ pub async fn rebuild_lifecycle_test_services_with_auth_provider(
     previous: &ExtensionLifecycleTestServices,
     owner_id: &str,
     network_http_egress: Option<Arc<dyn ironclaw_network::NetworkHttpEgress>>,
-    google_oauth_configured: bool,
     auth_provider_client: Arc<dyn ironclaw_auth::AuthProviderClient>,
 ) -> ExtensionLifecycleTestServices {
     build_lifecycle_test_services_over_backing(
         owner_id,
         LifecycleHarnessOptions {
             network_http_egress,
-            google_oauth_configured,
             auth_provider_client,
             oauth_client_profiles: Arc::new(ironclaw_auth::EmptyOAuthClientProfileRegistry),
             filesystem: Arc::clone(&previous.filesystem_faults),
@@ -205,7 +196,6 @@ pub async fn rebuild_lifecycle_test_services(
         previous,
         owner_id,
         network_http_egress,
-        false,
         Arc::new(UnavailableAuthProviderClient),
     )
     .await
@@ -244,7 +234,6 @@ pub async fn build_lifecycle_test_services_with_device_link_channel_fixture(
         owner_id,
         LifecycleHarnessOptions {
             network_http_egress: None,
-            google_oauth_configured: false,
             auth_provider_client: Arc::new(UnavailableAuthProviderClient),
             oauth_client_profiles: Arc::new(ironclaw_auth::EmptyOAuthClientProfileRegistry),
             filesystem: Arc::new(FaultInjecting::new(InMemoryBackend::new())),
@@ -412,7 +401,6 @@ instructions = "Open the fixture app and scan the code."
 /// binding and the snapshot tool resolver because the catalog grew.
 struct LifecycleHarnessOptions {
     network_http_egress: Option<Arc<dyn ironclaw_network::NetworkHttpEgress>>,
-    google_oauth_configured: bool,
     auth_provider_client: Arc<dyn ironclaw_auth::AuthProviderClient>,
     oauth_client_profiles: Arc<dyn ironclaw_auth::OAuthClientProfileRegistry>,
     filesystem: Arc<FaultInjecting<InMemoryBackend>>,
@@ -421,11 +409,9 @@ struct LifecycleHarnessOptions {
     /// Whether to build and attach the real generic extension host (tool
     /// binder, channel adapters, snapshot tool resolver).
     ///
-    /// See `build_lifecycle_test_services_with_device_link_channel_fixture`'s
-    /// doc comment for the one case where this is `false`: this harness has
-    /// no native channel adapter for a synthetic device-link fixture package
-    /// to bind against, so `commit_activation`'s `publish_to_generic_host`
-    /// must be allowed to short-circuit `Ok(())` instead.
+    /// False only for
+    /// `build_lifecycle_test_services_with_device_link_channel_fixture`; see
+    /// its doc.
     attach_generic_host: bool,
 }
 
@@ -435,7 +421,6 @@ async fn build_lifecycle_test_services_over_backing(
 ) -> ExtensionLifecycleTestServices {
     let LifecycleHarnessOptions {
         network_http_egress,
-        google_oauth_configured,
         auth_provider_client,
         oauth_client_profiles,
         filesystem,
@@ -592,7 +577,7 @@ async fn build_lifecycle_test_services_over_backing(
     )
     .await
     .expect("extension lifecycle restore");
-    let mut extension_management = ExtensionLifecycleManager::new(
+    let extension_management = ExtensionLifecycleManager::new(
         ironclaw_extension_host::ExtensionLifecycleManagerDependencies {
             filesystem: Arc::clone(&extension_filesystem),
             catalog: available_extensions,
@@ -613,15 +598,6 @@ async fn build_lifecycle_test_services_over_backing(
         },
     )
     .with_removal_cleanup_registry(Arc::new(ExtensionRemovalCleanupRegistry::empty()));
-    if google_oauth_configured {
-        extension_management = extension_management.with_provider_instance_readiness(
-            provider_instance_readiness_map([ProviderInstanceReadinessInput {
-                provider: VendorId::new("google").expect("google vendor id"),
-                configured: true,
-                remediation: "configure google oauth".to_string(),
-            }]),
-        );
-    }
     let extension_management = Arc::new(extension_management);
     let mut first_party_registry = ironclaw_host_runtime::builtin_first_party_handlers(Arc::new(
         ironclaw_triggers::InMemoryTriggerRepository::default(),
@@ -646,11 +622,6 @@ async fn build_lifecycle_test_services_over_backing(
         .expect("insert bundled first-party handlers");
     host_services = host_services.with_first_party_capabilities(Arc::new(first_party_registry));
 
-    // Skipped for `build_lifecycle_test_services_with_device_link_channel_fixture`
-    // (see its doc comment): with no generic host attached,
-    // `commit_activation`'s `publish_to_generic_host` short-circuits `Ok(())`
-    // instead of binding a `ToolAdapter`/`ChannelSurfaces` this harness has no
-    // native channel adapter to satisfy.
     if attach_generic_host {
         // Same consent filter production composition applies to boot
         // hydration (`extension_host_assembly::build_backend_extension_host`).

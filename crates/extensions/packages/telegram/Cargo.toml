@@ -22,10 +22,7 @@ base64 = { workspace = true }
 # attacker-authored, so a boundary derived from it lets a sender force
 # unbounded rescans.
 #
-# The `ironclaw_telegram_v2_adapter` path dep is gone: Wave 2's package
-# colocation merged that crate's `payload`/`render` modules into this one, so
-# the protocol engine is now in-crate (`crate::payload`, `crate::render`).
-# What remains is the channel boundary itself: host_api,
+# The ironclaw deps are the channel boundary itself: host_api,
 # extension_contracts, and attachments. Product view semantics are reduced to
 # `OutboundPart` before this package is called.
 ironclaw_host_api = { path = "../../../contracts/ironclaw_host_api", version = "0.1.0" }

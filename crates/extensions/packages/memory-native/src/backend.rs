@@ -61,14 +61,7 @@ fn reject_archive_mutation(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryBackendCapabilities {
     pub file_documents: bool,
-    pub metadata: bool,
-    pub versioning: bool,
-    /// Backend enforces prompt-write safety for protected write and append operations.
-    pub prompt_write_safety: bool,
     pub full_text_search: bool,
-    pub graph_memory: bool,
-    pub delete: bool,
-    pub transactions: bool,
 }
 
 impl MemoryBackendCapabilities {
@@ -77,38 +70,8 @@ impl MemoryBackendCapabilities {
         self
     }
 
-    pub fn set_metadata(mut self, metadata: bool) -> Self {
-        self.metadata = metadata;
-        self
-    }
-
-    pub fn set_versioning(mut self, versioning: bool) -> Self {
-        self.versioning = versioning;
-        self
-    }
-
-    pub fn set_prompt_write_safety(mut self, prompt_write_safety: bool) -> Self {
-        self.prompt_write_safety = prompt_write_safety;
-        self
-    }
-
     pub fn set_full_text_search(mut self, full_text_search: bool) -> Self {
         self.full_text_search = full_text_search;
-        self
-    }
-
-    pub fn set_graph_memory(mut self, graph_memory: bool) -> Self {
-        self.graph_memory = graph_memory;
-        self
-    }
-
-    pub fn set_delete(mut self, delete: bool) -> Self {
-        self.delete = delete;
-        self
-    }
-
-    pub fn set_transactions(mut self, transactions: bool) -> Self {
-        self.transactions = transactions;
         self
     }
 }
@@ -120,11 +83,6 @@ impl MemoryBackendCapabilities {
 #[async_trait]
 pub trait MemoryBackend: Send + Sync {
     fn capabilities(&self) -> MemoryBackendCapabilities;
-
-    fn prompt_write_safety_protects_path(&self, path: &MemoryDocumentPath) -> bool {
-        let _ = path;
-        false
-    }
 
     async fn read_document(
         &self,
@@ -315,11 +273,7 @@ where
         Self {
             repository,
             indexer: None,
-            capabilities: MemoryBackendCapabilities::default()
-                .set_file_documents(true)
-                .set_metadata(true)
-                .set_versioning(true)
-                .set_prompt_write_safety(true),
+            capabilities: MemoryBackendCapabilities::default().set_file_documents(true),
             prompt_safety_policy: Some(Arc::new(DefaultPromptWriteSafetyPolicy::with_registry(
                 registry.clone(),
             ))),
@@ -370,14 +324,6 @@ where
     {
         let event_sink: Arc<dyn MemorySignificantEventSink> = event_sink;
         self.memory_event_sink = Some(event_sink);
-        self
-    }
-
-    pub fn with_prompt_protected_path_registry(
-        mut self,
-        registry: PromptProtectedPathRegistry,
-    ) -> Self {
-        self.prompt_protected_path_registry = registry;
         self
     }
 }
@@ -435,15 +381,6 @@ where
 {
     fn capabilities(&self) -> MemoryBackendCapabilities {
         self.capabilities.clone()
-    }
-
-    fn prompt_write_safety_protects_path(&self, path: &MemoryDocumentPath) -> bool {
-        prompt_write_protected_classification(
-            self.prompt_safety_policy.as_ref(),
-            &self.prompt_protected_path_registry,
-            path,
-        )
-        .is_some()
     }
 
     async fn read_document(

@@ -25,16 +25,6 @@ pub(super) fn resolve_required_path(
     resolve_path(request, required_str(request.input, field)?, operation)
 }
 
-/// Resolve an already-extracted path string (one entry of a batch read)
-/// through the same mount resolution and confinement as a `path` field.
-pub(super) fn resolve_path_str(
-    request: &CodingCapabilityRequest<'_>,
-    path: &str,
-    operation: FilesystemOperation,
-) -> Result<ResolvedPath, CodingCapabilityError> {
-    resolve_path(request, path, operation)
-}
-
 pub(super) fn resolve_optional_path(
     request: &CodingCapabilityRequest<'_>,
     operation: FilesystemOperation,
@@ -47,7 +37,9 @@ pub(super) fn resolve_optional_path(
     resolve_path(request, path, operation)
 }
 
-fn resolve_path(
+/// Resolve an already-extracted path string (one entry of a batch read)
+/// through the same mount resolution and confinement as a `path` field.
+pub(super) fn resolve_path(
     request: &CodingCapabilityRequest<'_>,
     path: &str,
     operation: FilesystemOperation,
@@ -102,8 +94,7 @@ fn resolve_path(
     }
     if !operation_allowed(&grant.permissions, operation) {
         // Name the root, the writable alternatives, and -- only for a skill root -- the tool that
-        // owns writes there. The bare denial said just "the tool was denied filesystem access", so an
-        // agent editing its own skill had no idea what to do and fell back to remove-then-reinstall.
+        // owns writes there.
         //
         // `/skills` is deliberately read-only for the filesystem tools: writes go through
         // `skill_install`/`skill_update`, which validate the manifest discovery requires. Suggesting
@@ -198,12 +189,6 @@ pub(super) fn unactivated_skill_hint(path: &str) -> Option<String> {
 }
 
 /// The mount aliases an agent may address, as directory entries.
-///
-/// `list_dir "/"` used to fail with `path  is not under an available scoped root` -- the offending
-/// path rendered blank because the safe-summary encoder maps `/` to a space, so the message named
-/// nothing at all. The agent was doing something reasonable: asking what the filesystem contains
-/// before writing to it. The roots are exactly the answer, and they were already being computed for
-/// the error text.
 pub(super) fn root_alias_entries(mounts: &ironclaw_host_api::mount::MountView) -> Vec<String> {
     let mut roots: Vec<String> = mounts
         .mounts
@@ -221,13 +206,7 @@ pub(super) fn is_filesystem_root_request(path: &str) -> bool {
 }
 
 fn scoped_path_input(path: &str) -> String {
-    // `/` means the workspace, like `.` and `""`.
-    //
-    // It used to pass through, and `ScopedPath::new("/")` rejects the bare root -- so the tool failed
-    // with `path  is not under an available scoped root`, the offending path rendering BLANK because
-    // the safe-summary encoder maps `/` to a space. Agents hit this constantly: a leading-wildcard
-    // glob, or an attempt to look at the root to see what exists, produced an error that named
-    // nothing. `list_dir` special-cased it; every other coding tool did not.
+    // `/` means the workspace, like `.` and `""`: `ScopedPath::new` rejects the bare root.
     if path == "." || path.is_empty() || path.trim() == "/" {
         DEFAULT_SCOPED_ROOT.to_string()
     } else if path.starts_with('/') {
@@ -557,10 +536,6 @@ mod root_listing_tests {
     }
 
     /// `list_dir "/"` must answer with the roots, not an error naming nothing.
-    ///
-    /// The failure read `path  is not under an available scoped root` -- blank, because the
-    /// safe-summary encoder maps `/` to a space. The agent was asking what the filesystem contains
-    /// before writing to it, and the roots were already computed for that very error message.
     #[test]
     fn the_filesystem_root_lists_the_available_roots() {
         assert!(is_filesystem_root_request("/"));
@@ -581,12 +556,6 @@ mod root_path_normalization_tests {
     use super::*;
 
     /// `/`, `.` and `""` all mean the workspace, for every coding tool.
-    ///
-    /// `/` used to pass through to `ScopedPath::new`, which rejects the bare root, and the resulting
-    /// summary rendered the path BLANK because the safe-summary encoder maps `/` to a space. Agents hit
-    /// it constantly -- a leading-wildcard glob, or looking at the root to see what exists -- and got
-    /// `path  is not under an available scoped root`, naming nothing. `list_dir` special-cased it;
-    /// `glob`, `grep`, `read_file`, `write_file` and `apply_patch` did not.
     #[test]
     fn the_filesystem_root_normalizes_to_the_workspace() {
         for input in ["/", " / ", ".", ""] {
@@ -614,11 +583,6 @@ mod unactivated_skill_hint_tests {
     use super::*;
 
     /// A miss under `.skills/<name>` must name the call that fixes it.
-    ///
-    /// Observed on a live run: the agent installed a skill, took the runnable path out of the install
-    /// result, and read it immediately -- before activating. It got the generic "can't access your
-    /// workspace file" twice, then activated and it worked. Two wasted calls and a confusing trace, for
-    /// an ordering the tools knew and did not say.
     #[test]
     fn a_miss_under_staged_skills_names_skill_activate() {
         for path in [

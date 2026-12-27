@@ -64,7 +64,6 @@ use ironclaw_config::BudgetDefaults;
 use ironclaw_event_log::{DurableEventLog, NonBlockingEventSink};
 use ironclaw_event_store::{CoalescingEventSink, EventBatchConfig};
 use ironclaw_extension_contracts::channel_adapter::ProductTriggerReason;
-use ironclaw_extension_registry::ExtensionInstallationStorePort;
 use ironclaw_filesystem::CompositeRootFilesystem;
 use ironclaw_host_api::{
     capability_surface::CapabilitySurfacePolicy,

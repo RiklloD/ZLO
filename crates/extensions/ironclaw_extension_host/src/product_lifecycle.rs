@@ -68,9 +68,7 @@ pub trait ExtensionCredentialCleanup: Send + Sync {
 }
 
 use crate::extension_credential_requirements::activation_requirement_applies;
-use crate::provider_instance_readiness::{
-    ProviderInstanceReadinessPort, StaticProviderInstanceReadiness,
-};
+use crate::provider_instance_readiness::ProviderInstanceReadinessPort;
 use crate::{
     ActiveExtensionCapability, AvailableExtensionCatalog, AvailableExtensionPackage,
     ExtensionInstallPlan, imported_extension_package, materialize_available_extension,
@@ -287,11 +285,6 @@ async fn acquire_registry_install_permit(
 }
 
 /// Constructor dependency bundle for [`ExtensionLifecycleManager::new`].
-///
-/// One field per prior constructor argument, in the same order — this is a
-/// pure aggregation to stay under clippy's `too_many_arguments` threshold, not
-/// a behavior change. `hosted_mcp_dependencies` stays a single nested field
-/// (its own [`crate::HostedMcpPreparationDependencies`] bundle), not folded in.
 pub struct ExtensionLifecycleManagerDependencies {
     pub filesystem: Arc<dyn RootFilesystem>,
     pub catalog: AvailableExtensionCatalog,
@@ -601,22 +594,6 @@ impl ExtensionLifecycleManager {
         self
     }
 
-    /// Install a fixed per-provider instance-config readiness map.
-    ///
-    /// Retained for hosts and fixtures whose provider configuration cannot
-    /// change while the process runs; a host whose operators configure vendor
-    /// clients at runtime must use
-    /// [`Self::with_provider_instance_readiness_port`] instead, or activation
-    /// will answer from a stale snapshot.
-    pub fn with_provider_instance_readiness(
-        self,
-        provider_instance_readiness: std::collections::BTreeMap<VendorId, String>,
-    ) -> Self {
-        self.with_provider_instance_readiness_port(Arc::new(StaticProviderInstanceReadiness::new(
-            provider_instance_readiness,
-        )))
-    }
-
     /// Install the per-provider instance-config readiness port, resolved on
     /// every activation.
     pub fn with_provider_instance_readiness_port(
@@ -655,17 +632,6 @@ impl ExtensionLifecycleManager {
     ) -> Self {
         self.channel_disconnect_slot = slot;
         self
-    }
-
-    /// Test-support access to the extension installation store.
-    ///
-    /// Mirrors the `installation_store` field that `build_local_runtime` wires
-    /// in when constructing `ExtensionLifecycleManager`. For tests
-    /// only — zero bytes shipped in production builds.
-    pub fn installation_store_for_test(
-        &self,
-    ) -> Arc<dyn ironclaw_extension_registry::ExtensionInstallationStorePort> {
-        Arc::clone(&self.installation_store)
     }
 
     /// C-JOURNEY: test-support access to the active-extension publisher
@@ -3224,13 +3190,6 @@ fn activation_success_message(
     message
 }
 
-// Build the structured connect requirement for an inbound channel. This is
-// the single source of channel OAuth connect copy: the in-chat panel and
-// the Settings channels tab both render it from the extension's channel
-// surface. Any other inbound channel gets a generic proof-code prompt. NOTE:
-// no backend mounts the generic proof-code redeem route — the first
-// inbound channel must mount one alongside this requirement or its submit
-// will 404 (see PAIRING_REDEEM_PATH in the webui pairing-api.js).
 fn generic_host_error(error: crate::LifecycleError) -> ProductOperationFailure {
     ProductOperationFailure::InvalidBindingRequest {
         reason: format!("generic extension host rejected the activation: {error}"),
@@ -3242,12 +3201,7 @@ fn generic_host_error(error: crate::LifecycleError) -> ProductOperationFailure {
 /// Named rather than inlined at the `map_err` so the mapping is reachable from
 /// a test. No *production* path closes [`Self::import_decode_semaphore`] — it
 /// lives as long as the manager — so the acquire error is unreachable through
-/// `import_bundle` itself; an inline closure would therefore be a permanently
-/// uncovered branch, which the changed-line coverage gate can only accept as a
-/// standing exemption. Extracting it is the tactic CHECKLIST's WS2 coverage
-/// note prescribes for exactly this shape. A test may still close a
-/// *standalone* [`Semaphore`] to mint a real [`AcquireError`], which is how
-/// this mapping is exercised without weakening the production guarantee.
+/// `import_bundle` itself.
 ///
 /// The `AcquireError` is logged rather than discarded: it is the only signal
 /// distinguishing "limiter shut down" from any other transient failure, and the
@@ -3300,10 +3254,6 @@ pub(crate) fn extension_ids_from_package_ref(
     Ok((extension_id, installation_id))
 }
 
-/// Project an installation owner into the wire-facing install scope (#5459
-/// P1): tenant-owned → `shared`, user-owned → `private`. Always `Some` for an
-/// existing installation; callers pass `None` when the caller has no visible
-/// installation at all.
 /// The single installation-state projection (§6.1): the durable activation
 /// intent plus whether the host recorded a terminal activation failure.
 ///
@@ -3336,15 +3286,6 @@ fn installation_state_for_activation(
     }
 }
 
-/// Installation state for a durable installation record.
-///
-/// A package whose capabilities have not been resolved yet carries no
-/// capabilities, so it publishes no tools — see `declares_tools`. That is
-/// the whole of its "not ready" meaning, and it is derived from the package
-/// rather than stored as a separate flag every extension has to carry. A
-/// stored flag here was read for *every* installation, which is how a
-/// package with nothing left to discover could still be pinned out of
-/// `Active`.
 /// Whether a package has anything it can actually serve once activated:
 /// a model-visible capability, a channel surface, hooks, or declared plugin
 /// UI slots (a UI-only plugin's render tool is deliberately not

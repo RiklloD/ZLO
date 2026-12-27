@@ -8,10 +8,6 @@
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Error classification — `restartable` is the load-bearing bit
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_deactivated_account_is_terminal_and_never_re_prompted() {
     for name in [
@@ -115,10 +111,6 @@ impl LinkedSessionErrorForTest {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// The second-factor gate is a step, never a failure
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_second_factor_gate_is_never_classified_as_a_failure() {

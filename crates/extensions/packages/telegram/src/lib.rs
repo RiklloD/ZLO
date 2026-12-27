@@ -16,12 +16,6 @@
 //!   the manifest-declared `shared_secret_header` verification and inject
 //!   credentials on mediated egress. Webhook registration is manifest data
 //!   executed by the generic host.
-//!
-//! The protocol engine shipped as its own crate
-//! (`ironclaw_telegram_v2_adapter`) until the Wave 2 package colocation
-//! merged it here, giving Telegram the same one-crate-per-package shape Slack
-//! already had (PROPOSAL §5, CHECKLIST WS2).
-//!
 
 #![deny(clippy::let_underscore_must_use)]
 #![forbid(unsafe_code)]

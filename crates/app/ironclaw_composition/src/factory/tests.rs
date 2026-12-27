@@ -4028,7 +4028,7 @@ async fn completed_lifecycle_activation_continuation_installs_the_extension() {
 
     let installation = runtime_surfaces
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .list_installations()
         .await
         .expect("list installations")
@@ -4209,7 +4209,7 @@ async fn telegram_remove_with_authenticated_actor_deletes_the_membership() {
     );
 
     let installation = extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .list_installations()
         .await
         .expect("list installations")

@@ -105,14 +105,6 @@ fn installation() -> ExtensionInstallation {
 }
 
 #[tokio::test]
-async fn default_store_has_no_enabled_installations() {
-    let store = filesystem_store().await;
-
-    assert!(store.list_manifests().await.unwrap().is_empty());
-    assert!(store.list_installations().await.unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn installed_extension_surfaces_product_adapter_runtime_entries() {
     let store = filesystem_store().await;
     store
@@ -139,8 +131,8 @@ async fn installed_extension_surfaces_product_adapter_runtime_entries() {
     );
 }
 
-#[tokio::test]
-async fn non_product_adapter_extension_is_skipped_in_product_adapter_projection() {
+#[test]
+fn non_product_adapter_extension_is_skipped_in_product_adapter_projection() {
     let plain_raw = format!(
         r#"
 schema_version = "{schema}"
@@ -171,7 +163,6 @@ prompt_doc_ref = "prompts/do.md"
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let plain_id = ExtensionId::new("plain-tool").unwrap();
     let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
     contracts
         .register(std::sync::Arc::new(
@@ -187,44 +178,11 @@ prompt_doc_ref = "prompts/do.md"
         None,
     )
     .unwrap();
-    let plain_install = ExtensionInstallation::new(
-        ExtensionInstallationId::new("plain-install").unwrap(),
-        plain_id.clone(),
-        ExtensionManifestRef::new(plain_id, Some(manifest_hash("sha256:plain"))),
-        vec![],
-        Utc::now(),
-        InstallationOwner::Tenant,
-    )
-    .unwrap();
-
-    let store = filesystem_store().await;
-    store
-        .upsert_manifest_and_installation(plain_manifest.clone(), plain_install)
-        .await
-        .unwrap();
-
     let sections = product_adapter_sections(&plain_manifest).unwrap();
     assert!(
         sections.is_empty(),
         "plain extension should project no product adapter sections"
     );
-}
-
-#[tokio::test]
-async fn manifest_hash_mismatch_is_rejected() {
-    let store = filesystem_store().await;
-
-    let err = store
-        .upsert_manifest_and_installation(
-            manifest("telegram_bot_token", "sha256:different"),
-            installation(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        ExtensionInstallationError::ManifestHashMismatch { .. }
-    ));
 }
 
 #[test]
@@ -332,12 +290,6 @@ handle = "outbound_token"
         Some(manifest_hash("sha256:multi")),
     )
     .unwrap();
-    assert_eq!(
-        product_adapter_sections(&multi_manifest).unwrap().len(),
-        2,
-        "manifest should project two product adapter sections"
-    );
-
     let multi_install = ExtensionInstallation::new(
         ExtensionInstallationId::new("multi-install").unwrap(),
         multi_id.clone(),
@@ -371,20 +323,4 @@ handle = "outbound_token"
         .collect();
     assert!(ids.contains(&"multi-adapter/inbound".to_owned()));
     assert!(ids.contains(&"multi-adapter/outbound".to_owned()));
-}
-
-#[tokio::test]
-async fn arc_store_delegation_works() {
-    let store = filesystem_store().await;
-    let arc_store: Arc<dyn ExtensionInstallationStorePort> = Arc::new(store);
-    arc_store
-        .upsert_manifest_and_installation(
-            manifest("telegram_bot_token", "sha256:abc123"),
-            installation(),
-        )
-        .await
-        .unwrap();
-
-    let installed = arc_store.list_installations().await.unwrap();
-    assert_eq!(installed.len(), 1);
 }

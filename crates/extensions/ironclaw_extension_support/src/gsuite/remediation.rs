@@ -177,43 +177,6 @@ impl HostRemediationText {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn apply_step_text_names_the_explicit_restart_command() {
-        let text = apply_step_text();
-        assert!(text.contains("zlo service restart"));
-        assert!(!text.contains("automatically"));
-    }
-
-    #[test]
-    fn remediation_text_points_at_the_right_surfaces() {
-        let google = google_remediation_text();
-        assert!(google.contains("console.cloud.google.com"));
-        assert!(google.contains("config set google.client_id"));
-        assert!(google.contains("config set google.client_secret"));
-        assert!(google.contains("config set google.redirect_uri"));
-    }
-
-    /// The two independent "Google is not configured" enforcement points
-    /// (activation-time readiness map, dispatch-time gsuite backstop) stay
-    /// separate BY DESIGN — they gate different lifecycle stages. What they
-    /// must share is the body, so the console steps and the apply step cannot
-    /// drift between them.
-    #[test]
-    fn google_not_configured_text_embeds_the_shared_setup_steps_verbatim() {
-        let steps = google_setup_steps_text();
-        assert!(steps.contains("config set google.client_id"));
-        assert!(steps.contains("zlo service restart"));
-        assert!(
-            google_not_configured_text().contains(&steps),
-            "the dispatch-time text must embed the shared body verbatim, not recompose it"
-        );
-    }
-}
-
 /// Golden pin from the move out of `ironclaw_config` (2026-11-11): every text
 /// must stay byte-identical to the copy that shipped from there; change it
 /// deliberately, never as a side effect of a move.

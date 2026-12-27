@@ -71,18 +71,6 @@ async fn inbound_with_egress(
         .await
 }
 
-// The three `activate`/`cleanup` tests that stood here moved with the
-// behavior: vendor-side webhook wiring is now the manifest's
-// `[channel.ingress.registration]` / `[channel.ingress.deregistration]`
-// recipes, run by the generic host executor. Every assertion they made — the
-// bot token travels as a handle and never as bytes, the webhook secret rides
-// `body_credentials` so the host inserts its VALUE at the declared pointer,
-// the rendered body carries `url` but never `secret_token`, a missing config
-// value and a vendor 5xx both fail activation, and deactivation calls
-// `deleteWebhook` — is re-pinned in
-// `ironclaw_extension_host::lifecycle::tests`, against the executor that now
-// owns them.
-
 #[tokio::test]
 async fn private_chat_update_normalizes_to_one_message() {
     let outcome = inbound(

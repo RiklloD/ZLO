@@ -1,11 +1,8 @@
 //! Extension Manifest v2.
 //!
-//! v2 is the manifest shape consumed by Reborn. It is intentionally additive in
-//! this slice: this module ships alongside the v1 parser so downstream crates
-//! can migrate one at a time. The v1 parser is deleted in the follow-up slice
-//! once every caller is on v2.
+//! v2 is the manifest shape consumed by Reborn.
 //!
-//! Key contract changes from v1:
+//! Key contract rules:
 //! - manifests carry a loader-supplied [`ManifestSource`]; first-party / system
 //!   trust and runtime are only ever effective for [`ManifestSource::HostBundled`];
 //! - extension IDs starting with `ironclaw.` are reserved for HostBundled;
@@ -31,11 +28,9 @@
 //!
 //! ## Serialization
 //!
-//! v2 deliberately ships `Deserialize`-only types. `ExtensionManifestV2` has
-//! no `Serialize` impl: this module is a parser/validator contract, not a
-//! registry write path. If a future diagnostic / registry tool needs round
-//! tripping it should add a deliberate serialization layer with its own
-//! schema.
+//! `ExtensionManifestV2` has no `Serialize` impl: this module is a
+//! parser/validator contract, not a registry write path. The serializable
+//! form is [`crate::resolved`].
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
