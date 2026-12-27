@@ -651,7 +651,7 @@ impl HostImageGenerator {
     pub fn installed(&self) -> bool {
         match (self.found.get(), &self.home) {
             (Some(generator), _) => matches!(generator.config.launch, AgentLaunch::Cli { .. }),
-            (None, Some(home)) => rpc::find_on_path(home, "agy").is_some(),
+            (None, Some(home)) => crate::binaries::find(home, "agy").is_some(),
             (None, None) => false,
         }
     }

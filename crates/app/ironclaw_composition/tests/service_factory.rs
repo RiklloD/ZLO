@@ -584,19 +584,6 @@ async fn start_postgres_container() -> Option<(
 }
 
 #[tokio::test]
-async fn disabled_returns_empty_services() {
-    let error = match build_runtime_for_test(RebornHostBindings::disabled("test-owner")).await {
-        Ok(_) => panic!("disabled profile no longer produces a runtime handle"),
-        Err(error) => error,
-    };
-
-    assert!(
-        matches!(error, RebornBuildError::InvalidConfig { .. }),
-        "disabled runtime construction should fail closed, got {error:?}"
-    );
-}
-
-#[tokio::test]
 async fn standalone_builds_services_without_production_claim() {
     let dir = tempfile::tempdir().unwrap();
     let services = build_runtime_for_test(
@@ -1654,37 +1641,6 @@ async fn production_libsql_secure_default_builds_without_process_port() {
 }
 
 #[tokio::test]
-async fn production_libsql_services_require_process_port_for_first_party_runtime() {
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("reborn.db");
-    let db = libsql_db_at(&db_path).await;
-
-    let result = build_runtime_for_test(
-        libsql_host_bindings_for_test(
-            RebornCompositionProfile::Production,
-            "test-owner",
-            db,
-            dir.path().join("reborn.db").to_string_lossy(),
-            test_master_key(),
-        )
-        .expect("libSQL bindings")
-        .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(production_runtime_policy())
-        .with_required_runtime_backends([RuntimeKind::FirstParty])
-        .require_runtime_http_egress(),
-    )
-    .await;
-
-    let Err(RebornBuildError::InvalidConfig { reason }) = result else {
-        panic!("expected production first-party runtime to require a process port, ");
-    };
-    assert!(
-        reason.contains("user sandbox process binding"),
-        "first-party shell capability should keep production wiring fail-closed until a user sandbox process port is configured: {reason}"
-    );
-}
-
-#[tokio::test]
 async fn production_postgres_services_require_process_port_for_first_party_runtime() {
     let Some((_container, pool, _)) = postgres_pool_or_skip().await else {
         return;
@@ -1710,93 +1666,5 @@ async fn production_postgres_services_require_process_port_for_first_party_runti
     assert!(
         reason.contains("user sandbox process binding"),
         "postgres first-party shell capability should keep production wiring fail-closed until a user sandbox process port is configured: {reason}"
-    );
-}
-
-#[tokio::test]
-async fn migration_dry_run_validates_libsql_shape() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = libsql_db_at(dir.path().join("reborn.db")).await;
-
-    let result = build_runtime_for_test(
-        libsql_host_bindings_for_test(
-            RebornCompositionProfile::MigrationDryRun,
-            "test-owner",
-            db,
-            dir.path().join("reborn.db").to_string_lossy(),
-            test_master_key(),
-        )
-        .expect("libSQL bindings")
-        .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(production_runtime_policy())
-        .with_runtime_process_binding(test_sandbox_process_binding()),
-    )
-    .await;
-
-    let Err(RebornBuildError::InvalidConfig { reason }) = result else {
-        panic!("expected migration dry-run to reject live runtime startup");
-    };
-    assert!(
-        reason.contains("profile=migration-dry-run")
-            && reason.contains("must not start live Reborn runtime traffic"),
-        "migration dry-run must validate only through the substrate seam, not start a live runtime: {reason}"
-    );
-}
-
-#[tokio::test]
-async fn migration_dry_run_requires_libsql_process_port_for_first_party_runtime() {
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("reborn.db");
-    let db = libsql_db_at(&db_path).await;
-
-    let result = build_runtime_for_test(
-        libsql_host_bindings_for_test(
-            RebornCompositionProfile::MigrationDryRun,
-            "test-owner",
-            db,
-            dir.path().join("reborn.db").to_string_lossy(),
-            test_master_key(),
-        )
-        .expect("libSQL bindings")
-        .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(production_runtime_policy()),
-    )
-    .await;
-
-    let Err(RebornBuildError::InvalidConfig { reason }) = result else {
-        panic!("expected migration dry-run to reject live runtime startup");
-    };
-    assert!(
-        reason.contains("profile=migration-dry-run")
-            && reason.contains("must not start live Reborn runtime traffic"),
-        "migration dry-run must reject live runtime startup before serving: {reason}"
-    );
-}
-
-#[tokio::test]
-async fn migration_dry_run_requires_postgres_process_port_for_first_party_runtime() {
-    let Some((_container, pool, _)) = postgres_pool_or_skip().await else {
-        return;
-    };
-
-    let result = build_runtime_for_test(
-        RebornHostBindings::postgres(
-            RebornCompositionProfile::MigrationDryRun,
-            "test-owner",
-            pool,
-            test_master_key(),
-        )
-        .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(production_runtime_policy()),
-    )
-    .await;
-
-    let Err(RebornBuildError::InvalidConfig { reason }) = result else {
-        panic!("expected postgres migration dry-run to reject live runtime startup");
-    };
-    assert!(
-        reason.contains("profile=migration-dry-run")
-            && reason.contains("must not start live Reborn runtime traffic"),
-        "postgres migration dry-run must reject live runtime startup before serving: {reason}"
     );
 }

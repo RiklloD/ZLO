@@ -92,12 +92,6 @@ fn degraded_output(degraded: MemoryDegradation, note: &'static str) -> Value {
     json!({"reason": degraded.as_str(), "note": note})
 }
 
-impl MemoryServiceSearchResponse {
-    pub fn result_count(&self) -> usize {
-        self.results.len()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryServiceWriteRequest {
     pub target: String,
@@ -188,8 +182,6 @@ impl MemoryServiceWriteRequest {
     }
 }
 
-/// Outcome class of a memory write operation.
-///
 /// Status of a `profile_set` operation. The native provider only ever reports
 /// success (`ok`); a failed write surfaces as an error, not a status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,18 +199,6 @@ pub enum MemoryWriteStatus {
     Conflict,
     Written,
     Patched,
-}
-
-impl MemoryWriteStatus {
-    /// The stable wire string for this status (matches serde snake_case output).
-    pub fn as_wire_str(&self) -> &'static str {
-        match self {
-            MemoryWriteStatus::Cleared => "cleared",
-            MemoryWriteStatus::Conflict => "conflict",
-            MemoryWriteStatus::Written => "written",
-            MemoryWriteStatus::Patched => "patched",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

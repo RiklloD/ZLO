@@ -53,7 +53,8 @@ impl OrchestratorTelemetrySink {
         let engine = Arc::clone(&self.engine);
         handle.spawn(async move {
             if let Err(error) = engine
-                .record_context_sample(&thread_id, &sample, now_ms())
+                .store()
+                .put_context_sample(&thread_id, &sample, now_ms())
                 .await
             {
                 tracing::debug!(%error, "context sample not stored");

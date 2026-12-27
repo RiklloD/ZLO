@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
+use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::thread_repo::*;
 use serde_json::Value;
 
@@ -16,6 +16,7 @@ use crate::error::OrchestratorError;
 use crate::model::*;
 use crate::runtime::*;
 use crate::store::Store;
+use crate::tests::scope;
 use crate::worktree::{
     HookApproval, HookApprover, HookDecision, HostCommand, HostCommandEvent, HostCommandOutput,
     HostCommandProcess, HostCommandRunner, WorktreeHost,
@@ -216,15 +217,6 @@ pub(crate) fn sh(dir: &Path, line: &str) -> String {
 }
 
 pub(crate) const GIT: &str = "git -c user.name=t -c user.email=t@example.com";
-
-pub(crate) fn scope() -> ThreadScope {
-    ThreadScope {
-        tenant_id: TenantId::new("t1").unwrap(),
-        user_id: UserId::new("u1").unwrap(),
-        agent_id: None,
-        project_id: None,
-    }
-}
 
 pub(crate) struct Fixture {
     _dir: tempfile::TempDir,

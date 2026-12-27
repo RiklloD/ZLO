@@ -180,10 +180,6 @@ impl DurableEventSink {
     pub fn new(log: Arc<dyn DurableEventLog>) -> Self {
         Self { log }
     }
-
-    pub fn log(&self) -> Arc<dyn DurableEventLog> {
-        Arc::clone(&self.log)
-    }
 }
 
 impl std::fmt::Debug for DurableEventSink {
@@ -211,10 +207,6 @@ pub struct DurableAuditSink {
 impl DurableAuditSink {
     pub fn new(log: Arc<dyn DurableAuditLog>) -> Self {
         Self { log }
-    }
-
-    pub fn log(&self) -> Arc<dyn DurableAuditLog> {
-        Arc::clone(&self.log)
     }
 }
 

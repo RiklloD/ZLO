@@ -400,6 +400,37 @@ async fn composite_append_batch_returns_mount_not_found() {
     );
 }
 
+#[test]
+fn composite_rejects_overclaimed_descriptor() {
+    let (backend, _dir) = empty_local_backend("/secrets");
+    let mut composite = CompositeRootFilesystem::new();
+    let over_claimed = BackendCapabilities::empty()
+        .with(Capability::Read)
+        .with(Capability::Write)
+        .with(Capability::Stat)
+        .with(Capability::Delete)
+        .with(Capability::Query)
+        .with(Capability::IndexExact);
+
+    let err = composite
+        .mount(
+            MountDescriptor {
+                capabilities: over_claimed,
+                ..event_log_descriptor("/secrets", "local-secrets")
+            },
+            Arc::new(backend),
+        )
+        .unwrap_err();
+
+    match err {
+        FilesystemError::DescriptorOverclaims { missing, .. } => {
+            assert!(missing.contains(&Capability::Query));
+            assert!(missing.contains(&Capability::IndexExact));
+        }
+        other => panic!("expected DescriptorOverclaims, got {other:?}"),
+    }
+}
+
 fn empty_local_backend(virtual_root: &str) -> (DiskFilesystem, tempfile::TempDir) {
     let dir = tempdir().unwrap();
     let mut backend = DiskFilesystem::new();

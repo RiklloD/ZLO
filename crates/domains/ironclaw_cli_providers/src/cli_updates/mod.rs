@@ -187,10 +187,10 @@ impl CliUpdates {
         let locate: Locate = Arc::new(move |agent| match agent {
             CliAgent::ClaudeCode => crate::claude::find_binary(&finder_home),
             CliAgent::Codex => crate::codex::find_binary(&finder_home),
-            CliAgent::Antigravity => crate::rpc::find_on_path(&finder_home, "agy"),
+            CliAgent::Antigravity => crate::binaries::find(&finder_home, "agy"),
         });
         let tool_home = home.to_path_buf();
-        let tools: FindTool = Arc::new(move |name| crate::rpc::find_on_path(&tool_home, name));
+        let tools: FindTool = Arc::new(move |name| crate::binaries::find(&tool_home, name));
         Self::new(home.to_path_buf(), egress, locate, tools, Timing::default())
     }
 

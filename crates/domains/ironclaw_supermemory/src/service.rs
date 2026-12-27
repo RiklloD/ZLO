@@ -124,17 +124,10 @@ impl Supermemory {
         }
     }
 
-    /// Production assembly: env config, the static env binding and the
+    /// Production assembly: env config, the static env binding wrapped by
+    /// `bindings` (per-profile containers that fall back to it) and the
     /// hardened egress. The key is read from `keys` on use, so the feature
     /// turns on and off with the secret, without a restart.
-    pub fn from_env(
-        keys: Arc<dyn OperatorSecretValueStore>,
-    ) -> Result<Arc<Self>, SupermemoryError> {
-        Self::from_env_with_bindings(keys, |env| env)
-    }
-
-    /// [`Self::from_env`] with the env binding wrapped by `bindings` (per-profile
-    /// containers that fall back to it).
     pub fn from_env_with_bindings(
         keys: Arc<dyn OperatorSecretValueStore>,
         bindings: impl FnOnce(Arc<dyn SupermemoryBindingSource>) -> Arc<dyn SupermemoryBindingSource>,

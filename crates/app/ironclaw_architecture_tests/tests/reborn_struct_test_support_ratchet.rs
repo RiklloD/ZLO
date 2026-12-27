@@ -95,7 +95,7 @@ const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 71;
 // every admission path through the production runtime. No new path.
 // 259 -> 261 (2026-11-20): the two `prep_gate` fields above.
 // 261 -> 260 (2026-11-22): `PromotedSet::len` deleted with tools[] promotion.
-const WS0_PRODUCTION_STRUCT_DEBT_MEMBER_BASELINE: usize = 211;
+const WS0_PRODUCTION_STRUCT_DEBT_MEMBER_BASELINE: usize = 210;
 
 const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
     FrozenPathCount {
@@ -511,7 +511,7 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
         category: "test-support",
         item_kind: "method",
         path: "crates/ironclaw_turn_runner/src/loop_exit_applier.rs",
-        count: 7,
+        count: 6,
     },
     FrozenPathCount {
         category: "test-support",

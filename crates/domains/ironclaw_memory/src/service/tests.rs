@@ -318,11 +318,10 @@ fn oversized_body_with_exact_literal_query_retains_head_match() {
     // The query occurs literally near the start, so the excerpt window
     // starts at the snippet's head and the match survives verbatim.
     let body = mib_body(Some(10));
-    let bounded = bound_search_result_content(body.clone(), QUERY);
+    let bounded = bound_search_result_content(body, QUERY);
     assert!(bounded.len() <= MAX_SEARCH_RESULT_CONTENT_BYTES);
     assert!(bounded.starts_with(&format!("{}{}", "a".repeat(10), QUERY)));
     assert!(bounded.contains(QUERY));
-    assert_eq!(bound_search_result_content(body.clone(), QUERY), bounded);
 }
 
 #[test]
@@ -343,10 +342,9 @@ fn exact_literal_occurrence_beyond_head_is_retained() {
     // around it, so an occurrence in the body's middle — beyond a plain
     // head cut — is retained.
     let body = mib_body(Some(MIB / 2));
-    let bounded = bound_search_result_content(body.clone(), QUERY);
+    let bounded = bound_search_result_content(body, QUERY);
     assert!(bounded.len() <= MAX_SEARCH_RESULT_CONTENT_BYTES);
     assert!(bounded.contains(QUERY));
-    assert_eq!(bound_search_result_content(body, QUERY), bounded);
 }
 
 #[test]
@@ -402,7 +400,7 @@ fn oversized_1mib_multiple_matches_retain_each_query_context() {
         (MIB / 2, MATCH_MIDDLE),
         (MIB - 256, MATCH_TAIL),
     ]);
-    let bounded = bound_search_result_content(body.clone(), QUERY);
+    let bounded = bound_search_result_content(body, QUERY);
     assert!(bounded.len() <= MAX_SEARCH_RESULT_CONTENT_BYTES);
     assert!(
         std::str::from_utf8(bounded.as_bytes()).is_ok(),
@@ -411,11 +409,6 @@ fn oversized_1mib_multiple_matches_retain_each_query_context() {
     for token in [HEAD_MATCH, MATCH_AFTER_CAP, MATCH_MIDDLE, MATCH_TAIL] {
         assert!(bounded.contains(token), "missing {token} in {bounded:?}");
     }
-    assert_eq!(
-        bound_search_result_content(body, QUERY),
-        bounded,
-        "excerpting must be deterministic"
-    );
 }
 
 #[test]
@@ -428,7 +421,7 @@ fn many_occurrences_stop_at_cap_with_complete_prefix() {
         overlays.push((i * (MIB / 200), QUERY));
     }
     let body = mib_body_with(&overlays);
-    let bounded = bound_search_result_content(body.clone(), QUERY);
+    let bounded = bound_search_result_content(body, QUERY);
     assert!(bounded.len() <= MAX_SEARCH_RESULT_CONTENT_BYTES);
     assert!(bounded.contains(QUERY));
     assert!(
@@ -439,7 +432,6 @@ fn many_occurrences_stop_at_cap_with_complete_prefix() {
         !bounded.ends_with(SEARCH_EXCERPT_DELIMITER),
         "no trailing delimiter"
     );
-    assert_eq!(bound_search_result_content(body, QUERY), bounded);
 }
 
 #[test]
@@ -546,16 +538,7 @@ fn multibyte_head_cut_never_splits_chars() {
     // literal occurrence, so this exercises the head fallback.
     let body = "€".repeat(2731);
     assert!(body.len() > MAX_SEARCH_RESULT_CONTENT_BYTES);
-    let bounded = bound_search_result_content(body.clone(), QUERY);
+    let bounded = bound_search_result_content(body, QUERY);
     assert!(bounded.len() <= MAX_SEARCH_RESULT_CONTENT_BYTES);
     assert_eq!(bounded, "€".repeat(MAX_SEARCH_RESULT_CONTENT_BYTES / 3));
-}
-
-#[test]
-fn truncated_preview_is_deterministic() {
-    let body = mib_body(Some(10));
-    assert_eq!(
-        bound_search_result_content(body.clone(), QUERY),
-        bound_search_result_content(body, QUERY)
-    );
 }

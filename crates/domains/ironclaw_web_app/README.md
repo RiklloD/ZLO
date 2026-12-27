@@ -8,7 +8,7 @@ mechanics behind the web app's browser-notification channel.
 - `PushSubscriptionRecord` / `PushEndpoint` / `PushSubscriptionKeys` — the
   validated per-browser enrollment grammar. The endpoint's push-service host
   is checked at enrollment against the deployment-supplied allowlist
-  (`PushEndpoint::validate_against_push_services`), whose hosts composition
+  (`ironclaw_auth::validate_registration_endpoint`), whose hosts composition
   resolves from the web-app manifest `[[channel.egress]]` entries — one
   source of truth with the egress path.
 - `WebAppSubscriptionStore` + the scoped-filesystem implementation — one
@@ -19,8 +19,7 @@ mechanics behind the web app's browser-notification channel.
 - VAPID key material generation (`generate_vapid_key_material`) producing the
   `VapidCredentialMaterialV1` JSON the host egress injector consumes.
 - `build_push_request` — subscription + payload → a transport-free
-  `WebAppRequestPlan` (host, origin-form path, protocol headers, encrypted
-  body).
+  `WebAppRequestPlan` (protocol headers, encrypted body).
 - The channel identity grammar (`web-app` extension id, the constant
   owner-scoped `web-app` target id, and the `web-app/v1/<tenant>/<user>`
   reply-target binding-ref format).

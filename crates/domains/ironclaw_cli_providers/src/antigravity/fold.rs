@@ -507,7 +507,6 @@ mod tests {
         let error = RpcError::Remote {
             code: -32603,
             message: "RESOURCE_EXHAUSTED: quota for /Users/x exceeded".into(),
-            data: None,
         };
         let outcome = PromptFold::default().outcome(false, &Err(error));
         assert_eq!(outcome.status, TurnEndStatus::Failed);
@@ -539,7 +538,6 @@ mod tests {
         let error = RpcError::Remote {
             code: -32603,
             message: "RESOURCE_EXHAUSTED quota [quotaResetDelay:30s]".into(),
-            data: None,
         };
         let outcome = PromptFold::default().outcome(false, &Err(error));
         assert!(
@@ -563,7 +561,6 @@ mod tests {
         let remote = |message: &str| RpcError::Remote {
             code: -32603,
             message: message.into(),
-            data: None,
         };
         // agy 1.5 with no sign-in and no browser it can use.
         let (no_browser, signed_out) = sign_in_failed(
@@ -593,7 +590,6 @@ mod tests {
         let lost = RpcError::Remote {
             code: -32603,
             message: "messages.3.content.0: Invalid `signature` in `thinking` block".into(),
-            data: None,
         };
         assert!(fold.lost_thinking_signature(&Err(lost)));
     }

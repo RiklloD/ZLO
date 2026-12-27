@@ -103,7 +103,7 @@ pub(super) async fn workspace_root(dir: &Path) -> String {
 /// stay as given, so they never match a real root by accident of spelling.
 pub(super) fn canonical(path: &Path) -> String {
     std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf()) // silent-ok: compared, never opened
+        .unwrap_or_else(|_| path.to_path_buf()) // silent-ok: compared, or sent to Codex, which rejects a bad cwd itself
         .display()
         .to_string()
 }

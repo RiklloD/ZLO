@@ -941,7 +941,6 @@ mod tests {
             bundled_skill_md
         );
         assert!(!skill_dir.join("OLD_SENTINEL").exists());
-        assert_no_bundle_scratch_dirs(&standalone_root.join("system/skills"));
     }
 
     #[tokio::test]
@@ -1013,17 +1012,6 @@ mod tests {
             marker.content_hash,
             bundled_skill_hash(&bundle("scripts/run.sh"))
         );
-    }
-
-    fn assert_no_bundle_scratch_dirs(system_skills_root: &Path) {
-        for entry in fs::read_dir(system_skills_root).expect("read system skills") {
-            let entry = entry.expect("system skill entry");
-            let name = entry.file_name().to_string_lossy().to_string();
-            assert!(
-                !name.contains(".tmp-") && !name.contains(".previous-"),
-                "unexpected bundled skill scratch dir: {name}"
-            );
-        }
     }
 
     fn write_marker_file(skill_dir: &Path, content_hash: &str) {

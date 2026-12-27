@@ -201,17 +201,6 @@ fn route_validation_allows_bearer_prefixed_provider_ids() {
 }
 
 #[test]
-fn provider_key_includes_route_config_and_auth_versions() {
-    let route = ModelRoute::new("openrouter", "anthropic/claude-sonnet-4").unwrap();
-
-    let key = ModelRouteProviderKey::new(route.clone(), "config:v2", "auth:v7").unwrap();
-
-    assert_eq!(key.route(), &route);
-    assert_eq!(key.config_version(), "config:v2");
-    assert_eq!(key.auth_version(), "auth:v7");
-}
-
-#[test]
 fn static_resolver_preserves_provider_key_versions() {
     let route = ModelRoute::new("openrouter", "anthropic/claude-sonnet-4").unwrap();
     let provider_key = ModelRouteProviderKey::new(route.clone(), "config:v3", "auth:v9").unwrap();
@@ -223,6 +212,8 @@ fn static_resolver_preserves_provider_key_versions() {
     let snapshot = resolver.resolve(ModelSlot::Default).unwrap();
 
     assert_eq!(snapshot.provider_key(), &provider_key);
+    assert_eq!(snapshot.provider_key().config_version(), "config:v3");
+    assert_eq!(snapshot.provider_key().auth_version(), "auth:v9");
     assert_eq!(snapshot.route(), &route);
 }
 

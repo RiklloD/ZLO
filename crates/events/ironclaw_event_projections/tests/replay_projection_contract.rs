@@ -1887,10 +1887,6 @@ fn provider_id() -> ExtensionId {
     ExtensionId::new("script").unwrap()
 }
 
-// -----------------------------------------------------------------------------
-// Regression: PR #3212 review feedback (serrrfirat, 2026-05-03)
-// -----------------------------------------------------------------------------
-
 /// Regression for review comment 3178562797: a custom `DurableEventLog`
 /// backend can return a `RuntimeEvent` whose `error_kind` was never run
 /// through `sanitize_error_kind` (the typed constructors always sanitize, but
@@ -2286,10 +2282,6 @@ impl DurableEventLog for StaticDurableEventLog {
     }
 }
 
-// -----------------------------------------------------------------------------
-// Regression: PR #3212 review feedback — bounded projection page size
-// -----------------------------------------------------------------------------
-
 fn projection_request_with_limit(limit: usize) -> ProjectionRequest {
     ProjectionRequest {
         scope: ProjectionScope::from_resource_scope(&scope_for_thread(
@@ -2349,10 +2341,6 @@ async fn replay_projection_updates_rejects_limit_above_max() {
     assert!(matches!(err, ProjectionError::InvalidRequest { .. }));
 }
 
-// -----------------------------------------------------------------------------
-// Regression: PR #3212 review feedback — projection cursors must be scope-bound
-// -----------------------------------------------------------------------------
-//
 // Cursors returned by the projection service must not be reusable across
 // projection scopes. The durable runtime stream is partitioned by
 // `(tenant, user, agent)`, while project / mission / thread / process
@@ -2449,18 +2437,6 @@ async fn replay_projection_rejects_cursor_minted_under_a_different_scope() {
         ProjectionError::RebaseRequired { .. }
     ));
 }
-
-// -----------------------------------------------------------------------------
-// Regression: PR #3212 review feedback — `snapshot()` must not surface stale
-// run status when the timeline page is truncated.
-// -----------------------------------------------------------------------------
-//
-// `snapshot()` previously derived `runs` from the single timeline page
-// returned by `read_runtime`. A consumer using a snapshot to rebase after
-// a replay gap could therefore receive a current-looking
-// `RunStatusProjection` whose terminal event was actually sitting on the
-// next, unread page — masking failures and leaving UIs/workflows tracking
-// long-finished runs as still "Running".
 
 #[tokio::test]
 async fn replay_projection_snapshot_runs_reflect_current_stream_head_under_truncation() {
@@ -2666,8 +2642,6 @@ async fn replay_projection_re_sanitizes_recovery_labels_from_custom_backend() {
     assert!(!serialized.contains("/tmp/private-host-path"));
 }
 
-// ─── henrypark133 Concerning #6: hook metadata projection ─────────────────
-
 /// Contract test: when the durable event log carries `RuntimeEvent::Hook*`
 /// events, the projection's `TimelineEntry` must preserve the sanitized
 /// hook metadata (id, point, trust class, decision, failure category/
@@ -2861,8 +2835,6 @@ async fn non_hook_runtime_events_project_with_no_hook_metadata() {
     assert!(entry.hook_failure_category.is_none());
     assert!(entry.hook_failure_disposition.is_none());
 }
-
-// ─── PR #3573 deferred test: run-status projection of hook events ─────────
 
 /// Deferred from the PR #3573 round-3 review. Pins the contract documented
 /// in `run_status_for_event`: hook events are pure observability telemetry

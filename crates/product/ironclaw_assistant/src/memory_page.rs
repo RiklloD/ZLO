@@ -371,7 +371,7 @@ impl MemoryPageSurface {
             .profile_binding(caller, params.profile_id.as_deref())
             .await?;
         let hits = supermemory
-            .search_memories(
+            .search_with(
                 &sm_caller(caller),
                 binding.as_ref(),
                 &query,

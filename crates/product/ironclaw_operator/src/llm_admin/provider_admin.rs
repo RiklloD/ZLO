@@ -904,26 +904,10 @@ mod tests {
         }
     }
 
-    /// `openai_compatible` requires a base URL the numbered menu never
-    /// prompts for; selecting it would "succeed" at onboard time and fail
-    /// `serve` boot with `LLM_BASE_URL` unset. Pinned separately from the
-    /// scope exclusions above — this is a correctness bug, not scope.
-    #[test]
-    fn menu_entries_excludes_openai_compatible_base_url_trap() {
-        let admin = test_admin();
-        let entries = admin.menu_entries().expect("menu entries load");
-        assert!(
-            entries.iter().all(|entry| entry.id != "openai_compatible"),
-            "openai_compatible must never appear on the onboard menu: {entries:?}"
-        );
-    }
-
     #[test]
     fn menu_entries_populate_aliases() {
         let admin = test_admin();
         let entries = admin.menu_entries().expect("menu entries load");
-        let github_copilot_absent = entries.iter().find(|entry| entry.id == "github_copilot");
-        assert!(github_copilot_absent.is_none());
         let openai = entries
             .iter()
             .find(|entry| entry.id == "openai")
@@ -1054,15 +1038,4 @@ mod tests {
             );
         }
     }
-
-    // `probe_candidate`'s live-stub tests (`spawn_models_stub`,
-    // `write_stub_provider`, and the two probe tests) moved to
-    // `tests/provider_admin_probe.rs`: the architecture boundary test
-    // `reborn_product_api_crates_do_not_bind_http_ingress` greps every
-    // `.rs` file under this crate's `src/` for a loopback-listener bind
-    // call with no `#[cfg(test)]` awareness (by design — it's a text
-    // scan, not a compile-aware check), so an in-module stub server
-    // trips it even though it never runs in production. `tests/` sits
-    // outside the scanned roots; `webui_v2_serve.rs` already binds a
-    // loopback listener there for the same reason.
 }

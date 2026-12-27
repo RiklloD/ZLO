@@ -25,7 +25,8 @@ composition and `ironclaw_loop_host`'s kernel-facing base.
 - `HookRegistry`, `HookBinding`, `HookRegistrar`; `HookTrustClass` (builtin /
   trusted / installed / self-authored); the sealed sink traits
   (`Privileged*`/`Restricted*` gate & mutator sinks, `ObserverSink`).
-- `middleware/` — the `HookedLoop*Port` decorators over every loop port.
+- `middleware/` — the `HookedLoop*Port` decorators over the capability,
+  prompt, checkpoint and transcript ports.
 - `predicate/` + `predicate_state/` with `libsql_backend` / `postgres_backend`
   — the predicate store and its durable backends (complete but **unwired**:
   composition currently hard-codes the in-memory backend; ADR 0004).

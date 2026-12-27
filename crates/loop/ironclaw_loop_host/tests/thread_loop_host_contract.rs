@@ -5978,7 +5978,6 @@ impl ThreadFixture {
             .unwrap();
         let run_context =
             LoopRunContext::new(turn_scope, TurnId::new(), TurnRunId::new(), resolved);
-        let _actor = TurnActor::new(user_id);
         Self {
             thread_service,
             thread_scope,

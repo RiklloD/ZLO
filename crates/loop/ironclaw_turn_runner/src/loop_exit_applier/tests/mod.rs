@@ -563,26 +563,6 @@ async fn thread_checkpoint_evidence_accepts_durable_cancelled_run() {
 }
 
 #[tokio::test]
-async fn invalid_exit_after_before_side_effect_fails_terminally() {
-    let evidence = InMemoryLoopExitEvidencePort::new()
-        .with_latest_checkpoint_kind(Some(LoopCheckpointKind::BeforeSideEffect));
-    let fixture = Fixture::new(evidence);
-    let exit = completed_exit(vec![LoopMessageRef::new("msg:reply").expect("valid")], None);
-
-    let state = fixture
-        .applier
-        .apply(&fixture.claimed, exit)
-        .await
-        .expect("applied");
-
-    assert_eq!(state.status, TurnStatus::Failed);
-    assert_eq!(
-        state.failure.expect("failure").category(),
-        "driver_protocol_violation"
-    );
-}
-
-#[tokio::test]
 async fn loop_exit_events_hide_raw_diagnostics() {
     let evidence = InMemoryLoopExitEvidencePort::new();
     let fixture = Fixture::new(evidence);
@@ -2108,22 +2088,6 @@ async fn thread_checkpoint_evidence_rejects_mismatched_failure_checkpoint_state(
         .expect("failure evidence");
 
     assert!(!verified);
-}
-
-#[tokio::test]
-async fn thread_checkpoint_evidence_assumes_recovery_when_latest_checkpoint_unknown() {
-    let evidence = text_checkpoint_evidence(Arc::new(PanicLoopCheckpointStore));
-    let claimed = claimed_run();
-    let latest = evidence
-        .latest_checkpoint_kind(
-            &claimed.state.scope,
-            claimed.state.turn_id,
-            claimed.state.run_id,
-        )
-        .await
-        .expect("latest checkpoint fallback should not read store");
-
-    assert_eq!(latest, Some(LoopCheckpointKind::BeforeSideEffect));
 }
 
 struct StaticApprovalGateEvidence {

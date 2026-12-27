@@ -516,11 +516,6 @@ impl GenericChannelHostAssembly {
         self.deps.watch.clone()
     }
 
-    /// The deployment identity per-extension workflows bind under.
-    pub fn identity(&self) -> &ChannelHostIdentity {
-        &self.deps.identity
-    }
-
     /// Every ACTIVE channel extension with a registered preference-target
     /// codec, in extension-id order — the generic triggered-delivery hook
     /// routes stored preference refs across these.

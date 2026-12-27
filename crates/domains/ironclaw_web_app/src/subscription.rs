@@ -75,70 +75,8 @@ impl PushEndpoint {
         Ok(())
     }
 
-    /// Enrollment-time gate: the endpoint's push-service host must be one of
-    /// the deployment-declared hosts (the `[[channel.egress]]` entries of the
-    /// web-app manifest, resolved at composition — one source of truth, the
-    /// same list restricted egress enforces at send time). Shape validation
-    /// happens at construction so stored records rehydrate without the list;
-    /// this check runs only where a new enrollment is accepted.
-    pub fn validate_against_push_services(
-        &self,
-        allowed_hosts: &[String],
-    ) -> Result<(), WebAppError> {
-        let host = self.host()?;
-        if !allowed_hosts
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(&host))
-        {
-            return Err(WebAppError::UnsupportedPushService { host });
-        }
-        Ok(())
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// Lowercased push service host (validated at construction).
-    pub fn host(&self) -> Result<String, WebAppError> {
-        let parsed = url::Url::parse(&self.0).map_err(|_| WebAppError::InvalidSubscription {
-            reason: "endpoint is not a valid URL".to_string(),
-        })?;
-        parsed
-            .host_str()
-            .map(str::to_ascii_lowercase)
-            .ok_or_else(|| WebAppError::InvalidSubscription {
-                reason: "endpoint has no host".to_string(),
-            })
-    }
-
-    /// Lowercase-hex SHA-256 of the full endpoint URL. The endpoint itself is
-    /// a bearer capability the settings surface must not echo, but the browser
-    /// can compute the same digest over its local subscription endpoint and
-    /// match it against the caller's enrolled set — so a shared browser profile
-    /// tells "enrolled for this account" apart from "enrolled for another"
-    /// without the backend ever surfacing the URL.
-    pub fn digest(&self) -> String {
-        use sha2::{Digest, Sha256};
-        let hash = Sha256::digest(self.0.as_bytes());
-        let mut hex = String::with_capacity(hash.len() * 2);
-        for byte in hash {
-            hex.push_str(&format!("{byte:02x}"));
-        }
-        hex
-    }
-
-    /// Origin-form path + query for the restricted egress request.
-    pub fn path_and_query(&self) -> Result<String, WebAppError> {
-        let parsed = url::Url::parse(&self.0).map_err(|_| WebAppError::InvalidSubscription {
-            reason: "endpoint is not a valid URL".to_string(),
-        })?;
-        let mut path = parsed.path().to_string();
-        if let Some(query) = parsed.query() {
-            path.push('?');
-            path.push_str(query);
-        }
-        Ok(path)
     }
 }
 
@@ -272,32 +210,6 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_allowlist_gate_admits_declared_hosts_only() {
-        let allowed = vec![
-            "push.alpha.example".to_string(),
-            "push.beta.example".to_string(),
-        ];
-        let enrolled = PushEndpoint::new("https://push.alpha.example/send/abc123")
-            .expect("well-formed endpoint validates by shape");
-        enrolled
-            .validate_against_push_services(&allowed)
-            .expect("declared host is admitted");
-        let foreign = PushEndpoint::new("https://evil.example.com/send/abc")
-            .expect("shape validation alone admits any https host");
-        assert!(matches!(
-            foreign.validate_against_push_services(&allowed),
-            Err(WebAppError::UnsupportedPushService { host }) if host == "evil.example.com"
-        ));
-        assert!(
-            matches!(
-                enrolled.validate_against_push_services(&[]),
-                Err(WebAppError::UnsupportedPushService { .. })
-            ),
-            "an empty declared set fails closed"
-        );
-    }
-
-    #[test]
     fn endpoint_rejects_unsafe_shapes() {
         for raw in [
             "http://push.alpha.example/send/abc",
@@ -313,16 +225,6 @@ mod tests {
             "a".repeat(MAX_ENDPOINT_BYTES)
         );
         assert!(PushEndpoint::new(long).is_err());
-    }
-
-    #[test]
-    fn endpoint_host_comparison_is_case_insensitive() {
-        let endpoint = PushEndpoint::new("https://PUSH.Alpha.EXAMPLE/send/abc")
-            .expect("host case folds at the boundary");
-        assert_eq!(endpoint.host().expect("host"), "push.alpha.example");
-        endpoint
-            .validate_against_push_services(&["push.ALPHA.example".to_string()])
-            .expect("allowlist comparison is case-insensitive");
     }
 
     #[test]
@@ -344,16 +246,6 @@ mod tests {
             .is_err()
         );
         sample_keys();
-    }
-
-    #[test]
-    fn path_and_query_is_origin_form() {
-        let endpoint =
-            PushEndpoint::new("https://push.alpha.example/fcm/send/abc?x=1").expect("valid");
-        assert_eq!(
-            endpoint.path_and_query().expect("path"),
-            "/fcm/send/abc?x=1"
-        );
     }
 
     #[test]

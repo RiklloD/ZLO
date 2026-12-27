@@ -33,8 +33,6 @@ pub struct RuntimeCapabilities {
     pub native_fork: bool,
     /// `steer` injects text into the running turn instead of restarting it.
     pub steer_in_turn: bool,
-    /// `turn_finished` carries [`TurnUsage`].
-    pub reports_usage: bool,
     /// The runtime itself reports turns a restart cut (`cut_by_restart`)
     /// once it is back, so the engine's live-work rows are not needed as a
     /// second source. CLI runtimes whose sessions die with the process leave

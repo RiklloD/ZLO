@@ -26,7 +26,6 @@ use crate::error::OrchestratorError;
 use crate::handoff;
 use crate::model::*;
 use crate::profiles::ProfileOwner;
-use crate::restart::{self, SkipReason};
 use crate::runtime::*;
 use crate::store::{Store, TaskPatch};
 
@@ -206,8 +205,6 @@ pub trait TurnCompletedListener: Send + Sync {
 }
 
 impl Engine {
-    /// Open the engine over `store`, creating tables and importing legacy
-    /// threads on first run.
     /// Open the engine over the deployment's shared libSQL runtime.
     pub async fn open_libsql(
         db: Arc<ironclaw_libsql_runtime::LibSqlRuntime>,
@@ -216,6 +213,8 @@ impl Engine {
         Self::open(Store::new(db), RuntimeId::new(default_runtime)?).await
     }
 
+    /// Open the engine over `store`, creating tables and importing legacy
+    /// threads on first run.
     pub async fn open(store: Store, default_runtime: RuntimeId) -> Result<Arc<Self>> {
         let imported = store.migrate(&default_runtime).await?;
         if imported > 0 {
@@ -1223,16 +1222,6 @@ impl Engine {
     }
 }
 
-impl Engine {
-    /// The thread's latest per-turn telemetry, if any runtime reported one.
-    pub async fn thread_telemetry(
-        &self,
-        thread: &ThreadId,
-    ) -> Result<Option<crate::telemetry::ThreadTelemetryRecord>> {
-        self.store.telemetry(thread).await
-    }
-}
-
 #[async_trait]
 impl TurnEventSink for Engine {
     async fn turn_telemetry(
@@ -1559,14 +1548,6 @@ pub(crate) fn json_ok(mut value: Value) -> Value {
         obj.entry("ok").or_insert(json!(true));
     }
     value
-}
-
-pub(crate) fn skip_note(reason: SkipReason) -> &'static str {
-    reason.as_str()
-}
-
-pub(crate) fn continue_prompt() -> String {
-    restart::CONTINUE_PROMPT.to_string()
 }
 
 /// A maintenance command that runs as its own turn (t3code's

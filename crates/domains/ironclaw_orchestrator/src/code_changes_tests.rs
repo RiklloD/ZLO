@@ -9,8 +9,9 @@ use ironclaw_product_contracts::thread_repo::{GitDiffScope, ThreadGitAction, Thr
 use super::*;
 use crate::model::now_ms;
 use crate::outcomes::OutcomeRecord;
-use crate::repo_tests::{Fixture, GIT, fixture, scope, sh};
+use crate::repo_tests::{Fixture, GIT, fixture, sh};
 use crate::runtime::{TurnEventSink, TurnOutcome};
+use crate::tests::scope;
 
 /// A turn begins, and what it works on is remembered.
 async fn begins(f: &Fixture, thread: &ThreadRecord, run: &str) {

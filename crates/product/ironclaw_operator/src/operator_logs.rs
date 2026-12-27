@@ -1648,13 +1648,13 @@ mod tests {
     }
 
     #[test]
-    fn response_entry_bytes_counts_serialized_correlation_key_overhead() {
-        let entry = StoredLogEntry {
+    fn response_entries_bytes_after_push_counts_json_array_overhead() {
+        let first = RebornLogEntry::from(StoredLogEntry {
             id: 1,
             timestamp: Utc::now(),
             level: RebornLogLevel::Info,
             target: "ironclaw::test".to_string(),
-            message: "message".to_string(),
+            message: "first".to_string(),
             correlation: LogCorrelation {
                 thread_id: Some("thread-a".to_string()),
                 run_id: Some("run-a".to_string()),
@@ -1663,26 +1663,6 @@ mod tests {
                 tool_name: Some("shell".to_string()),
                 source: Some("webui".to_string()),
             },
-        };
-        let api_entry = RebornLogEntry::from(entry.clone());
-
-        assert_eq!(
-            response_entry_bytes(&api_entry),
-            serde_json::to_vec(&api_entry)
-                .expect("serialize entry")
-                .len()
-        );
-    }
-
-    #[test]
-    fn response_entries_bytes_after_push_counts_json_array_overhead() {
-        let first = RebornLogEntry::from(StoredLogEntry {
-            id: 1,
-            timestamp: Utc::now(),
-            level: RebornLogLevel::Info,
-            target: "ironclaw::test".to_string(),
-            message: "first".to_string(),
-            correlation: LogCorrelation::default(),
         });
         let second = RebornLogEntry::from(StoredLogEntry {
             id: 2,

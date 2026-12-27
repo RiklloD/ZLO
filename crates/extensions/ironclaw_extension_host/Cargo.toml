@@ -97,7 +97,6 @@ ironclaw_trace_commons = { path = "../../domains/ironclaw_trace_commons", featur
 # Property testing for the shared ingress verifier (#6524 workstream 9).
 proptest = { workspace = true }
 ironclaw_auth = { path = "../../domains/ironclaw_auth", features = ["test-support"] }
-ironclaw_authorization = { path = "../../kernel/ironclaw_authorization" }
 ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem", features = ["test-support"] }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api", features = ["test-support"] }
 ironclaw_host_runtime = { path = "../../kernel/ironclaw_host_runtime", features = ["test-support"] }
@@ -126,15 +125,6 @@ required-features = ["test-support"]
 [[test]]
 name = "ingress_router_contract"
 required-features = ["test-support"]
-
-[[test]]
-name = "admin_configuration_store_contract"
-
-[[test]]
-name = "admin_configuration_service_contract"
-
-[[test]]
-name = "lifecycle_restore_contract"
 
 [lints]
 workspace = true

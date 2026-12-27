@@ -28,11 +28,6 @@ mod mount;
 mod prepared_turn;
 mod projection_helpers;
 mod refs;
-// Durable filesystem-backed ref store, over the universal `RootFilesystem`
-// port. Unconditional: this crate declares no cargo features, and WS5
-// collapsed the LibSql/Postgres ref-store newtypes onto that one
-// backend-neutral form. (It carried a "gated behind `storage`" note until
-// 2026-08-05; there has been no such feature here for some time.)
 mod refs_storage;
 mod responses;
 mod responses_workflow;
@@ -48,9 +43,9 @@ pub use chat::{
     OpenAiChatToolCallFunctionDelta, OpenAiChatToolKind, OpenAiPromptTokensDetails, OpenAiUsage,
 };
 pub use chat_workflow::{
-    OPENAI_COMPAT_CONVERSATION_PREFIX, OpenAiChatCompletionProjection,
-    OpenAiChatCompletionProjectionReader, OpenAiChatCompletionProjectionRequest,
-    OpenAiChatCompletionsWorkflow, OpenAiChatModelOnlyTools, OpenAiCompatAuthenticatedCaller,
+    OpenAiChatCompletionProjection, OpenAiChatCompletionProjectionReader,
+    OpenAiChatCompletionProjectionRequest, OpenAiChatCompletionsWorkflow, OpenAiChatModelOnlyTools,
+    OpenAiCompatAuthenticatedCaller,
 };
 pub use cost::OpenAiCompatCost;
 pub use descriptors::{
@@ -85,9 +80,7 @@ pub use handlers::{
     chat_completions, embeddings_create, models_list, responses_cancel, responses_create,
     responses_retrieve,
 };
-pub use identity::{
-    OPENAI_COMPAT_ACTOR_KIND, OPENAI_COMPAT_ADAPTER_ID, OPENAI_COMPAT_INSTALLATION_ID,
-};
+pub use identity::{OPENAI_COMPAT_ADAPTER_ID, OPENAI_COMPAT_INSTALLATION_ID};
 pub use models::{OpenAiModelListResponse, OpenAiModelObject};
 pub use models_catalog::{OpenAiCompatModelCatalog, OpenAiCompatModelEntry};
 pub use mount::{
@@ -100,11 +93,10 @@ pub use refs::{
     OpenAiCompatIdempotencyConflict, OpenAiCompatIdempotencyKey, OpenAiCompatInternalRefs,
     OpenAiCompatMarkExternalToolResumeCompleted, OpenAiCompatProductActionRef,
     OpenAiCompatProjectionRef, OpenAiCompatPublicId, OpenAiCompatRecordAcceptedAck,
-    OpenAiCompatRefError, OpenAiCompatRefLookup, OpenAiCompatRefOperation,
-    OpenAiCompatRefReservation, OpenAiCompatRefReservationOutcome, OpenAiCompatRefStorePort,
-    OpenAiCompatRequestFingerprint, OpenAiCompatResourceBinding, OpenAiCompatResourceKind,
-    OpenAiCompatResourceMapping, OpenAiCompatRouteSurface, OpenAiCompatTurnRunRef,
-    OpenAiResponseId, unix_timestamp_now,
+    OpenAiCompatRefError, OpenAiCompatRefLookup, OpenAiCompatRefReservation,
+    OpenAiCompatRefReservationOutcome, OpenAiCompatRefStorePort, OpenAiCompatRequestFingerprint,
+    OpenAiCompatResourceBinding, OpenAiCompatResourceKind, OpenAiCompatResourceMapping,
+    OpenAiCompatRouteSurface, OpenAiCompatTurnRunRef, OpenAiResponseId, unix_timestamp_now,
 };
 pub use refs_storage::OpenAiCompatRefStore;
 pub use responses::{

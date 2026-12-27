@@ -392,7 +392,7 @@ impl CliRuntimeDiscovery {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return Antigravity::Nothing;
         };
-        let native = match rpc::find_on_path(&home, "agy") {
+        let native = match binaries::find(&home, "agy") {
             Some(agy) => {
                 let key = std::fs::metadata(&agy)
                     .and_then(|m| m.modified())
@@ -609,7 +609,7 @@ pub fn register_acp_runtime(
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return 0;
     };
-    let Some(binary) = rpc::find_on_path(&home, agent.binary) else {
+    let Some(binary) = crate::binaries::find(&home, agent.binary) else {
         return 0;
     };
     let sink: Weak<dyn TurnEventSink> = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
