@@ -50,8 +50,8 @@ fail-closed guard, which is deliberate.
 Bottom-of-stack, downstream-facing. Among internal `ironclaw_*` crates it
 depends **only** on `ironclaw_host_api` (identity/scope newtypes,
 `ScopedPath`), `ironclaw_filesystem` (the durable substrate), and
-`ironclaw_product_contracts` (the `ProjectService` port its `projects` module
-implements). It must never reach upstream (`ironclaw_composition`,
+`ironclaw_product_contracts` (ports this crate implements, such as
+`ProjectService` in its `projects` module and `SessionAccountDirectory`). It must never reach upstream (`ironclaw_composition`,
 `ironclaw_assistant`). This is machine-enforced:
 `reborn_crate_dependency_boundaries_hold` in
 `crates/app/ironclaw_architecture_tests/tests/reborn_dependency_boundaries.rs`
@@ -185,8 +185,11 @@ login upserts the profile); this is why a user's email and display name are
 durably captured on SSO login without any separate directory. The record fields
 are `pub(super)` — the on-disk JSON is an implementation detail, and upstream
 consumers read through the resolver surface below rather than the raw records.
-(Known gap: `adopt_migrated_identity` does **not** write `StoredUser` today —
-tracked as #5616.)
+(Known gap: `adopt_migrated_identity` does **not** write `StoredUser` today,
+tracked as #5616. The user's next login writes it, as an active member, because
+a session without a user record is refused. A login whose identity record or
+email index is gone by then raced a delete and fails with a retryable error
+instead.)
 
 ## Resolver surface (`RebornIdentityResolver`)
 
@@ -241,6 +244,12 @@ A malformed persisted `user_id` / `created_by` / `tenant_id` surfaces
 `InvalidUserId` / `Backend` on read-back (a backend inconsistency, never
 silently dropped); a mutation of an absent user surfaces `UserNotFound` so the
 service can map it to a 404.
+
+`RebornIdentityStore` also implements the read-only
+`ironclaw_product_contracts::admin_users::SessionAccountDirectory` port, which
+WebUI asks on every request made with a user session: `true` only for an active
+user of that tenant (a record with no persisted tenant counts as the tenant's
+own). An unreadable record is an error, never "not active".
 
 ## Invariants (and where each is enforced)
 
@@ -327,8 +336,8 @@ Filed from the de-slop review:
 - **#5614** — cross-process divergent-email logins can split a principal.
 - ~~**#5615** — `bind()` has no OAuth-surface guard (defense-in-depth).~~
   **Closed 2026-08-04 by deletion**: the method it guards no longer exists (#5618).
-- **#5616** — `adopt_migrated_identity` never writes `StoredUser` and reverses the
-  index/identity write order.
+- **#5616**: `adopt_migrated_identity` never writes `StoredUser` (the next login
+  does) and reverses the index/identity write order.
 - **#5617** — the login seam is tested only with fakes on both sides.
 - ~~**#5618** — decide the `ExternalIdentityKey` + `lookup`/`bind` public
   surface.~~ **Closed 2026-08-04: dropped.** Both trait methods and the key type

@@ -15,6 +15,11 @@
 //! the product adapter nor `ironclaw_cli` has to route the trait
 //! through the composition root.
 //!
+//! [`SessionAccountDirectory`] is the read-only third port: WebUI asks it on
+//! every request whether the account behind a session may still act.
+//! `ironclaw_identity`'s user store implements it. Separate from
+//! [`AdminUserService`] so authentication never holds user management.
+//!
 //! The `Reborn*` HTTP wire DTOs that wrap these records live here too, since
 //! the WS5 port inversion (PROPOSAL §6.1.3, "product wire DTO homes"): WS1.4
 //! left them in product alongside the frozen surface inventory, but the
@@ -143,6 +148,30 @@ pub trait AdminApiTokenMinter: Send + Sync {
     /// Mint a bearer for `(tenant, user_id)`. On failure returns a short reason
     /// (logged, never surfaced to the client).
     async fn mint(&self, tenant: &TenantId, user_id: &UserId) -> Result<SecretString, String>;
+}
+
+/// Answers whether the account behind a session may still act.
+///
+/// Deleting or suspending a user ends their sessions because this is asked on
+/// every request; callers must not cache the answer.
+#[async_trait]
+pub trait SessionAccountDirectory: Send + Sync {
+    /// `true` only for an active user of `tenant`; a missing, suspended or
+    /// foreign user is `false`. An unreadable directory is an error, never
+    /// `false`, so callers can answer "retry" instead of "signed out".
+    async fn is_active(
+        &self,
+        tenant: &TenantId,
+        user_id: &UserId,
+    ) -> Result<bool, SessionAccountsUnavailable>;
+}
+
+/// The user directory could not be read. `reason` is for the server log only;
+/// it can name storage paths.
+#[derive(Debug, thiserror::Error)]
+#[error("user directory unavailable: {reason}")]
+pub struct SessionAccountsUnavailable {
+    pub reason: String,
 }
 
 /// Admin user-management operations. Implemented by the product-tier adapter

@@ -96,7 +96,7 @@ turning the `webui_v2_routes()` descriptors into tower layers.
 | `RebornWebuiServeOptions` | Owner-supplied input (addr, router, shutdown receiver) |
 | `EnvBearerAuthenticator` | Single-token `WebuiAuthenticator` for the standalone CLI; accepted tokens map to operator WebUI capabilities |
 | `SignedTokenSessionStore` | HMAC-signed bearer mint/lookup with a bounded process-local logout denylist |
-| `SessionAuthenticator` | `WebuiAuthenticator` that resolves bearer tokens through `SignedTokenSessionStore` |
+| `SessionAuthenticator` | `WebuiAuthenticator` that resolves bearer tokens through `SignedTokenSessionStore` and then, for every session but the operator's, asks the `SessionAccountDirectory` port whether the user still exists and is active. See "Sessions end with their user" |
 | `OidcAuthenticator` | OIDC bearer-token verifier (JWKS + standard claims); accepted tokens map to non-operator WebUI capabilities |
 | `webui_v2_auth_router(config) -> PublicRouteMount` | OAuth login router + route descriptors. The descriptors travel with the router so composition can fold them into the descriptor-driven per-route rate-limit / body-limit middleware — same machinery the v2 facade and product-auth callback already use, no side door. |
 | `product_auth_route_mount(state) -> ProductAuthRouteMount` | Product-auth route router + descriptors for OAuth start/callback/status, manual-token setup/submit, account selection/recovery/refresh, and lifecycle cleanup. |
@@ -777,6 +777,25 @@ Routes mounted by `webui_v2_auth_router`:
 - `POST /auth/logout` — bearer-protected; calls
   `SignedTokenSessionStore::revoke` and returns `204` with or without
   a bearer, so the SPA's local clear stays unconditional.
+
+### Sessions end with their user
+
+Session bearers and admin-minted API tokens are the same stateless signed
+token, so deleting or suspending a user can only end them by looking the user
+up. `SessionAuthenticator` does that on every request, on every route behind
+the bearer middleware (WebChat v2, the SSE `?token=` shim, the
+OpenAI-compatible API, and protected mounts), with no cache:
+
+- missing, suspended, or another tenant's user: `401`. A reactivated user's
+  unexpired tokens work again.
+- directory unreadable: `503` with `Retry-After`, never `401`, because the SPA
+  signs out on a `401`. `WebuiAuthenticator::try_authenticate` carries that
+  difference, so an authenticator that wraps another must forward it.
+- the operator token, paired device tokens and operator sessions (`zlo`'s login
+  link) have no user record and are not looked up.
+
+A stream that is already open is not cut: it ends at its max lifetime (5 min for
+WebChat v2 events) and the reconnect is refused. A run already started finishes.
 
 ### Provider trait
 

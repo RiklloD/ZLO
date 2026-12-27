@@ -15,6 +15,7 @@ use std::sync::Arc;
 use anyhow::anyhow;
 use ironclaw_composition::RebornIdentityResolver;
 use ironclaw_composition::host_api::TenantId;
+use ironclaw_product_contracts::admin_users::SessionAccountDirectory;
 use ironclaw_webui::{
     CompositeAuthenticator, PublicRouteMount, SessionAuthenticator, SignedSessionLoginConfig,
     WebuiAuthenticator, build_signed_session_login, empty_webui_v2_auth_providers_mount,
@@ -48,12 +49,17 @@ pub(crate) struct WebuiAuthSurface {
 /// local-runtime substrate; with SSO configured that is unrecoverable, so
 /// this fails closed rather than minting users against a missing store.
 ///
+/// `session_accounts` reads the same user records. Both branches hand it to
+/// their session authenticator, so a deleted or suspended user's session or
+/// API token is refused on the next request.
+///
 /// An admitted SSO user's trigger-fire access is no longer seeded here: the
 /// canonical `StoredUser` the resolver persists on login IS the membership the
 /// runtime's fire-time checker reads (arch-simplification §4.4).
 pub(crate) async fn build_webui_auth_surface(
     sso_startup: Option<SsoStartupConfig>,
     identity_resolver: Option<Arc<dyn RebornIdentityResolver>>,
+    session_accounts: Arc<dyn SessionAccountDirectory>,
     tenant_id: TenantId,
     session_signing_secret: SecretString,
     env_authenticator: Arc<dyn WebuiAuthenticator>,
@@ -69,9 +75,11 @@ pub(crate) async fn build_webui_auth_surface(
         // authenticator over that store so minted tokens work without SSO;
         // operator capabilities still follow the env token only, so the session
         // bearer stays non-operator.
-        let session_authenticator: Arc<dyn WebuiAuthenticator> = Arc::new(
-            SessionAuthenticator::new(signed_session_store(&session_signing_secret, &tenant_id)),
-        );
+        let session_authenticator: Arc<dyn WebuiAuthenticator> =
+            Arc::new(SessionAuthenticator::new(
+                signed_session_store(&session_signing_secret, &tenant_id),
+                session_accounts,
+            ));
         let authenticator: Arc<dyn WebuiAuthenticator> = Arc::new(CompositeAuthenticator::new(
             session_authenticator,
             env_authenticator,
@@ -103,6 +111,7 @@ pub(crate) async fn build_webui_auth_surface(
     let wiring = build_signed_session_login(SignedSessionLoginConfig {
         tenant_id,
         user_directory: Arc::new(user_directory),
+        session_accounts,
         operator_secret: session_signing_secret,
         base_url: sso.base_url,
         providers: sso.providers,
@@ -125,8 +134,11 @@ mod tests {
     use super::*;
 
     use async_trait::async_trait;
+    use ironclaw_composition::host_api::UserId;
+    use ironclaw_product_contracts::admin_users::SessionAccountsUnavailable;
     use ironclaw_webui::WebuiAuthentication;
     use ironclaw_webui::{OAuthError, OAuthProvider, OAuthProviderName, OAuthUserProfile};
+    use secrecy::ExposeSecret;
 
     /// Bearer verifier that accepts nothing — stands in for the env-bearer
     /// authenticator without pulling in its construction requirements.
@@ -136,6 +148,51 @@ mod tests {
     impl WebuiAuthenticator for RejectingAuth {
         async fn authenticate(&self, _token: &str) -> Option<WebuiAuthentication> {
             None
+        }
+    }
+
+    /// Only `active-user` is an active account.
+    struct OneActiveAccount;
+
+    #[async_trait]
+    impl SessionAccountDirectory for OneActiveAccount {
+        async fn is_active(
+            &self,
+            _tenant: &TenantId,
+            user_id: &UserId,
+        ) -> Result<bool, SessionAccountsUnavailable> {
+            Ok(user_id.as_str() == "active-user")
+        }
+    }
+
+    /// The surface must accept a session of an active user, refuse one of a
+    /// removed user, and accept the operator's, which has no user record.
+    async fn assert_sessions_follow_accounts(
+        surface: &WebuiAuthSurface,
+        secret: &str,
+        tenant: &TenantId,
+    ) {
+        let store = signed_session_store(&SecretString::from(secret.to_string()), tenant);
+        for (user, operator, accepted) in [
+            ("active-user", false, true),
+            ("removed-user", false, false),
+            ("operator-user", true, true),
+        ] {
+            let bearer = store
+                .create_session(
+                    tenant.clone(),
+                    UserId::new(user).expect("user"),
+                    chrono::Duration::hours(1),
+                    operator,
+                )
+                .await
+                .expect("session");
+            let auth = surface
+                .authenticator
+                .try_authenticate(bearer.expose_secret())
+                .await
+                .expect("the directory is readable");
+            assert_eq!(auth.is_some(), accepted, "session of {user}");
         }
     }
 
@@ -181,6 +238,7 @@ mod tests {
         let result = build_webui_auth_surface(
             Some(sso),
             None, // no resolver — the fail-closed branch under test
+            Arc::new(OneActiveAccount),
             TenantId::new("tenant-host").expect("tenant"),
             SecretString::from("session-signing-secret".to_string()),
             Arc::new(RejectingAuth),
@@ -206,22 +264,30 @@ mod tests {
         let result = build_webui_auth_surface(
             None,
             None,
+            Arc::new(OneActiveAccount),
             TenantId::new("tenant-host").expect("tenant"),
             SecretString::from("session-signing-secret".to_string()),
             Arc::new(RejectingAuth),
         )
         .await;
 
-        match result {
-            Ok(surface) => assert!(
-                surface.public_mount.as_ref().is_some_and(|mount| {
-                    mount.descriptors.len() == 1
-                        && mount.descriptors[0].route_pattern().as_str() == "/auth/providers"
-                }),
-                "no SSO must mount only /auth/providers with an empty list"
-            ),
+        let surface = match result {
+            Ok(surface) => surface,
             Err(error) => panic!("no SSO is a valid configuration, got error: {error}"),
-        }
+        };
+        assert!(
+            surface.public_mount.as_ref().is_some_and(|mount| {
+                mount.descriptors.len() == 1
+                    && mount.descriptors[0].route_pattern().as_str() == "/auth/providers"
+            }),
+            "no SSO must mount only /auth/providers with an empty list"
+        );
+        assert_sessions_follow_accounts(
+            &surface,
+            "session-signing-secret",
+            &TenantId::new("tenant-host").expect("tenant"),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -244,6 +310,7 @@ mod tests {
             Some(ironclaw_composition::open_reborn_identity_resolver(
                 &TenantId::new("sso-bootstrap-tenant").expect("tenant"),
             )),
+            Arc::new(OneActiveAccount),
             TenantId::new("sso-bootstrap-tenant").expect("tenant"),
             SecretString::from("operator-session-secret".to_string()),
             Arc::new(RejectingAuth),
@@ -255,5 +322,11 @@ mod tests {
             surface.public_mount.is_some(),
             "configured SSO must mount the public login routes"
         );
+        assert_sessions_follow_accounts(
+            &surface,
+            "operator-session-secret",
+            &TenantId::new("sso-bootstrap-tenant").expect("tenant"),
+        )
+        .await;
     }
 }

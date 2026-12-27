@@ -36,9 +36,12 @@ use ironclaw_loop_host::{
     HostManagedModelRequest, HostManagedModelResponse,
 };
 use ironclaw_webui::{
-    EnvBearerAuthenticator, SessionAuthenticator, SignedTokenSessionStore, signed_session_store,
+    CompositeAuthenticator, DeviceTokenAuthenticator, EnvBearerAuthenticator, SessionAuthenticator,
+    SignedTokenSessionStore, signed_session_store,
 };
-use ironclaw_webui::{WebuiAuthentication, WebuiAuthenticator, WebuiServeConfig, webui_v2_app};
+use ironclaw_webui::{
+    WebuiAuthUnavailable, WebuiAuthentication, WebuiAuthenticator, WebuiServeConfig, webui_v2_app,
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -88,29 +91,6 @@ impl ironclaw_product_contracts::admin_users::AdminApiTokenMinter for SessionTok
     }
 }
 
-// ─── authenticator: operator env-bearer OR minted session bearer ──────────
-
-struct DualAuthenticator {
-    env: EnvBearerAuthenticator,
-    session: SessionAuthenticator,
-}
-
-#[async_trait]
-impl WebuiAuthenticator for DualAuthenticator {
-    async fn authenticate(&self, token: &str) -> Option<WebuiAuthentication> {
-        // Operator token first (implicit admin); otherwise a minted session
-        // bearer resolves to its (non-operator) user.
-        if let Some(auth) = self.env.authenticate(token).await {
-            return Some(auth);
-        }
-        self.session.authenticate(token).await
-    }
-
-    fn mounts_operator_webui_config_routes(&self) -> bool {
-        true
-    }
-}
-
 fn local_host_effective_policy() -> EffectiveRuntimePolicy {
     EffectiveRuntimePolicy {
         deployment: DeploymentMode::LocalSingleUser,
@@ -131,7 +111,7 @@ struct AdminHarness {
     router: axum::Router,
     // Kept alive for the test: the runtime owns the durable stores the router
     // reads through, and the tempdir backs them.
-    _runtime: RebornRuntime,
+    runtime: RebornRuntime,
     _root: tempfile::TempDir,
 }
 
@@ -186,8 +166,13 @@ async fn build_admin_harness_from(
     let env =
         EnvBearerAuthenticator::new(operator_secret, UserId::new(OPERATOR_USER).expect("user"))
             .expect("env authenticator");
-    let session = SessionAuthenticator::new(session_store);
-    let authenticator = Arc::new(DualAuthenticator { env, session });
+    // The pair `serve` composes: operator token first, else a session bearer
+    // whose user is looked up in the runtime's own directory.
+    let session = SessionAuthenticator::new(session_store, runtime.session_accounts());
+    let authenticator = Arc::new(CompositeAuthenticator::new(
+        Arc::new(session),
+        Arc::new(env),
+    ));
 
     let config = WebuiServeConfig::new(
         tenant,
@@ -199,7 +184,7 @@ async fn build_admin_harness_from(
 
     AdminHarness {
         router,
-        _runtime: runtime,
+        runtime,
         _root: root,
     }
 }
@@ -546,17 +531,17 @@ async fn create_admin(operator: &AdminApiDriver, display_name: &str) -> (String,
     (id, token)
 }
 
-/// 1. A deleted admin's minted token loses admin access: with no user record,
-///    `authorize_admin` fails closed → 403 on any admin verb.
+/// 1. Deleting a user ends their token on every route, not only the admin
+///    ones: the next request is a 401.
 #[tokio::test]
-async fn deleted_admin_token_is_denied_on_admin_routes() {
+async fn deleted_user_token_is_refused_on_the_next_request() {
     let harness = build_admin_harness().await;
     let operator = AdminApiDriver::new(harness.router.clone(), OPERATOR_TOKEN);
 
     // A second admin so deleting the first is not blocked by last-admin
     // protection (delete of the sole admin would 409, not 200).
     let (admin_id, admin_token) = create_admin(&operator, "Del Admin").await;
-    let _ = create_admin(&operator, "Keep Admin").await;
+    let (_, other_token) = create_admin(&operator, "Keep Admin").await;
 
     // Sanity: the token clears the admin boundary while the record exists.
     let admin_session = operator.as_bearer(&admin_token);
@@ -567,29 +552,26 @@ async fn deleted_admin_token_is_denied_on_admin_routes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(deleted["deleted"].as_bool(), Some(true));
 
-    // The deleted user's token no longer authorizes admin actions: the record
-    // is gone, so `authorize_admin`'s `get_user` returns None → 403.
-    let (status, _) = admin_session.list_users().await;
+    let (status, _) = admin_session.session().await;
     assert_eq!(
         status,
-        StatusCode::FORBIDDEN,
-        "a deleted admin's token must not reach the admin surface"
+        StatusCode::UNAUTHORIZED,
+        "a deleted user's token must stop authenticating"
     );
+    let (status, _) = admin_session.list_users().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // KNOWN REVOCATION GAP (verified, deliberately NOT asserted as desired):
-    // signed session tokens are stateless and are NOT revoked on user delete,
-    // so the same deleted token still authenticates a non-admin route
-    // (`GET /api/webchat/v2/session` returns 200 as the tombstoned user id).
-    // We exercise that path to document the gap but do not lock it in with an
-    // assertion — when session revocation-on-delete lands this should change to
-    // a 401, and a test asserting 200 here would then wrongly fail-block the fix.
-    let _ = admin_session.session().await;
+    // Nobody else is affected.
+    let (status, _) = operator.as_bearer(&other_token).session().await;
+    assert_eq!(status, StatusCode::OK, "another user's token still works");
+    let (status, _) = operator.session().await;
+    assert_eq!(status, StatusCode::OK, "the operator token still works");
 }
 
-/// 2. A suspended admin's own token loses admin access. Relies on the
-///    status-gate in `authorize_admin` (role.is_admin() AND status==Active).
+/// 2. Suspending a user ends their token on the next request; reactivating
+///    them makes the same token work again.
 #[tokio::test]
-async fn suspended_admin_token_is_denied_on_admin_routes() {
+async fn suspended_user_token_is_refused_until_reactivated() {
     let harness = build_admin_harness().await;
     let operator = AdminApiDriver::new(harness.router.clone(), OPERATOR_TOKEN);
 
@@ -605,14 +587,127 @@ async fn suspended_admin_token_is_denied_on_admin_routes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(suspended["user"]["status"].as_str(), Some("suspended"));
 
-    // The suspended admin keeps the `admin` role but a non-Active status must
-    // immediately revoke admin API access.
-    let (status, _) = admin_session.list_users().await;
+    let (status, _) = admin_session.session().await;
     assert_eq!(
         status,
-        StatusCode::FORBIDDEN,
-        "a suspended admin's token must not reach the admin surface"
+        StatusCode::UNAUTHORIZED,
+        "a suspended user's token must stop authenticating"
     );
+    let (status, _) = admin_session.list_users().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = operator.set_status(&admin_id, "active").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, session) = admin_session.session().await;
+    assert_eq!(status, StatusCode::OK, "a reactivated user is let back in");
+    assert_eq!(session["user_id"].as_str(), Some(admin_id.as_str()));
+}
+
+/// 2b. The other two kinds of session. An SSO user's record is the one their
+///     login wrote, so the same rules hold. An operator session (the CLI login
+///     link) has no user record and must work without one.
+#[tokio::test]
+async fn sso_session_follows_its_user_and_operator_session_needs_no_record() {
+    let harness = build_admin_harness().await;
+    let operator = AdminApiDriver::new(harness.router.clone(), OPERATOR_TOKEN);
+    let tenant = TenantId::new(TENANT).expect("tenant");
+    let store = session_store_with_secret(OPERATOR_TOKEN);
+
+    let sso_user = harness
+        .runtime
+        .open_reborn_identity_resolver(&tenant)
+        .await
+        .expect("resolver")
+        .resolve_or_create(ironclaw_composition::ResolveExternalIdentity {
+            tenant_id: tenant.clone(),
+            surface_kind: ironclaw_composition::SurfaceKind::Oauth,
+            provider_kind: ironclaw_composition::ProviderKind::new("google").expect("provider"),
+            provider_instance_id: None,
+            external_subject_id: ironclaw_composition::ExternalSubjectId::new("sub-1")
+                .expect("subject"),
+            email: Some("sso@acme.test".to_string()),
+            email_verified: true,
+            display_name: None,
+        })
+        .await
+        .expect("SSO login creates the user");
+    let mint = |user: UserId, operator: bool| {
+        let (store, tenant) = (store.clone(), tenant.clone());
+        async move {
+            store
+                .create_session(tenant, user, chrono::Duration::hours(1), operator)
+                .await
+                .expect("mint session")
+                .expose_secret()
+                .to_string()
+        }
+    };
+
+    let sso_session = operator.as_bearer(mint(sso_user.clone(), false).await);
+    let (status, who) = sso_session.session().await;
+    assert_eq!(status, StatusCode::OK, "an SSO user's session works");
+    assert_eq!(who["user_id"].as_str(), Some(sso_user.as_str()));
+    let (status, _) = operator.delete_user(sso_user.as_str()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = sso_session.session().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "deleted SSO user");
+
+    let operator_user = UserId::new(OPERATOR_USER).expect("user");
+    let (status, _) = operator.get_user(OPERATOR_USER).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the operator has no user record"
+    );
+    let (status, _) = operator
+        .as_bearer(mint(operator_user, true).await)
+        .session()
+        .await;
+    assert_eq!(status, StatusCode::OK, "an operator session works");
+}
+
+/// 2c. `serve` puts the device-token authenticator in front of the session one.
+///     A user directory it cannot read must stay an outage through it: turned
+///     into a rejection it would be a 401, which signs the browser out.
+#[tokio::test]
+async fn directory_outage_passes_through_the_device_token_authenticator() {
+    struct Outage;
+
+    #[async_trait]
+    impl WebuiAuthenticator for Outage {
+        async fn authenticate(&self, _token: &str) -> Option<WebuiAuthentication> {
+            None
+        }
+
+        async fn try_authenticate(
+            &self,
+            _token: &str,
+        ) -> Result<Option<WebuiAuthentication>, WebuiAuthUnavailable> {
+            Err(WebuiAuthUnavailable)
+        }
+    }
+
+    let harness = build_admin_harness().await;
+    let devices = harness
+        .runtime
+        .open_environment_access("test host")
+        .await
+        .expect("environment access");
+    let authenticator = DeviceTokenAuthenticator::new(
+        devices,
+        UserId::new(OPERATOR_USER).expect("user"),
+        Arc::new(Outage),
+    );
+
+    authenticator
+        .try_authenticate("a-session-bearer")
+        .await
+        .expect_err("the outage must not become a rejection");
+    let unknown_device = authenticator
+        .try_authenticate("icd_unknown_secret")
+        .await
+        .expect("a device token never reaches the session authenticator");
+    assert!(unknown_device.is_none());
 }
 
 /// 3. A minted admin *session* bearer is admin for user-management but must NOT

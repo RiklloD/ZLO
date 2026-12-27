@@ -24,6 +24,8 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use tower::ServiceExt;
 
+use crate::harness::{AccountState, StubAccounts};
+
 const CLI_TOKEN: &str = "cli-secret-token";
 const OPERATOR_USER: &str = "operator";
 
@@ -175,7 +177,10 @@ async fn missing_token_is_rejected() {
 #[tokio::test]
 async fn exchanged_bearer_from_cli_token_login_is_operator_capable() {
     let (router, session_store) = build_router();
-    let authenticator = SessionAuthenticator::new(session_store);
+    // The operator has no user record, and their session must not need one.
+    let accounts = StubAccounts::active();
+    accounts.set(AccountState::Inactive);
+    let authenticator = SessionAuthenticator::new(session_store, accounts);
 
     let login = router
         .clone()
@@ -245,7 +250,7 @@ async fn exchanged_bearer_from_a_non_operator_authenticator_is_not_operator_capa
     let config = CliTokenLoginConfig::new(tenant(), authenticator, session_store.clone())
         .with_session_lifetime(ChronoDuration::hours(1));
     let router = build_cli_token_login(config).router;
-    let session_authenticator = SessionAuthenticator::new(session_store);
+    let session_authenticator = SessionAuthenticator::new(session_store, StubAccounts::active());
 
     let login = router
         .clone()
