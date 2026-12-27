@@ -273,47 +273,6 @@ impl AutomationProductService for UnsupportedAutomationProductService {
         Err(automation_unavailable())
     }
 
-    async fn pause_automation(
-        &self,
-        _caller: ProductAgentBoundCaller,
-        _automation_id: String,
-    ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
-        Err(automation_unavailable())
-    }
-
-    async fn run_automation(
-        &self,
-        _caller: ProductAgentBoundCaller,
-        _automation_id: String,
-    ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
-        Err(automation_unavailable())
-    }
-
-    async fn resume_automation(
-        &self,
-        _caller: ProductAgentBoundCaller,
-        _automation_id: String,
-    ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
-        Err(automation_unavailable())
-    }
-
-    async fn rename_automation(
-        &self,
-        _caller: ProductAgentBoundCaller,
-        _automation_id: String,
-        _name: AutomationName,
-    ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
-        Err(automation_unavailable())
-    }
-
-    async fn delete_automation(
-        &self,
-        _caller: ProductAgentBoundCaller,
-        _automation_id: String,
-    ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
-        Err(automation_unavailable())
-    }
-
     async fn resolve_run_thread_scope(
         &self,
         _caller: ProductAgentBoundCaller,

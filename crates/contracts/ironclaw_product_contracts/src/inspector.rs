@@ -59,8 +59,6 @@ pub const DEFAULT_MAX_TRACKED_SESSIONS: usize = 8;
 /// `crates/product/ironclaw_webui/frontend/src/pages/chat/inspector/inspector-activity.ts`
 /// mirrors it, pinned by `reborn_inspector_retention_alignment`.
 pub const DEFAULT_MAX_RETAINED_RUNS_PER_SESSION: usize = 4;
-pub const DEFAULT_MAX_LIVE_UPDATE_SCOPES: usize =
-    DEFAULT_MAX_TRACKED_SESSIONS * DEFAULT_MAX_RETAINED_RUNS_PER_SESSION;
 pub const DEFAULT_MAX_MODEL_CALLS_PER_RUN: usize = 128;
 pub const DEFAULT_MAX_TOOL_EXECUTIONS_PER_RUN: usize = 16;
 pub const DEFAULT_MAX_RETAINED_UPDATES_PER_RUN: usize = 1_024;

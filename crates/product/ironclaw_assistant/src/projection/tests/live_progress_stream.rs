@@ -660,10 +660,6 @@ async fn provider_cadence_text_updates_are_not_visibly_batched() {
     panic!("tool activity did not follow provider-cadence text");
 }
 
-// Coalescing of a text microburst is reply publication's job now (the
-// worker publishes the latest snapshot per target under its pacing):
-// `crate::delivery_coordinator::publication::tests::a_text_microburst_coalesces_and_the_latest_text_precedes_tool_activity`.
-
 // The post-run skill-learning notifier publishes a learned-skill bubble
 // through a `LiveProjectionPublisher` that shares the runtime's live update
 // source. This guards that such a bubble actually drains to the WebUI

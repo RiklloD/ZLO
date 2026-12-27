@@ -1,8 +1,6 @@
-//! Operator and thread-scoped log views, and the operator service lifecycle port.
+//! Operator and thread-scoped log views.
 
 use super::*;
-
-struct CrateRootLifecycleBackend;
 
 async fn query_logs_view(
     services: &RebornServices,
@@ -42,22 +40,6 @@ async fn query_operator_logs_view(
         )
         .await?;
     serde_json::from_value(page.payload).map_err(ProductSurfaceError::internal_from)
-}
-
-#[async_trait]
-impl OperatorServiceLifecycleService for CrateRootLifecycleBackend {
-    async fn control_service(
-        &self,
-        _caller: ProductSurfaceCaller,
-        request: RebornServiceLifecycleRequest,
-    ) -> Result<RebornServiceLifecycleResponse, ProductSurfaceError> {
-        Ok(RebornServiceLifecycleResponse {
-            action: request.action,
-            state: RebornServiceLifecycleState::Unsupported,
-            message: "not wired".to_string(),
-            remediation: None,
-        })
-    }
 }
 
 #[tokio::test]
@@ -312,21 +294,4 @@ async fn query_logs_rejects_thread_owned_by_another_caller() {
     assert_eq!(err.status_code, 404);
     assert_eq!(err.kind, ProductSurfaceErrorKind::NotFound);
     assert!(operator_logs.requests().is_empty());
-}
-
-#[tokio::test]
-async fn operator_service_lifecycle_contract_is_implementable_from_crate_root() {
-    let backend = CrateRootLifecycleBackend;
-    let response = backend
-        .control_service(
-            caller(),
-            RebornServiceLifecycleRequest {
-                action: RebornServiceLifecycleAction::Status,
-            },
-        )
-        .await
-        .expect("crate-root lifecycle service implementation");
-
-    assert_eq!(response.action, RebornServiceLifecycleAction::Status);
-    assert_eq!(response.state, RebornServiceLifecycleState::Unsupported);
 }

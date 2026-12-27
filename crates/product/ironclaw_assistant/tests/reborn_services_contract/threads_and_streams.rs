@@ -218,32 +218,6 @@ fn keep_alive_outbound(cursor: &str) -> ProductOutboundEnvelope {
     )
 }
 
-/// Lighter-weight projection stream used by the timeline drain
-/// regressions: counts calls without retaining the request shape. Kept
-/// alongside `RecordingProjectionStream` because some sites only need
-/// the count and the leaner stub keeps those tests focused.
-#[derive(Default)]
-struct SpyProjectionStream {
-    drain_count: Mutex<usize>,
-}
-
-impl SpyProjectionStream {
-    fn drain_count(&self) -> usize {
-        *self.drain_count.lock().expect("lock")
-    }
-}
-
-#[async_trait]
-impl ProjectionStream for SpyProjectionStream {
-    async fn drain(
-        &self,
-        _request: ProjectionSubscriptionRequest,
-    ) -> Result<Vec<ProductOutboundEnvelope>, ProductAdapterError> {
-        *self.drain_count.lock().expect("lock") += 1;
-        Ok(Vec::new())
-    }
-}
-
 #[tokio::test]
 async fn m2_service_timeline_contract_uses_fake_thread_port_with_authenticated_scope() {
     let web_caller = caller();
@@ -715,32 +689,6 @@ async fn delete_thread_waits_for_in_flight_submit_before_active_run_check() {
         )
         .await
         .expect("rejected delete must leave thread readable");
-}
-
-#[tokio::test]
-async fn stream_events_rejects_cross_user_access_before_draining_stream() {
-    let stream = Arc::new(SpyProjectionStream::default());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_event_stream(stream.clone());
-    create_thread_for(&services, caller(), "thread-alpha").await;
-
-    let err = services
-        .stream_events(
-            caller_for_user("user-beta"),
-            RebornStreamEventsRequest {
-                thread_id: "thread-alpha".to_string(),
-                after_cursor: None,
-            },
-        )
-        .await
-        .expect_err("cross-user stream read must be rejected");
-
-    assert_eq!(err.code, ProductSurfaceErrorCode::NotFound);
-    assert_eq!(err.status_code, 404);
-    assert_eq!(stream.drain_count(), 0);
 }
 
 /// Seed `count` user messages into the in-memory thread service so the

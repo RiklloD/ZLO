@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_orchestrator::engine::TurnCompletedListener;
 use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
@@ -24,9 +23,7 @@ use ironclaw_product_contracts::mission::{
 use ironclaw_product_contracts::surface::{
     ProductSurfaceCaller, ProductSurfaceEventSubscription, ProductSurfaceStreamResponse,
 };
-use ironclaw_turns::{
-    TurnBlockedGateKind, TurnError, TurnEventKind, TurnEventSink, TurnLifecycleEvent,
-};
+use ironclaw_turns::{TurnBlockedGateKind, TurnEventKind, TurnLifecycleEvent};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
@@ -826,25 +823,6 @@ fn merge_pending(existing: Option<MissionHintEvent>, incoming: RawMissionHint) -
             }
             prev
         }
-    }
-}
-
-/// [`TurnEventSink`] adapter feeding turn lifecycle transitions into [`MissionHintBus`].
-pub struct MissionHintTurnEventSink {
-    bus: Arc<MissionHintBus>,
-}
-
-impl MissionHintTurnEventSink {
-    pub fn new(bus: Arc<MissionHintBus>) -> Self {
-        Self { bus }
-    }
-}
-
-#[async_trait]
-impl TurnEventSink for MissionHintTurnEventSink {
-    async fn publish(&self, event: TurnLifecycleEvent) -> Result<(), TurnError> {
-        self.bus.notify_turn_event(&event);
-        Ok(())
     }
 }
 

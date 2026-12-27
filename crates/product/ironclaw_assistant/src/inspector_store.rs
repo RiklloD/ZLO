@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock};
 
 use chrono::Utc;
 use ironclaw_host_api::{
@@ -26,20 +26,19 @@ use ironclaw_loop_host::{
     estimate_tokens_from_chars,
 };
 use ironclaw_product_contracts::inspector::{
-    BoundedDiagnosticText, DEFAULT_MAX_ACTIVITY_ENTRIES, DEFAULT_MAX_LIVE_UPDATE_SCOPES,
-    DEFAULT_MAX_MODEL_CALLS_PER_RUN, DEFAULT_MAX_RETAINED_RUNS_PER_SESSION,
-    DEFAULT_MAX_RETAINED_UPDATES_PER_RUN, DEFAULT_MAX_TOOL_EXECUTIONS_PER_RUN,
-    DEFAULT_MAX_TRACKED_SESSIONS, DiagnosticActivityEntry, DiagnosticActivityEvent,
-    DiagnosticActivityKind, DiagnosticCursor, DiagnosticMetricTotal, DiagnosticModelCallId,
-    DiagnosticModelCount, DiagnosticScope, DiagnosticSequence, DiagnosticSnapshot,
-    DiagnosticStreamId, DiagnosticUpdateBatch, DiagnosticUpdateEnvelope, DiagnosticUpdateKind,
-    InspectorModelCallStatus, MAX_MODELS_IN_STATS, ModelCallDiagnostic, ModelTokenUsage,
-    PromptComponentDiagnostic, PromptComponentKind, PromptDiagnostic, SessionDiagnosticStats,
-    TOOL_RESULT_DIAGNOSTIC_CAPTURE_MAX_BYTES, ToolExecutionDiagnostic, ToolExecutionStatus,
+    BoundedDiagnosticText, DEFAULT_MAX_ACTIVITY_ENTRIES, DEFAULT_MAX_MODEL_CALLS_PER_RUN,
+    DEFAULT_MAX_RETAINED_RUNS_PER_SESSION, DEFAULT_MAX_RETAINED_UPDATES_PER_RUN,
+    DEFAULT_MAX_TOOL_EXECUTIONS_PER_RUN, DEFAULT_MAX_TRACKED_SESSIONS, DiagnosticActivityEntry,
+    DiagnosticActivityEvent, DiagnosticActivityKind, DiagnosticCursor, DiagnosticMetricTotal,
+    DiagnosticModelCallId, DiagnosticModelCount, DiagnosticScope, DiagnosticSequence,
+    DiagnosticSnapshot, DiagnosticStreamId, DiagnosticUpdateBatch, DiagnosticUpdateEnvelope,
+    DiagnosticUpdateKind, InspectorModelCallStatus, MAX_MODELS_IN_STATS, ModelCallDiagnostic,
+    ModelTokenUsage, PromptComponentDiagnostic, PromptComponentKind, PromptDiagnostic,
+    SessionDiagnosticStats, TOOL_RESULT_DIAGNOSTIC_CAPTURE_MAX_BYTES, ToolExecutionDiagnostic,
+    ToolExecutionStatus,
 };
 use ironclaw_safety::LeakDetector;
 use thiserror::Error;
-use tokio::sync::broadcast;
 
 // Stats replacement identity must outlive the smaller operator-display queues.
 // Bound it to the maximum retained diagnostic update horizon instead.
@@ -53,8 +52,6 @@ pub struct DiagnosticStoreLimits {
     pub max_tool_executions_per_run: usize,
     pub max_activity_entries_per_run: usize,
     pub max_updates_per_run: usize,
-    pub max_live_update_scopes: usize,
-    pub live_update_capacity: usize,
 }
 
 impl Default for DiagnosticStoreLimits {
@@ -66,8 +63,6 @@ impl Default for DiagnosticStoreLimits {
             max_tool_executions_per_run: DEFAULT_MAX_TOOL_EXECUTIONS_PER_RUN,
             max_activity_entries_per_run: DEFAULT_MAX_ACTIVITY_ENTRIES,
             max_updates_per_run: DEFAULT_MAX_RETAINED_UPDATES_PER_RUN,
-            max_live_update_scopes: DEFAULT_MAX_LIVE_UPDATE_SCOPES,
-            live_update_capacity: DEFAULT_MAX_RETAINED_UPDATES_PER_RUN,
         }
     }
 }
@@ -83,8 +78,6 @@ impl DiagnosticStoreLimits {
             max_tool_executions_per_run,
             max_activity_entries_per_run,
             max_updates_per_run,
-            max_live_update_scopes,
-            live_update_capacity,
         } = self;
         let values = [
             ("max_sessions", max_sessions, DEFAULT_MAX_TRACKED_SESSIONS),
@@ -111,16 +104,6 @@ impl DiagnosticStoreLimits {
             (
                 "max_updates_per_run",
                 max_updates_per_run,
-                DEFAULT_MAX_RETAINED_UPDATES_PER_RUN,
-            ),
-            (
-                "max_live_update_scopes",
-                max_live_update_scopes,
-                DEFAULT_MAX_LIVE_UPDATE_SCOPES,
-            ),
-            (
-                "live_update_capacity",
-                live_update_capacity,
                 DEFAULT_MAX_RETAINED_UPDATES_PER_RUN,
             ),
         ];
@@ -150,10 +133,6 @@ pub enum DiagnosticStoreError {
     SequenceExhausted,
     #[error("diagnostic store invariant failed")]
     Invariant,
-    #[error("diagnostic subscriber lagged by {0} updates")]
-    SubscriberLagged(u64),
-    #[error("diagnostic subscription is closed")]
-    SubscriptionClosed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -221,8 +200,6 @@ struct DiagnosticSessionState {
 struct DiagnosticStoreState {
     sessions: HashMap<DiagnosticSessionKey, DiagnosticSessionState>,
     session_order: VecDeque<DiagnosticSessionKey>,
-    live_updates: HashMap<DiagnosticScope, broadcast::Sender<Arc<DiagnosticUpdateEnvelope>>>,
-    live_update_order: VecDeque<DiagnosticScope>,
     pending_tool_inputs: HashMap<(DiagnosticScope, String), PendingToolInput>,
     pending_tool_input_order: VecDeque<(DiagnosticScope, String)>,
 }
@@ -281,58 +258,6 @@ impl DiagnosticStoreState {
             .get(&DiagnosticSessionKey::from(scope))?
             .runs
             .get(&scope.run_id)
-    }
-
-    fn subscribe(
-        &mut self,
-        scope: DiagnosticScope,
-        capacity: usize,
-        max_scopes: usize,
-    ) -> Result<broadcast::Receiver<Arc<DiagnosticUpdateEnvelope>>, DiagnosticStoreError> {
-        self.prune_inactive_live_updates();
-        if !self.live_updates.contains_key(&scope) {
-            while self.live_updates.len() >= max_scopes {
-                let evicted = self
-                    .live_update_order
-                    .pop_front()
-                    .ok_or(DiagnosticStoreError::Invariant)?;
-                self.live_updates
-                    .remove(&evicted)
-                    .ok_or(DiagnosticStoreError::Invariant)?;
-            }
-            let (sender, _) = broadcast::channel(capacity);
-            self.live_updates.insert(scope.clone(), sender);
-        }
-        touch(&mut self.live_update_order, scope.clone());
-        self.live_updates
-            .get(&scope)
-            .map(broadcast::Sender::subscribe)
-            .ok_or(DiagnosticStoreError::Invariant)
-    }
-
-    fn send_live_update(&mut self, envelope: DiagnosticUpdateEnvelope) {
-        let scope = envelope.scope.clone();
-        let has_no_receivers = self
-            .live_updates
-            .get(&scope)
-            .is_some_and(|sender| sender.send(Arc::new(envelope)).is_err());
-        if has_no_receivers {
-            self.live_updates.remove(&scope);
-            if let Some(index) = self
-                .live_update_order
-                .iter()
-                .position(|entry| entry == &scope)
-            {
-                self.live_update_order.remove(index);
-            }
-        }
-    }
-
-    fn prune_inactive_live_updates(&mut self) {
-        self.live_updates
-            .retain(|_, sender| sender.receiver_count() > 0);
-        self.live_update_order
-            .retain(|scope| self.live_updates.contains_key(scope));
     }
 }
 
@@ -639,18 +564,6 @@ impl InMemoryDiagnosticStore {
         })
     }
 
-    pub fn record_stats(
-        &self,
-        scope: DiagnosticScope,
-        stats: SessionDiagnosticStats,
-    ) -> Result<DiagnosticCursor, DiagnosticStoreError> {
-        let stats = stats.into_bounded();
-        self.record(scope, move |run, _| {
-            run.stats = stats.clone();
-            DiagnosticUpdateKind::Stats(stats)
-        })
-    }
-
     pub fn snapshot(
         &self,
         scope: &DiagnosticScope,
@@ -773,22 +686,6 @@ impl InMemoryDiagnosticStore {
         })
     }
 
-    pub fn subscribe(
-        &self,
-        scope: DiagnosticScope,
-    ) -> Result<DiagnosticSubscription, DiagnosticStoreError> {
-        let mut state = self
-            .state
-            .write()
-            .map_err(|_| DiagnosticStoreError::StateUnavailable)?;
-        let receiver = state.subscribe(
-            scope,
-            self.limits.live_update_capacity,
-            self.limits.max_live_update_scopes,
-        )?;
-        Ok(DiagnosticSubscription { receiver })
-    }
-
     fn record(
         &self,
         scope: DiagnosticScope,
@@ -826,12 +723,7 @@ impl InMemoryDiagnosticStore {
             update,
         };
         run.latest_sequence = sequence;
-        push_bounded(
-            &mut run.updates,
-            envelope.clone(),
-            self.limits.max_updates_per_run,
-        );
-        state.send_live_update(envelope);
+        push_bounded(&mut run.updates, envelope, self.limits.max_updates_per_run);
         Ok(Some(cursor))
     }
 }
@@ -1508,28 +1400,10 @@ fn replace_or_push<T>(
     push_bounded(values, value, capacity);
 }
 
-pub struct DiagnosticSubscription {
-    receiver: broadcast::Receiver<Arc<DiagnosticUpdateEnvelope>>,
-}
-
-impl DiagnosticSubscription {
-    pub async fn recv(&mut self) -> Result<Arc<DiagnosticUpdateEnvelope>, DiagnosticStoreError> {
-        match self.receiver.recv().await {
-            Ok(update) => Ok(update),
-            Err(broadcast::error::RecvError::Lagged(count)) => {
-                Err(DiagnosticStoreError::SubscriberLagged(count))
-            }
-            Err(broadcast::error::RecvError::Closed) => {
-                Err(DiagnosticStoreError::SubscriptionClosed)
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::sync::Barrier;
+    use std::sync::{Arc, Barrier};
 
     use chrono::Utc;
     use ironclaw_host_api::{
@@ -1542,10 +1416,9 @@ mod tests {
     use ironclaw_loop_host::ProviderModelId;
     use ironclaw_product_contracts::inspector::{
         BoundedDiagnosticText, DIAGNOSTIC_LABEL_MAX_BYTES, DIAGNOSTIC_SUMMARY_MAX_BYTES,
-        DiagnosticActivityEvent, DiagnosticActivityKind, DiagnosticModelCallId,
-        DiagnosticModelCount, DiagnosticScope, InspectorModelCallStatus, MAX_ACTIVE_SKILLS,
-        MAX_MODELS_IN_STATS, MAX_PROMPT_COMPONENTS, ModelCallDiagnostic,
-        PROMPT_COMPONENT_CONTENT_MAX_BYTES, PROMPT_COMPONENT_TOTAL_MAX_BYTES,
+        DiagnosticActivityEvent, DiagnosticActivityKind, DiagnosticModelCallId, DiagnosticScope,
+        InspectorModelCallStatus, MAX_ACTIVE_SKILLS, MAX_MODELS_IN_STATS, MAX_PROMPT_COMPONENTS,
+        ModelCallDiagnostic, PROMPT_COMPONENT_CONTENT_MAX_BYTES, PROMPT_COMPONENT_TOTAL_MAX_BYTES,
         PromptComponentDiagnostic, PromptComponentKind, PromptDiagnostic, TOOL_ARGUMENTS_MAX_BYTES,
         TOOL_RESULT_MAX_BYTES, ToolExecutionDiagnostic, ToolExecutionStatus,
     };
@@ -1580,19 +1453,7 @@ mod tests {
             max_tool_executions_per_run: 2,
             max_activity_entries_per_run: 2,
             max_updates_per_run: 2,
-            max_live_update_scopes: 2,
-            live_update_capacity: 8,
         }
-    }
-
-    #[test]
-    fn rejects_zero_limits() {
-        let mut limits = tiny_limits();
-        limits.max_sessions = 0;
-        assert_eq!(
-            InMemoryDiagnosticStore::new(limits).expect_err("zero must fail"),
-            DiagnosticStoreError::InvalidLimit("max_sessions")
-        );
     }
 
     #[test]
@@ -1638,20 +1499,6 @@ mod tests {
                 "max_updates_per_run",
                 DiagnosticStoreLimits {
                     max_updates_per_run: 0,
-                    ..valid
-                },
-            ),
-            (
-                "max_live_update_scopes",
-                DiagnosticStoreLimits {
-                    max_live_update_scopes: 0,
-                    ..valid
-                },
-            ),
-            (
-                "live_update_capacity",
-                DiagnosticStoreLimits {
-                    live_update_capacity: 0,
                     ..valid
                 },
             ),
@@ -1926,21 +1773,6 @@ mod tests {
             )
             .expect("activity");
 
-        store
-            .record_stats(
-                scope.clone(),
-                SessionDiagnosticStats {
-                    calls_per_model: (0..=MAX_MODELS_IN_STATS)
-                        .map(|_| DiagnosticModelCount {
-                            model: oversized_label.clone(),
-                            calls: 1,
-                        })
-                        .collect(),
-                    ..SessionDiagnosticStats::default()
-                },
-            )
-            .expect("stats");
-
         let snapshot = store.snapshot(&scope).expect("snapshot").expect("run");
         let model_call = snapshot.model_calls.first().expect("model call");
         assert!(model_call.requested_model.content().len() <= DIAGNOSTIC_LABEL_MAX_BYTES);
@@ -1993,8 +1825,6 @@ mod tests {
                 .as_ref()
                 .is_some_and(|summary| summary.content().len() <= DIAGNOSTIC_SUMMARY_MAX_BYTES)
         );
-        assert!(snapshot.stats.calls_per_model_truncated);
-        assert_eq!(snapshot.stats.calls_per_model.len(), MAX_MODELS_IN_STATS);
         assert!(
             snapshot
                 .stats
@@ -2338,18 +2168,19 @@ mod tests {
         let store = InMemoryDiagnosticStore::new(tiny_limits()).expect("store");
         let scope = scope("tenant", "user", "thread", TurnRunId::new());
         store
-            .record_stats(
-                scope.clone(),
-                SessionDiagnosticStats {
-                    total_model_calls: u64::MAX,
-                    input_tokens: DiagnosticMetricTotal {
-                        known_total: u64::MAX,
-                        unavailable_samples: u64::MAX,
-                    },
-                    ..SessionDiagnosticStats::default()
-                },
-            )
-            .expect("seed saturated stats");
+            .state
+            .write()
+            .expect("state")
+            .run_mut(&scope, store.limits)
+            .expect("run")
+            .stats = SessionDiagnosticStats {
+            total_model_calls: u64::MAX,
+            input_tokens: DiagnosticMetricTotal {
+                known_total: u64::MAX,
+                unavailable_samples: u64::MAX,
+            },
+            ..SessionDiagnosticStats::default()
+        };
         store
             .record_model_call(
                 scope.clone(),
@@ -2889,84 +2720,14 @@ mod tests {
         assert_eq!(batch.latest_cursor, Some(latest));
     }
 
-    #[tokio::test]
-    async fn unrelated_scope_saturation_does_not_lag_scoped_subscription() {
-        let mut limits = tiny_limits();
-        limits.live_update_capacity = 2;
-        let store = InMemoryDiagnosticStore::new(limits).expect("store");
-        let allowed = scope("tenant", "user", "thread-a", TurnRunId::new());
-        let other = scope("tenant", "user", "thread-b", TurnRunId::new());
-        let mut subscription = store
-            .subscribe(allowed.clone())
-            .expect("scoped subscription");
-        let mut other_subscription = store
-            .subscribe(other.clone())
-            .expect("other scoped subscription");
-        for index in 0..=limits.live_update_capacity {
-            store
-                .record_activity(other.clone(), activity(&format!("other-{index}")))
-                .expect("other");
-        }
-        store
-            .record_activity(allowed.clone(), activity("allowed"))
-            .expect("allowed");
-
-        assert!(matches!(
-            other_subscription.recv().await,
-            Err(DiagnosticStoreError::SubscriberLagged(_))
-        ));
-        let update = subscription.recv().await.expect("matching update");
-        assert_eq!(update.scope, allowed);
-        assert_eq!(update.sequence, DiagnosticSequence::new(1));
-    }
-
-    #[tokio::test]
-    async fn live_scope_limit_evicts_the_least_recently_subscribed_scope() {
-        let mut limits = tiny_limits();
-        limits.max_live_update_scopes = 2;
-        let store = InMemoryDiagnosticStore::new(limits).expect("store");
-        let first_scope = scope("tenant", "user", "thread-a", TurnRunId::new());
-        let second_scope = scope("tenant", "user", "thread-b", TurnRunId::new());
-        let third_scope = scope("tenant", "user", "thread-c", TurnRunId::new());
-        let mut first = store
-            .subscribe(first_scope.clone())
-            .expect("first subscription");
-        let mut second = store.subscribe(second_scope).expect("second subscription");
-        let _refreshed_first = store
-            .subscribe(first_scope.clone())
-            .expect("refresh first subscription");
-        let mut third = store
-            .subscribe(third_scope.clone())
-            .expect("third subscription");
-
-        assert_eq!(
-            second.recv().await,
-            Err(DiagnosticStoreError::SubscriptionClosed)
-        );
-        store
-            .record_activity(first_scope.clone(), activity("first"))
-            .expect("record first");
-        store
-            .record_activity(third_scope.clone(), activity("third"))
-            .expect("record third");
-
-        assert_eq!(first.recv().await.expect("first update").scope, first_scope);
-        assert_eq!(third.recv().await.expect("third update").scope, third_scope);
-        assert_eq!(
-            store.state.read().expect("state").live_updates.len(),
-            limits.max_live_update_scopes
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_writers_deliver_live_updates_in_sequence_order() {
+    #[test]
+    fn concurrent_writers_get_gap_free_ordered_sequences() {
         const WRITER_COUNT: usize = 32;
 
         let mut limits = tiny_limits();
-        limits.live_update_capacity = WRITER_COUNT;
+        limits.max_updates_per_run = WRITER_COUNT;
         let store = Arc::new(InMemoryDiagnosticStore::new(limits).expect("store"));
         let scope = scope("tenant", "user", "thread", TurnRunId::new());
-        let mut subscription = store.subscribe(scope.clone()).expect("scoped subscription");
         let barrier = Arc::new(Barrier::new(WRITER_COUNT));
 
         std::thread::scope(|threads| {
@@ -2989,43 +2750,17 @@ mod tests {
             }
         });
 
-        for expected in 1..=WRITER_COUNT as u64 {
-            let update = subscription.recv().await.expect("ordered update");
-            assert_eq!(update.sequence, DiagnosticSequence::new(expected));
-        }
-    }
-
-    #[tokio::test]
-    async fn subscription_preserves_sequence_for_its_scope() {
-        let store = InMemoryDiagnosticStore::new(tiny_limits()).expect("store");
-        let allowed = scope("tenant", "user", "thread-a", TurnRunId::new());
-        let mut subscription = store
-            .subscribe(allowed.clone())
-            .expect("scoped subscription");
-        store
-            .record_activity(allowed.clone(), activity("allowed"))
-            .expect("allowed");
-        let update = subscription.recv().await.expect("matching update");
-        assert_eq!(update.scope, allowed);
-        assert_eq!(update.sequence, DiagnosticSequence::new(1));
-    }
-
-    #[tokio::test]
-    async fn stats_are_visible_when_the_update_is_delivered() {
-        let store = InMemoryDiagnosticStore::new(tiny_limits()).expect("store");
-        let scope = scope("tenant", "user", "thread", TurnRunId::new());
-        let mut subscription = store.subscribe(scope.clone()).expect("scoped subscription");
-        let stats = SessionDiagnosticStats {
-            total_model_calls: 7,
-            ..SessionDiagnosticStats::default()
-        };
-        store
-            .record_stats(scope.clone(), stats)
-            .expect("record stats");
-        let update = subscription.recv().await.expect("stats update");
-        assert!(matches!(update.update, DiagnosticUpdateKind::Stats(_)));
-        let snapshot = store.snapshot(&scope).expect("snapshot").expect("present");
-        assert_eq!(snapshot.stats.total_model_calls, 7);
+        let batch = store.updates_after(&scope, None).expect("updates");
+        assert_eq!(
+            batch
+                .updates
+                .iter()
+                .map(|update| update.sequence)
+                .collect::<Vec<_>>(),
+            (1..=WRITER_COUNT as u64)
+                .map(DiagnosticSequence::new)
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -3033,24 +2768,25 @@ mod tests {
         let store = InMemoryDiagnosticStore::new(tiny_limits()).expect("store");
         let first = scope("tenant", "user", "thread", TurnRunId::new());
         let second = scope("tenant", "user", "thread", TurnRunId::new());
-        store
-            .record_stats(
-                first.clone(),
-                SessionDiagnosticStats {
-                    total_model_calls: 3,
-                    ..SessionDiagnosticStats::default()
-                },
-            )
-            .expect("first stats");
-        store
-            .record_stats(
-                second.clone(),
-                SessionDiagnosticStats {
-                    total_model_calls: 8,
-                    ..SessionDiagnosticStats::default()
-                },
-            )
-            .expect("second stats");
+        for run in [&first, &second, &second] {
+            store
+                .record_model_call(
+                    run.clone(),
+                    ModelCallDiagnostic::new(
+                        DiagnosticModelCallId::new(),
+                        0,
+                        "requested",
+                        Some("model".to_string()),
+                        Utc::now(),
+                        Some(Utc::now()),
+                        Some(1),
+                        InspectorModelCallStatus::Succeeded,
+                        None,
+                        None,
+                    ),
+                )
+                .expect("model call");
+        }
 
         assert_eq!(
             store
@@ -3059,7 +2795,7 @@ mod tests {
                 .expect("first run")
                 .stats
                 .total_model_calls,
-            3
+            1
         );
         assert_eq!(
             store
@@ -3068,7 +2804,7 @@ mod tests {
                 .expect("second run")
                 .stats
                 .total_model_calls,
-            8
+            2
         );
     }
 

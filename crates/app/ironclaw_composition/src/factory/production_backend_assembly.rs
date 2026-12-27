@@ -630,7 +630,7 @@ pub(super) async fn build_backend_production(
         ironclaw_identity::projects::FilesystemProjectRepository::new(
             Arc::clone(&stores.scoped_filesystem),
             owner_user_id.clone(),
-            project_agent_id.clone(),
+            project_agent_id,
         ),
     );
     let project_service: Arc<dyn ProjectService> =
@@ -1491,10 +1491,6 @@ pub(super) async fn build_backend_production(
                     // poller reads: the same-origin check resolves which
                     // thread a sealed reply-target ref is bound to.
                     binding_service: Arc::new(trigger_conversation_services.clone()),
-                    fallback_agent_id: turn_state_scope
-                        .agent_id
-                        .clone()
-                        .unwrap_or(project_agent_id),
                 },
             ),
         ));

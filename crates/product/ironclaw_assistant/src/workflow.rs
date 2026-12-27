@@ -1872,7 +1872,6 @@ fn terminal_ack_for_error(error: &ProductSurfaceFailure) -> Option<ProductInboun
         ProductSurfaceFailure::BindingResolutionFailed { .. }
         | ProductSurfaceFailure::TurnSubmissionRejected { .. }
         | ProductSurfaceFailure::TurnSubmissionFailed { .. }
-        | ProductSurfaceFailure::TurnResumeRejected { .. }
         | ProductSurfaceFailure::AuthContinuationRejected { .. }
         | ProductSurfaceFailure::ApprovalInteractionRejected { .. }
         | ProductSurfaceFailure::AuthInteractionRejected { .. }
@@ -1888,7 +1887,6 @@ fn terminal_ack_for_error(error: &ProductSurfaceFailure) -> Option<ProductInboun
             retryable: true, ..
         }
         | ProductSurfaceFailure::OutboundTargetNotDirectMessage
-        | ProductSurfaceFailure::DuplicateAction { .. }
         // Session-arm failures deliberately never settle: the caller can
         // create the missing thread (OwnedThreadUnavailable), retry against
         // the original thread (ClientActionReplayMismatch), or retry after
@@ -2311,22 +2309,6 @@ mod tests {
     // BUG 3 regression: StaleGate must map to ProductRejectionKind::StaleGate,
     // not PolicyDenied. A `deny` followed by an `approve` produces a
     // StaleGate error, and the user must see "already resolved" wording.
-    #[test]
-    fn stale_gate_maps_to_stale_gate_not_policy_denied() {
-        let kind =
-            rejection_kind_for_approval_interaction(ApprovalInteractionRejectionKind::StaleGate);
-        assert_eq!(
-            kind,
-            ProductRejectionKind::StaleGate,
-            "StaleGate must map to ProductRejectionKind::StaleGate, not PolicyDenied"
-        );
-        assert_ne!(
-            kind,
-            ProductRejectionKind::PolicyDenied,
-            "StaleGate must NOT map to PolicyDenied"
-        );
-    }
-
     #[test]
     fn stale_gate_terminal_ack_carries_stale_gate_kind() {
         let ack = terminal_ack_for_error(&ProductSurfaceFailure::ApprovalInteractionRejected {

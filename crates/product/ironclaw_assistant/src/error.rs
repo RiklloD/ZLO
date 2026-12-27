@@ -39,7 +39,6 @@ pub enum AuthContinuationRejectionKind {
     InvalidTurnRunRef,
     InvalidGateRef,
     InvalidIdempotencyKey,
-    InvalidBindingRef,
     UnauthorizedBlockedGate,
 }
 
@@ -51,7 +50,6 @@ impl AuthContinuationRejectionKind {
             Self::InvalidTurnRunRef => "invalid auth continuation run reference",
             Self::InvalidGateRef => "invalid auth continuation gate reference",
             Self::InvalidIdempotencyKey => "invalid auth continuation idempotency key",
-            Self::InvalidBindingRef => "invalid auth continuation binding ref",
             Self::UnauthorizedBlockedGate => {
                 "auth continuation does not match an authorized blocked auth gate"
             }
@@ -107,10 +105,6 @@ pub enum ProductSurfaceFailure {
     #[error("turn submission failed: {error}")]
     TurnSubmissionFailed { error: TurnError },
 
-    /// Turn coordinator resume rejected.
-    #[error("turn resume rejected: {reason}")]
-    TurnResumeRejected { reason: String },
-
     /// Auth continuation was rejected with a stable sanitized reason.
     #[error("auth continuation rejected: {kind:?}")]
     AuthContinuationRejected { kind: AuthContinuationRejectionKind },
@@ -145,12 +139,6 @@ pub enum ProductSurfaceFailure {
     /// Deferred channel attachment transfer failed before message acceptance.
     #[error("inbound attachment transfer failed: {reason}")]
     InboundAttachmentFailed { reason: String, retryable: bool },
-
-    /// The action was identified as a duplicate and the prior outcome should be replayed.
-    #[error("duplicate action")]
-    DuplicateAction {
-        prior_outcome: ironclaw_product_contracts::inbound::ProductInboundAck,
-    },
 
     /// The requested action kind is not supported by this workflow version.
     #[error("unsupported action kind: {kind}")]
@@ -290,7 +278,6 @@ pub fn lifecycle_product_surface_error(error: ProductSurfaceFailure) -> ProductS
         ProductSurfaceFailure::BindingRequired { .. }
         | ProductSurfaceFailure::TurnSubmissionRejected { .. }
         | ProductSurfaceFailure::TurnSubmissionFailed { .. }
-        | ProductSurfaceFailure::TurnResumeRejected { .. }
         | ProductSurfaceFailure::TurnResumeDenied { .. }
         | ProductSurfaceFailure::ApprovalInteractionRejected { .. }
         | ProductSurfaceFailure::AuthInteractionRejected { .. }
@@ -298,7 +285,6 @@ pub fn lifecycle_product_surface_error(error: ProductSurfaceFailure) -> ProductS
         | ProductSurfaceFailure::BeforeInboundPolicyFailed { .. }
         | ProductSurfaceFailure::InboundModelResolutionFailed { .. }
         | ProductSurfaceFailure::InboundAttachmentFailed { .. }
-        | ProductSurfaceFailure::DuplicateAction { .. }
         | ProductSurfaceFailure::OutboundTargetNotDirectMessage
         | ProductSurfaceFailure::OwnedThreadUnavailable
         | ProductSurfaceFailure::ClientActionReplayMismatch
@@ -372,9 +358,6 @@ impl From<ProductSurfaceFailure> for ProductAdapterError {
                     reason: RedactedString::new(error.to_string()),
                 }
             }
-            ProductSurfaceFailure::TurnResumeRejected { reason } => ProductAdapterError::Internal {
-                detail: RedactedString::new(reason),
-            },
             ProductSurfaceFailure::AuthContinuationRejected { kind } => {
                 ProductAdapterError::SurfaceRejected {
                     kind: ProductSurfaceRejectionKind::InvalidRequest,
@@ -456,9 +439,6 @@ impl From<ProductSurfaceFailure> for ProductAdapterError {
                     }
                 }
             }
-            ProductSurfaceFailure::DuplicateAction { .. } => ProductAdapterError::Internal {
-                detail: RedactedString::new("duplicate action escaped workflow layer"),
-            },
             ProductSurfaceFailure::OwnedThreadUnavailable => ProductAdapterError::SurfaceRejected {
                 kind: ProductSurfaceRejectionKind::ScopeNotFound,
                 status_code: 404,

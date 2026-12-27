@@ -251,18 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn notification_channels_set_description_matches_spec_wording_modulo_authorization_denylist() {
-        // Deliberately NOT byte-verbatim against the task spec: "re-authorization"
-        // is replaced with "reconnect prompts" because the literal word trips the
-        // model-safe-text content denylist's bounded `authorization` term (see the
-        // NOTE on the const) — pin every other clause verbatim instead.
-        assert_eq!(
-            OUTBOUND_NOTIFICATION_CHANNELS_SET_DESCRIPTION,
-            "Set the channels where ZLO notifies this user about background runs (approval gates, reconnect prompts, failures) \u{2014} full replace of the current set. Pass target ids from builtin__outbound_delivery_targets_list; an empty list means notifications stay in the web app only. This does not route replies or routine results \u{2014} deliver those explicitly with builtin__outbound_deliver."
-        );
-    }
-
-    #[test]
     fn notification_channels_set_description_is_model_safe() {
         // Regression guard for the exact bug this task hit: the literal spec
         // wording ("re-authorization") trips

@@ -383,7 +383,6 @@ async fn telemetry_view(
 }
 
 impl OrchestratedProductSurface {
-    /// The caller's thread, when it runs off IronClaw's loop.
     /// Whether `caller` may read thread `id`: the same scoped timeline read
     /// the thread view answers with, so a thread of anyone else's reads as
     /// missing. Mentions expand only for a thread the sender owns.
@@ -403,6 +402,7 @@ impl OrchestratedProductSurface {
         }
     }
 
+    /// The caller's thread, when it runs off IronClaw's loop.
     async fn external(&self, id: &ThreadId, scope: &ThreadScope) -> Option<ThreadRecord> {
         let thread = self.engine.external_thread(id).await.ok().flatten()?;
         self.engine.owned_thread(id, scope).await.ok()?;

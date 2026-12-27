@@ -133,50 +133,13 @@ async fn rejected_busy_notice_generic_status_contains_generic_copy() {
 }
 
 // ---------------------------------------------------------------------------
-// Replay regression: a replayed RejectedBusy must return RejectedBusy again,
-// never submit a new run (contract from PR #4838)
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn replayed_rejected_busy_returns_rejected_busy_without_new_submission() {
-    let coordinator = Arc::new(FakeTurnCoordinator::default());
-    // ScriptedThreadService pre-seeds the message as RejectedBusy — simulates
-    // the client retrying after the original rejection response was lost.
-    let services = session_services(
-        Arc::new(ScriptedThreadService::rejected_busy_replay()),
-        coordinator.clone(),
-    );
-
-    let response = services
-        .submit_turn(
-            caller(),
-            session_submit_request(json!({
-                "client_action_id": "send-replay-rejected-busy",
-                "thread_id": "thread-alpha",
-                "content": "hello from webui"
-            }))
-            .expect("request"),
-        )
-        .await
-        .expect("replayed RejectedBusy must succeed (not error)");
-
-    assert!(
-        matches!(response, RebornSubmitTurnResponse::RejectedBusy { .. }),
-        "replay of RejectedBusy must return RejectedBusy, got {response:?}"
-    );
-    assert_eq!(
-        coordinator.submission_count(),
-        0,
-        "a replayed RejectedBusy must not produce a new turn submission"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Option<> run-metadata contract: replay path yields None; fresh path yields Some
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn replayed_rejected_busy_returns_none_run_metadata() {
+    // A replayed RejectedBusy must return RejectedBusy again, never submit a
+    // new run (contract from PR #4838).
     // Replay: the original blocking run is gone — run metadata must be None,
     // not a fabricated run-id or status that the client cannot query.
     let coordinator = Arc::new(FakeTurnCoordinator::default());

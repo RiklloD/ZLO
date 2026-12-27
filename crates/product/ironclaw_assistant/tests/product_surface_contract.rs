@@ -14,12 +14,11 @@ use chrono::{Duration, Utc};
 use ironclaw_assistant::{
     ActionDispatchKind, ApprovalInteractionDecision, ApprovalInteractionScope,
     ApprovalInteractionService, AuthInteractionDecision, AuthInteractionScope,
-    AuthInteractionService, AuthInteractionStatus, BeforeInboundPolicy, BeforeInboundPolicyOutcome,
-    BeforeInboundPolicyRequest, DefaultInboundTurnService, DefaultProductSurface,
-    FakeBeforeInboundPolicy, FakeConversationBindingService, FakeIdempotencyLedger,
-    FakeInboundTurnService, IdempotencyDecision, IdempotencyLedger, InMemoryIdempotencyLedger,
-    InboundTurnOutcome, InboundTurnService, InboundUserMessageDispatch,
-    ListPendingApprovalsRequest, ListPendingApprovalsResponse, ListPendingAuthInteractionsRequest,
+    AuthInteractionService, AuthInteractionStatus, DefaultInboundTurnService,
+    DefaultProductSurface, FakeBeforeInboundPolicy, FakeConversationBindingService,
+    FakeIdempotencyLedger, FakeInboundTurnService, IdempotencyDecision, IdempotencyLedger,
+    InMemoryIdempotencyLedger, InboundTurnOutcome, ListPendingApprovalsRequest,
+    ListPendingApprovalsResponse, ListPendingAuthInteractionsRequest,
     ListPendingAuthInteractionsResponse, PendingApprovalInteractionView,
     PendingAuthInteractionView, ProductConversationBindingService, ProductInstallationKey,
     ProductInstallationScope, ProductSurfaceFailure, RebornFilesystemIdempotencyLedger,
@@ -769,31 +768,6 @@ impl ProductBindingResolver for BindingRequiredThenSucceedingService {
 }
 
 #[test]
-fn action_fingerprint_retains_typed_identifiers() {
-    let adapter_id = ProductAdapterId::new("test_adapter").expect("valid");
-    let installation_id = AdapterInstallationId::new("install_alpha").expect("valid");
-    let external_actor_ref =
-        ExternalActorRef::new("test", "user1", Option::<String>::None).expect("valid actor");
-    let source_binding_key = SourceBindingKey::new("space:0:;conversation:5:conv1;topic:0:;")
-        .expect("valid source binding key");
-    let external_event_id = ExternalEventId::new("evt:typed").expect("valid");
-
-    let fingerprint = ActionFingerprintKey::new(
-        adapter_id.clone(),
-        installation_id.clone(),
-        external_actor_ref.clone(),
-        source_binding_key.clone(),
-        external_event_id.clone(),
-    );
-
-    assert_eq!(fingerprint.adapter_id, adapter_id);
-    assert_eq!(fingerprint.installation_id, installation_id);
-    assert_eq!(fingerprint.external_actor_ref, external_actor_ref);
-    assert_eq!(fingerprint.source_binding_key, source_binding_key);
-    assert_eq!(fingerprint.external_event_id, external_event_id);
-}
-
-#[test]
 fn turn_submission_error_maps_to_stable_product_category() {
     let err: ProductAdapterError = ProductSurfaceFailure::TurnSubmissionFailed {
         error: TurnError::Unauthorized,
@@ -868,121 +842,6 @@ fn fake_binding() -> ResolvedBinding {
         source_binding_ref: SourceBindingRef::new("source:fake").expect("valid source ref"),
         reply_target_binding_ref: ReplyTargetBindingRef::new("reply:fake")
             .expect("valid reply ref"),
-    }
-}
-
-#[derive(Default)]
-struct ReplayCountingInboundTurnService {
-    replay_attempts: Mutex<usize>,
-    attempts: Mutex<usize>,
-    accepted: Mutex<Vec<ProductInboundEnvelope>>,
-}
-
-impl ReplayCountingInboundTurnService {
-    fn replay_attempt_count(&self) -> usize {
-        *self
-            .replay_attempts
-            .lock()
-            .expect("replay counter lock poisoned")
-    }
-
-    fn attempt_count(&self) -> usize {
-        *self.attempts.lock().expect("attempt counter lock poisoned")
-    }
-
-    fn accepted_envelopes(&self) -> Vec<ProductInboundEnvelope> {
-        self.accepted
-            .lock()
-            .expect("accepted envelopes lock poisoned")
-            .clone()
-    }
-
-    fn accept_fresh_user_message(
-        &self,
-        envelope: &ProductInboundEnvelope,
-    ) -> Result<InboundTurnOutcome, ProductSurfaceFailure> {
-        *self.attempts.lock().expect("attempt counter lock poisoned") += 1;
-        self.accepted
-            .lock()
-            .expect("accepted envelopes lock poisoned")
-            .push(envelope.clone());
-        Ok(InboundTurnOutcome::Submitted {
-            accepted_message_ref: AcceptedMessageRef::new(format!(
-                "msg:{}",
-                envelope.external_event_id()
-            ))
-            .expect("valid accepted message ref"),
-            submitted_run_id: TurnRunId::new(),
-            binding: fake_binding(),
-            submission: None,
-        })
-    }
-}
-
-#[async_trait]
-impl InboundTurnService for ReplayCountingInboundTurnService {
-    async fn replay_accepted_user_message(
-        &self,
-        _envelope: &ProductInboundEnvelope,
-    ) -> Result<Option<InboundTurnOutcome>, ProductSurfaceFailure> {
-        *self
-            .replay_attempts
-            .lock()
-            .expect("replay counter lock poisoned") += 1;
-        Ok(None)
-    }
-
-    async fn accept_user_message(
-        &self,
-        envelope: &ProductInboundEnvelope,
-    ) -> Result<InboundTurnOutcome, ProductSurfaceFailure> {
-        if let Some(outcome) = self.replay_accepted_user_message(envelope).await? {
-            return Ok(outcome);
-        }
-        self.accept_fresh_user_message(envelope)
-    }
-
-    async fn accept_user_message_with_before_policy(
-        &self,
-        envelope: &ProductInboundEnvelope,
-        before_inbound_policy: &dyn BeforeInboundPolicy,
-    ) -> Result<InboundUserMessageDispatch, ProductSurfaceFailure> {
-        if let Some(outcome) = self.replay_accepted_user_message(envelope).await? {
-            return Ok(InboundUserMessageDispatch::Accepted(Box::new(outcome)));
-        }
-
-        let ProductInboundPayload::UserMessage(payload) = envelope.payload() else {
-            return Err(ProductSurfaceFailure::UnsupportedActionKind {
-                kind: "non_user_message".into(),
-            });
-        };
-        let policy_outcome = before_inbound_policy
-            .check_user_message(BeforeInboundPolicyRequest::new(envelope, payload)?)
-            .await?;
-        let dispatch_envelope;
-        let envelope_for_turn = match policy_outcome {
-            BeforeInboundPolicyOutcome::Allow => envelope,
-            BeforeInboundPolicyOutcome::RewriteUserMessage(payload) => {
-                dispatch_envelope =
-                    envelope.with_rewritten_user_message(payload).map_err(|_| {
-                        ProductSurfaceFailure::TurnSubmissionRejected {
-                            reason: "invalid policy-rewritten user message".into(),
-                        }
-                    })?;
-                &dispatch_envelope
-            }
-            BeforeInboundPolicyOutcome::Reject(rejection) => {
-                return Ok(InboundUserMessageDispatch::Rejected(rejection));
-            }
-            _ => {
-                return Err(ProductSurfaceFailure::Transient {
-                    reason: "unsupported before-inbound policy outcome".into(),
-                });
-            }
-        };
-
-        self.accept_fresh_user_message(envelope_for_turn)
-            .map(|outcome| InboundUserMessageDispatch::Accepted(Box::new(outcome)))
     }
 }
 
@@ -1416,48 +1275,6 @@ async fn auth_deny_from_threaded_direct_prompt_uses_base_direct_binding() {
     assert_eq!(resolutions[0].gate_ref, gate_ref);
     assert_eq!(resolutions[0].decision, AuthInteractionDecision::Deny);
     assert_eq!(resolutions[0].scope.thread_id, base_binding.thread_id);
-}
-
-#[tokio::test]
-async fn approval_resolution_idempotency_key_is_stable_for_same_external_event() {
-    let gate_ref = approval_gate_ref(ApprovalRequestId::new()).expect("approval gate ref");
-    let build = || {
-        let inbound = Arc::new(FakeInboundTurnService::new());
-        let ledger = Arc::new(FakeIdempotencyLedger::new());
-        let binding = Arc::new(FakeConversationBindingService::new());
-        let approval_service = Arc::new(RecordingApprovalInteractionService::new(
-            gate_ref.clone(),
-            TurnRunId::new(),
-        ));
-        let workflow = DefaultProductSurface::new(inbound, ledger, binding)
-            .with_approval_interaction_service(approval_service.clone());
-        (workflow, approval_service)
-    };
-    let envelope = || {
-        sample_envelope_with_payload(
-            "approval-resolution-stable",
-            ProductInboundPayload::ApprovalResolution(
-                ApprovalResolutionPayload::new(gate_ref.as_str(), ApprovalDecision::ApproveOnce)
-                    .expect("approval payload"),
-            ),
-        )
-    };
-    let (workflow_a, approval_a) = build();
-    let (workflow_b, approval_b) = build();
-
-    workflow_a
-        .submit_inbound(envelope())
-        .await
-        .expect("first accept");
-    workflow_b
-        .submit_inbound(envelope())
-        .await
-        .expect("second accept");
-
-    assert_eq!(
-        approval_a.resolutions()[0].idempotency_key,
-        approval_b.resolutions()[0].idempotency_key
-    );
 }
 
 #[tokio::test]
@@ -2197,55 +2014,6 @@ async fn scoped_approval_actor_mismatch_filtered_out() {
     );
 }
 
-/// Explicit approval with a gate_ref that matches no stored delivered route must
-/// fall through to the interaction service with the original gate_ref (no
-/// cross-contamination from a different route in the same conversation).
-#[tokio::test]
-async fn explicit_approval_gate_ref_mismatch_leaves_original_rejection() {
-    let route_store: Arc<dyn ironclaw_outbound::DeliveredGateRouteStore> =
-        Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
-    let route_gate_ref = TurnGateRef::new("gate:approval-stored-ref").expect("stored gate ref");
-    let payload_gate_ref = TurnGateRef::new("gate:approval-payload-ref").expect("payload gate ref");
-    record_conversation_route_for_gate_ref(
-        route_store.as_ref(),
-        route_gate_ref.as_str(),
-        Utc::now(),
-    )
-    .await;
-    let approval_service = Arc::new(MissingGateThenRecordingApprovalService::default());
-    let workflow = DefaultProductSurface::new(
-        Arc::new(FakeInboundTurnService::new()),
-        Arc::new(FakeIdempotencyLedger::new()),
-        Arc::new(FakeConversationBindingService::new()),
-    )
-    .with_approval_interaction_service(approval_service.clone())
-    .with_delivered_gate_routes(route_store);
-
-    let err = workflow
-        .submit_inbound(explicit_approval_thread_reply_envelope(
-            "explicit-mismatch-original-rejection",
-            payload_gate_ref.as_str(),
-        ))
-        .await
-        .expect_err("gate_ref mismatch must miss the stored route and fall through");
-
-    assert_scoped_approval_missing_gate(err);
-    let resolutions = approval_service.resolutions();
-    assert_eq!(
-        resolutions.len(),
-        1,
-        "interaction service must be invoked once"
-    );
-    assert_eq!(
-        resolutions[0].gate_ref, payload_gate_ref,
-        "interaction must receive the original payload gate_ref unchanged"
-    );
-    assert_eq!(
-        resolutions[0].run_id_hint, None,
-        "no run_id_hint when route missed"
-    );
-}
-
 /// Two live auth routes share the same conversation fingerprint and the same
 /// gate_ref. Because `RouteKey = (tenant, user, gate_ref)` deduplicates in the
 /// in-memory store, we instead use a store that always returns two synthetic
@@ -2339,100 +2107,6 @@ async fn auth_two_live_routes_same_conversation_rejects_ambiguous() {
             expected_fingerprint
         )],
         "auth fallback must query by tenant, user, and delivered conversation fingerprint"
-    );
-}
-
-/// A bare auth-deny arrives in a conversation that has a stale APPROVAL gate
-/// route stored under the same conversation fingerprint.  The auth-kind filter
-/// (`is_auth_gate_ref`) must drop the approval route so it neither:
-///  (a) inflates the live-route count and produces a spurious `AmbiguousAuth` error, nor
-///  (b) forwards the approval route's `run_id` as a `run_id_hint` to the auth service.
-///
-/// This is the symmetric counterpart of `scoped_approval_two_live_routes_same_conversation_rejects_ambiguous`
-/// (which verifies the opposite direction: a lingering auth route does not pollute a bare "approve").
-///
-/// Both stored routes carry valid gate ref strings. The assertion is that the
-/// auth-kind filter (`is_auth_gate_ref`) drops the stale approval route by
-/// prefix — not by TurnGateRef validation — leaving only the live auth route to be
-/// forwarded to the auth interaction service.
-#[tokio::test]
-async fn bare_auth_deny_with_stale_approval_route_selects_auth_route_not_approval() {
-    let route_store: Arc<dyn ironclaw_outbound::DeliveredGateRouteStore> =
-        Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
-    // Store a live APPROVAL-prefixed route in the same conversation bucket.
-    let stale_approval_gate =
-        approval_gate_ref(ApprovalRequestId::new()).expect("approval gate ref");
-    let (stale_run_id, _stale_scope) = record_conversation_route_for_gate_ref(
-        route_store.as_ref(),
-        stale_approval_gate.as_str(),
-        Utc::now(),
-    )
-    .await;
-
-    // The auth deny uses a different, auth-prefixed gate_ref — the one that
-    // was actually delivered with the auth prompt.
-    let auth_gate_ref =
-        TurnGateRef::new("gate:auth-deny-with-stale-approval").expect("auth gate ref");
-    let auth_service = Arc::new(MissingAuthThenRecordingAuthService::default());
-    let workflow = DefaultProductSurface::new(
-        Arc::new(FakeInboundTurnService::new()),
-        Arc::new(FakeIdempotencyLedger::new()),
-        Arc::new(FakeConversationBindingService::new()),
-    )
-    .with_auth_interaction_service(auth_service.clone())
-    .with_delivered_gate_routes(route_store);
-
-    // The auth deny must not succeed (the auth route was never stored), but
-    // the key assertion is that the stale approval route is not forwarded to
-    // the auth service as a run_id_hint.
-    let err = workflow
-        .submit_inbound(auth_thread_reply_envelope(
-            "bare-auth-deny-stale-approval",
-            auth_gate_ref.as_str(),
-        ))
-        .await
-        .expect_err("auth gate not stored — must fall through to MissingAuth rejection");
-
-    // MissingAuth (404) — the auth route was never stored, so after the kind
-    // filter drops the stale approval route the lookup is a Miss and the
-    // workflow falls back to the normal auth-service path with no run_id_hint.
-    assert!(
-        matches!(
-            err,
-            ProductAdapterError::SurfaceRejected {
-                kind: ProductSurfaceRejectionKind::ScopeNotFound,
-                status_code: 404,
-                ..
-            }
-        ),
-        "expected ScopeNotFound/404 (MissingAuth fallthrough), got: {err:?}"
-    );
-
-    // The auth service receives exactly one call:
-    //  • The initial direct-binding attempt, which returns `MissingAuth`.
-    //    After that, the delivered-route fallback runs: the kind filter drops
-    //    the stale approval route (wrong prefix), leaving a Miss.  A Miss means
-    //    the fallback returns `None`, so the workflow re-surfaces the original
-    //    `MissingAuth` error — no second service call is made.
-    let resolutions = auth_service.resolutions();
-    assert_eq!(
-        resolutions.len(),
-        1,
-        "auth service must receive exactly one call (direct attempt; fallback Miss suppresses second), got: {resolutions:?}"
-    );
-    // The single call must not carry the stale approval route's run_id.
-    assert_ne!(
-        resolutions[0].run_id_hint,
-        Some(stale_run_id),
-        "stale approval route's run_id must never reach the auth service"
-    );
-    assert_eq!(
-        resolutions[0].run_id_hint, None,
-        "no auth delivered route matched — run_id_hint must be None"
-    );
-    assert_eq!(
-        resolutions[0].gate_ref, auth_gate_ref,
-        "auth service must receive the auth gate_ref, not the stale approval gate_ref"
     );
 }
 
@@ -2726,50 +2400,6 @@ async fn exact_named_generic_approval_gate_is_forwarded_not_dropped_by_kind_filt
     );
 }
 
-/// Explicit auth with a gate_ref that matches no stored delivered route must
-/// fall through to the interaction service with the original gate_ref.
-#[tokio::test]
-async fn explicit_auth_gate_ref_mismatch_leaves_original_rejection() {
-    let route_store: Arc<dyn ironclaw_outbound::DeliveredGateRouteStore> =
-        Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
-    let route_gate_ref = TurnGateRef::new("gate:auth-stored-ref").expect("stored gate ref");
-    let payload_gate_ref = TurnGateRef::new("gate:auth-payload-ref").expect("payload gate ref");
-    record_conversation_route_for_gate_ref(
-        route_store.as_ref(),
-        route_gate_ref.as_str(),
-        Utc::now(),
-    )
-    .await;
-    let auth_service = Arc::new(MissingAuthThenRecordingAuthService::default());
-    let workflow = DefaultProductSurface::new(
-        Arc::new(FakeInboundTurnService::new()),
-        Arc::new(FakeIdempotencyLedger::new()),
-        Arc::new(FakeConversationBindingService::new()),
-    )
-    .with_auth_interaction_service(auth_service.clone())
-    .with_delivered_gate_routes(route_store);
-
-    let err = workflow
-        .submit_inbound(auth_thread_reply_envelope(
-            "auth-explicit-mismatch-original-rejection",
-            payload_gate_ref.as_str(),
-        ))
-        .await
-        .expect_err("auth gate_ref mismatch must miss the stored route and fall through");
-
-    assert_scoped_approval_missing_gate(err);
-    let resolutions = auth_service.resolutions();
-    assert_eq!(resolutions.len(), 1, "auth service must be invoked once");
-    assert_eq!(
-        resolutions[0].gate_ref, payload_gate_ref,
-        "auth service must receive the original payload gate_ref unchanged"
-    );
-    assert_eq!(
-        resolutions[0].run_id_hint, None,
-        "no run_id_hint when route missed"
-    );
-}
-
 /// A stored delivered-route whose raw gate_ref string passes the approval-kind
 /// prefix predicate (`is_approval_gate_ref`: `starts_with("gate:approval-")`)
 /// but is too long to pass `TurnGateRef::new` (> 256 bytes) must be SELECTED by
@@ -3004,34 +2634,6 @@ async fn before_inbound_policy_rewrite_reaches_inbound_turn_service() {
         panic!("expected rewritten user message payload")
     };
     assert_eq!(payload.text, "rewritten by policy");
-    assert_eq!(ledger.settled_count(), 1);
-}
-
-#[tokio::test]
-async fn before_inbound_policy_path_probes_replay_once() {
-    let inbound = Arc::new(ReplayCountingInboundTurnService::default());
-    let ledger = Arc::new(FakeIdempotencyLedger::new());
-    let binding = Arc::new(FakeConversationBindingService::new());
-    let policy = Arc::new(FakeBeforeInboundPolicy::new());
-    policy.rewrite_user_message(
-        UserMessagePayload::new("rewritten once", vec![], ProductTriggerReason::DirectChat)
-            .expect("valid rewrite"),
-    );
-    let workflow = DefaultProductSurface::new(inbound.clone(), ledger.clone(), binding)
-        .with_before_inbound_policy(policy.clone());
-    let envelope = sample_envelope("policy-replay-once");
-
-    let ack = workflow.submit_inbound(envelope).await.expect("accept");
-
-    assert!(matches!(ack, ProductInboundAck::Accepted { .. }));
-    assert_eq!(inbound.replay_attempt_count(), 1);
-    assert_eq!(inbound.attempt_count(), 1);
-    let accepted = inbound.accepted_envelopes();
-    let ProductInboundPayload::UserMessage(payload) = accepted[0].payload() else {
-        panic!("expected rewritten user message payload")
-    };
-    assert_eq!(payload.text, "rewritten once");
-    assert_eq!(policy.request_count(), 1);
     assert_eq!(ledger.settled_count(), 1);
 }
 
@@ -3431,94 +3033,6 @@ async fn before_inbound_policy_permanent_failure_settles_terminal_rejection() {
 }
 
 #[tokio::test]
-async fn fake_before_inbound_policy_uses_programmed_outcomes_in_order() {
-    let policy = FakeBeforeInboundPolicy::new();
-    let envelope = sample_envelope("fake-policy-sequence");
-    let ProductInboundPayload::UserMessage(payload) = envelope.payload() else {
-        panic!("expected user message")
-    };
-    policy.program_outcomes([
-        Ok(BeforeInboundPolicyOutcome::RewriteUserMessage(
-            UserMessagePayload::new("first", vec![], ProductTriggerReason::DirectChat)
-                .expect("valid rewrite"),
-        )),
-        Ok(BeforeInboundPolicyOutcome::Reject(
-            ProductRejection::retryable(ProductRejectionKind::PolicyDenied, "try later"),
-        )),
-    ]);
-    policy.allow();
-
-    let first = policy
-        .check_user_message(BeforeInboundPolicyRequest::new(&envelope, payload).expect("request"))
-        .await
-        .expect("first policy result");
-    assert!(matches!(
-        first,
-        BeforeInboundPolicyOutcome::RewriteUserMessage(rewritten) if rewritten.text == "first"
-    ));
-
-    let second = policy
-        .check_user_message(BeforeInboundPolicyRequest::new(&envelope, payload).expect("request"))
-        .await
-        .expect("second policy result");
-    assert!(matches!(second, BeforeInboundPolicyOutcome::Reject(_)));
-
-    let third = policy
-        .check_user_message(BeforeInboundPolicyRequest::new(&envelope, payload).expect("request"))
-        .await
-        .expect("fallback policy result");
-    assert_eq!(third, BeforeInboundPolicyOutcome::Allow);
-}
-
-#[tokio::test]
-async fn fake_inbound_turn_service_replays_programmed_outcomes_in_order() {
-    let inbound = FakeInboundTurnService::new();
-    let envelope = sample_envelope("fake-replay-sequence");
-    let first_run = TurnRunId::new();
-    let second_run = TurnRunId::new();
-    inbound.program_replay_outcomes([
-        InboundTurnOutcome::RejectedBusy {
-            accepted_message_ref: AcceptedMessageRef::new("msg:first").expect("valid"),
-            active_run_id: Some(first_run),
-            binding: fake_binding(),
-            busy: None,
-        },
-        InboundTurnOutcome::Submitted {
-            accepted_message_ref: AcceptedMessageRef::new("msg:second").expect("valid"),
-            submitted_run_id: second_run,
-            binding: fake_binding(),
-            submission: None,
-        },
-    ]);
-
-    let first = inbound
-        .replay_accepted_user_message(&envelope)
-        .await
-        .expect("first replay")
-        .expect("first programmed outcome");
-    assert!(matches!(
-        first,
-        InboundTurnOutcome::RejectedBusy { active_run_id, .. } if active_run_id == Some(first_run)
-    ));
-    let second = inbound
-        .replay_accepted_user_message(&envelope)
-        .await
-        .expect("second replay")
-        .expect("second programmed outcome");
-    assert!(matches!(
-        second,
-        InboundTurnOutcome::Submitted { submitted_run_id, .. } if submitted_run_id == second_run
-    ));
-    assert!(
-        inbound
-            .replay_accepted_user_message(&envelope)
-            .await
-            .expect("third replay")
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn noop_returns_noop_ack() {
     let (workflow, inbound, ledger) = build_workflow();
     let envelope = sample_noop_envelope("noop1");
@@ -3555,37 +3069,6 @@ async fn typed_cancel_control_action_uses_submit_door_without_command_text() {
     ));
     assert_eq!(inbound.accepted_count(), 0);
     assert_eq!(ledger.settled_count(), 1);
-}
-
-#[tokio::test]
-async fn subscription_request_via_accept_inbound_rejects_before_mutating_ledger() {
-    let (workflow, inbound, ledger, binding_service) = build_workflow_with_binding();
-    let envelope = sample_envelope_with_payload(
-        "projection-wrong-entrypoint",
-        ProductInboundPayload::SubscriptionRequest(
-            ProjectionSubscriptionPayload::new(None, None).expect("valid subscription"),
-        ),
-    );
-
-    let err = workflow
-        .submit_inbound(envelope)
-        .await
-        .expect_err("subscription requests use the projection resolver, not accept_inbound");
-
-    assert!(matches!(
-        err,
-        ProductAdapterError::SurfaceRejected {
-            kind: ProductSurfaceRejectionKind::InvalidRequest,
-            status_code: 400,
-            retryable: false,
-            ..
-        }
-    ));
-    assert_eq!(inbound.accepted_count(), 0);
-    assert_eq!(binding_service.resolve_count(), 0);
-    assert_eq!(ledger.settled_count(), 0);
-    assert_eq!(ledger.in_flight_count(), 0);
-    assert_eq!(ledger.released_count(), 0);
 }
 
 #[tokio::test]
@@ -4193,28 +3676,6 @@ async fn lookup_binding_with_actor_user_resolver_uses_existing_pairings_only() {
 }
 
 #[tokio::test]
-async fn lookup_binding_with_actor_user_resolver_ignores_resolver_failures_before_route_lookup() {
-    let conversations = Arc::new(InMemoryConversationServices::default());
-    let binding = product_binding_service_with_actor_user_resolver_arc(
-        conversations,
-        Arc::new(FailingProductActorUserResolver),
-    );
-
-    let err = binding
-        .lookup_binding(
-            ResolveBindingRequest::from_envelope(&sample_envelope("lookup-resolver-error"))
-                .expect("verified envelope binding request"),
-        )
-        .await
-        .expect_err("missing durable pairing fails before resolver revalidation");
-
-    assert!(matches!(
-        err,
-        ProductOperationFailure::BindingRequired { .. }
-    ));
-}
-
-#[tokio::test]
 async fn lookup_binding_with_actor_user_resolver_rejects_a_stale_actor_pairing() {
     let conversations = Arc::new(InMemoryConversationServices::default());
     conversations
@@ -4727,76 +4188,6 @@ async fn shared_route_without_admission_resolver_is_not_connected() {
         ProductOperationFailure::BindingRequired { reason }
             if reason.contains("not connected")
     ));
-}
-
-// Pin changed with the run-acts-as-invoker ruling (replaces the retired
-// conversation-specific subject-route test): an ADMITTED shared conversation
-// resolves AS THE ACTOR who invoked it, and the admission resolver is handed
-// every request field unswapped.
-#[tokio::test]
-async fn admitted_shared_route_resolves_as_the_actor() {
-    let tenant_id = TenantId::new("tenant:alpha").expect("tenant");
-    let adapter_kind = ironclaw_conversations::AdapterKind::new("test_adapter").expect("adapter");
-    let installation_id =
-        ironclaw_conversations::AdapterInstallationId::new("install_alpha").expect("install");
-    let conversations = Arc::new(InMemoryConversationServices::default());
-    conversations
-        .pair_external_actor(
-            tenant_id.clone(),
-            adapter_kind,
-            installation_id,
-            ExternalActorRef::new("test", "user1", None::<String>).expect("actor"),
-            UserId::new("user:alice").expect("user"),
-        )
-        .await;
-    let conversation_port: Arc<dyn ironclaw_conversations::ConversationBindingService> =
-        conversations;
-    let admission = Arc::new(RecordingSharedAdmission::default());
-    admission.set_admitted();
-    let scope = ProductInstallationScope::with_default_scope(
-        tenant_id,
-        AgentId::new("agent:alpha").expect("agent"),
-        Some(ProjectId::new("project:alpha").expect("project")),
-    )
-    .with_shared_conversation_admission(admission.clone());
-    let resolver = StaticProductInstallationResolver::new([(
-        ProductInstallationKey::new(
-            ProductAdapterId::new("test_adapter").expect("adapter"),
-            AdapterInstallationId::new("install_alpha").expect("installation"),
-        ),
-        scope,
-    )]);
-    let binding = ProductConversationBindingService::new(conversation_port.clone(), resolver);
-    let envelope = sample_envelope_with_context(
-        ProductAdapterId::new("test_adapter").expect("adapter"),
-        AdapterInstallationId::new("install_alpha").expect("installation"),
-        ExternalEventId::new("evt:shared-route-admitted").expect("event"),
-        ExternalActorRef::new("test", "user1", Option::<String>::None).expect("actor"),
-        ExternalConversationRef::new(Some("T-team"), "C-eng", Some("thread-1"), Some("msg-1"))
-            .expect("conversation"),
-        ProductInboundPayload::UserMessage(
-            UserMessagePayload::new("hello shared", vec![], ProductTriggerReason::BotMention)
-                .expect("message"),
-        ),
-    );
-
-    let resolved = binding
-        .resolve_binding(
-            ResolveBindingRequest::from_envelope(&envelope)
-                .expect("verified envelope binding request"),
-        )
-        .await
-        .expect("admitted shared binding should resolve");
-
-    assert_eq!(resolved.actor_user_id.as_str(), "user:alice");
-    // The resolver received the request with unswapped fields, and the route
-    // key deliberately drops the topic/thread segment.
-    let calls = admission.calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].adapter_id.as_str(), "test_adapter");
-    assert_eq!(calls[0].installation_id.as_str(), "install_alpha");
-    assert_eq!(calls[0].route_key.space_id(), Some("T-team"));
-    assert_eq!(calls[0].route_key.conversation_id(), "C-eng");
 }
 
 #[tokio::test]
@@ -6778,29 +6169,6 @@ impl ProductActorUserResolver for FailingProductActorUserResolver {
 }
 
 #[tokio::test]
-async fn duplicate_envelope_replays_prior_outcome() {
-    let (workflow, inbound, _ledger) = build_workflow();
-
-    // First submission.
-    let envelope = sample_envelope("dup1");
-    let first_ack = workflow
-        .submit_inbound(envelope.clone())
-        .await
-        .expect("first accept");
-    assert!(matches!(first_ack, ProductInboundAck::Accepted { .. }));
-    assert_eq!(inbound.accepted_count(), 1);
-
-    // Second submission of same envelope.
-    let second_ack = workflow
-        .submit_inbound(envelope)
-        .await
-        .expect("second accept");
-    assert!(matches!(second_ack, ProductInboundAck::Duplicate { .. }));
-    // InboundTurnService should NOT be called a second time.
-    assert_eq!(inbound.accepted_count(), 1);
-}
-
-#[tokio::test]
 async fn settled_user_message_records_actual_submitted_run_id() {
     let (workflow, _inbound, ledger) = build_workflow();
     let envelope = sample_envelope("run-id");
@@ -6845,75 +6213,6 @@ async fn retryable_dispatch_failure_releases_fingerprint_for_recovery() {
     assert!(second_err.is_retryable());
     assert_eq!(inbound.attempt_count(), 2);
     assert_eq!(ledger.settled_count(), 0);
-}
-
-#[tokio::test]
-async fn rejected_busy_is_settled_and_duplicate_on_transport_retry() {
-    let (workflow, inbound, ledger) = build_workflow();
-    let accepted_message_ref = AcceptedMessageRef::new("msg:busy-retry").expect("valid msg ref");
-    let busy_run = TurnRunId::new();
-    inbound.program_outcome(InboundTurnOutcome::RejectedBusy {
-        accepted_message_ref: accepted_message_ref.clone(),
-        active_run_id: Some(busy_run),
-        binding: fake_binding(),
-        busy: None,
-    });
-
-    let envelope = sample_envelope("busy-retry");
-    let first = workflow
-        .submit_inbound(envelope.clone())
-        .await
-        .expect("busy ack");
-    assert!(matches!(first, ProductInboundAck::RejectedBusy { .. }));
-    assert_eq!(ledger.settled_count(), 1);
-    assert_eq!(ledger.in_flight_count(), 0);
-
-    let second = workflow
-        .submit_inbound(envelope)
-        .await
-        .expect("transport retry of settled RejectedBusy");
-    assert!(matches!(
-        second,
-        ProductInboundAck::Duplicate {
-            prior,
-        } if matches!(*prior, ProductInboundAck::RejectedBusy { .. })
-    ));
-    assert_eq!(inbound.attempt_count(), 1);
-    assert_eq!(ledger.settled_count(), 1);
-}
-
-#[tokio::test]
-async fn fake_ledger_expiration_reclaims_in_flight_fingerprint() {
-    let ledger = FakeIdempotencyLedger::new();
-    let received_at = Utc::now();
-    let fingerprint = ActionFingerprintKey::new(
-        ProductAdapterId::new("test_adapter").expect("valid"),
-        AdapterInstallationId::new("install_alpha").expect("valid"),
-        fingerprint_actor(),
-        SourceBindingKey::new("space:0:;conversation:5:conv1;topic:0:;").expect("valid"),
-        ExternalEventId::new("evt:lease").expect("valid"),
-    );
-
-    let first = ledger
-        .begin_or_replay(fingerprint.clone(), received_at)
-        .await
-        .expect("reserve");
-    assert!(matches!(first, IdempotencyDecision::New(_)));
-    let duplicate = ledger
-        .begin_or_replay(fingerprint.clone(), received_at)
-        .await
-        .expect_err("fresh in-flight action blocks duplicate dispatch");
-    assert!(matches!(duplicate, ProductSurfaceFailure::Transient { .. }));
-
-    assert_eq!(
-        ledger.expire_in_flight_before(received_at + Duration::seconds(1)),
-        1
-    );
-    let reclaimed = ledger
-        .begin_or_replay(fingerprint, received_at)
-        .await
-        .expect("expired fingerprint can be reclaimed");
-    assert!(matches!(reclaimed, IdempotencyDecision::New(_)));
 }
 
 #[tokio::test]

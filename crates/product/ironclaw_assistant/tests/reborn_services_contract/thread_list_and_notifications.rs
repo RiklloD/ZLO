@@ -150,16 +150,6 @@ async fn query_threads<S: ProductSurface + ?Sized>(
     THREADS_VIEW.decode_page(page)
 }
 
-// Regression for the missing-error-path-test review (Medium): the
-// new `list_threads` service path must fail closed until a backend
-// override for `list_threads_for_scope` is wired. The default
-// `SessionThreadService` impl returns `Backend(...)`, and the
-// service is supposed to translate that into a retryable
-// `service_unavailable` (HTTP 503) — never an empty thread list
-// that pretends the caller owns nothing. This test pins the wire
-// contract so a future regression that quietly returns Ok([]) on a
-// missing backend would break the test, not silently mislead
-// callers.
 #[tokio::test]
 async fn list_threads_unimplemented_backend_returns_service_unavailable() {
     // `ScopeMismatchThreadStub` is reused here because it

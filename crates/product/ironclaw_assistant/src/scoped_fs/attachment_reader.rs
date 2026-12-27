@@ -1,18 +1,7 @@
 //! Project-scoped inbound attachment *read-back* for product adapters.
 //!
-//! Named for what it holds. After the WS5 widening this module is the reader
-//! and nothing else, so the path no longer says `attachment_landing` — a path
-//! that would send discovery here looking for landing behavior that lives in
-//! another crate.
-//!
-//! The write half — the [`InboundAttachmentLander`] port and its default
-//! implementation — moved to `ironclaw_attachments` with that widening
-//! (PROPOSAL §6.4.9). This reader could not follow it: besides
-//! [`InboundAttachmentReader`] it also implements
-//! [`LoopAttachmentReadPort`], and `ironclaw_loop_host` is a `loops`-layer
-//! crate a `substrates` crate may not depend on — and once the struct moved,
-//! that impl would have neither side in this crate either. It stays here, where
-//! both traits are nameable.
+//! The reader lives here because it also implements [`LoopAttachmentReadPort`] of
+//! `ironclaw_loop_host`, a crate a `substrates` crate may not depend on.
 
 use std::sync::Arc;
 
@@ -26,6 +15,7 @@ use ironclaw_product_contracts::surface::{
 };
 use ironclaw_threads::ThreadScope;
 
+/// Reads stored attachment bytes back up to `max_bytes`, a read ceiling so
 /// a corrupt/oversized key can't materialize unbounded bytes.
 pub struct ProjectScopedAttachmentReader<F: RootFilesystem> {
     filesystem: Arc<ScopedFilesystem<F>>,
@@ -236,10 +226,8 @@ mod tests {
         }
     }
 
-    // The `InboundAttachmentReader` half — the product-surface translation —
-    // had no coverage at all: every test above drives `read_attachment_bytes`
-    // (the loop port), so the whole `map_err` taxonomy below it was dead to the
-    // suite. These four pin it, because the taxonomy IS the contract for the
+    // The `InboundAttachmentReader` half, the product-surface translation. These
+    // four pin its `map_err` taxonomy, because the taxonomy IS the contract for the
     // bytes endpoint: a caller distinguishes "gone" from "not yours" from
     // "broken" only by the status this closure picks.
     //

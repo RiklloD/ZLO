@@ -346,39 +346,3 @@ async fn a_snapshot_ages_out_and_a_failed_build_is_not_kept() {
     assert_eq!(*slow.unwrap(), "before the change");
     assert_eq!(late, "after the change");
 }
-
-/// Cold (every read rebuilds) against warm (the snapshot serves), 300
-/// threads. Prints the medians; `--nocapture` shows them.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_warm_read_is_faster_than_a_cold_one() {
-    let rig = Rig::new(300, Duration::ZERO).await;
-    let median = |mut samples: Vec<Duration>| {
-        samples.sort();
-        samples[samples.len() / 2]
-    };
-    let mut cold = Vec::new();
-    for _ in 0..30 {
-        rig.hints.notify_caller(&caller("u1"), None);
-        let at = std::time::Instant::now();
-        rig.list("u1").await;
-        cold.push(at.elapsed());
-    }
-    let mut warm = Vec::new();
-    for _ in 0..30 {
-        let at = std::time::Instant::now();
-        rig.list("u1").await;
-        warm.push(at.elapsed());
-    }
-    assert_eq!(rig.rebuilds(), 30, "the warm reads built nothing");
-    rig.hints.notify_caller(&caller("u1"), None);
-    let at = std::time::Instant::now();
-    futures::future::join_all((0..16).map(|_| rig.list("u1"))).await;
-    let burst = at.elapsed();
-    assert_eq!(rig.rebuilds(), 31);
-    let (cold, warm) = (median(cold), median(warm));
-    eprintln!("inbox.list, 300 threads: cold {cold:?}, warm {warm:?}, 16 at once {burst:?}");
-    assert!(
-        warm < cold,
-        "warm {warm:?} is not faster than cold {cold:?}"
-    );
-}

@@ -293,9 +293,6 @@ where
         }
     }
 
-    /// Ownership probe for `submit_turn` and `delete_thread` — these only
-    /// operate on session-owned threads (not trigger threads), so the probe
-    /// is user-scoped with no automation fallback.
     pub(super) async fn resolve_approval_gate(
         &self,
         scope: TurnScope,

@@ -292,9 +292,6 @@ pub struct CoordinatedDeliveryRequest<'a> {
     pub require_direct_message_target: bool,
     /// The extension whose channel carries this delivery.
     pub extension_id: &'a str,
-    /// Canonical project-filesystem authority scope for resolving transient
-    /// `/workspace/...` references in final/triggered assistant text.
-    pub thread_scope: &'a ThreadScope,
 }
 
 struct AuthorizedDeliveryTarget {
@@ -519,11 +516,6 @@ impl DeliveryCoordinator {
             });
         }
         reject_caller_supplied_files(&request.parts)?;
-        // §7a classification, decided before the request is consumed by the
-        // policy step: a run-notification that is NOT source-routed (i.e. it
-        // targets a notification channel rather than the originating
-        // conversation) and is not an explicitly routed final answer rides
-        // the adapter's notification send.
         // The axis, decided ONCE, from the resolved routing decision — not
         // from what is being said. Everything downstream is handed this
         // instead of re-deriving "is this a notification?" from the intent.
@@ -682,8 +674,6 @@ impl DeliveryCoordinator {
         result
     }
 
-    // arch-exempt: too_many_args, delivery drive wants a PreparedDriveContext bundle, plan docs/internal/design/2026-08-10-unified-channel-model.md
-    #[allow(clippy::too_many_arguments)]
     async fn drive_authorized(
         &self,
         target_resolver: &dyn ProductOutboundTargetResolver,

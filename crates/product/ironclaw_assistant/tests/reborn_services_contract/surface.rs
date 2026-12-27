@@ -356,11 +356,8 @@ impl FilesystemBrowseReader for StaticFilesystemBrowser {
 
 #[derive(Default)]
 struct RecordingProjectService {
-    listed: Mutex<usize>,
-    read: Mutex<Vec<String>>,
     updated: Mutex<Vec<RebornUpdateProjectRequest>>,
     deleted: Mutex<Vec<String>>,
-    listed_members: Mutex<Vec<String>>,
     added_members: Mutex<Vec<RebornAddMemberRequest>>,
     updated_members: Mutex<Vec<RebornUpdateMemberRoleRequest>>,
     removed_members: Mutex<Vec<RebornRemoveMemberRequest>>,
@@ -373,7 +370,6 @@ impl ProjectService for RecordingProjectService {
         _caller: ProjectCaller,
         _request: RebornListProjectsRequest,
     ) -> Result<RebornListProjectsResponse, ProjectServiceError> {
-        *self.listed.lock().expect("lock") += 1;
         Ok(RebornListProjectsResponse {
             projects: vec![sample_reborn_project("project-alpha")],
             total_projects: 1,
@@ -397,10 +393,6 @@ impl ProjectService for RecordingProjectService {
         _caller: ProjectCaller,
         request: RebornGetProjectRequest,
     ) -> Result<RebornProjectResponse, ProjectServiceError> {
-        self.read
-            .lock()
-            .expect("lock")
-            .push(request.project_id.clone());
         Ok(RebornProjectResponse {
             project: sample_reborn_project(&request.project_id),
         })
@@ -429,12 +421,8 @@ impl ProjectService for RecordingProjectService {
     async fn list_members(
         &self,
         _caller: ProjectCaller,
-        request: RebornListMembersRequest,
+        _request: RebornListMembersRequest,
     ) -> Result<RebornListMembersResponse, ProjectServiceError> {
-        self.listed_members
-            .lock()
-            .expect("lock")
-            .push(request.project_id);
         Ok(RebornListMembersResponse {
             members: vec![sample_reborn_project_member("user-beta")],
         })

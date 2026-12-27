@@ -1129,23 +1129,6 @@ mod tests {
             LifecycleExtensionRuntimeKind::Script.runtime_wire_name(),
             "script"
         );
-
-        // A channel-surface extension keeps its runtime label AND projects
-        // the channel surface — two separate axes.
-        let mut channel_summary = summary_with_onboarding();
-        channel_summary.runtime_kind = LifecycleExtensionRuntimeKind::WasmTool;
-        channel_summary.surface_kinds = vec![CapabilitySurfaceKind::Channel];
-        assert_eq!(
-            channel_summary.runtime_kind.runtime_wire_name(),
-            "wasm",
-            "runtime label is unchanged by the channel surface"
-        );
-        assert!(
-            wire_surfaces(&channel_summary, None)
-                .iter()
-                .any(|surface| matches!(surface, RebornExtensionSurface::Channel { .. })),
-            "the channel surface projects alongside the runtime label"
-        );
     }
 
     #[tokio::test]

@@ -194,7 +194,6 @@ impl RebornChannelWorkflowFactory {
         target_codecs: Arc<dyn ActivePreferenceTargetCodecs>,
     ) -> Option<Arc<dyn TriggeredRunDelivery>> {
         let delivery = self.services.delivery.as_ref()?;
-        let identity = &self.services.identity;
         let notice_thread_id =
             match ThreadId::new(format!("{BACKGROUND_RUN_NOTIFIER_ID}-channel-notices")) {
                 Ok(thread_id) => thread_id,
@@ -229,7 +228,6 @@ impl RebornChannelWorkflowFactory {
                 crate::run_delivery::triggered_run_delivery_settings(),
                 Arc::clone(&delivery.triggered_delivery_store),
                 target_codecs,
-                identity.agent_id.clone(),
             )
             .with_unattended_gate_decline(
                 self.services.approval_interaction.clone(),

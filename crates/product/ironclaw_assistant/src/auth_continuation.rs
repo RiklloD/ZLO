@@ -392,12 +392,9 @@ fn auth_error_for_continuation_dispatch(error: &ProductSurfaceFailure) -> AuthPr
                 reason: kind.sanitized_reason().to_string(),
             }
         }
-        ProductSurfaceFailure::TurnResumeRejected { .. }
-        | ProductSurfaceFailure::TurnSubmissionRejected { .. } => {
-            AuthProductError::InvalidRequest {
-                reason: "auth continuation rejected".to_string(),
-            }
-        }
+        ProductSurfaceFailure::TurnSubmissionRejected { .. } => AuthProductError::InvalidRequest {
+            reason: "auth continuation rejected".to_string(),
+        },
         _ => AuthProductError::InvalidRequest {
             reason: "auth continuation dispatch failed".to_string(),
         },
@@ -417,7 +414,6 @@ fn surface_error_kind(error: &ProductSurfaceFailure) -> &'static str {
             TurnErrorCategory::Unavailable => "turn_unavailable",
             TurnErrorCategory::Conflict => "turn_conflict",
         },
-        ProductSurfaceFailure::TurnResumeRejected { .. } => "turn_resume_rejected",
         ProductSurfaceFailure::AuthContinuationRejected { kind } => match kind {
             AuthContinuationRejectionKind::NotTurnGateResume => {
                 "auth_continuation_not_turn_gate_resume"
@@ -431,9 +427,6 @@ fn surface_error_kind(error: &ProductSurfaceFailure) -> &'static str {
             AuthContinuationRejectionKind::InvalidGateRef => "auth_continuation_invalid_gate_ref",
             AuthContinuationRejectionKind::InvalidIdempotencyKey => {
                 "auth_continuation_invalid_idempotency_key"
-            }
-            AuthContinuationRejectionKind::InvalidBindingRef => {
-                "auth_continuation_invalid_binding_ref"
             }
             AuthContinuationRejectionKind::UnauthorizedBlockedGate => {
                 "auth_continuation_unauthorized_blocked_gate"
@@ -1330,10 +1323,6 @@ mod tests {
             (
                 AuthContinuationRejectionKind::InvalidIdempotencyKey,
                 "invalid auth continuation idempotency key",
-            ),
-            (
-                AuthContinuationRejectionKind::InvalidBindingRef,
-                "invalid auth continuation binding ref",
             ),
             (
                 AuthContinuationRejectionKind::UnauthorizedBlockedGate,

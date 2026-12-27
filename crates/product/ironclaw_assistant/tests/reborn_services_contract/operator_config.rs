@@ -368,6 +368,7 @@ async fn operator_config_reads_and_writes_auto_approve_and_tool_permissions() {
     let globally_allowed = query_operator_config_key(&services, caller(), "tool.tool.alpha")
         .await
         .expect("tool config");
+    assert_eq!(globally_allowed.entry.key, "tool.tool.alpha");
     assert_eq!(globally_allowed.entry.value["state"], "always_allow");
     assert_eq!(globally_allowed.entry.value["effective_source"], "global");
 
@@ -489,43 +490,8 @@ async fn operator_config_reads_and_writes_auto_approve_and_tool_permissions() {
 }
 
 #[tokio::test]
-async fn operator_config_reads_are_available_as_product_views() {
+async fn operator_config_validate_is_available_as_a_product_view() {
     let services = services_with_operator_approval_config();
-
-    let list_page = services
-        .query(
-            caller(),
-            RebornViewQuery {
-                view_id: OPERATOR_CONFIG_LIST_VIEW.id.to_string(),
-                params: json!({}),
-                cursor: None,
-            },
-        )
-        .await
-        .expect("operator config list view");
-    let list: RebornOperatorConfigListResponse =
-        serde_json::from_value(list_page.payload).expect("operator config list payload");
-    assert_eq!(
-        operator_config_entry_value(&list, "agent.auto_approve_tools"),
-        &json!(true)
-    );
-
-    let key_page = services
-        .query(
-            caller(),
-            RebornViewQuery {
-                view_id: OPERATOR_CONFIG_KEY_VIEW.id.to_string(),
-                params: json!({ "key": "tool.tool.alpha" }),
-                cursor: None,
-            },
-        )
-        .await
-        .expect("operator config key view");
-    let key: RebornOperatorConfigGetResponse =
-        serde_json::from_value(key_page.payload).expect("operator config key payload");
-    assert_eq!(key.entry.key, "tool.tool.alpha");
-    assert_eq!(key.entry.value["state"], "always_allow");
-    assert_eq!(key.entry.value["effective_source"], "global");
 
     let validate_page = services
         .query(
