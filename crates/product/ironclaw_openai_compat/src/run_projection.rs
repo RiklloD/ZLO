@@ -768,7 +768,7 @@ fn run_blocked_external_tool_from_projection_events(
 }
 
 /// The latest `RunStatus` wire status the state carries for the run.
-fn run_status_wire_from_projection_state(
+pub(crate) fn run_status_wire_from_projection_state(
     state: &ProductProjectionState,
     submitted_run_id: &str,
 ) -> Option<String> {

@@ -170,6 +170,20 @@ Chat emits `chat.completion.chunk` events plus `[DONE]`; Responses emits
 `RunStatus` projection items complete or fail streams even when no synthetic
 final-reply projection item is present.
 
+Both stream kinds end with a sanitized retryable `service_unavailable` error
+when they stop making progress. The limits are:
+
+- 30 seconds (the workflow wait timeout) without a projection update. Every
+  update moves the limit forward; keepalive/control frames do not.
+- 15 minutes without an update while the submitted run's last known status is
+  `queued`, `running` or `blocked_dependent_run`. A run that waits for a person,
+  a client tool or an operator keeps the 30-second limit.
+- 30 seconds for one read of the projection stream, whatever the run's status.
+- 6 hours in total.
+
+SSE comments go out every 15 seconds while a stream is quiet. Ending a stream
+does not cancel the underlying turn.
+
 Streaming idempotency follows the same actor-scope, route-surface, and
 fingerprint rules as non-streaming create. Same-key/same-body replays reuse the
 recorded accepted ProductSurface ack and must not resubmit after an accepted

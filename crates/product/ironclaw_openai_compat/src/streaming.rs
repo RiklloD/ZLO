@@ -22,6 +22,8 @@ use ironclaw_product_contracts::projection::ProjectionSubscriptionRequest;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::ack_helpers::submitted_run_id_from_ack;
+use crate::run_projection::run_status_wire_from_projection_state;
 use crate::{
     OpenAiChatCompletionChunk, OpenAiChatCompletionId, OpenAiChatDelta, OpenAiChatFinishReason,
     OpenAiChatMessageRole, OpenAiChatModelOnlyTools, OpenAiChatStreamChoice,
@@ -34,6 +36,12 @@ use crate::{
 const STREAM_INITIAL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const STREAM_MAX_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const STREAM_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// How long a stream may stay silent while its run is known to be active: a
+/// long tool call, a slow model, a wait for a child run. This also bounds a run
+/// whose recorded status is wrong, so a dead run cannot hold a stream open.
+const STREAM_ACTIVE_RUN_IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// No stream outlives this, whatever its run does.
+const STREAM_MAX_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenAiChatProjectionStreamRequest {
@@ -44,6 +52,8 @@ pub struct OpenAiChatProjectionStreamRequest {
     pub model_only_tools: Option<OpenAiChatModelOnlyTools>,
     pub projection_subscription: ProjectionSubscriptionRequest,
     pub mapping: OpenAiCompatResourceMapping,
+    /// How long the stream may go without progress while its run is not known
+    /// to be active, and the longest a single drain may take.
     pub wait_timeout: Duration,
     pub after_cursor: Option<ProjectionCursor>,
 }
@@ -56,6 +66,8 @@ pub struct OpenAiResponseProjectionStreamRequest {
     pub requested_model: String,
     pub projection_subscription: ProjectionSubscriptionRequest,
     pub mapping: OpenAiCompatResourceMapping,
+    /// How long the stream may go without progress while its run is not known
+    /// to be active, and the longest a single drain may take.
     pub wait_timeout: Duration,
     pub after_cursor: Option<ProjectionCursor>,
 }
@@ -101,7 +113,7 @@ fn chat_sse_stream(
         let model = request.requested_model.clone();
         let mut after_cursor = request.after_cursor.clone();
         let mut state = TextDeltaState::default();
-        let mut pacing = StreamPacing::new(request.wait_timeout);
+        let mut pacing = StreamPacing::new(request.wait_timeout, &request.accepted_ack);
 
         yield Ok(chat_chunk_event(OpenAiChatCompletionChunk {
             id: public_id.clone(),
@@ -186,6 +198,7 @@ fn chat_sse_stream(
                                 return;
                             }
                         }
+                        pacing.note_delivered(envelope.payload());
                     }
                 }
                 Err(error) => {
@@ -209,7 +222,7 @@ fn response_sse_stream(
         let mut sequence_number = 0_u64;
         let mut after_cursor = request.after_cursor.clone();
         let mut state = TextDeltaState::default();
-        let mut pacing = StreamPacing::new(request.wait_timeout);
+        let mut pacing = StreamPacing::new(request.wait_timeout, &request.accepted_ack);
 
         yield Ok(response_event(
             "response.created",
@@ -345,6 +358,7 @@ fn response_sse_stream(
                                 return;
                             }
                         }
+                        pacing.note_delivered(envelope.payload());
                     }
                 }
                 Err(error) => {
@@ -356,25 +370,61 @@ fn response_sse_stream(
     }
 }
 
+/// When a stream polls and when it gives up. The limit is on silence: every
+/// envelope that says something moves it forward.
 struct StreamPacing {
-    deadline: tokio::time::Instant,
+    started_at: tokio::time::Instant,
+    last_progress_at: tokio::time::Instant,
+    wait_timeout: Duration,
+    submitted_run_id: Option<String>,
+    run_is_active: bool,
     backoff: Duration,
 }
 
 impl StreamPacing {
-    fn new(wait_timeout: Duration) -> Self {
+    fn new(wait_timeout: Duration, accepted_ack: &ProductInboundAck) -> Self {
+        let now = tokio::time::Instant::now();
         Self {
-            deadline: tokio::time::Instant::now() + wait_timeout,
+            started_at: now,
+            last_progress_at: now,
+            wait_timeout,
+            submitted_run_id: submitted_run_id_from_ack(accepted_ack),
+            run_is_active: false,
             backoff: STREAM_INITIAL_POLL_INTERVAL,
         }
+    }
+
+    /// Called once the client has taken what the envelope carried, so a slow
+    /// reader is not mistaken for a silent run.
+    fn note_delivered(&mut self, payload: &ProductOutboundPayload) {
+        let state = match payload {
+            // Only moves the cursor, which events of other threads do too.
+            ProductOutboundPayload::KeepAlive => return,
+            ProductOutboundPayload::ProjectionSnapshot { state }
+            | ProductOutboundPayload::ProjectionUpdate { state } => Some(state),
+            ProductOutboundPayload::FinalReply(_)
+            | ProductOutboundPayload::Progress(_)
+            | ProductOutboundPayload::CapabilityActivity(_)
+            | ProductOutboundPayload::CapabilityDisplayPreview(_)
+            | ProductOutboundPayload::GatePrompt(_)
+            | ProductOutboundPayload::AuthPrompt(_) => None,
+        };
+        if let Some(state) = state
+            && let Some(run_id) = self.submitted_run_id.as_deref()
+            && let Some(status) = run_status_wire_from_projection_state(state, run_id)
+        {
+            self.run_is_active = run_status_is_active(&status);
+        }
+        self.last_progress_at = tokio::time::Instant::now();
     }
 
     async fn timeout<F, T>(&self, future: F) -> Result<T, OpenAiCompatHttpError>
     where
         F: std::future::Future<Output = T>,
     {
-        let remaining = self.remaining()?;
-        tokio::time::timeout(remaining, future)
+        // A read that hangs is a stall of its own, however active the run.
+        let limit = self.remaining()?.min(self.wait_timeout);
+        tokio::time::timeout(limit, future)
             .await
             .map_err(|_| stream_timeout_error())
     }
@@ -391,8 +441,14 @@ impl StreamPacing {
     }
 
     fn remaining(&self) -> Result<Duration, OpenAiCompatHttpError> {
-        let remaining = self
-            .deadline
+        let idle_limit = if self.run_is_active {
+            self.wait_timeout.max(STREAM_ACTIVE_RUN_IDLE_LIMIT)
+        } else {
+            self.wait_timeout
+        };
+        let deadline =
+            (self.last_progress_at + idle_limit).min(self.started_at + STREAM_MAX_LIFETIME);
+        let remaining = deadline
             .checked_duration_since(tokio::time::Instant::now())
             .ok_or_else(stream_timeout_error)?;
         if remaining.is_zero() {
@@ -400,6 +456,13 @@ impl StreamPacing {
         }
         Ok(remaining)
     }
+}
+
+/// Whether a run with this wire status goes on by itself. One that waits for a
+/// person, a client tool or an operator does not, so its stream keeps the
+/// short limit.
+fn run_status_is_active(status: &str) -> bool {
+    matches!(status, "queued" | "running" | "blocked_dependent_run")
 }
 
 fn stream_timeout_error() -> OpenAiCompatHttpError {

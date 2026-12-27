@@ -49,6 +49,21 @@ pub(crate) fn internal_refs_from_ack(
     }
 }
 
+/// The run an accepted submission started, `None` when it started none.
+pub(crate) fn submitted_run_id_from_ack(ack: &ProductInboundAck) -> Option<String> {
+    match ack {
+        ProductInboundAck::Accepted {
+            submitted_run_id, ..
+        } => Some(submitted_run_id.to_string()),
+        ProductInboundAck::Duplicate { prior } => submitted_run_id_from_ack(prior),
+        ProductInboundAck::DeferredBusy { .. }
+        | ProductInboundAck::RejectedBusy { .. }
+        | ProductInboundAck::Rejected(_)
+        | ProductInboundAck::CommandResult { .. }
+        | ProductInboundAck::NoOp => None,
+    }
+}
+
 pub(crate) fn product_ack_from_reborn_submit(
     response: RebornSubmitTurnResponse,
 ) -> ProductInboundAck {

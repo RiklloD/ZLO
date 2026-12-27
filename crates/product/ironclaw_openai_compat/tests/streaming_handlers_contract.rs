@@ -673,6 +673,130 @@ async fn responses_stream_times_out_when_projection_stalls() {
     );
 }
 
+/// The limit is on silence, not on the length of the answer: each piece of
+/// text moves it forward.
+#[tokio::test(start_paused = true)]
+async fn stream_progress_extends_the_idle_limit_past_the_old_deadline() {
+    for endpoint in STREAMING_ENDPOINTS {
+        let (raw, elapsed) = run_timed_stream(
+            endpoint,
+            vec![
+                (Duration::ZERO, TimedStep::Text("one")),
+                (Duration::from_secs(20), TimedStep::Text("one two")),
+                (Duration::from_secs(40), TimedStep::Text("one two three")),
+                (Duration::from_secs(60), TimedStep::RunStatus("completed")),
+            ],
+        )
+        .await;
+
+        assert!(raw.contains(" three"), "{endpoint} raw SSE: {raw}");
+        assert!(!raw.contains("event: error"), "{endpoint} raw SSE: {raw}");
+        assert!(
+            elapsed >= Duration::from_secs(60),
+            "{endpoint}: {elapsed:?}"
+        );
+    }
+}
+
+/// A long tool call or a slow model says nothing for minutes. While the
+/// submitted run is known to be active the client gets SSE comments and then
+/// the answer.
+#[tokio::test(start_paused = true)]
+async fn stream_of_a_quiet_active_run_survives_past_the_idle_limit() {
+    for endpoint in STREAMING_ENDPOINTS {
+        for status in ["queued", "running", "blocked_dependent_run"] {
+            let (raw, _) = run_timed_stream(
+                endpoint,
+                vec![
+                    (Duration::ZERO, TimedStep::RunStatus(status)),
+                    (Duration::from_secs(300), TimedStep::Text("late answer")),
+                    (Duration::from_secs(301), TimedStep::RunStatus("completed")),
+                ],
+            )
+            .await;
+
+            assert!(raw.contains("late answer"), "{endpoint} {status}: {raw}");
+            assert!(raw.contains(":\n\n"), "{endpoint} {status}: {raw}");
+            assert!(!raw.contains("event: error"), "{endpoint} {status}: {raw}");
+        }
+    }
+}
+
+/// Every way a stream can stop getting anywhere ends it, at a known time.
+#[tokio::test(start_paused = true)]
+async fn stalled_streams_end_at_their_limit() {
+    const IDLE: Duration = Duration::from_secs(30);
+    const ACTIVE_RUN_IDLE: Duration = Duration::from_secs(15 * 60);
+    const LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
+    let every = |period: u64, count: u64, step: TimedStep| {
+        (0..count)
+            .map(|index| (Duration::from_secs(period * index), step))
+            .collect::<Vec<_>>()
+    };
+
+    for endpoint in STREAMING_ENDPOINTS {
+        let cases = [
+            ("silent from the start", vec![], IDLE),
+            (
+                "text and then silence, run state unknown",
+                vec![(Duration::from_secs(10), TimedStep::Text("one"))],
+                Duration::from_secs(10) + IDLE,
+            ),
+            (
+                "run parked on an approval",
+                vec![
+                    (Duration::ZERO, TimedStep::RunStatus("running")),
+                    (
+                        Duration::from_secs(10),
+                        TimedStep::RunStatus("blocked_approval"),
+                    ),
+                ],
+                Duration::from_secs(10) + IDLE,
+            ),
+            (
+                "only another run is active",
+                vec![(Duration::ZERO, TimedStep::OtherRunStatus("running"))],
+                IDLE,
+            ),
+            (
+                "control frames are not progress",
+                every(10, 60, TimedStep::KeepAlive),
+                IDLE,
+            ),
+            (
+                "one read hangs although the run is active",
+                vec![
+                    (Duration::ZERO, TimedStep::RunStatus("running")),
+                    (Duration::from_secs(5), TimedStep::Hang),
+                ],
+                Duration::from_secs(5) + IDLE,
+            ),
+            (
+                "active run that never says anything again",
+                vec![(Duration::ZERO, TimedStep::RunStatus("running"))],
+                ACTIVE_RUN_IDLE,
+            ),
+            (
+                "progress without end",
+                every(600, 60, TimedStep::RunStatus("running")),
+                LIFETIME,
+            ),
+        ];
+        for (name, steps, limit) in cases {
+            let (raw, elapsed) = run_timed_stream(endpoint, steps).await;
+
+            assert!(
+                raw.contains("event: error") && raw.contains("\"code\":\"service_unavailable\""),
+                "{endpoint}, {name}: stream did not end with the timeout error"
+            );
+            assert!(
+                elapsed >= limit && elapsed < limit + Duration::from_secs(2),
+                "{endpoint}, {name}: ended after {elapsed:?}, expected {limit:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn stream_true_without_wired_streamer_returns_not_wired() {
     let router = router_without_streamer();
@@ -927,6 +1051,117 @@ impl OpenAiCompatProjectionStreamer for QueuedStreamer {
     }
 }
 
+const STREAMING_ENDPOINTS: [&str; 2] = ["/v1/chat/completions", "/api/v1/responses"];
+
+#[derive(Clone, Copy)]
+enum TimedStep {
+    /// The current call's cumulative text.
+    Text(&'static str),
+    /// A status of the run this stream submitted.
+    RunStatus(&'static str),
+    /// A status of some other run in the thread.
+    OtherRunStatus(&'static str),
+    KeepAlive,
+    /// The read never returns.
+    Hang,
+}
+
+/// Delivers each step at its time after the first read, one per read.
+struct TimedStreamer {
+    started: Mutex<Option<tokio::time::Instant>>,
+    steps: Mutex<VecDeque<(Duration, TimedStep)>>,
+}
+
+impl TimedStreamer {
+    fn new(steps: Vec<(Duration, TimedStep)>) -> Self {
+        Self {
+            started: Mutex::new(None),
+            steps: Mutex::new(steps.into()),
+        }
+    }
+
+    async fn drain(&self, ack: &ProductInboundAck) -> Vec<ProductOutboundEnvelope> {
+        let elapsed = self
+            .started
+            .lock()
+            .expect("lock")
+            .get_or_insert_with(tokio::time::Instant::now)
+            .elapsed();
+        let step = {
+            let mut steps = self.steps.lock().expect("lock");
+            if steps.front().is_none_or(|(at, _)| *at > elapsed) {
+                return Vec::new();
+            }
+            steps.pop_front()
+        };
+        let Some((at, step)) = step else {
+            return Vec::new();
+        };
+        let cursor = format!("timed-{}", at.as_millis());
+        let envelope = match step {
+            TimedStep::Text(text) => {
+                projection_phase_envelope(&cursor, "text:run-1:1", text, false)
+            }
+            TimedStep::RunStatus(status) => {
+                let ProductInboundAck::Accepted {
+                    submitted_run_id, ..
+                } = ack
+                else {
+                    panic!("stream opened without an accepted run: {ack:?}");
+                };
+                run_status_envelope_for(&cursor, *submitted_run_id, status)
+            }
+            TimedStep::OtherRunStatus(status) => run_status_envelope(&cursor, status),
+            TimedStep::KeepAlive => keepalive_envelope(&cursor),
+            TimedStep::Hang => std::future::pending().await,
+        };
+        vec![envelope]
+    }
+}
+
+#[async_trait]
+impl OpenAiCompatProjectionStreamer for TimedStreamer {
+    async fn drain_chat(
+        &self,
+        request: OpenAiChatProjectionStreamRequest,
+    ) -> Result<Vec<ProductOutboundEnvelope>, OpenAiCompatHttpError> {
+        Ok(self.drain(&request.accepted_ack).await)
+    }
+
+    async fn drain_response(
+        &self,
+        request: OpenAiResponseProjectionStreamRequest,
+    ) -> Result<Vec<ProductOutboundEnvelope>, OpenAiCompatHttpError> {
+        Ok(self.drain(&request.accepted_ack).await)
+    }
+}
+
+/// Reads one stream to its end with the shipped 30 s limit: what the client
+/// got, and how long the stream lived.
+async fn run_timed_stream(path: &str, steps: Vec<(Duration, TimedStep)>) -> (String, Duration) {
+    let router = router_with_options(
+        Some(Arc::new(TimedStreamer::new(steps))),
+        fake_workflow(),
+        Duration::from_secs(30),
+    );
+    let started = tokio::time::Instant::now();
+    let response = router
+        .oneshot(post_json(
+            path,
+            json!({
+                "model": "gpt-reborn",
+                "stream": true,
+                "messages": [{"role": "user", "content": "hello"}],
+                "input": "hello"
+            }),
+        ))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let raw = response_body(response).await;
+    (raw, started.elapsed())
+}
+
 struct StaticChatReader;
 
 #[async_trait]
@@ -980,7 +1215,7 @@ fn router_without_streamer() -> axum::Router {
 }
 
 fn router_with_options(
-    streamer: Option<Arc<QueuedStreamer>>,
+    streamer: Option<Arc<dyn OpenAiCompatProjectionStreamer>>,
     workflow: Arc<dyn ProductSurface>,
     wait_timeout: Duration,
 ) -> axum::Router {
@@ -1184,13 +1419,21 @@ fn final_reply_envelope(cursor: &str, text: &str) -> ProductOutboundEnvelope {
 }
 
 fn run_status_envelope(cursor: &str, status: &str) -> ProductOutboundEnvelope {
+    run_status_envelope_for(cursor, TurnRunId::new(), status)
+}
+
+fn run_status_envelope_for(
+    cursor: &str,
+    run_id: TurnRunId,
+    status: &str,
+) -> ProductOutboundEnvelope {
     envelope(
         cursor,
         ProductOutboundPayload::ProjectionUpdate {
             state: ProductProjectionState::new(
                 "thread-a",
                 vec![ProductProjectionItem::RunStatus {
-                    run_id: TurnRunId::new(),
+                    run_id,
                     status: status.to_string(),
                     failure_category: None,
                     failure_summary: None,
