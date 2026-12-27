@@ -1,7 +1,7 @@
 # Live Tool Failure Notes
 
 This note captures recurring tool-misuse patterns seen while iterating on the
-live 20+ turn persona workflows in `tests/e2e_live_personas.rs`.
+live 20+ turn persona workflows of the deleted v1 live persona suite.
 
 The point is not just to make tests pass. These failures show where tool
 descriptions and routing affordances are weak enough that the model regularly

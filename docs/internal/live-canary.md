@@ -4,21 +4,19 @@ IronClaw now has two complementary regression systems:
 
 - deterministic CI, which replays committed tests and traces without depending
   on real third-party providers for the main blocking path;
-- live canaries, which use real providers, real browser consent flows, or
-  selected real LLM lanes to catch provider drift, refresh failures, release
-  upgrade problems, and auth regressions that mocks will miss.
+- live canaries, which use real providers, real browser consent flows, or a
+  real LLM to catch provider drift, refresh failures, and auth regressions
+  that mocks will miss.
 
 The implementation lives in:
 
 - `.github/workflows/reborn-tests.yml` / `.github/workflows/reborn-e2e.yml` for the normal blocking test lanes (the v1 `test.yml` was removed under Tier B);
 - `.github/workflows/live-canary.yml` for scheduled and manual live lanes;
 - `scripts/live-canary/run.sh` for lane dispatch;
-- `scripts/live-canary/scrub-artifacts.sh` for artifact scanning;
-- `scripts/live-canary/upgrade-canary.sh` for previous-release upgrade checks.
+- `scripts/live-canary/scrub-artifacts.sh` for artifact scanning.
 
-The auth-specific executors used by the unified live-canary wrapper are:
+The auth-specific executor used by the unified live-canary wrapper is:
 
-- `scripts/auth_canary/run_canary.py`
 - `scripts/auth_live_canary/run_live_canary.py` (both seeded and browser-consent
   flows; selected with `--mode {seeded,browser}`)
 
@@ -35,34 +33,22 @@ account guide rather than introducing another bespoke runner layout.
 
 | Lane | Scope | Runner | Trigger | Blocking |
 | --- | --- | --- | --- | --- |
-| `deterministic-replay` | Retired under Tier B — its `tests/e2e_live*.rs` fixtures and the `test.yml` workflow were deleted with the v1 monolith. Reborn recorded-fixture replay is the `Reborn QA recorded fixtures` gate in `reborn-tests.yml`. (Live-canary lane rewire tracked in #6369.) | — | — | — |
-| `public-smoke` | Real LLM plus public tools and mission digest | GitHub-hosted | Daily and manual | Opens issue on scheduled failure |
-| `persona-rotating` | Real LLM multi-turn persona workflow, one persona per day | GitHub-hosted | Daily and manual | Opens issue on scheduled failure |
-| `private-oauth` | Google Drive auth gate and transparent refresh against a dedicated test account | Self-hosted `ironclaw-live` runner | Manual; scheduled only when enabled | Opens issue on scheduled failure |
-| `release-public-full` | Full public live suite for release candidates | GitHub-hosted | Manual | Release checklist gate |
-| `upgrade-canary` | Previous release DB opened by current checkout | GitHub-hosted | Manual | Release checklist gate |
-| `auth-smoke` | Fresh-machine mock-backed auth smoke: hosted OAuth, MCP OAuth, and multi-user MCP isolation | GitHub-hosted | Hourly and manual | No |
-| `auth-full` | Larger mock-backed auth matrix including failure and refresh cases | GitHub-hosted | Manual | No |
-| `auth-channels` | WASM channel auth diagnostic lane | GitHub-hosted | Manual | No |
 | `auth-live-seeded` | Real-provider runtime checks using seeded tokens against a clean DB | GitHub-hosted | Hourly and manual | No |
 | `auth-browser-consent` | Real browser-consent OAuth using Playwright against provider login UIs | GitHub-hosted | Nightly and manual | No |
 | `reborn-webui-v2-live-qa` | Full implemented non-Telegram QA matrix against real model and provider surfaces | GitHub-hosted | Every 3 hours and manual | Opens issue on scheduled failure |
 
 ## Required Repository Configuration
 
-### Public live LLM lanes
+### Reborn WebUI v2 live model
 
 Secrets:
 
-- `LIVE_ANTHROPIC_API_KEY`
 - `LIVE_OPENAI_COMPATIBLE_API_KEY`
-- `LIVE_OPENAI_COMPATIBLE_BASE_URL`
 
 Variables:
 
-- `LIVE_ANTHROPIC_MODEL`
+- `LIVE_OPENAI_COMPATIBLE_BASE_URL`
 - `LIVE_OPENAI_COMPATIBLE_MODEL`
-- `LIVE_CANARY_PRIVATE_OAUTH_ENABLED`
 
 ### Auth live-seeded lane
 
@@ -123,28 +109,6 @@ account.
 
 ## Commands
 
-Run public live smoke locally:
-
-```bash
-IRONCLAW_LIVE_TEST=1 \
-LLM_BACKEND=anthropic \
-ANTHROPIC_API_KEY=... \
-LANE=public-smoke \
-scripts/live-canary/run.sh
-```
-
-Run a private OAuth lane on the dedicated runner:
-
-```bash
-LANE=private-oauth scripts/live-canary/run.sh
-```
-
-Run the auth smoke lane:
-
-```bash
-LANE=auth-smoke scripts/live-canary/run.sh
-```
-
 Run the seeded auth live lane:
 
 ```bash
@@ -200,6 +164,5 @@ Before upload, the workflow runs `scripts/live-canary/scrub-artifacts.sh`.
 That script is a guardrail against uploading obvious token-shaped strings from
 logs or result files.
 
-Private OAuth lanes should continue to avoid uploading raw OAuth logs. The
-auth-browser-consent and auth-live-seeded lanes may capture screenshots and JSON
-results, but should not upload long-lived credential material.
+OAuth lanes should avoid uploading raw OAuth logs. The auth-browser-consent and
+auth-live-seeded lanes may capture screenshots and JSON results, but should not upload long-lived credential material.

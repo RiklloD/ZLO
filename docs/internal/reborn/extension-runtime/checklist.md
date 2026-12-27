@@ -1053,7 +1053,7 @@ Rules — kept short on purpose:
   flow by `test_reborn_slack_channel_e2e.py` (UI-6, httpx). The remaining gap
   is a *browser* (Playwright) render of the channels tab for a real channel,
   which rides the existing `tests/e2e` Playwright harness
-  (`test_extensions.py` / `test_channel_pairing_flow.py`) and was not run this
+  (`test_reborn_webui_v2_legacy_extensions.py`) and was not run this
   session (heavy local Playwright + `serve` setup, frontend/e2e is local-only).
 - [ ] UI-3 Admin configuration forms are manifest-schema-driven, live only in
   the admin configuration area, mask secret fields, and never echo stored

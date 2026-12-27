@@ -228,13 +228,6 @@ async def _wait_for_automation(
         ) from None
 
 
-async def _install_fake_v2_event_stream(page) -> None:
-    # Shared with the legacy WebChat v2 suites: the fetch-based fake matching
-    # the `event-source-plus` transport the SPA actually uses (see
-    # reborn_webui_harness.install_fake_v2_event_stream for the contract).
-    await install_fake_v2_event_stream(page)
-
-
 async def test_reborn_v2_serves_shell_and_gates_auth(reborn_v2_server, reborn_v2_browser):
     """The root-mounted SPA renders the authed shell and anonymous login view."""
     # With a valid token the authenticated chat shell renders.
@@ -2864,9 +2857,6 @@ async def test_reborn_v2_composer_takes_focus_from_sidebar_navigation(reborn_v2_
     page = reborn_v2_page
     composer = page.locator(SEL_V2["chat_composer"])
 
-    async def composer_is_focused() -> bool:
-        return await composer.evaluate("node => node === document.activeElement")
-
     # Give the sidebar a thread to open later. The serve fixture is shared
     # across this module, so the sidebar already holds other tests' threads —
     # tag this one so the row lookup below cannot match theirs.
@@ -2902,7 +2892,6 @@ async def test_reborn_v2_composer_takes_focus_from_sidebar_navigation(reborn_v2_
         arg=SEL_V2["chat_composer"],
         timeout=5000,
     )
-    assert await composer_is_focused() is True
 
     # Typing goes straight into the composer with no intermediate click.
     await page.keyboard.type("typed without clicking")
@@ -2918,7 +2907,6 @@ async def test_reborn_v2_composer_takes_focus_from_sidebar_navigation(reborn_v2_
         arg=SEL_V2["chat_composer"],
         timeout=5000,
     )
-    assert await composer_is_focused() is True
 
 
 async def test_reborn_v2_failed_cancel_keeps_active_run_visible(reborn_v2_page):
@@ -2974,7 +2962,7 @@ async def test_reborn_v2_disconnected_run_shows_status_and_stops_typing(
     thread_id = "thread-disconnected-run"
     context = await reborn_v2_browser.new_context(viewport={"width": 1280, "height": 720})
     page = await context.new_page()
-    await _install_fake_v2_event_stream(page)
+    await install_fake_v2_event_stream(page)
 
     async def fulfill_json(route, body, status=200) -> None:
         await route.fulfill(
@@ -3099,7 +3087,7 @@ async def test_reborn_v2_approval_gate_blocks_composer_send(
     send_requests: list[dict] = []
     context = await reborn_v2_browser.new_context(viewport={"width": 1280, "height": 720})
     page = await context.new_page()
-    await _install_fake_v2_event_stream(page)
+    await install_fake_v2_event_stream(page)
 
     async def fulfill_json(route, body, status=200) -> None:
         await route.fulfill(
@@ -3228,7 +3216,7 @@ async def test_reborn_v2_unscoped_activity_stays_with_previous_reply(
     release_second_send = asyncio.Event()
     context = await reborn_v2_browser.new_context(viewport={"width": 1280, "height": 720})
     page = await context.new_page()
-    await _install_fake_v2_event_stream(page)
+    await install_fake_v2_event_stream(page)
 
     async def fulfill_json(route, body, status=200) -> None:
         await route.fulfill(
@@ -4078,7 +4066,7 @@ async def test_reborn_v2_loading_older_messages_preserves_viewport(
         viewport={"width": 1280, "height": 720}
     )
     page = await context.new_page()
-    await _install_fake_v2_event_stream(page)
+    await install_fake_v2_event_stream(page)
 
     async def fulfill_json(route, body) -> None:
         await route.fulfill(

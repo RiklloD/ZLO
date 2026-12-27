@@ -20,7 +20,6 @@ import re
 import sys
 import urllib.error
 import urllib.request
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -197,31 +196,8 @@ def read_tail(path: Path, n_bytes: int) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def parse_junit(path: Path, report: LaneReport) -> None:
-    if not path.exists() or path.stat().st_size == 0:
-        return
-    try:
-        root = ET.parse(path).getroot()
-    except ET.ParseError:
-        return
-    for ts in root.iter("testsuite"):
-        report.tests += int(ts.get("tests", 0) or 0)
-        report.failed += int(ts.get("failures", 0) or 0) + int(ts.get("errors", 0) or 0)
-        report.skipped += int(ts.get("skipped", 0) or 0)
-        report.duration_s += float(ts.get("time", 0.0) or 0.0)
-    report.passed = max(report.tests - report.failed - report.skipped, 0)
-    for tc in root.iter("testcase"):
-        name = tc.get("name", "?")
-        failure = tc.find("failure")
-        error = tc.find("error")
-        node = failure if failure is not None else error
-        if node is not None:
-            msg = (node.get("message") or "").strip()
-            report.junit_failures.append((name, msg[:240]))
-
-
 def parse_results_json(path: Path, report: LaneReport) -> None:
-    """Parse a workflow-canary-shaped ``results.json``.
+    """Parse a lane ``results.json``.
 
     Schema (one entry per probe):
 
@@ -560,9 +536,8 @@ def parse_summary_status(summary_md: str) -> int | None:
     """Extract the `| Status | \\`N\\` |` row from a lane summary.md.
 
     Returns the integer exit code or None if the file doesn't carry that
-    row. Used as a last-resort fallback for summary-only lanes
-    (private-oauth) and for any future lane whose results.json is
-    deleted by strict scrub before upload.
+    row. Used as a last-resort fallback for summary-only lanes and for
+    any lane whose results.json is deleted by strict scrub before upload.
     """
     if not summary_md:
         return None
@@ -582,12 +557,6 @@ def collect_lane(lane_dir: Path) -> LaneReport | None:
     lane = parts[-3]
     provider = parts[-2]
     r = LaneReport(lane=lane, provider=provider)
-    # Auth-canary lanes write JUnit XML; workflow-canary writes its own
-    # results.json; cargo lanes get a scraped results.json from
-    # emit_results_json.py. Read whichever exists — all three populate
-    # the same LaneReport fields so downstream rendering / Haiku
-    # enrichment is source-agnostic.
-    parse_junit(lane_dir / "auth-canary-junit.xml", r)
     parse_results_json(lane_dir / "results.json", r)
     parse_reborn_qa_case_reports(lane_dir, r)
     r.summary_md = read_tail(lane_dir / "summary.md", 4_000)
@@ -603,7 +572,7 @@ def collect_lane(lane_dir: Path) -> LaneReport | None:
         r.status = "pass"
     else:
         # No structured counts. Fall back to the lane's exit code from
-        # summary.md so summary-only lanes (private-oauth) and any lane
+        # summary.md so summary-only lanes and any lane
         # whose results.json got stripped by strict scrub still show
         # up as pass/fail instead of misleading "skip".
         summary_status = parse_summary_status(r.summary_md)

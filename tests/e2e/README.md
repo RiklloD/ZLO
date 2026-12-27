@@ -1,6 +1,6 @@
 # IronClaw E2E Tests
 
-Browser-level end-to-end tests for the IronClaw web gateway using Python + Playwright.
+Browser-level end-to-end tests for the IronClaw web UI using Python + Playwright.
 
 ## Prerequisites
 
@@ -19,7 +19,8 @@ playwright install chromium
 
 ## Build ironclaw
 
-The tests need the ironclaw binary built with libsql support:
+The tests build the binary (`zlo`) themselves when it is missing or stale. To
+build it up front:
 
 ```bash
 cargo build -p ironclaw
@@ -32,37 +33,28 @@ cargo build -p ironclaw
 pytest tests/e2e/ -v
 
 # Run a single scenario
-pytest tests/e2e/scenarios/test_chat.py -v
+pytest tests/e2e/scenarios/test_reborn_webui_v2_smoke.py -v
 
 # With visible browser (not headless)
-HEADED=1 pytest tests/e2e/scenarios/test_connection.py -v
+HEADED=1 pytest tests/e2e/scenarios/test_reborn_webui_v2_smoke.py -v
 ```
 
 ## Architecture
 
 Tests start two subprocesses:
 1. **Mock LLM** (`mock_llm.py`) -- fake OpenAI-compat server with canned responses
-2. **IronClaw** -- the real binary with gateway enabled, pointing to the mock LLM
+2. **IronClaw** -- the real binary (`zlo serve`), pointing to the mock LLM
 
-Then Playwright drives a headless Chromium browser against the gateway, making DOM assertions.
+Then Playwright drives a headless Chromium browser against the web UI, making DOM assertions.
 
 ## Scenarios
 
 | File | What it tests |
 |------|--------------|
-| `test_connection.py` | Auth, tab navigation, connection status |
-| `test_chat.py` | Send message, SSE streaming, response rendering |
-| `test_skills.py` | ClawHub search, skill install/remove |
-| `test_tool_approval.py` | Tool approval overlay (approve, deny, always, params toggle) |
 | `test_reborn_webui_v2_tool_gates.py` | Reborn served tool turn, cancellation, approval approve/decline paths, and manual-token auth gate with SSE/artifact redaction |
-| `test_sse_reconnect.py` | SSE reconnection handling, keepalive comments, restart recovery, stale reconnect IDs, and connection-limit coverage |
-| `test_html_injection.py` | HTML injection security |
-| `test_extensions.py` | Extensions tab: install, remove, configure, OAuth, auth card, activate |
-| `test_oauth_refresh.py` | Hosted Gmail/MCP OAuth refresh; the Gmail path refreshes through the proxy and reads seeded Gmail data from Emulate |
 | `test_reborn_webui_v2_sso.py` | Standalone Reborn SSO login, ticket exchange, logout revocation, and two-user thread/timeline isolation through a local mock OIDC provider |
 | `test_emulate_reborn_provider_contracts.py` | Emulate provider contracts for Reborn-backed Google Gmail/Calendar/Drive reads, writes, missing resources, and account isolation; Slack QA 9/10 channel/thread/DM routing, strict-scope failures, profiles, mentions, and identity shapes; and GitHub identity, negative-result, repo/issue/PR/search/branch/git-object/release/fork/action-route surfaces |
 | `test_provider_fault_proxy.py` | Self-tests the transparent provider fault proxy, reusable status/transport/response profiles, safe request ledger, reset behavior, and commit-then-disconnect semantics |
-| `test_reborn_emulate_full_path.py` | Full-path IronClaw + Emulate coverage: install/auth extensions, drive scripted Gmail/Calendar/Drive/GitHub/Slack calls, assert provider-side state, and exercise GitHub→Slack, Calendar+Drive→Slack, Gmail→Slack, and Slack→Drive→Slack dispatch |
 
 ## Reborn coverage gate
 
@@ -70,16 +62,14 @@ The GitHub Actions Code Coverage workflow uses
 `tests/e2e/reborn_coverage_tests.txt` instead of running every scenario in this
 directory. That manifest is intentionally limited to tests that boot
 `ironclaw serve` and cover the Reborn WebChat v2 or OpenAI-compatible
-API surface. Legacy gateway tests and `ENGINE_V2=true` compatibility tests stay
-in the E2E suite, but they are not part of the Reborn coverage gate. Manifest
-entries may be pytest node IDs when only part of a broader scenario file belongs
-in this gate.
+API surface. Manifest entries may be pytest node IDs when only part of a
+broader scenario file belongs in this gate.
 
 ## Adding new scenarios
 
 1. Create `tests/e2e/scenarios/test_<name>.py`
-2. Use the `page` fixture for a fresh browser page
-3. Use selectors from `helpers.py` (update `SEL` dict if new elements are needed)
+2. Use the `reborn_v2_page` fixture for a fresh browser page
+3. Use selectors from `helpers.py` (update `SEL_V2` dict if new elements are needed)
 4. Keep tests deterministic -- use the mock LLM, not real providers
 
 ## Emulate-backed provider fixtures
@@ -105,10 +95,9 @@ the Reborn E2E workflow; the unpinned local `emulate@0.7.0` fallback does not
 provide all of them.
 
 The direct provider-contract tests prove the emulator fixture layer. Full-path
-Reborn + Emulate tests should use `hosted_google_emulate_server` or a matching
-provider fixture, install/auth the extension through IronClaw, drive
-`/api/chat/send` with the scripted mock LLM, and assert provider state through
-Emulate readback.
+Reborn + Emulate tests should follow `test_reborn_qa_trace_full_path.py`:
+install/auth the extension through `ironclaw serve`, replay the scripted mock
+LLM, and assert provider state through Emulate readback.
 
 The full-path QA runtime routes provider traffic through the transparent fault
 proxy while keeping baseline and readback traffic direct to Emulate. Add common
@@ -122,8 +111,8 @@ Do not duplicate account binding, refresh/reconnect, duplicate-inbound, or
 repeated-delivery contracts as provider-only fixtures. Those are
 caller/runtime properties and remain covered at their existing hermetic seams
 (`runtime_credentials`, `gsuite_core`, `github_wasm_runtime_contract`,
-`idempotent_replay`, trigger/outbound integration tests, and
-`test_v2_auth_oauth_matrix.py`). Malformed and transport failures cross the
+`idempotent_replay`, trigger/outbound integration tests, and the OAuth
+scenarios in `tests/integration/auth/`). Malformed and transport failures cross the
 real caller path only for the representative operation-class matrix. Emulate
 supplies provider state for full-path flows; it is neither an OAuth authority
 nor the fault injector.
@@ -152,7 +141,7 @@ lifecycle tests deterministic, see [`E2E_DEBT.md`](./E2E_DEBT.md).
 
 For tabs that depend on external data (extensions, jobs, memory, routines), use
 Playwright's `page.route()` to intercept the browser's HTTP requests to the
-ironclaw gateway and return deterministic fixture JSON. This avoids needing
+ironclaw server and return deterministic fixture JSON. This avoids needing
 real installed binaries, live external services, or complex database setup.
 
 ### Basic pattern
@@ -230,25 +219,3 @@ assert len(calls) == 2   # called twice (initial + after some action)
 | **Jobs** | `/api/jobs`, `/api/jobs/{id}`, `/api/jobs/{id}/events` |
 | **Memory** | `/api/memory/search`, `/api/memory/tree`, `/api/memory/read` |
 | **Routines** | `/api/routines`, `/api/routines/{id}/runs` |
-
-### Injecting state directly via `page.evaluate()`
-
-For purely client-side UI (components rendered entirely in JS without API calls),
-call the JavaScript function directly to skip the network layer entirely:
-
-```python
-# Show an approval card without needing a real tool execution
-await page.evaluate("""
-    showApproval({
-        request_id: 'test-001',
-        thread_id: currentThreadId,
-        tool_name: 'shell',
-        description: 'Run something',
-    })
-""")
-```
-
-This is the pattern used in most of `test_tool_approval.py` and parts of
-`test_extensions.py` (auth card, configure modal). The waiting-approval
-regression in `test_tool_approval.py` uses a real tool call instead so it can
-exercise backend approval state.

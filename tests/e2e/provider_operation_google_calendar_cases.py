@@ -80,10 +80,6 @@ async def _get_event_outcome(emulate_url: str, preview: dict) -> None:
     assert "Reborn planning sync" in json.dumps(preview), preview
 
 
-async def _free_busy_baseline(emulate_url: str) -> None:
-    await _seeded_event_baseline(emulate_url)
-
-
 async def _free_busy_outcome(emulate_url: str, preview: dict) -> None:
     await _seeded_event_baseline(emulate_url)
     rendered = json.dumps(preview)
@@ -276,7 +272,7 @@ GOOGLE_CALENDAR_PROVIDER_OPERATION_CASES = (
             "timeZone": "UTC",
             "items": [{"id": CALENDAR_ID}],
         },
-        assert_baseline=_free_busy_baseline,
+        assert_baseline=_seeded_event_baseline,
         assert_outcome=_free_busy_outcome,
     ),
     ProviderOperationCase(
@@ -289,7 +285,7 @@ GOOGLE_CALENDAR_PROVIDER_OPERATION_CASES = (
             "timeZone": "UTC",
             "items": [{"id": CALENDAR_ID}],
         },
-        assert_baseline=_free_busy_baseline,
+        assert_baseline=_seeded_event_baseline,
         assert_outcome=_free_busy_empty_outcome,
         outcome_class="empty",
     ),

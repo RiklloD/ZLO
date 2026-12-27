@@ -347,8 +347,7 @@ class ScrubArtifactsTests(unittest.TestCase):
             self.assertNotIn("Potential secret material", result.stdout)
 
     def test_bearer_length_boundary(self) -> None:
-        # Pin the exact {16,} floor on the shell side too (the emitter's
-        # mirror rule pins it in test_emit_results_json.py): 15 token-alphabet
+        # Pin the exact {16,} floor on the shell side: 15 token-alphabet
         # chars after "bearer" pass through untouched, 16 trip the guardrail.
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

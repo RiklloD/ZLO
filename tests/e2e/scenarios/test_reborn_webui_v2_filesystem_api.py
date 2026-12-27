@@ -7,7 +7,6 @@ contract tests, which are now owned by normal CI.
 """
 
 import asyncio
-from pathlib import Path
 
 import httpx
 import pytest
@@ -25,16 +24,6 @@ pytest_plugins = ["reborn_webui_harness"]
 CSV_PATH = "/workspace/report.csv"
 CSV_RELATIVE_PATH = "report.csv"
 CSV_BYTES = b"name,score\nalice,90\nbob,85\n"
-GENERATED_REPORT_FILES = (Path("report.csv"), Path("report.pdf"))
-
-
-@pytest.fixture(autouse=True)
-def cleanup_generated_report_files():
-    for path in GENERATED_REPORT_FILES:
-        path.unlink(missing_ok=True)
-    yield
-    for path in GENERATED_REPORT_FILES:
-        path.unlink(missing_ok=True)
 
 
 async def _produce_report_files(client: httpx.AsyncClient, base_url: str) -> str:
