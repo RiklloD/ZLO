@@ -300,10 +300,6 @@ impl LlmProvider for TokenRefreshingProvider {
         self.inner.set_model(model)
     }
 
-    fn calculate_cost(&self, _input_tokens: u32, _output_tokens: u32) -> Decimal {
-        Decimal::ZERO
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         self.inner.cache_write_multiplier()
     }
@@ -348,12 +344,6 @@ mod tests {
         let (input, output) = provider.cost_per_token();
         assert_eq!(input, Decimal::ZERO);
         assert_eq!(output, Decimal::ZERO);
-    }
-
-    #[test]
-    fn test_calculate_cost_zero() {
-        let (provider, _dir) = make_provider_and_session();
-        assert_eq!(provider.calculate_cost(1000, 500), Decimal::ZERO);
     }
 
     #[test]

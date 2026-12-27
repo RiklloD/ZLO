@@ -65,18 +65,6 @@ fn test_round_f32_to_f64_no_precision_artifacts() {
     assert_ne!(0.7_f32 as f64, 0.7_f64);
 }
 
-// ── normalize_schema_strict: top-level flatten ────────────────────────
-//
-// OpenAI's tool API rejects schemas whose top level isn't `type:
-// "object"` or that contain top-level `oneOf`/`anyOf`/`allOf`/`enum`/
-// `not`. The GitHub Copilot MCP server exposes a tool with exactly that
-// shape (action dispatch via top-level union), and the agent gets HTTP
-// 400 the moment it tries to enumerate tools. `normalize_schema_strict`
-// detects the bad shape, flattens parameters to a permissive object
-// envelope, and stuffs the original schema into the description as
-// advisory text so the LLM can still pick variant fields. Both rig-based
-// providers and the Codex Responses API client share this normalizer.
-
 #[test]
 fn test_convert_messages_system_to_preamble() {
     let messages = vec![

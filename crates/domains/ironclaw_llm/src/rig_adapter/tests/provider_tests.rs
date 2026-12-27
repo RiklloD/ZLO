@@ -11,7 +11,7 @@ struct ReplayingCompletionModel {
 
 impl CompletionModel for ReplayingCompletionModel {
     type Response = serde_json::Value;
-    type StreamingResponse = StubStreamingResponse;
+    type StreamingResponse = ();
     type Client = ();
 
     fn make(_client: &Self::Client, _model: impl Into<String>) -> Self {
@@ -113,24 +113,6 @@ async fn complete_reports_provider_content_filter() {
     );
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct StubStreamingResponse {
-    input_tokens: u64,
-    output_tokens: u64,
-}
-
-impl GetTokenUsage for StubStreamingResponse {
-    fn token_usage(&self) -> Option<RigUsage> {
-        Some(RigUsage {
-            input_tokens: self.input_tokens,
-            output_tokens: self.output_tokens,
-            total_tokens: self.input_tokens + self.output_tokens,
-            cached_input_tokens: 0,
-            cache_creation_input_tokens: 0,
-        })
-    }
-}
-
 #[derive(Clone)]
 struct DispatchCountingCompletionModel {
     completions: Arc<AtomicUsize>,
@@ -139,7 +121,7 @@ struct DispatchCountingCompletionModel {
 
 impl CompletionModel for DispatchCountingCompletionModel {
     type Response = serde_json::Value;
-    type StreamingResponse = StubStreamingResponse;
+    type StreamingResponse = ();
     type Client = ();
 
     fn make(_client: &Self::Client, _model: impl Into<String>) -> Self {
@@ -177,7 +159,7 @@ struct MaxTokensCompletionModel {
 
 impl CompletionModel for MaxTokensCompletionModel {
     type Response = serde_json::Value;
-    type StreamingResponse = StubStreamingResponse;
+    type StreamingResponse = ();
     type Client = ();
 
     fn make(_client: &Self::Client, _model: impl Into<String>) -> Self {
@@ -250,57 +232,6 @@ async fn complete_with_tools_preserves_explicit_max_tokens_over_provider_default
         .expect("tool completion preserves explicit max_tokens");
 
     assert_eq!(response.content.as_deref(), Some("ok"));
-}
-
-#[derive(Clone)]
-struct StreamingOnlyCompletionModel {
-    expected_max_tokens: Option<u64>,
-}
-
-impl CompletionModel for StreamingOnlyCompletionModel {
-    type Response = serde_json::Value;
-    type StreamingResponse = StubStreamingResponse;
-    type Client = ();
-
-    fn make(_client: &Self::Client, _model: impl Into<String>) -> Self {
-        Self {
-            expected_max_tokens: None,
-        }
-    }
-
-    async fn completion(
-        &self,
-        _request: RigRequest,
-    ) -> Result<rig::completion::CompletionResponse<Self::Response>, CompletionError> {
-        Err(CompletionError::ProviderError(
-            "non-streaming path must not be used".to_string(),
-        ))
-    }
-
-    async fn stream(
-        &self,
-        request: RigRequest,
-    ) -> Result<StreamingCompletionResponse<Self::StreamingResponse>, CompletionError> {
-        assert_eq!(request.max_tokens, self.expected_max_tokens);
-        let stream = futures::stream::iter(vec![
-            Ok(RawStreamingChoice::Message("Hel".to_string())),
-            Ok(RawStreamingChoice::ReasoningDelta {
-                id: Some("rsn-stream".to_string()),
-                reasoning: "thinking".to_string(),
-            }),
-            Ok(RawStreamingChoice::Message("lo".to_string())),
-            Ok(RawStreamingChoice::ToolCall(RawStreamingToolCall::new(
-                "call-1".to_string(),
-                "search".to_string(),
-                serde_json::json!({"query": "ironclaw"}),
-            ))),
-            Ok(RawStreamingChoice::FinalResponse(StubStreamingResponse {
-                input_tokens: 3,
-                output_tokens: 4,
-            })),
-        ]);
-        Ok(StreamingCompletionResponse::stream(Box::pin(stream)))
-    }
 }
 
 #[tokio::test]
@@ -389,7 +320,7 @@ async fn deepseek_and_openrouter_reject_structured_output_before_any_dispatch() 
 }
 
 #[tokio::test]
-async fn streaming_methods_use_buffered_fallback_until_explicitly_enabled() {
+async fn streaming_methods_use_buffered_fallback_without_a_live_client() {
     let adapter = RigAdapter::new(
         ReplayingCompletionModel {
             choice: OneOrMany::one(AssistantContent::text("buffered")),
@@ -427,122 +358,4 @@ async fn streaming_methods_use_buffered_fallback_until_explicitly_enabled() {
         delta_rx.try_recv().is_err(),
         "buffered fallback must not emit deltas"
     );
-}
-
-#[tokio::test]
-async fn complete_streaming_preserves_reasoning_deltas() {
-    let adapter = with_native_streaming(RigAdapter::new(
-        StreamingOnlyCompletionModel {
-            expected_max_tokens: None,
-        },
-        "streaming-only",
-    ));
-    let request = CompletionRequest::new(vec![ChatMessage::user("hello")]);
-    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
-    let sink = Arc::new(RecordingCompletionStreamSink { sender: delta_tx });
-
-    let response = adapter
-        .complete_streaming(request, sink)
-        .await
-        .expect("streaming completion succeeds");
-
-    assert_eq!(delta_rx.try_recv().expect("first delta"), "Hel");
-    assert_eq!(delta_rx.try_recv().expect("second delta"), "lo");
-    assert_eq!(response.content, "Hello");
-    assert_eq!(response.reasoning.as_deref(), Some("thinking"));
-    assert_eq!(response.input_tokens, 3);
-    assert_eq!(response.output_tokens, 4);
-}
-
-#[tokio::test]
-async fn complete_with_tools_streaming_uses_rig_stream_and_emits_deltas() {
-    let adapter = with_native_streaming(RigAdapter::new(
-        StreamingOnlyCompletionModel {
-            expected_max_tokens: None,
-        },
-        "streaming-only",
-    ));
-    let request = ToolCompletionRequest::new(
-        vec![ChatMessage::user("search")],
-        vec![IronToolDefinition {
-            name: "search".to_string(),
-            description: "Search the index".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {"query": {"type": "string"}},
-                "required": ["query"],
-            }),
-        }],
-    );
-    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
-    let sink = Arc::new(RecordingCompletionStreamSink { sender: delta_tx });
-
-    let response = adapter
-        .complete_with_tools_streaming(request, sink)
-        .await
-        .expect("streaming completion succeeds");
-
-    assert_eq!(delta_rx.try_recv().expect("first delta"), "Hel");
-    assert_eq!(delta_rx.try_recv().expect("second delta"), "lo");
-    assert_eq!(response.content.as_deref(), Some("Hello"));
-    assert_eq!(response.tool_calls.len(), 1);
-    assert_eq!(response.tool_calls[0].name, "search");
-    assert_eq!(response.reasoning.as_deref(), Some("thinking"));
-    assert_eq!(response.input_tokens, 3);
-    assert_eq!(response.output_tokens, 4);
-}
-
-#[tokio::test]
-async fn complete_with_tools_streaming_applies_provider_default_max_tokens() {
-    const DEFAULT_MAX_TOKENS: u32 = 8192;
-
-    let adapter = with_native_streaming(RigAdapter::new(
-        StreamingOnlyCompletionModel {
-            expected_max_tokens: Some(u64::from(DEFAULT_MAX_TOKENS)),
-        },
-        "streaming-only",
-    ))
-    .with_default_max_tokens(DEFAULT_MAX_TOKENS);
-    let request = ToolCompletionRequest::new(
-        vec![ChatMessage::user("search")],
-        vec![IronToolDefinition {
-            name: "search".to_string(),
-            description: "Search the index".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {"query": {"type": "string"}},
-                "required": ["query"],
-            }),
-        }],
-    );
-    let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
-
-    adapter
-        .complete_with_tools_streaming(
-            request,
-            Arc::new(RecordingCompletionStreamSink { sender: delta_tx }),
-        )
-        .await
-        .expect("streaming completion succeeds with provider default");
-}
-
-#[tokio::test]
-async fn complete_streaming_preserves_explicit_max_tokens_over_provider_default() {
-    let adapter = with_native_streaming(RigAdapter::new(
-        StreamingOnlyCompletionModel {
-            expected_max_tokens: Some(4096),
-        },
-        "streaming-only",
-    ))
-    .with_default_max_tokens(8192);
-    let request = CompletionRequest::new(vec![ChatMessage::user("hello")]).with_max_tokens(4096);
-    let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
-
-    adapter
-        .complete_streaming(
-            request,
-            Arc::new(RecordingCompletionStreamSink { sender: delta_tx }),
-        )
-        .await
-        .expect("explicit max_tokens takes precedence");
 }

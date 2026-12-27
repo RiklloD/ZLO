@@ -1794,15 +1794,8 @@ fn anthropic_llm_config(api_key: String, model: &str) -> LlmConfig {
             base_url: "https://cloud-api.near.ai/v1".to_string(),
             api_key: None,
             fallback_model: None,
-            max_retries: 1,
-            circuit_breaker_threshold: None,
-            circuit_breaker_recovery_secs: 30,
-            response_cache_enabled: false,
-            response_cache_ttl_secs: 3600,
-            response_cache_max_entries: 1000,
             failover_cooldown_secs: 300,
             failover_cooldown_threshold: 3,
-            smart_routing_cascade: false,
             unsupported_params: Vec::new(),
         },
         provider: Some(RegistryProviderConfig::generic(
@@ -1840,17 +1833,8 @@ fn nearai_llm_config(api_key: String, model: &str) -> LlmConfig {
             base_url: NEARAI_CLOUD_BASE_URL.to_string(),
             api_key: Some(SecretString::from(api_key)),
             fallback_model: None,
-            // A live fix-CI recording makes dozens of sequential model calls;
-            // a single transient provider blip must not abort the whole run.
-            max_retries: 3,
-            circuit_breaker_threshold: None,
-            circuit_breaker_recovery_secs: 30,
-            response_cache_enabled: false,
-            response_cache_ttl_secs: 3600,
-            response_cache_max_entries: 1000,
             failover_cooldown_secs: 300,
             failover_cooldown_threshold: 3,
-            smart_routing_cascade: false,
             unsupported_params: Vec::new(),
         },
         provider: None,
@@ -1860,6 +1844,8 @@ fn nearai_llm_config(api_key: String, model: &str) -> LlmConfig {
         request_timeout_secs: 120,
         cheap_model: None,
         smart_routing_cascade: false,
+        // A live fix-CI recording makes dozens of sequential model calls;
+        // a single transient provider blip must not abort the whole run.
         max_retries: 3,
         circuit_breaker_threshold: None,
         circuit_breaker_recovery_secs: 30,

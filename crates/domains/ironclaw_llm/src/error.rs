@@ -435,6 +435,7 @@ fn is_rate_limit_message(lower: &str) -> bool {
         || lower.contains("resource_exhausted")
 }
 
+/// Matches `code` only as a standalone number, so `4013 ms` is not read as 401.
 pub(crate) fn contains_status_code(lower: &str, code: &str) -> bool {
     let bytes = lower.as_bytes();
     lower.match_indices(code).any(|(start, matched)| {

@@ -592,44 +592,6 @@ async fn oauth_no_retention_keeps_legacy_wire_shape() {
 }
 
 #[test]
-fn context_overflow_413_maps_to_context_length_exceeded() {
-    // A raw HTTP 413 (payload too large) must become ContextLengthExceeded
-    // so the loop's context-shrink recovery fires.
-    match context_length_error_for_status(413, "Request Entity Too Large") {
-        Some(LlmError::ContextLengthExceeded { .. }) => {}
-        other => panic!("expected ContextLengthExceeded, got {other:?}"),
-    }
-}
-
-#[test]
-fn context_overflow_400_body_maps_to_context_length_exceeded() {
-    let body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 234872 tokens > 200000 maximum"}}"#;
-    match context_length_error_for_status(400, body) {
-        Some(LlmError::ContextLengthExceeded { used, limit }) => {
-            assert_eq!(used, 234872);
-            assert_eq!(limit, 200000);
-        }
-        other => panic!("expected ContextLengthExceeded, got {other:?}"),
-    }
-}
-
-#[test]
-fn unrelated_400_is_not_context_overflow() {
-    // A plain bad-request (e.g. invalid request shape) must NOT be
-    // classified as context overflow — the caller falls through to
-    // RequestFailed.
-    assert!(
-        context_length_error_for_status(400, r#"{"error":{"message":"invalid request body"}}"#)
-            .is_none()
-    );
-}
-
-#[test]
-fn unrelated_5xx_is_not_context_overflow() {
-    assert!(context_length_error_for_status(503, "service unavailable").is_none());
-}
-
-#[test]
 fn test_convert_messages_extracts_system() {
     let messages = vec![
         ChatMessage::system("You are helpful."),

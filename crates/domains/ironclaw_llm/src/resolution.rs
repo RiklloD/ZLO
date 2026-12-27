@@ -195,7 +195,7 @@ pub fn build_llm_config_from_resolved_provider(
     let session = nearai_session_config();
 
     let backend = resolved.provider_id().to_string();
-    let mut nearai = nearai_config_from_env(&chain)?;
+    let mut nearai = nearai_config_from_env()?;
     let mut provider = None;
     let mut bedrock = None;
     let mut gemini_oauth = None;
@@ -207,7 +207,7 @@ pub fn build_llm_config_from_resolved_provider(
         }
         ResolvedProviderConfig::Dedicated(dedicated) => match dedicated.protocol {
             ProviderProtocol::NearAi => {
-                nearai = nearai_config_from_dedicated(&dedicated, &chain)?;
+                nearai = nearai_config_from_dedicated(&dedicated)?;
             }
             ProviderProtocol::Bedrock => {
                 let mut config = BedrockConfig::build(
@@ -278,19 +278,6 @@ pub fn build_llm_config_from_resolved_provider(
         response_cache_ttl_secs: chain.response_cache_ttl_secs,
         response_cache_max_entries: chain.response_cache_max_entries,
     })
-}
-
-/// Build a registry provider config from an already-resolved provider.
-pub fn build_registry_provider_config_from_resolved_provider(
-    resolved: ResolvedProviderConfig,
-) -> Result<RegistryProviderConfig, LlmError> {
-    match resolved {
-        ResolvedProviderConfig::Registry(config) => Ok(config),
-        ResolvedProviderConfig::Dedicated(config) => Err(LlmError::RequestFailed {
-            provider: config.provider_id,
-            reason: "dedicated provider protocols require full LlmConfig resolution".to_string(),
-        }),
-    }
 }
 
 fn resolve_provider_definition_from_env(
@@ -462,25 +449,21 @@ fn apply_registry_provider_env(config: &mut RegistryProviderConfig) -> Result<()
     Ok(())
 }
 
-fn nearai_config_from_env(chain: &ChainSettings) -> Result<NearAiConfig, LlmError> {
+fn nearai_config_from_env() -> Result<NearAiConfig, LlmError> {
     let api_key = nonempty_env("NEARAI_API_KEY").map(SecretString::from);
     let base_url = default_nearai_base_url(nonempty_env("NEARAI_BASE_URL"));
-    Ok(build_nearai_config(
-        NearAiRuntimeFields {
-            model: nonempty_env("NEARAI_MODEL").unwrap_or_else(|| crate::DEFAULT_MODEL.to_string()),
-            api_key,
-            base_url,
-            failover_cooldown_secs: 300,
-            failover_cooldown_threshold: 3,
-            unsupported_params: Vec::new(),
-        },
-        chain,
-    ))
+    Ok(build_nearai_config(NearAiRuntimeFields {
+        model: nonempty_env("NEARAI_MODEL").unwrap_or_else(|| crate::DEFAULT_MODEL.to_string()),
+        api_key,
+        base_url,
+        failover_cooldown_secs: 300,
+        failover_cooldown_threshold: 3,
+        unsupported_params: Vec::new(),
+    }))
 }
 
 fn nearai_config_from_dedicated(
     resolved: &ResolvedDedicatedProviderConfig,
-    chain: &ChainSettings,
 ) -> Result<NearAiConfig, LlmError> {
     let api_key = resolved.api_key.clone();
     let configured_base_url = if resolved.base_url.is_empty() {
@@ -490,19 +473,16 @@ fn nearai_config_from_dedicated(
     };
     let base_url = default_nearai_base_url(configured_base_url);
 
-    Ok(build_nearai_config(
-        NearAiRuntimeFields {
-            model: resolved.model.clone(),
-            api_key,
-            base_url,
-            failover_cooldown_secs: parse_optional_u64("LLM_FAILOVER_COOLDOWN_SECS", "nearai")?
-                .unwrap_or(300),
-            failover_cooldown_threshold: parse_optional_u32("LLM_FAILOVER_THRESHOLD", "nearai")?
-                .unwrap_or(3),
-            unsupported_params: resolved.unsupported_params.clone(),
-        },
-        chain,
-    ))
+    Ok(build_nearai_config(NearAiRuntimeFields {
+        model: resolved.model.clone(),
+        api_key,
+        base_url,
+        failover_cooldown_secs: parse_optional_u64("LLM_FAILOVER_COOLDOWN_SECS", "nearai")?
+            .unwrap_or(300),
+        failover_cooldown_threshold: parse_optional_u32("LLM_FAILOVER_THRESHOLD", "nearai")?
+            .unwrap_or(3),
+        unsupported_params: resolved.unsupported_params.clone(),
+    }))
 }
 
 struct NearAiRuntimeFields {
@@ -514,46 +494,26 @@ struct NearAiRuntimeFields {
     unsupported_params: Vec<String>,
 }
 
-fn build_nearai_config(fields: NearAiRuntimeFields, chain: &ChainSettings) -> NearAiConfig {
+fn build_nearai_config(fields: NearAiRuntimeFields) -> NearAiConfig {
     NearAiConfig {
         model: fields.model,
         cheap_model: nonempty_env("NEARAI_CHEAP_MODEL"),
         base_url: fields.base_url,
         api_key: fields.api_key,
         fallback_model: nonempty_env("NEARAI_FALLBACK_MODEL"),
-        max_retries: chain.max_retries,
-        circuit_breaker_threshold: chain.circuit_breaker_threshold,
-        circuit_breaker_recovery_secs: chain.circuit_breaker_recovery_secs,
-        response_cache_enabled: chain.response_cache_enabled,
-        response_cache_ttl_secs: chain.response_cache_ttl_secs,
-        response_cache_max_entries: chain.response_cache_max_entries,
         failover_cooldown_secs: fields.failover_cooldown_secs,
         failover_cooldown_threshold: fields.failover_cooldown_threshold,
-        smart_routing_cascade: chain.smart_routing_cascade,
         unsupported_params: fields.unsupported_params,
     }
 }
 
 pub const NEARAI_CLOUD_DEFAULT_BASE_URL: &str = "https://cloud-api.near.ai";
-/// No longer used by [`default_nearai_base_url`] (nearai always defaults to
-/// cloud regardless of key presence — see that function's doc comment).
-/// Kept only because `session.rs`'s OAuth/session-token auth URL default and
-/// v1 `src/` still reference it independently of provider-config base-URL
-/// resolution.
-pub const NEARAI_PRIVATE_DEFAULT_BASE_URL: &str = "https://private.near.ai";
 
 /// Resolve the nearai provider's base URL: an explicit override always wins,
 /// otherwise the cloud endpoint.
 ///
-/// Used to key on API-key presence (cloud when a key was present, private
-/// otherwise), to match the session-token-only private backend's implicit
-/// no-key affordance. That coupling made resolution order load-bearing:
-/// whichever step attached the key had to run *before* this was called, and
-/// an operator-stored key (attached after resolution, from the secret store)
-/// always missed the window and landed on the keyless private default. There
-/// is now exactly one nearai default — cloud — so resolution order no longer
-/// matters and every caller (probe, resolution, snapshot display) agrees
-/// unconditionally.
+/// Do not key this on whether an API key is present: an operator-stored key is
+/// attached after resolution, so it would miss the decision.
 pub fn default_nearai_base_url(configured_base_url: Option<String>) -> String {
     configured_base_url.unwrap_or_else(|| NEARAI_CLOUD_DEFAULT_BASE_URL.to_string())
 }

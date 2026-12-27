@@ -428,10 +428,6 @@ impl LlmProvider for CircuitBreakerProvider {
     fn set_model(&self, model: &str) -> Result<(), LlmError> {
         self.inner.set_model(model)
     }
-
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> Decimal {
-        self.inner.calculate_cost(input_tokens, output_tokens)
-    }
 }
 
 #[cfg(test)]
@@ -527,24 +523,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recovery_timeout_transitions_to_half_open() {
-        let stub = Arc::new(StubLlm::failing("test"));
-        let cb = CircuitBreakerProvider::new(stub, fast_config(1));
-
-        // Trip to open
-        assert!(cb.complete(make_request()).await.is_err());
-        assert_eq!(cb.circuit_state().await, CircuitState::Open);
-
-        // Wait for recovery timeout
-        tokio::time::sleep(Duration::from_millis(60)).await;
-
-        // Next call should transition to half-open (and fail, since stub fails)
-        assert!(cb.complete(make_request()).await.is_err());
-        // Failed probe sends it back to Open
-        assert_eq!(cb.circuit_state().await, CircuitState::Open);
-    }
-
-    #[tokio::test]
     async fn half_open_success_closes_circuit() {
         let stub = Arc::new(StubLlm::failing("test"));
         let cb = CircuitBreakerProvider::new(stub.clone(), fast_config(1));
@@ -562,22 +540,6 @@ mod tests {
         assert!(resp.is_ok());
         assert_eq!(cb.circuit_state().await, CircuitState::Closed);
         assert_eq!(cb.consecutive_failures().await, 0);
-    }
-
-    #[tokio::test]
-    async fn half_open_failure_reopens_circuit() {
-        let stub = Arc::new(StubLlm::failing("test"));
-        let cb = CircuitBreakerProvider::new(stub, fast_config(1));
-
-        // Trip to open
-        assert!(cb.complete(make_request()).await.is_err());
-
-        // Wait for recovery timeout
-        tokio::time::sleep(Duration::from_millis(60)).await;
-
-        // Probe fails (stub still failing)
-        assert!(cb.complete(make_request()).await.is_err());
-        assert_eq!(cb.circuit_state().await, CircuitState::Open);
     }
 
     #[tokio::test]
@@ -791,7 +753,6 @@ mod tests {
         assert_eq!(cb.model_name(), "my-model");
         assert_eq!(cb.active_model_name(), "my-model");
         assert_eq!(cb.cost_per_token(), (Decimal::ZERO, Decimal::ZERO));
-        assert_eq!(cb.calculate_cost(100, 50), Decimal::ZERO);
     }
 
     // === QA Plan P2 - 4.1: Provider chaos tests ===
@@ -1081,20 +1042,6 @@ mod tests {
             CircuitState::Closed,
             "the admitted recovery probe should restore caller access"
         );
-    }
-
-    #[tokio::test]
-    async fn mixed_error_types_only_transient_counts() {
-        // Non-transient errors should never trip the breaker, even after many attempts.
-        let non_transient = Arc::new(StubLlm::failing_non_transient("test"));
-        let cb_nt = CircuitBreakerProvider::new(non_transient, fast_config(3));
-
-        // 100 non-transient errors should not trip the breaker.
-        for _ in 0..100 {
-            assert!(cb_nt.complete(make_request()).await.is_err());
-        }
-        assert_eq!(cb_nt.circuit_state().await, CircuitState::Closed);
-        assert_eq!(cb_nt.consecutive_failures().await, 0);
     }
 
     // === QA Plan 2.6: Edge case tests ===

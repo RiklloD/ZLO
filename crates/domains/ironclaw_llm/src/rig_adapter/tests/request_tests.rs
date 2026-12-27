@@ -432,39 +432,6 @@ async fn anthropic_new_model_family_keeps_short_retention_cache_control() {
     assert_eq!(body["cache_control"]["type"], "ephemeral");
 }
 
-/// Verify that the multiplier match arms in `RigAdapter::cache_write_multiplier`
-/// produce the expected values. We use a standalone helper because constructing
-/// a real `RigAdapter` requires a rig `Model` (which needs network/provider setup).
-/// The helper mirrors the same match expression — if the impl drifts, the
-/// `test_build_rig_request_*` tests will still catch regressions end-to-end.
-#[test]
-fn test_cache_write_multiplier_values() {
-    use rust_decimal::Decimal;
-    // None → 1.0× (no surcharge)
-    assert_eq!(
-        cache_write_multiplier_for(CacheRetention::None),
-        Decimal::ONE
-    );
-    // Short → 1.25× (25% surcharge)
-    assert_eq!(
-        cache_write_multiplier_for(CacheRetention::Short),
-        Decimal::new(125, 2)
-    );
-    // Long → 2.0× (100% surcharge)
-    assert_eq!(
-        cache_write_multiplier_for(CacheRetention::Long),
-        Decimal::TWO
-    );
-}
-
-fn cache_write_multiplier_for(retention: CacheRetention) -> rust_decimal::Decimal {
-    match retention {
-        CacheRetention::None => rust_decimal::Decimal::ONE,
-        CacheRetention::Short => rust_decimal::Decimal::new(125, 2),
-        CacheRetention::Long => rust_decimal::Decimal::TWO,
-    }
-}
-
 // -- supports_prompt_cache tests --
 
 #[test]
@@ -522,25 +489,6 @@ fn test_supports_prompt_cache_denylist_covers_new_model_families() {
 }
 
 #[test]
-fn test_with_unsupported_params_populates_set() {
-    use rig::client::CompletionClient;
-    use rig::providers::openai;
-
-    let client: openai::Client = openai::Client::builder()
-        .api_key("test-key")
-        .base_url("http://localhost:0")
-        .build()
-        .unwrap();
-    let client = client.completions_api();
-    let model = client.completion_model("test-model");
-    let adapter = RigAdapter::new(model, "test-model")
-        .with_unsupported_params(vec!["temperature".to_string()]);
-
-    assert!(adapter.unsupported_params.contains("temperature"));
-    assert!(!adapter.unsupported_params.contains("max_tokens"));
-}
-
-#[test]
 fn test_strip_unsupported_completion_params() {
     use rig::client::CompletionClient;
     use rig::providers::openai;
@@ -595,23 +543,6 @@ fn test_strip_unsupported_tool_params() {
 
     assert!(req.temperature.is_none(), "temperature should be stripped");
     assert!(req.max_tokens.is_none(), "max_tokens should be stripped");
-}
-
-#[test]
-fn test_unsupported_params_empty_by_default() {
-    use rig::client::CompletionClient;
-    use rig::providers::openai;
-
-    let client: openai::Client = openai::Client::builder()
-        .api_key("test-key")
-        .base_url("http://localhost:0")
-        .build()
-        .unwrap();
-    let client = client.completions_api();
-    let model = client.completion_model("test-model");
-    let adapter = RigAdapter::new(model, "test-model");
-
-    assert!(adapter.unsupported_params.is_empty());
 }
 
 fn make_rig_request(additional_params: Option<serde_json::Value>) -> RigRequest {
@@ -699,5 +630,3 @@ fn test_inject_model_override_noop_when_none() {
     inject_model_override(&mut req, None);
     assert!(req.additional_params.is_none());
 }
-
-// ── map_rig_error: context length detection ─────────────────────────

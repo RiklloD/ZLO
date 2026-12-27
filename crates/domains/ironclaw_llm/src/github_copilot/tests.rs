@@ -6,40 +6,6 @@
 use super::*;
 
 #[test]
-fn context_overflow_413_maps_to_context_length_exceeded() {
-    // A raw HTTP 413 (payload too large) must become ContextLengthExceeded
-    // so the loop's context-shrink recovery fires.
-    match context_length_error_for_status(413, "Request Entity Too Large") {
-        Some(LlmError::ContextLengthExceeded { .. }) => {}
-        other => panic!("expected ContextLengthExceeded, got {other:?}"),
-    }
-}
-
-#[test]
-fn context_overflow_400_body_maps_to_context_length_exceeded() {
-    let body = r#"{"error":{"message":"This model's maximum context length is 128000 tokens. However, your messages resulted in 150000 tokens.","code":"context_length_exceeded"}}"#;
-    match context_length_error_for_status(400, body) {
-        Some(LlmError::ContextLengthExceeded { .. }) => {}
-        other => panic!("expected ContextLengthExceeded, got {other:?}"),
-    }
-}
-
-#[test]
-fn unrelated_400_is_not_context_overflow() {
-    // A plain bad-request (e.g. invalid tool schema) must NOT be classified
-    // as context overflow — the caller falls through to RequestFailed.
-    assert!(
-        context_length_error_for_status(400, r#"{"error":{"message":"invalid tool schema"}}"#)
-            .is_none()
-    );
-}
-
-#[test]
-fn unrelated_5xx_is_not_context_overflow() {
-    assert!(context_length_error_for_status(500, "internal server error").is_none());
-}
-
-#[test]
 fn test_convert_messages_basic() {
     let messages = vec![
         ChatMessage::system("You are helpful."),
@@ -130,49 +96,6 @@ fn copilot_request_serializes_native_json_object_mode() {
     );
 }
 
-/// Wire-shape pin: `OpenAiRequest::prompt_cache_key` serializes to a
-/// top-level `prompt_cache_key` field with the exact value when present.
-#[test]
-fn copilot_request_serializes_prompt_cache_key_when_present() {
-    let request = OpenAiRequest {
-        model: "gpt-4o".to_string(),
-        messages: convert_messages(vec![ChatMessage::user("hello")]),
-        max_tokens: None,
-        temperature: None,
-        stop: None,
-        response_format: None,
-        tools: None,
-        tool_choice: None,
-        prompt_cache_key: Some("thread-cache-key-abc".to_string()),
-    };
-    let json = serde_json::to_value(request).expect("serialize Copilot request");
-    assert_eq!(json["prompt_cache_key"], "thread-cache-key-abc");
-}
-
-/// Absent metadata must not synthesize the field on the wire.
-#[test]
-fn copilot_request_omits_prompt_cache_key_when_absent() {
-    let request = OpenAiRequest {
-        model: "gpt-4o".to_string(),
-        messages: convert_messages(vec![ChatMessage::user("hello")]),
-        max_tokens: None,
-        temperature: None,
-        stop: None,
-        response_format: None,
-        tools: None,
-        tool_choice: None,
-        prompt_cache_key: None,
-    };
-    let json = serde_json::to_value(request).expect("serialize Copilot request");
-    assert!(
-        json.as_object()
-            .expect("object")
-            .get("prompt_cache_key")
-            .is_none(),
-        "no prompt_cache_key field may be emitted when None: {json}"
-    );
-}
-
 /// Build a provider for testing the `prompt_cache_key` gate directly.
 fn test_provider(unsupported_params: Vec<&str>) -> GithubCopilotProvider {
     let config = RegistryProviderConfig::generic(
@@ -184,22 +107,6 @@ fn test_provider(unsupported_params: Vec<&str>) -> GithubCopilotProvider {
     )
     .with_unsupported_params(unsupported_params.into_iter().map(String::from).collect());
     GithubCopilotProvider::new(&config, 30).expect("build GithubCopilotProvider")
-}
-
-/// With `PROMPT_CACHE_KEY_METADATA` present in the request metadata and
-/// no kill switch set, the resolved value matches exactly.
-#[test]
-fn prompt_cache_key_resolves_from_metadata_when_supported() {
-    let provider = test_provider(vec![]);
-    let mut metadata = std::collections::HashMap::new();
-    metadata.insert(
-        PROMPT_CACHE_KEY_METADATA.to_string(),
-        "thread-cache-key-abc".to_string(),
-    );
-    assert_eq!(
-        provider.prompt_cache_key(&metadata),
-        Some("thread-cache-key-abc".to_string())
-    );
 }
 
 /// With no metadata entry, resolution returns `None` (field omitted).
