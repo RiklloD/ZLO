@@ -1,0 +1,477 @@
+/// The second solar system: every game is a planet, and round it go its variants (worlds that can be played beside
+/// it), the moments of play that wait for an answer, and what the playtesters found. It is drawn by the garden's own
+/// rig and shader (`zlo.mission.orrery`), on a floor of its own colour, so it is plain at a glance which sky it is.
+///
+/// How near a game is to the light says how much it wants the person: a change to try and a blocker are innermost,
+/// what runs is next, the rest farther out. The light in the middle begins a new game.
+namespace zlo.games.sky
+
+/// Motion nobody steers is drawn sixty times a second at most.
+priv const PACE_MS: u64 = 15
+priv const STEERED_NS: u64 = 2_000_000_000
+priv const UNSEEN_MS: u64 = 400
+/// The garden's shader paints this sky too (`zlo.mission.stage.prepare`).
+priv const SLOT: u64 = 0
+/// Points of scroll that count as one step in or out.
+priv const NOTCH: f32 = 40.0
+priv const TURN: f32 = 0.0046
+
+/// What goes round a game. Its place in the lists of the game says which.
+@derive(Copy, Eq, Show)
+pub enum Kind { Variant, Moment, Finding }
+
+pub struct Part {
+    pub rig: zlo.mission.orrery.Rig = zlo.mission.orrery.Rig {}
+    pub sky: zlo.mission.sky.Sky = zlo.mission.sky.Sky {}
+    pub size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// The game the camera is at.
+    pub focus: Option<str> = .None
+    pub hover: Option<zlo.mission.model.NodeId> = .None
+    image: ui.ImageId = ui.ImageId.none()
+    image_w: f32 = 0.0
+    image_h: f32 = 0.0
+    block: Vec<f32> = []
+    px: Vec<u8> = []
+    unseen: bool = false
+    stepped_ns: u64 = 0
+    /// Where the pointer is, where it went down, and how far it was dragged since.
+    at: Option<(f32, f32)> = .None
+    down: Option<(f32, f32)> = .None
+    dragged: bool = false
+    was_x: f32 = 0.0
+    scrolled: f32 = 0.0
+    scrolled_ns: u64 = 0
+}
+
+pub enum Msg {
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32, w: f32, h: f32 }
+    Up { x: f32, y: f32 }
+    Cancel
+    Leave
+    Wheel { dx: f32, dy: f32, gliding: bool }
+    Key { key: ui.KeyIn, shift: bool }
+    Press { id: zlo.mission.model.NodeId }
+    Light
+    Look
+}
+
+/// The id of a body that goes round a game: what it is, the game, and its own id.
+pub fn moon_id(kind: Kind, game: str, id: str) -> str { "${match kind { .Variant => "v", .Moment => "m", .Finding => "f" }}|$game|$id" }
+
+/// What `moon_id` was made of.
+pub fn moon_of(id: str) -> Option<(Kind, str, str)> {
+    let parts: Vec<str> = []
+    for x in id.split("|") { parts.push(x.clone()) }
+    if parts.len() != 3 { return .None }
+    let kind: Kind = if parts[0] == "v" { .Variant } else if parts[0] == "m" { .Moment } else { .Finding }
+    .Some((kind, parts[1].clone(), parts[2].clone()))
+}
+
+/// What a game says: strongest first.
+pub fn sign_of(g: zlo.client.games.Game) -> zlo.mission.sky.Sign {
+    if g.live is .Some(p) { if p.ready is .Some(_) { return .Asks } }
+    if g.findings.any({ f => f.severity == "blocker" }) { return .Broken }
+    if g.live is .Some(p) { if p.state is "playing" | "starting" | "replaying" | "paused" { return .Working } }
+    if !g.findings.is_empty() { .News } else { .Still }
+}
+
+/// Few enough that every one of them keeps its name: the studio has the rest.
+fn moons(g: zlo.client.games.Game) -> Vec<zlo.mission.sky.Moon> {
+    let all: Vec<(str, zlo.mission.sky.Sign, u64, str)> = []
+    for x in g.variants { if all.len() < 4 { all.push((moon_id(.Variant, g.id, x.id), if x.state == "ready" { .News } else { .Working }, 0, x.label.clone())) } }
+    let most = all.len() + 2
+    for x in g.findings { if all.len() < most { all.push((moon_id(.Finding, g.id, x.id), if x.severity == "blocker" { .Broken } else { .Still }, 1, x.title.clone())) } }
+    most = all.len() + 2
+    for x in g.moments { if all.len() < most { all.push((moon_id(.Moment, g.id, x.id), .Still, 1, x.title.clone())) } }
+    let n = all.len()
+    let out: Vec<zlo.mission.sky.Moon> = []
+    for i in 0..n {
+        out.push(zlo.mission.sky.Moon {
+            project_id: all[i].0.clone(), sign: all[i].1, ring: all[i].2, angle: zlo.mission.sky.round(n, i), parked: all[i].1 is .Still, away: false
+            letters: zlo.client.words.char_count(all[i].3), far: zlo.mission.sky.Far {}, pebbles: []
+        })
+    }
+    out
+}
+
+/// Where everything stands: the same games give the same sky.
+pub fn place(games: Vec<zlo.client.games.Game>) -> zlo.mission.sky.Sky {
+    let n = std.num.max<u64>(games.len(), 1)
+    let planets: Vec<zlo.mission.sky.Planet> = []
+    let worn: Vec<u64> = []
+    for i in 0..games.len() {
+        let g = games[i]
+        let sign = sign_of(g)
+        let orbit: u64 = match sign { .Asks | .Broken => 0, .Working | .News => 1, .Still => if n <= 5 { 2 } else { 2 + i % 2 } }
+        // Two games wear the same glaze only once every glaze is worn.
+        let dial = zlo.mission.glaze.preferred(g.id)
+        if worn.len() < zlo.mission.glaze.NAMES.len() { while worn.contains(dial) { dial = (dial + 1) % zlo.mission.glaze.NAMES.len() } }
+        worn.push(dial)
+        let tally = match sign {
+            .Asks => zlo.mission.sky.Tally { asks: 1 }, .Broken => zlo.mission.sky.Tally { broken: 1 }, .Working => zlo.mission.sky.Tally { working: 1 }
+            .News => zlo.mission.sky.Tally { news: 1 }, .Still => zlo.mission.sky.Tally {}
+        }
+        planets.push(zlo.mission.sky.Planet {
+            profile_id: g.id.clone(), index: i, dial, angle: zlo.mission.sky.bearing(i, n), orbit: zlo.mission.sky.ORBITS[orbit]
+            r: std.num.min<f32>(24.0 + 3.6 * std.f32.sqrt((g.counts.moments + g.counts.variants).to_f32()), 37.0)
+            letters: zlo.client.words.char_count(g.name), tally, moons: moons(g), more: []
+        })
+    }
+    zlo.mission.sky.step_aside(mut planets)
+    let orbits: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let garden = zlo.mission.sky.ORBITS[1]
+    for i in 0u64..4 {
+        if planets.any({ p => (p.orbit - zlo.mission.sky.ORBITS[i]).abs() < 0.5 }) { orbits[i] = zlo.mission.sky.ORBITS[i]; garden = std.num.max<f32>(garden, zlo.mission.sky.ORBITS[i]) }
+    }
+    zlo.mission.sky.Sky { planets, orbits, garden }
+}
+
+/// The list changed: the sky follows.
+pub fn changed(mut s: zlo.State) {
+    let sky = place(s.games.list)
+    let worn: Vec<zlo.mission.orrery.Worn> = []
+    for g in s.games.list {
+        let (hue, much) = zlo.mission.optics.profile_hue(g.name)
+        worn.push(zlo.mission.orrery.Worn { hue, much, said: zlo.client.words.char_count(under(g)) * 5 / 6 })
+    }
+    if s.games.sky.sky == sky { return }
+    s.games.sky.rig.wear(sky.planets, worn)
+    s.games.sky.sky = move sky
+    if s.games.sky.focus is .Some(id) { if !s.games.list.any({ g => g.id == id }) { s.games.sky.focus = .None } }
+}
+
+/// The line under a game's name.
+pub fn under(g: zlo.client.games.Game) -> str {
+    if !g.there { return "Its folder is gone" }
+    if g.live is .Some(p) {
+        if p.ready is .Some(_) { return "A change to try" }
+        match p.state { "playing" | "replaying" => return "Playing", "paused" => return "Paused", "starting" => return "Starting", _ => {} }
+    }
+    let said: Vec<str> = []
+    if g.counts.findings > 0 { said.push(zlo.games.words.count(g.counts.findings, "finding")) }
+    if g.counts.variants > 0 { said.push(zlo.games.words.count(g.counts.variants, "variant")) }
+    if said.is_empty() && g.counts.open_moments > 0 { said.push(zlo.games.words.count(g.counts.open_moments, "moment")) }
+    std.text.join(said, ", ")
+}
+
+pub fn page() -> ui.Id { ui.Id.root().child("window").child("page").child("main").child("panel").child("games") }
+pub fn viewport() -> ui.Id { page().child("hands") }
+
+fn game(s: zlo.State, id: str) -> Option<view zlo.client.games.Game> from { s } {
+    for i in 0..s.games.list.len() { if s.games.list[i].id == id { return .Some(s.games.list[i]) } }
+    .None
+}
+
+/// What stands at a point.
+fn at(s: zlo.State, x: f32, y: f32) -> Option<zlo.mission.model.NodeId> {
+    let rig = s.games.sky.rig
+    if s.games.sky.focus is .Some(home) {
+        for m in rig.moons { if m.home_id == home && (zlo.mission.names.on_disc(m.tag, x, y) || zlo.mission.names.on_words(m.tag, x, y, 0.0)) { return .Some(.Project(m.id.clone())) } }
+    }
+    for g in rig.globes { if zlo.mission.names.on_disc(g.tag, x, y) || zlo.mission.names.on_words(g.tag, x, y, 0.0) { return .Some(.Profile(g.id.clone())) } }
+    .None
+}
+
+fn on_light(s: zlo.State, x: f32, y: f32) -> bool {
+    let lamp = s.games.sky.rig.lamp
+    lamp.r > 0.0 && std.f32.hypot(x - lamp.at[0], y - lamp.at[1]) <= lamp.r
+}
+
+/// A hand on what can be pressed.
+pub fn cursor(s: zlo.State, id: ui.Id) -> Option<u64> {
+    if !(s.page is .Games) || id != viewport() || s.games.open is .Some(_) { return .None }
+    let .Some((x, y)) = s.games.sky.at else { return .Some(0) }
+    .Some(if at(s, x, y) is .Some(_) || on_light(s, x, y) { 1 } else { 0 })
+}
+
+fn point(mut s: zlo.State) {
+    let .Some((x, y)) = s.games.sky.at else { return }
+    if s.games.sky.dragged { return }
+    s.games.sky.hover = at(s, x, y)
+}
+
+/// One step out of where the camera is. False when it is all the way out.
+pub fn out(mut s: zlo.State) -> bool {
+    if s.games.sky.focus is .None { return false }
+    s.games.sky.focus = .None
+    s.games.sky.hover = .None
+    true
+}
+
+pub fn enter(mut s: zlo.State, id: str) {
+    s.games.sky.focus = .Some(id.clone())
+    if s.games.sky.sky.planet(id) is .Some(p) { let angle = p.angle; s.games.sky.rig.face(angle) }
+}
+
+/// The game `by` places on from the one that is entered, or faced.
+fn walk(mut s: zlo.State, on: bool) {
+    let n = s.games.list.len()
+    if n == 0 { return }
+    let here = s.games.sky.focus ?? (s.games.sky.rig.nearest() ?? "")
+    let i = s.games.list.find_index({ g => g.id == here }) ?? 0
+    let next = if s.games.sky.focus is .None { i } else if on { (i + 1) % n } else { (i + n - 1) % n }
+    let id = s.games.list[next].id.clone()
+    enter(mut s, id)
+}
+
+fn press(mut s: zlo.State, id: zlo.mission.model.NodeId) {
+    match id {
+        .Profile(g) => if s.games.sky.focus == .Some(g.clone()) { zlo.games.studio.open(mut s, g) } else { enter(mut s, g) }
+        .Project(m) => if moon_of(m) is .Some((kind, g, own)) { zlo.games.studio.open_at(mut s, g, kind, own) }
+        _ => {}
+    }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Down { x, y } => { s.games.sky.down = .Some((x, y)); s.games.sky.dragged = false; s.games.sky.was_x = x }
+        .Move { x, y, w, h } => {
+            s.games.sky.at = .Some((x, y))
+            if s.games.sky.down is .Some(from) {
+                if s.games.sky.dragged || std.f32.abs(x - from.0) + std.f32.abs(y - from.1) > zlo.mission.stage.SLOP {
+                    s.games.sky.dragged = true
+                    s.games.sky.hover = .None
+                    let by = x - s.games.sky.was_x
+                    s.games.sky.was_x = x
+                    s.games.sky.rig.circle(-by * TURN, false)
+                    s.games.sky.rig.tip((y - from.1) * 0.0016)
+                }
+            } else {
+                point(mut s)
+                if zlo.mission.lively(s) && !s.fixture { s.games.sky.rig.lean((x / std.f32.max(w, 1.0) - 0.5) * 2.0, (y / std.f32.max(h, 1.0) - 0.5) * 2.0) }
+            }
+        }
+        .Up { x, y } => {
+            let held = s.games.sky.down is .Some(_)
+            s.games.sky.down = .None
+            if s.games.sky.dragged { s.games.sky.dragged = false; s.games.sky.rig.coast(0.0); return }
+            if !held { return }
+            if at(s, x, y) is .Some(id) { press(mut s, id) }
+            else if on_light(s, x, y) { zlo.games.maker.toggle(mut s) }
+            else if s.games.maker.open { s.games.maker.open = false }
+            else { let _ = out(mut s) }
+        }
+        .Cancel => { s.games.sky.down = .None; if s.games.sky.dragged { s.games.sky.dragged = false; s.games.sky.rig.coast(0.0) } }
+        .Leave => { s.games.sky.at = .None; s.games.sky.hover = .None }
+        .Wheel { dx, dy, gliding } => {
+            if std.f32.abs(dx) > std.f32.abs(dy) { s.games.sky.rig.circle(dx * TURN, false); s.games.sky.rig.let_go(); return }
+            if gliding { return }
+            if s.now_ns - s.games.sky.scrolled_ns > 280_000_000 { s.games.sky.scrolled = 0.0 }
+            // One scroll goes one step: what is left of it once it did is spent.
+            if s.games.sky.scrolled > 9_000.0 { s.games.sky.scrolled_ns = s.now_ns; return }
+            s.games.sky.scrolled_ns = s.now_ns
+            s.games.sky.scrolled += dy
+            if s.games.sky.scrolled >= NOTCH { let _ = out(mut s); s.games.sky.scrolled = 10_000.0 }
+            else if s.games.sky.scrolled <= -NOTCH && s.games.sky.focus is .None {
+                let to: Option<str> = if s.games.sky.hover is .Some(.Profile(id)) { .Some(id.clone()) } else { s.games.sky.rig.nearest() }
+                if to is .Some(id) { enter(mut s, id) }
+                s.games.sky.scrolled = 10_000.0
+            }
+        }
+        .Key { key, shift } => match key {
+            .Left => walk(mut s, false)
+            .Right => walk(mut s, true)
+            .Tab => walk(mut s, !shift)
+            .Enter => if s.games.sky.focus is .Some(id) { zlo.games.studio.open(mut s, id) } else { walk(mut s, true) }
+            _ => {}
+        }
+        .Press { id } => press(mut s, id)
+        .Light => zlo.games.maker.toggle(mut s)
+        .Look => s.games.sky.unseen = false
+    }
+}
+
+/// The floor of this sky: the room's own, a shade towards the night (or the morning).
+pub fn floor(p: zlo.kit.Palette) -> ui.Color { zlo.kit.mix(p.bg, if p.light { zlo.kit.rgb(0xdfe6ee) } else { zlo.kit.rgb(0x0d1220) }, if p.light { 0.55 } else { 0.62 }) }
+
+fn look(s: zlo.State) -> zlo.mission.orrery.Look {
+    let k = s.games.sky
+    let floor = floor(s.l.p)
+    let right: f32 = if s.games.maker.open || k.focus is .Some(_) { zlo.games.card.WIDTH + 24.0 } else { 0.0 }
+    zlo.mission.orrery.Look {
+        w: k.size.w, h: k.size.h + zlo.frame.BAND, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, 34.0]
+        focus: k.focus.clone(), hover: k.hover.clone(), ambient: zlo.mission.ambient(s), light: s.l.p.light, ground: [floor.r, floor.g, floor.b]
+    }
+}
+
+/// One step of the sky while anything in it moves. True when the view must be drawn again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if s.games.open is .Some(_) { return false }
+    if scene.rect_of(page()) is .Some(r) {
+        let size = ui.Size { w: r.w, h: std.f32.max(r.h - zlo.frame.BAND, 0.0) }
+        if size.w != s.games.sky.size.w || size.h != s.games.sky.size.h { s.games.sky.size = size; s.games.sky.rig.still() }
+    }
+    if s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !s.games.maker.open && scene.focused().is_none() { s.focus = .Some(viewport()); s.later("games-hands", 0, .Wake) }
+    if s.games.sky.size.w < 1.0 || s.games.sky.unseen { return false }
+    let next = s.games.sky.stepped_ns + PACE_MS * 1_000_000
+    if s.games.sky.rig.moves && s.now_ns < next && s.now_ns >= s.quiet.touched_ns + STEERED_NS {
+        s.forget("games-next")
+        s.timers.push(zlo.Timer { name: "games-next", at_ns: next, msg: .Wake })
+        return false
+    }
+    s.games.sky.stepped_ns = s.now_ns
+    if s.l.reduced || s.fixture { s.games.sky.rig.still() }
+    let look = look(s)
+    let sky = std.mem.replace(mut s.games.sky.sky, zlo.mission.sky.Sky {})
+    let moving = s.games.sky.rig.frame(sky, look, s.now_ns.to_f64() / 1_000_000_000.0)
+    s.games.sky.sky = move sky
+    let before = s.games.sky.hover.clone()
+    point(mut s)
+    before != s.games.sky.hover || moving || s.games.sky.rig.scene.block != s.games.sky.block
+}
+
+/// Paints the sky when what it shows has changed. True when the view must be drawn again.
+pub fn paint(mut s: zlo.State, host: u64) -> bool needs { zlo.host.Shader } {
+    if !(s.page is .Games) || s.games.open is .Some(_) || s.games.sky.size.w < 1.0 { return false }
+    if zlo.host.Shader.shown(host) == 0 {
+        if !std.os.macos() && !s.games.sky.unseen { s.later("games-unseen", UNSEEN_MS, .Games(.Sky(.Look))) }
+        s.games.sky.unseen = true
+        return false
+    }
+    let again = s.games.sky.unseen
+    s.games.sky.unseen = false
+    if s.mission.picture.state is .Compiling {
+        s.mission.picture.state = zlo.host.shader_state(host, SLOT)
+        if s.mission.picture.state is .Compiling { s.later("games-shader", 30, .Games(.Sky(.Look))); return again }
+    }
+    if !(s.mission.picture.state is .Ready) || s.games.sky.rig.scene.block.is_empty() { return again }
+    let (w, h) = (s.games.sky.size.w, s.games.sky.size.h + zlo.frame.BAND)
+    let scale = s.window.scale
+    s.games.sky.rig.scene.block[50] = scale
+    if s.games.sky.rig.scene.block == s.games.sky.block && s.games.sky.rig.scene.sheet.px == s.games.sky.px { return again }
+    let id = zlo.host.Shader.paint(host, SLOT, s.games.sky.image.raw.to_u64(), std.f32.round(w * scale).to_u64(), std.f32.round(h * scale).to_u64()
+        s.games.sky.rig.scene.block.view_of(), s.games.sky.rig.scene.sheet.px.view_of(), zlo.mission.orrery.WIDTH, zlo.mission.orrery.ROWS)
+    if id == 0 { return again }
+    s.games.sky.image = ui.ImageId { raw: id.to_u32() }
+    s.games.sky.image_w = w
+    s.games.sky.image_h = h
+    s.games.sky.block.clear()
+    s.games.sky.block.append_copy(s.games.sky.rig.scene.block)
+    s.games.sky.px.clear()
+    s.games.sky.px.append_copy(s.games.sky.rig.scene.sheet.px)
+    true
+}
+
+/// Where no shader paints: the planets as plain discs.
+fn flat(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    for g in s.games.sky.rig.globes {
+        if g.tag.r <= 0.0 { continue }
+        let (hue, much) = g.wears()
+        let tint = zlo.mission.optics.tint(hue, much)
+        v.row("flat-${g.id}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(g.tag.at[0] - g.tag.r, 0.0), top: std.f32.max(g.tag.at[1] - g.tag.r, 0.0) } }) { mut v =>
+            v.rect("d", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: zlo.kit.mix(tint, zlo.kit.WHITE, 0.22), to: zlo.kit.mix(tint, zlo.kit.BLACK, 0.42), vertical: true }), corners: .Circle }), ..ui.Box.fixed(g.tag.r * 2.0, g.tag.r * 2.0) })
+        }
+        v.decorative()
+    }
+}
+
+/// One line of a name on this floor.
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, size: f32, face: u8, ink: ui.Color, much: f32) {
+    let floor = floor(s.l.p)
+    let t = zlo.kit.Type {
+        pt: zlo.mission.names.pt(size * s.l.scale), face, ink: zlo.mission.names.faded(floor, ink, much), line: std.f32.floor(size * s.l.scale * zlo.kit.LINE), scales: false
+        shadow: .Some(ui.TextShadow { blur: 3.0, ink: floor.with_alpha(0.9 * much) }), halo: .Some(ui.TextShadow { blur: 12.0, ink: floor.with_alpha(0.8 * much) })
+    }
+    zlo.kit.line(mut v, s.l, key, words, t)
+}
+
+/// A button for the keyboard and for who is read to, on the body itself.
+fn button(mut v: ui.View<zlo.Msg>, id: zlo.mission.model.NodeId, t: zlo.mission.orrery.Tag, label: str) {
+    let (x, y) = (t.at[0] - t.r, t.at[1] - t.r)
+    if t.r <= 0.0 || x < 0.0 || y < 0.0 { return }
+    let clear = ui.Color.clear()
+    v.row("at-${id.key()}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.button_box("hit", label, .Fixed { pt: t.r * 2.0 }, .Fixed { pt: t.r * 2.0 }, v.style(ui.Style {
+            bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
+        }), .Games(.Sky(.Press { id: id.clone() })))
+    }
+}
+
+/// What a body that goes round a game is called, and what is said of it.
+fn moon_words(g: zlo.client.games.Game, id: str) -> Option<(str, str, zlo.mission.sky.Sign)> {
+    let .Some((kind, _, own)) = moon_of(id) else { return .None }
+    match kind {
+        .Variant => for x in g.variants { if x.id == own { return .Some((x.label.clone(), if x.state == "ready" { "Variant, ready to play" } else { "Variant, being made" }, if x.state == "ready" { .News } else { .Working })) } }
+        .Moment => for x in g.moments { if x.id == own { return .Some((x.title.clone(), "Moment", .Still)) } }
+        .Finding => for x in g.findings { if x.id == own { return .Some((x.title.clone(), "Finding, ${x.severity}", if x.severity == "blocker" { .Broken } else { .Still })) } }
+    }
+    .None
+}
+
+fn names(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let p = s.l.p
+    let rig = s.games.sky.rig
+    let wide = zlo.mission.orrery.NAME_W
+    let floor = floor(p)
+    if !rig.links.is_empty() {
+        let (plain, much) = if p.light { (zlo.kit.rgb(0x4a4238), 0.42f32) } else { (zlo.kit.rgb(0xe9ddcb), 0.30f32) }
+        v.canvas_static("links", ui.Size { w, h }) { mut c =>
+            for k in rig.links { c.line(ui.canvas.Pt { x: k.a[0], y: k.a[1] }, ui.canvas.Pt { x: k.b[0], y: k.b[1] }, ui.canvas.StrokeStyle { width: 1.0, ink: zlo.mission.names.faded(floor, plain, much * k.ink), caps: ui.CAP_ROUND }) }
+        }
+        v.decorative()
+    }
+    for i in 0..s.games.sky.sky.planets.len() {
+        let id = s.games.sky.sky.planets[i].profile_id.clone()
+        let .Some(t) = rig.planet_tag(i, id) else { continue }
+        let .Some(g) = game(s, id) else { continue }
+        let said = under(g)
+        button(mut v, .Profile(id.clone()), t, if said.is_empty() { g.name.clone() } else { "${g.name}, $said" })
+        if t.ink <= 0.01 { continue }
+        zlo.mission.names.put(mut v, "name-$id", t.name[0] + wide / 2.0 * (1.0 - t.k), t.name[1], wide * t.k, .Center, true) { mut v =>
+            v.row("n", ui.Box { w: .Fixed { pt: t.room * t.k }, h: .Hug, justify: .Center }) { mut v => line(s, mut v, "t", g.name, 14.0 * t.k, zlo.kit.SANS_SEMIBOLD, p.text, t.ink) }
+            if !said.is_empty() { line(s, mut v, "said", said, 11.5 * t.k, zlo.kit.SANS_MEDIUM, zlo.mission.words.sign_ink(p, sign_of(g)), t.ink) }
+        }
+    }
+    let .Some(home) = s.games.sky.focus else { return }
+    let .Some(g) = game(s, home) else { return }
+    for m in rig.moons {
+        if m.home_id != home { continue }
+        let .Some((title, sub, sign)) = moon_words(g, m.id) else { continue }
+        let t = m.tag
+        button(mut v, .Project(m.id.clone()), t, "$title, $sub")
+        if t.ink <= 0.01 { continue }
+        zlo.mission.names.put(mut v, "name-${m.id}", if t.left { t.name[0] + wide - t.room } else { t.name[0] }, t.name[1], t.room, if t.left { .End } else { .Start }, true) { mut v =>
+            line(s, mut v, "t", title, 13.5, zlo.kit.SANS_MEDIUM, if sign is .Still { p.muted } else { p.text }, t.ink)
+            line(s, mut v, "sub", sub, 11.5, zlo.kit.SANS, if sign is .Still { p.faint } else { zlo.mission.words.sign_ink(p, sign) }, t.ink)
+        }
+    }
+}
+
+/// What the light in the middle is for, under it while there is nothing else to look at.
+fn invitation(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    if !s.games.list.is_empty() || s.games.maker.open || !s.games.read { return }
+    let lamp = s.games.sky.rig.lamp
+    v.col("first", ui.Box { w: .Fixed { pt: w }, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { top: lamp.at[1] + lamp.r + 34.0 } }) { mut v =>
+        line(s, mut v, "t", "No games yet", 18.0, zlo.kit.SANS_SEMIBOLD, s.l.p.text, 1.0)
+        line(s, mut v, "sub", "Press the light to begin one, or to add the one you are making.", 13.0, zlo.kit.SANS, s.l.p.muted, 1.0)
+    }
+    v.decorative()
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let k = s.games.sky
+    if !k.image.is_none() { v.image("floor", ui.Size { w: k.image_w, h: k.image_h }, k.image); v.decorative() } else { flat(s, mut v) }
+    names(s, mut v, w, h)
+    invitation(s, mut v, w)
+    if k.rig.lamp.r > 0.0 {
+        let clear = ui.Color.clear()
+        v.row("light", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(k.rig.lamp.at[0] - k.rig.lamp.r, 0.0), top: std.f32.max(k.rig.lamp.at[1] - k.rig.lamp.r, 0.0) } }) { mut v =>
+            v.button_box("hit", "New game", .Fixed { pt: k.rig.lamp.r * 2.0 }, .Fixed { pt: k.rig.lamp.r * 2.0 }, v.style(ui.Style {
+                bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
+            }), .Games(.Sky(.Light)))
+        }
+    }
+    v.rect("hands", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+    v.describe(0, "The game sky")
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, .. } => .Send(.Games(.Sky(.Down { x: e.x, y: e.y })))
+        .Move => .Send(.Games(.Sky(.Move { x: e.x, y: e.y, w: e.rect.w, h: e.rect.h })))
+        .Up { button: .Left } => .Send(.Games(.Sky(.Up { x: e.x, y: e.y })))
+        .Cancel => .Send(.Games(.Sky(.Cancel)))
+        .Leave => .Send(.Games(.Sky(.Leave)))
+        .Wheel { dx, dy, gliding, .. } => .Send(.Games(.Sky(.Wheel { dx, dy, gliding })))
+        .Key { key, .. } => if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt && key is .Left | .Right | .Tab | .Enter { .Send(.Games(.Sky(.Key { key, shift: e.mods.shift }))) } else { .Pass }
+        _ => .Pass
+    } }
+}

@@ -1,0 +1,69 @@
+/// Handing what the person said while playing to the agent that works on the game: the conversation the game has, or
+/// a new one on the profile that was chosen for it.
+namespace zlo.games.crew
+
+/// One message on its way. `ask` is the engine's name for what was said; empty for what was not said in the game.
+pub struct Order { pub game: str, pub ask: str, pub words: str, pub thread: str, pub profile: str, pub channel: str }
+
+/// The profile that works on a game: its own, the one chosen last, or the one that did something last.
+pub fn profile_of(s: zlo.State, game: str) -> str {
+    let all = s.mission.store.map.profiles
+    let own: Option<str> = if zlo.games.game(s, game) is .Some(g) { g.profile.clone() } else { .None }
+    for wanted in [own ?? "", s.games.agent.clone()] { if !wanted.is_empty() && all.any({ f => f.profile_id == wanted }) { return wanted.clone() } }
+    let best = ""
+    let when: i64 = -1
+    for f in all {
+        if f.profile_id == zlo.client.profile.NOVA_PROFILE_ID { continue }
+        let at = f.last_activity_at ?? 0
+        if at > when { when = at; best = f.profile_id.clone() }
+    }
+    best
+}
+
+pub fn profile_name(s: zlo.State, id: str) -> str {
+    for f in s.mission.store.map.profiles { if f.profile_id == id { return f.display_name.clone() } }
+    if id.is_empty() { "an agent" } else { id.clone() }
+}
+
+/// Sends `words` about a game to its agent.
+pub fn send(mut s: zlo.State, game: str, words: str, ask: str = "") {
+    let .Some(channel) = zlo.compose.send.channel(s) else {
+        zlo.pop.tell(mut s, zlo.pop.Toast { text: "The agent could not be reached", detail: "ZLO is not connected to its engine yet.", tone: .Bad })
+        return
+    }
+    let thread = if zlo.games.game(s, game) is .Some(g) { g.thread ?? "" } else { "" }
+    let profile = profile_of(s, game)
+    s.run("", .Games(.Hand(Order { game: game.clone(), ask: ask.clone(), words: words.clone(), thread: thread.clone(), profile, channel })))
+}
+
+/// Runs on a worker: the thread the words went to.
+pub fn hand(c: zlo.client.Client, o: Order) -> str needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let sent: Option<str> = .None
+    if !o.thread.is_empty() {
+        // A conversation that was deleted since is no reason to lose what was said.
+        try { let _ = zlo.client.threads.send_message(c, o.channel, o.thread, o.words, [])?; sent = .Some(o.thread.clone()) } catch { f => { if !f.is_not_found() { fail f.clone() } } }
+    }
+    let thread = if sent is .Some(t) { t.clone() } else {
+        let id = if o.profile.is_empty() { zlo.client.threads.create_thread(c)?.thread.thread_id.clone() } else { zlo.client.profile.create_thread(c, o.profile)?.thread_id.clone() }
+        let _ = zlo.client.threads.send_message(c, o.channel, id, o.words, [])?
+        id
+    }
+    let g = zlo.client.games.word("thread", thread)
+    if o.ask.is_empty() { let _ = zlo.client.games.act(c, o.game, "update", zlo.games.joined(g, zlo.client.games.word("profile", o.profile)))? }
+    else { let _ = zlo.client.games.act(c, o.game, "ask_taken", zlo.games.joined(zlo.games.joined(zlo.client.games.word("ask", o.ask), g), zlo.client.games.word("profile", o.profile)))? }
+    thread
+}
+
+pub fn handed(mut s: zlo.State, game: str, move got: Result<str, zlo.client.Failure>) {
+    zlo.games.studio.gave_up(mut s, "hand")
+    match move got {
+        .Ok(thread) => {
+            for i in 0..s.games.list.len() { if s.games.list[i].id == game { s.games.list[i].thread = .Some(thread.clone()) } }
+            zlo.pop.tell(mut s, zlo.pop.Toast {
+                name: "games-ask", text: "${profile_name(s, profile_of(s, game))} is on it", detail: "Play on. \"Try changes\" comes up here when it is done.", tone: .Good
+                act: .Some(("Open the conversation", .Games(.Studio(.Talk { thread }))))
+            })
+        }
+        .Err(f) => zlo.pop.tell(mut s, zlo.pop.Toast { name: "games-ask", text: "The agent did not get your words", detail: f.message.clone(), tone: .Bad })
+    }
+}

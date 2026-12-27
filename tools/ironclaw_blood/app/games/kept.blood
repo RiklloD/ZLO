@@ -1,0 +1,154 @@
+/// What is kept of a game beside its code: the variants that can be played, the moments of play that can be gone back
+/// to, and what the playtesters found.
+namespace zlo.games.kept
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+/// A line of a list that opens: its name, what is said of it, and a mark at the right.
+@inline
+fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, sub: str, mark: str, ink: ui.Color, on: bool, move send: zlo.Msg, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let l = s.l
+    let p = l.p
+    v.col(key, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        zlo.kit.row(mut v, l, "row", zlo.kit.Row { label: "$title, $sub", h: 46.0, gap: 10.0, active: on, on: .Some(p.bg) }, move send) { mut v =>
+            v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), ..ui.Box.fixed(8.0, 8.0) })
+            v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", title, zlo.mission.optics.word(p))
+                zlo.kit.line_fill(mut v, l, "s", sub, zlo.mission.optics.small(p).tint(p.muted))
+            }
+            if !mark.is_empty() { zlo.kit.line(mut v, l, "m", mark, zlo.mission.optics.small(p).tint(p.faint)) }
+        }
+        if on { v.col("open", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets { left: 10.0, right: 4.0, bottom: 10.0 } }) { mut v => body(mut v) } }
+    }
+}
+
+// ── variants ─────────────────────────────────────────────────────────────
+
+pub fn variants(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let _ = w
+    let all = x.variants()
+    let front: Option<str> = if x.player() is .Some(c) && x.runs() { .Some((c.variant ?? "").clone()) } else { .None }
+    v.col("list", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+        world(s, mut v, 0, "", "The game as it is", "", true, front == .Some(""))
+        for i in 0..all.len() { world(s, mut v, i + 1, all[i].id, all[i].label, all[i].direction, all[i].state == "ready", front == .Some(all[i].id.clone())) }
+    }
+    if all.is_empty() { zlo.games.panes.quiet(s, mut v, "why", "A variant is the same game made another way, in a working copy of its own. Play them one after the other and keep what feels right.") }
+    v.col("make", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        zlo.games.panes.heading(s, mut v, "t", if all.is_empty() { "Ask for variants" } else { "More, or parts of these together" })
+        zlo.games.panes.note(s, mut v, x, if all.is_empty() { "Weighty, arcade, and one like chess" } else { "The movement of ${all[0].label} with the hits of ${all[all.len() - 1].label}" }, msg(.MakeVariants))
+        v.row("do", ui.Box { h: .Hug }) { mut v => zlo.games.panes.press(s, mut v, "go", "Make them", msg(.MakeVariants), true, !x.note.trim().is_empty()) }
+    }
+    zlo.kit.para(mut v, l, "keys", "${zlo.client.os_words.mac_or("⌘0 to ⌘9 go", "Ctrl+0 to Ctrl+9 go")} from one to the other while you play.", zlo.mission.optics.small(p).tint(p.faint))
+}
+
+fn world(s: zlo.State, mut v: ui.View<zlo.Msg>, n: u64, id: str, label: str, direction: str, ready: bool, on: bool) {
+    let l = s.l
+    let p = l.p
+    zlo.kit.row(mut v, l, "v-$n", zlo.kit.Row { label: if on { "$label, on the screen" } else { "Play $label" }, h: if direction.is_empty() { 38.0 } else { 48.0 }, gap: 12.0, active: on, on: .Some(p.bg), disabled: !ready }, msg(.Variant { id: id.clone() })) { mut v =>
+        v.row("n", ui.Box { style: v.style(ui.Style { bg: .Some(if on { p.text } else { zlo.kit.tint(p.bg, p.text, 0.09) }), radius: 6.0 }), align: .Center, justify: .Center, ..ui.Box.fixed(22.0, 22.0) }) { mut v => zlo.kit.line(mut v, l, "t", "$n", zlo.mission.optics.small(p).tint(if on { p.bg } else { p.muted })) }
+        v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", label, zlo.mission.optics.word(p).tint(if ready { p.text } else { p.muted }))
+            if !direction.is_empty() { zlo.kit.line_fill(mut v, l, "d", direction, zlo.mission.optics.small(p).tint(p.muted)) }
+        }
+        if !ready { zlo.kit.line(mut v, l, "s", "Being made", zlo.mission.optics.small(p).tint(p.faint)) }
+    }
+}
+
+// ── moments ──────────────────────────────────────────────────────────────
+
+pub fn moments(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let all = x.moments()
+    v.row("do", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v => zlo.games.panes.press(s, mut v, "keep", "Keep the last seconds", msg(.Keep), true, x.runs(), false, zlo.kit.glyphs.FLAG) }
+    if all.is_empty() { zlo.games.panes.quiet(s, mut v, "why", "A moment holds the state it began from, every input, every event and its pictures. It plays again exactly as it was, and can become a test."); return }
+    for m in all {
+        let on = x.moment == m.id
+        let ink = if m.status == "open" { zlo.mission.optics.ember(p) } else { zlo.kit.tint(p.bg, p.text, 0.25) }
+        item(s, mut v, "m-${m.id}", m.title, "${m.scene}, ${zlo.games.words.clock(m.to - m.from)}", if m.status == "open" { "" } else { m.status }, ink, on, msg(.Moment { id: m.id.clone() })) { mut v =>
+            film(s, mut v, x.id, m, w - 14.0)
+            if !m.note.is_empty() { zlo.kit.para(mut v, l, "note", m.note, zlo.mission.optics.line(p)) }
+            if m.replay is .Some(r) {
+                zlo.kit.para(mut v, l, "how", if r.same && r.compared == "events" { "Played again, the same things happened. The game tells ZLO no state, so nothing else was compared." } else if r.same { "Played again, it came out the same." } else { "Played again, ${zlo.games.words.count(r.differs.len(), "thing")} came out differently." }, zlo.mission.optics.line(p).tint(if r.same { p.muted } else { zlo.mission.optics.ember(p) }))
+                for i in 0..std.num.min<u64>(r.differs.len(), 4) { zlo.kit.line_fill(mut v, l, "d$i", "${if r.differs[i].path.is_empty() { "Event ${r.differs[i].event}" } else { r.differs[i].path }}: ${r.differs[i].before.text}, now ${r.differs[i].now.text}", l.mono().sized(11.5).tint(p.muted)) }
+            }
+            if m.proof is .Some(t) { zlo.kit.line_fill(mut v, l, "test", "Test: $t", zlo.mission.optics.small(p).tint(p.muted)) }
+            v.row("a", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                if m.restores { zlo.games.panes.press(s, mut v, "again", "Play it again", msg(.Again_ { id: m.id.clone() }), true, true, false, zlo.kit.glyphs.PLAY) }
+                if m.status == "open" { zlo.games.panes.press(s, mut v, "fixed", "It is fixed", msg(.Done { what: "moment", id: m.id.clone(), status: "fixed" })) }
+            }
+            v.row("b", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                zlo.games.panes.soft(s, mut v, "fix", "Ask to fix it", msg(.Tell { words: "In the game `${x.id}`, look at the moment `${m.id}` (\"${m.title}\"${if m.note.is_empty() { "" } else { ": ${m.note}" }}). Find out why it happens with action=moment, action=replay and action=events, fix it, play the moment again, and say what you changed with action=ready moment=${m.id}." }))
+                if m.proof is .None { zlo.games.panes.soft(s, mut v, "test", "Make it a test", msg(.Tell { words: "In the game `${x.id}`, make a test of the moment `${m.id}` (\"${m.title}\"): zlo_game action=moment_test with what must hold at its end or must never happen in it. If it should fail until something is fixed, say so." })) }
+            }
+        }
+    }
+}
+
+/// A moment's pictures in a row, the first and the last among them.
+fn film(s: zlo.State, mut v: ui.View<zlo.Msg>, game: str, m: zlo.client.games.Moment, w: f32) {
+    if m.film.is_empty() { return }
+    let n = std.num.min<u64>(m.film.len(), 3)
+    let each = std.f32.floor((w - (n - 1).to_f32() * 6.0) / n.to_f32())
+    v.row("film", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        for i in 0..n {
+            let f = m.film[if n == 1 { 0 } else { i * (m.film.len() - 1) / (n - 1) }]
+            still(s, mut v, "f$i", zlo.games.picture_key(game, f.path), each)
+        }
+    }
+}
+
+/// A picture `w` wide, or the plate it will lie on.
+pub fn still(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, image: str, w: f32) {
+    let p = s.l.p
+    let got = zlo.images.get(s, image)
+    let h = if got is .Some((_, iw, ih)) { std.f32.round(w * ih.to_f32() / std.num.max<u64>(iw, 1).to_f32()) } else { std.f32.round(w * 9.0 / 16.0) }
+    v.stack(key, ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.tint(p.bg, p.text, 0.07)), radius: 6.0, clip_children: true }), ..ui.Box.fixed(w, std.f32.min(h, w * 1.4)) }) { mut v => if got is .Some((id, _, _)) { v.image("i", ui.Size { w, h }, id) } }
+    v.decorative()
+}
+
+// ── playtests ────────────────────────────────────────────────────────────
+
+pub fn findings(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let _ = w
+    v.row("send", ui.Box { h: .Hug, gap: 4.0, align: .Center }) { mut v => zlo.games.clock.word(s, mut v, "who", "Send a playtester", "Who plays", .Tester) }
+    let all = x.findings()
+    if all.is_empty() { zlo.games.panes.quiet(s, mut v, "why", "A playtester plays your game by itself and comes back with what it found: each finding has the moment it happened in, the steps to it, and what could be done."); return }
+    for open in [true, false] {
+        for f in all {
+            if (f.status == "open") != open { continue }
+            let ink = if !open { zlo.kit.tint(p.bg, p.text, 0.25) } else { match f.severity { "blocker" => zlo.mission.optics.crimson(p), "serious" => zlo.mission.optics.ember(p), _ => p.muted } }
+            item(s, mut v, "f-${f.id}", f.title, "${f.severity}${if f.kind.is_empty() { "" } else { ", ${f.kind}" }}", if open { "" } else { f.status }, ink, x.finding == f.id, msg(.Finding { id: f.id.clone() })) { mut v =>
+                if !f.what.is_empty() { zlo.kit.para(mut v, l, "what", f.what, zlo.mission.optics.line(p)) }
+                for i in 0..f.steps.len() { zlo.kit.para(mut v, l, "s$i", "${i + 1}. ${f.steps[i]}", zlo.mission.optics.line(p).tint(p.muted)) }
+                for i in 0..f.evidence.len() { zlo.kit.para(mut v, l, "e$i", f.evidence[i], zlo.mission.optics.small(p).tint(p.muted)) }
+                if !f.proposal.is_empty() { zlo.kit.para(mut v, l, "p", "Could be done: ${f.proposal}", zlo.mission.optics.line(p)) }
+                v.row("a", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                    if f.moment is .Some(m) { zlo.games.panes.press(s, mut v, "see", "See it", msg(.Again_ { id: m.clone() }), true, true, false, zlo.kit.glyphs.PLAY) }
+                    if open {
+                        zlo.games.panes.press(s, mut v, "fix", "Ask to fix it", msg(.Tell { words: "In the game `${x.id}`, fix the finding `${f.id}`: ${f.title}. ${f.what} ${f.proposal}\n\nLook at it first (action=findings${if f.moment is .Some(m) { ", action=replay moment=$m" } else { "" }}), then change the code, check it, mark it with action=finding_resolve id=${f.id}, and say what you changed with action=ready." }))
+                        zlo.games.panes.soft(s, mut v, "no", "It is fine", msg(.Done { what: "finding", id: f.id.clone(), status: "dismissed" }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn brief(game: str, who: str) -> str {
+    "Playtest the game `$game` as $who.\n\nRead zlo_game action=guide topic=playtest first. Play it yourself with action=play and action=input, look with action=shot and action=events, and go on for at least ten minutes of play or until you have seen everything you can reach. Keep the moment of everything you find (action=capture) and write each down with action=finding_add: how bad it is, the steps to it, the evidence, and what could be done. Change nothing in the game. End with the three things that matter most."
+}
+
+/// Sends the playtester of line `ix`; the last line asks for all of them, each night.
+pub fn send_tester(mut s: zlo.State, ix: u64) {
+    let .Some(x) = s.games.open else { return }
+    let game = x.id.clone()
+    let all = zlo.games.panes.TESTERS
+    if ix < all.len() { zlo.games.crew.send(mut s, game, brief(game, all[ix].1)); return }
+    let whom = std.text.join([t.1.clone() for t in all], "; then as ")
+    zlo.games.crew.send(mut s, game, "Set up a nightly playtest of the game `$game`: a routine that runs every night at 03:00, by itself, with this task:\n\n${brief(game, whom)}\n\nSay when it runs next.")
+}

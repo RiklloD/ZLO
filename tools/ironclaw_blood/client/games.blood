@@ -1,0 +1,480 @@
+/// Games under development on the engine's computer (`ironclaw_game`): the list, one game with everything that runs,
+/// its live picture, and what is done to it. The two documents wait for something new, so nobody asks on a clock.
+///
+/// The engine's contract is `docs/internal/reborn/contracts/game-bridge.md`.
+namespace zlo.client.games
+
+priv const PATH: str = "/api/webchat/v2/games"
+/// The engine answers within twenty seconds whether or not something is new.
+priv const WAITS_MS: u64 = 45_000
+/// A simulation of many matches, a build before the first launch.
+priv const LONG_MS: u64 = 1_260_000
+
+// ── the list ─────────────────────────────────────────────────────────────
+
+@derive(std.Json, std.Eq)
+pub struct GameList { pub rev: u64 = 0, pub same: bool = false, pub games: Vec<Game> = [] }
+
+/// A game as a planet: what runs, and what stands round it.
+@derive(std.Json, std.Eq)
+pub struct Game {
+    pub id: str
+    pub name: str = ""
+    pub engine: str = "web"
+    pub dir: str = ""
+    /// Its folder is still where it was.
+    pub there: bool = true
+    /// The agent that works on it.
+    pub profile: Option<str> = .None
+    pub thread: Option<str> = .None
+    pub added_at: i64 = 0
+    pub last_played: Option<i64> = .None
+    pub live: Option<Pulse> = .None
+    pub counts: Counts = Counts {}
+    pub variants: Vec<Variant> = []
+    pub moments: Vec<Moment> = []
+    pub findings: Vec<Finding> = []
+}
+
+/// What the list knows of a game that runs.
+@derive(std.Json, std.Eq)
+pub struct Pulse {
+    pub state: str = "resting"
+    pub fps: Option<f64> = .None
+    pub scene: Option<str> = .None
+    pub clients: u64 = 0
+    pub ready: Option<Ready> = .None
+    pub asks: Vec<Ask> = []
+    pub errors: u64 = 0
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct Counts { pub moments: u64 = 0, pub open_moments: u64 = 0, pub findings: u64 = 0, pub variants: u64 = 0, pub rules_in_doubt: u64 = 0 }
+
+/// What the person wants of a game, on its way to an agent: `prompt` is the whole message.
+@derive(std.Json, std.Eq)
+pub struct Ask { pub id: str, pub game: str = "", pub text: str = "", pub prompt: str = "", pub moment: Option<str> = .None, pub wall: i64 = 0 }
+
+/// An agent's change that waits to be tried.
+@derive(std.Json, std.Eq)
+pub struct Ready { pub id: str, pub note: str = "", pub moment: Option<str> = .None, pub variant: Option<str> = .None, pub wall: i64 = 0 }
+
+// ── one game ─────────────────────────────────────────────────────────────
+
+@derive(std.Json, std.Eq)
+pub struct GameDocument {
+    pub ok: bool = true
+    pub rev: u64 = 0
+    pub same: bool = false
+    pub error: str = ""
+    pub message: str = ""
+    pub game: Option<Game> = .None
+    pub live: Option<Live> = .None
+    /// What lies in files; none while that is as it was.
+    pub project: Option<Project> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct Live {
+    pub clients: Vec<Player> = []
+    /// The one on screen.
+    pub front: Option<str> = .None
+    pub events: Vec<Event> = []
+    pub logs: Vec<LogLine> = []
+    pub ready: Option<Ready> = .None
+    pub asks: Vec<Ask> = []
+    /// Two players' worlds have come apart.
+    pub diverged: Option<Diverged> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct Diverged { pub frame: Option<u64> = .None, pub clients: Vec<str> = [], pub text: str = "" }
+
+/// One running copy of a game: a player's, or a variant's.
+@derive(std.Json, std.Eq)
+pub struct Player {
+    pub id: str
+    pub state: str = "starting"
+    pub variant: Option<str> = .None
+    pub url: Option<str> = .None
+    pub headless: bool = false
+    pub engine: Option<str> = .None
+    pub scene: str = ""
+    /// What it can do beyond being seen: `pause`, `step`, `snapshot`, `pick`…
+    pub caps: Vec<str> = []
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub seed: Option<u64> = .None
+    /// Its own clock, in milliseconds, and how far back the recording goes.
+    pub at: f64 = 0.0
+    pub from: f64 = 0.0
+    /// When it was started, by the wall clock: a moment kept before belongs to another play.
+    pub since: i64 = 0
+    pub frame: u64 = 0
+    pub speed: f64 = 1.0
+    pub fps: f64 = 0.0
+    pub draws: Option<f64> = .None
+    pub triangles: Option<f64> = .None
+    pub entities: Option<f64> = .None
+    pub memory_mb: Option<f64> = .None
+    /// The last frames, in milliseconds each.
+    pub frames: Vec<f32> = []
+    pub params: Vec<Param> = []
+    pub selection: Option<Selection> = .None
+    pub network: Option<Network> = .None
+    /// The number of its newest picture.
+    pub picture: u64 = 0
+}
+
+pub fn Player.can(c: Player, what: str) -> bool { c.caps.contains(what) }
+pub fn Player.runs(c: Player) -> bool { c.state is "playing" | "paused" | "replaying" }
+
+@derive(std.Json, std.Eq, Copy)
+pub struct Network { pub latency_ms: f64 = 0.0, pub jitter_ms: f64 = 0.0, pub loss: f64 = 0.0, pub offline: bool = false }
+
+/// A number (or a colour, a switch, a choice) of the game that can be turned while it runs.
+@derive(std.Json, std.Eq)
+pub struct Param {
+    pub name: str
+    pub group: str = ""
+    pub label: str = ""
+    pub value: zlo.client.Json = zlo.client.Json {}
+    /// What the source says.
+    pub default: zlo.client.Json = zlo.client.Json {}
+    pub min: Option<f64> = .None
+    pub max: Option<f64> = .None
+    pub step: Option<f64> = .None
+    pub unit: str = ""
+    pub kind: str = "number"
+    pub choices: Vec<zlo.client.Json> = []
+}
+
+pub fn Param.number(p: Param) -> f64 { p.value.read<f64>() ?? 0.0 }
+pub fn Param.was(p: Param) -> f64 { p.default.read<f64>() ?? 0.0 }
+pub fn Param.turned(p: Param) -> bool { p.value != p.default }
+/// How far it may go: as the game says, else round its default.
+pub fn Param.reach(p: Param) -> (f64, f64) {
+    let was = p.was()
+    let far = std.f64.max(std.f64.abs(was), 1.0)
+    (p.min ?? std.f64.min(0.0, was - far), p.max ?? (was + far))
+}
+
+/// What the person points at: one thing, or everything in a region of the picture.
+@derive(std.Json, std.Eq)
+pub struct Selection {
+    pub kind: str = "entity"
+    pub scene: Option<str> = .None
+    pub at: Option<f64> = .None
+    pub entities: Vec<Entity> = []
+}
+
+/// Something in the game, as the game knows it.
+@derive(std.Json, std.Eq)
+pub struct Entity {
+    pub id: str = ""
+    @std.Json(rename: "type") pub kind: str = ""
+    pub name: str = ""
+    /// Where it is on the picture: left, top, width, height, each a part of it.
+    pub box: Vec<f64> = []
+    pub texture: Option<str> = .None
+    pub animation: Option<str> = .None
+    pub source: Option<str> = .None
+    pub likely_files: Vec<str> = []
+    pub state: zlo.client.Json = zlo.client.Json {}
+}
+
+@derive(std.Json, std.Eq)
+pub struct Event { pub at: f64 = 0.0, pub kind: str = "", pub text: str = "", pub level: str = "", pub client: str = "", pub wall: i64 = 0 }
+
+@derive(std.Json, std.Eq)
+pub struct LogLine { pub wall: i64 = 0, pub from: str = "", pub text: str = "" }
+
+// ── what lies in the game's files ────────────────────────────────────────
+
+@derive(std.Json, std.Eq)
+pub struct Project {
+    pub manifest: Option<Manifest> = .None
+    /// Why `zlo/game.json` cannot be read.
+    pub problem: Option<str> = .None
+    pub moments: Vec<Moment> = []
+    pub findings: Option<Vec<Finding>> = .None
+    pub variants: Option<Vec<Variant>> = .None
+    pub labs: Vec<LabHead> = []
+    pub design: Option<Design> = .None
+    pub art: Option<Art> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct Manifest {
+    pub name: Option<str> = .None
+    pub engine: str = "web"
+    pub launch: Vec<Launch> = []
+    pub simulate: Option<str> = .None
+    @std.Json(rename: "test") pub proof: Option<str> = .None
+    pub budgets: Budgets = Budgets {}
+    pub record_seconds: u64 = 60
+    pub scenes: Vec<str> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct Launch { pub name: str = "", pub command: Option<str> = .None, pub url: Option<str> = .None, pub server: Option<str> = .None, pub hot_reload: bool = true }
+
+@derive(std.Json, std.Eq, Copy)
+pub struct Budgets {
+    pub frame_ms_p95: Option<f64> = .None
+    pub frame_ms_worst: Option<f64> = .None
+    pub draw_calls: Option<f64> = .None
+    pub entities: Option<f64> = .None
+    pub memory_mb: Option<f64> = .None
+    pub texture_mb: Option<f64> = .None
+    pub triangles: Option<f64> = .None
+}
+
+/// A piece of play that was kept: the state it began from, every input, every event, pictures.
+@derive(std.Json, std.Eq)
+pub struct Moment {
+    pub id: str
+    pub title: str = ""
+    pub note: str = ""
+    /// `open`, `fixed`, `kept`…
+    pub status: str = "open"
+    pub wall: i64 = 0
+    pub scene: str = ""
+    pub from: f64 = 0.0
+    pub to: f64 = 0.0
+    pub inputs: u64 = 0
+    pub events: u64 = 0
+    @std.Json(rename: "test") pub proof: Option<str> = .None
+    pub film: Vec<Still> = []
+    pub build: Option<str> = .None
+    pub replay: Option<Replayed> = .None
+    /// The game can go back to it.
+    pub restores: bool = false
+}
+
+@derive(std.Json, std.Eq)
+pub struct Still { pub at: f64 = 0.0, pub path: str = "" }
+
+@derive(std.Json, std.Eq)
+pub struct Replayed { pub wall: i64 = 0, pub build: Option<str> = .None, pub same: bool = false, pub compared: str = "state", pub differs: Vec<Differs> = [] }
+
+/// One thing that came out otherwise when a moment was played again: a value by its path, or how
+/// often a kind of event came.
+@derive(std.Json, std.Eq)
+pub struct Differs { pub path: str = "", pub event: str = "", pub before: zlo.client.Json = zlo.client.Json {}, pub now: zlo.client.Json = zlo.client.Json {} }
+
+@derive(std.Json, std.Eq)
+pub struct Finding {
+    pub id: str
+    pub title: str = ""
+    pub severity: str = "minor"
+    pub kind: str = ""
+    pub what: str = ""
+    pub steps: Vec<str> = []
+    pub evidence: Vec<str> = []
+    pub proposal: str = ""
+    pub moment: Option<str> = .None
+    pub by: str = ""
+    pub status: str = "open"
+    pub wall: i64 = 0
+}
+
+@derive(std.Json, std.Eq)
+pub struct Variant {
+    pub id: str
+    pub label: str = ""
+    pub direction: str = ""
+    pub path: Option<str> = .None
+    pub branch: Option<str> = .None
+    pub state: str = "ready"
+    pub wall: i64 = 0
+    pub running: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct LabHead { pub id: str, pub title: str = "", pub question: str = "", pub wall: i64 = 0, pub runs: u64 = 0, pub candidates: u64 = 0, pub headline: str = "" }
+
+@derive(std.Json, std.Eq)
+pub struct Design { pub sections: Vec<Section> = [], pub rules: Vec<Rule> = [], pub decisions: Vec<Decision> = [] }
+@derive(std.Json, std.Eq)
+pub struct Section { pub name: str = "", pub text: str = "" }
+@derive(std.Json, std.Eq)
+pub struct Rule {
+    pub id: str = ""
+    pub section: str = ""
+    pub text: str = ""
+    /// `intended`, `implemented` or `experimental`.
+    pub status: str = "intended"
+    pub files: Vec<str> = []
+    pub proofs: Vec<str> = []
+    /// A file that holds it has changed since somebody confirmed it, and which.
+    pub in_doubt: bool = false
+    pub changed: Vec<str> = []
+}
+@derive(std.Json, std.Eq)
+pub struct Decision { pub wall: i64 = 0, pub text: str = "", pub why: str = "" }
+
+@derive(std.Json, std.Eq)
+pub struct Art {
+    pub palettes: Vec<ArtColors> = []
+    pub references: Vec<zlo.client.Json> = []
+    pub proportions: str = ""
+    pub lighting: str = ""
+    pub typography: str = ""
+    pub animation: str = ""
+    pub sound: str = ""
+    pub avoid: str = ""
+}
+@derive(std.Json, std.Eq)
+pub struct ArtColors { pub name: str = "", pub colors: Vec<str> = [] }
+
+// ── the balancing laboratory ─────────────────────────────────────────────
+
+@derive(std.Json, std.Eq)
+pub struct Lab {
+    pub id: str
+    pub title: str = ""
+    pub question: str = ""
+    pub wall: i64 = 0
+    pub runs: u64 = 0
+    pub headline: str = ""
+    pub results: Vec<LabResult> = []
+    pub caution: str = ""
+}
+
+/// What the matches of one candidate add up to; the first is the game as it stands.
+@derive(std.Json, std.Eq)
+pub struct LabResult {
+    pub name: str = ""
+    pub note: str = ""
+    pub matches: u64 = 0
+    pub draws: f64 = 0.0
+    pub seats: Vec<Rate> = []
+    pub picks: Vec<Rate> = []
+    pub pairs: Vec<Rate> = []
+    pub numbers: Map<str, Option<Spread>> = Map.new()
+    pub warnings: Vec<LabWarning> = []
+    pub against: Option<Against> = .None
+}
+@derive(std.Json, std.Eq)
+pub struct Rate {
+    pub name: str = ""
+    pub seen: u64 = 0
+    pub pick_rate: f64 = 0.0
+    pub win_rate: f64 = 0.0
+    pub low: f64 = 0.0
+    pub high: f64 = 0.0
+    pub synergy: f64 = 0.0
+    pub advantage: f64 = 0.0
+}
+@derive(std.Json, std.Eq)
+pub struct Spread { pub n: u64 = 0, pub mean: f64 = 0.0, pub min: f64 = 0.0, pub max: f64 = 0.0, pub p10: f64 = 0.0, pub p50: f64 = 0.0, pub p90: f64 = 0.0, pub bars: Vec<u64> = [] }
+@derive(std.Json, std.Eq)
+pub struct LabWarning { pub kind: str = "", pub name: str = "", pub text: str = "" }
+@derive(std.Json, std.Eq)
+pub struct Against { pub changed_nothing: bool = false, pub picks: Vec<Moved> = [], pub numbers: Map<str, f64> = Map.new() }
+@derive(std.Json, std.Eq)
+pub struct Moved { pub name: str = "", pub by: f64 = 0.0 }
+
+// ── answers of single actions ────────────────────────────────────────────
+
+/// How the last seconds ran.
+@derive(std.Json, std.Eq)
+pub struct Profile {
+    pub frames: u64 = 0
+    pub fps: f64 = 0.0
+    pub frame_ms: FrameTimes = FrameTimes {}
+    pub draw_calls: Option<f64> = .None
+    pub triangles: Option<f64> = .None
+    pub entities: Option<f64> = .None
+    pub memory_mb: Option<f64> = .None
+    pub texture_mb: Option<f64> = .None
+    pub memory_grew_mb: Option<f64> = .None
+    pub parts: Vec<Part> = []
+    pub spikes: Vec<Spike> = []
+}
+@derive(std.Json, std.Eq, Copy)
+pub struct FrameTimes { pub mean: f64 = 0.0, pub p50: f64 = 0.0, pub p95: f64 = 0.0, pub p99: f64 = 0.0, pub worst: f64 = 0.0 }
+@derive(std.Json, std.Eq)
+pub struct Part { pub name: str = "", pub ms: f64 = 0.0 }
+@derive(std.Json, std.Eq)
+pub struct Spike { pub at: f64 = 0.0, pub ms: f64 = 0.0, pub entities: Option<f64> = .None, pub events: Vec<Event> = [] }
+@derive(std.Json, std.Eq)
+pub struct Held { pub name: str = "", pub most: f64 = 0.0, pub is: Option<f64> = .None, pub holds: Option<bool> = .None }
+@derive(std.Json, std.Eq)
+pub struct Measured { pub profile: Profile = Profile {}, pub budgets: Vec<Held> = [] }
+
+/// A picture, a model, a sound of the game, and where it is from.
+@derive(std.Json, std.Eq)
+pub struct Asset {
+    pub path: str
+    pub kind: str = ""
+    pub bytes: u64 = 0
+    pub w: Option<u32> = .None
+    pub h: Option<u32> = .None
+    pub seconds: Option<f64> = .None
+    pub frames: Option<u32> = .None
+    pub texture_mb: Option<f64> = .None
+    pub used_by: Vec<str> = []
+    pub origin: Origin = Origin {}
+}
+@derive(std.Json, std.Eq)
+pub struct Origin { pub origin: str = "", pub license: str = "", pub author: str = "", pub url: str = "", pub note: str = "" }
+
+/// What starting a game came to.
+@derive(std.Json, std.Eq)
+pub struct Started { pub clients: Vec<str> = [], pub open: Vec<str> = [], pub next: str = "" }
+
+// ── the calls ────────────────────────────────────────────────────────────
+
+/// The games, once something of them is newer than `after`; at once for 0.
+pub fn games(c: zlo.client.Client, after: u64) -> GameList needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.decode<GameList>(c.call(.Get, "$PATH?after=$after", "", WAITS_MS)?)?
+}
+
+/// One game, as `games`.
+pub fn game(c: zlo.client.Client, id: str, after: u64) -> GameDocument needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.decode<GameDocument>(c.call(.Get, "$PATH/${zlo.client.seg(id)}?after=$after", "", WAITS_MS)?)?
+}
+
+@derive(std.Json)
+priv struct FrameAnswer { ok: bool = false, frame: Option<Sent> = .None }
+@derive(std.Json)
+priv struct Sent { seq: u64, width: u32, height: u32, data: str }
+
+/// One picture of a running game.
+pub struct Frame { pub seq: u64, pub w: u32, pub h: u32, pub bytes: Vec<u8> }
+
+/// The newest picture of `client` once it is newer than `after`; none when the game drew nothing new for a while.
+pub fn frame(c: zlo.client.Client, id: str, client: str, after: u64) -> Option<Frame> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let who = if client.is_empty() { "" } else { "&client=${zlo.client.seg(client)}" }
+    let got: FrameAnswer = zlo.client.decode<FrameAnswer>(c.call(.Get, "$PATH/${zlo.client.seg(id)}/frame?after=$after$who", "", WAITS_MS)?)?
+    let .Some(f) = got.frame else { return .None }
+    let bytes = std.enc.base64_decode_vec(f.data, .Standard) catch { _ => fail zlo.client.Failure.decode("the picture is no base64") }
+    .Some(Frame { seq: f.seq, w: f.width, h: f.height, bytes })
+}
+
+/// A picture or a sound out of the game's folder.
+pub fn file(c: zlo.client.Client, id: str, path: str) -> Vec<u8> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.call(.Get, "$PATH/${zlo.client.seg(id)}/file?path=${zlo.client.seg(path)}", "", 60_000)?
+}
+
+@derive(std.Json)
+priv struct Verdict { ok: bool = true, error: str = "", message: str = "" }
+
+/// Does `action` to a game. `fields` is the rest of the request, `"\"name\":…"` pairs without braces. An action the
+/// engine refused is a failure with its code: `confirm_launch` holds the command the person has to allow first.
+pub fn act(c: zlo.client.Client, game: str, action: str, fields: str, long: bool = false) -> Vec<u8> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let rest = if fields.is_empty() { "" } else { ",$fields" }
+    let of = if game.is_empty() { "" } else { ",\"game\":${std.json.encode(game)}" }
+    let body = "{\"action\":${std.json.encode(action)}$of$rest}"
+    let bytes = c.call(.Post, "$PATH/act", body, if long { LONG_MS } else { 90_000 })?
+    let said = zlo.client.decode<Verdict>(bytes)?
+    if !said.ok { fail zlo.client.Failure { kind: .Api, message: said.message.clone(), status: 200u16, code: said.error.clone() } }
+    bytes
+}
+
+/// `"name":value` for `act`: a word, a number, a switch.
+pub fn word(name: str, value: str) -> str { "${std.json.encode(name)}:${std.json.encode(value)}" }
+pub fn number(name: str, value: f64) -> str { "${std.json.encode(name)}:${std.json.encode(value)}" }
+pub fn yes(name: str, value: bool) -> str { "${std.json.encode(name)}:$value" }

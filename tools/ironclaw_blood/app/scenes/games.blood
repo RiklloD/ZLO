@@ -1,0 +1,224 @@
+/// Made-up games for the pictures of the game sky and the studio: `games`, `games-near`, `games-new`, `games-play`,
+/// `games-point`, `games-feel`, `games-variants`, `games-moments`, `games-findings`, `games-lab`, `games-design`,
+/// `games-art`, `games-speed`, `games-players`, `games-about`, `games-rest`. With `-light` at the end by day.
+namespace zlo.scenes.games
+
+/// 27 December 2026, 12:00 UTC.
+priv const NOW: i64 = 1_798_372_800_000
+
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    if name != "games" && !name.starts_with("games-") { return false }
+    let light = name.ends_with("-light")
+    let what = if light { name[..name.len() - 6].clone() } else { name.clone() }
+    if light { s.prefs.scheme = "light"; s.l = s.look_now() }
+    s.page = .Games
+    s.wall_ms = NOW
+    s.games.read = true
+    s.mission.store.map.profiles = [zlo.client.mission.MapProfile { profile_id: "field", display_name: "Game workshop" }]
+    s.games.list = sky()
+    zlo.games.sky.changed(mut s)
+    match what {
+        "games" => {}
+        "games-near" => zlo.games.sky.enter(mut s, "game-ember")
+        "games-none" => { s.games.list = []; zlo.games.sky.changed(mut s) }
+        "games-new" => {
+            s.games.maker = zlo.games.maker.Part { open: true, name: "Tide Runner", dir: "/home/you/Games", idea: "You surf the front of a wave that swallows a drowned city" }
+        }
+        _ => return studio(mut s, what[6..].clone())
+    }
+    true
+}
+
+fn studio(mut s: zlo.State, what: str) -> bool {
+    let pane: zlo.games.studio.Pane = match what {
+        "play" | "point" | "wide" | "rest" | "events" => .Point, "feel" => .Feel, "variants" => .Variants, "moments" => .Moments, "findings" => .Findings, "lab" => .Lab
+        "design" => .Design, "art" => .Art, "speed" => .Speed, "players" => .Players, "about" => .About, _ => return false
+    }
+    let x = zlo.games.studio.Studio { id: "game-ember", read: true, pane, project: .Some(project()) }
+    if what != "rest" { x.live = .Some(live(what)) }
+    if what == "wide" { x.wide = true }
+    if what == "events" { x.under = .Events }
+    if what == "point" { x.tool = .Point; x.line = "Should flinch when it is hit this hard" }
+    if what == "feel" { x.turned.insert("Impact.hitstop", "95"); x.turned.insert("Player.speed", "340") }
+    if what == "moments" { x.moment = "m-1" }
+    if what == "findings" { x.finding = "f-1" }
+    if what == "lab" { x.lab = .Some(lab()) }
+    if what == "speed" { x.measured = .Some(measured()) }
+    if what == "art" { x.assets = .Some(assets()) }
+    if what == "players" { x.net = zlo.client.games.Network { latency_ms: 100.0, loss: 0.02 } }
+    x.screen.w = 1280
+    x.screen.h = 720
+    s.games.open = .Some(move x)
+    if what != "rest" { zlo.games.screen.put(mut s, "games-scene", arena(640, 360)) }
+    true
+}
+
+fn sky() -> Vec<zlo.client.games.Game> {
+    [
+        zlo.client.games.Game {
+            id: "game-ember", name: "Ember Keep", engine: "web", dir: "/home/you/Games/ember-keep", profile: .Some("field"), thread: .Some("t-1"), last_played: .Some(NOW - 240_000)
+            live: .Some(zlo.client.games.Pulse { state: "playing", fps: .Some(60.0), clients: 1 }), counts: zlo.client.games.Counts { moments: 7, open_moments: 2, findings: 3, variants: 3, rules_in_doubt: 1 }
+            variants: variants(), moments: moments(), findings: findings()
+        }
+        zlo.client.games.Game {
+            id: "game-tide", name: "Tide Runner", engine: "godot", dir: "/home/you/Games/tide-runner", last_played: .Some(NOW - 86_400_000)
+            live: .Some(zlo.client.games.Pulse { state: "resting", ready: .Some(zlo.client.games.Ready { id: "r-1", note: "The wave breaks later, so the second jump is always possible" }) })
+            counts: zlo.client.games.Counts { moments: 3, open_moments: 1, variants: 1 }, variants: [zlo.client.games.Variant { id: "slow", label: "Slow water", state: "preparing" }]
+        }
+        zlo.client.games.Game { id: "game-lamp", name: "Lamplighter", engine: "bevy", dir: "/home/you/Games/lamplighter", counts: zlo.client.games.Counts { moments: 1, findings: 1 }, findings: [zlo.client.games.Finding { id: "f-9", title: "The last lamp cannot be reached", severity: "blocker" }] }
+        zlo.client.games.Game { id: "game-pawn", name: "Pawns at Noon", engine: "web", dir: "/home/you/Games/pawns", counts: zlo.client.games.Counts { moments: 2 } }
+        zlo.client.games.Game { id: "game-moss", name: "Mosswork", engine: "unity", dir: "/home/you/Games/mosswork" }
+    ]
+}
+
+fn variants() -> Vec<zlo.client.games.Variant> {
+    [
+        zlo.client.games.Variant { id: "weighty", label: "Weighty", direction: "Heavier, with more momentum", state: "ready" }
+        zlo.client.games.Variant { id: "arcade", label: "Arcade", direction: "Fast, with hits that are larger than life", state: "ready" }
+        zlo.client.games.Variant { id: "duel", label: "Duel", direction: "Slow and exact: one mistake decides", state: "preparing" }
+    ]
+}
+
+fn moments() -> Vec<zlo.client.games.Moment> {
+    [
+        zlo.client.games.Moment { id: "m-1", title: "The slam lands a beat late", note: "The ground shakes before the hammer is down.", scene: "Arena, wave 3", from: 61_200.0, to: 73_900.0, inputs: 41, events: 18, wall: NOW - 400_000, restores: true, replay: .Some(zlo.client.games.Replayed { same: false, differs: [zlo.client.games.Differs { path: "player.hp", before: zlo.client.Json { text: "34" }, now: zlo.client.Json { text: "51" } }] }) }
+        zlo.client.games.Moment { id: "m-2", title: "Dodged through the brute", scene: "Arena, wave 4", from: 88_000.0, to: 95_500.0, inputs: 22, wall: NOW - 90_000, restores: true, proof: .Some("zlo/tests/dodged-through.test.json") }
+        zlo.client.games.Moment { id: "m-3", title: "Two arrows, one hit", status: "fixed", scene: "Arena, wave 2", from: 31_000.0, to: 38_000.0, restores: true }
+    ]
+}
+
+fn findings() -> Vec<zlo.client.games.Finding> {
+    [
+        zlo.client.games.Finding { id: "f-1", title: "Archers beyond the frame decide wave 5", severity: "serious", kind: "unfair", what: "Two archers shoot from where the player cannot see them.", steps: ["Reach wave 5", "Stand in the left corner", "Wait three seconds"], evidence: ["6 of 20 runs ended there"], proposal: "Keep archers inside the frame until they have shot once.", moment: .Some("m-1") }
+        zlo.client.games.Finding { id: "f-2", title: "Nothing says that there is a hammer", severity: "minor", kind: "confusing" }
+        zlo.client.games.Finding { id: "f-3", title: "R restarts in the middle of a fight", severity: "minor", kind: "frustrating" }
+    ]
+}
+
+fn param(name: str, label: str, value: str, min: f64, max: f64, step: f64, unit: str) -> zlo.client.games.Param {
+    let group = name[..std.text.find(name, ".") ?? 0].clone()
+    zlo.client.games.Param { name: name.clone(), group, label: label.clone(), value: zlo.client.Json { text: value.clone() }, default: zlo.client.Json { text: value.clone() }, min: .Some(min), max: .Some(max), step: .Some(step), unit: unit.clone() }
+}
+
+fn player(id: str, state: str) -> zlo.client.games.Player {
+    let frames: Vec<f32> = []
+    for i in 0u64..120 { frames.push(if i == 47 { 38.0 } else if i == 48 { 21.0 } else { 6.0 + (i * 7 % 5).to_f32() }) }
+    zlo.client.games.Player {
+        id: id.clone(), state: state.clone(), scene: "Arena, wave 3", caps: ["pause", "step", "snapshot", "restore", "pick", "tune"], w: 1280, h: 720, at: 74_350.0, from: 14_350.0, frame: 4461, fps: 60.0
+        draws: .Some(184.0), entities: .Some(7.0), frames
+        params: [
+            param("Player.speed", "Speed", "300", 0.0, 700.0, 1.0, "px/s"), param("Player.friction", "Friction", "12", 0.0, 30.0, 0.5, "")
+            param("Impact.hitstop", "Hitstop", "55", 0.0, 220.0, 1.0, "ms"), param("Impact.shake", "Camera shake", "7", 0.0, 30.0, 0.5, "px"), param("Impact.sparks", "Sparks", "12", 0.0, 60.0, 1.0, "")
+            param("Hammer.windup", "Wind-up", "260", 0.0, 700.0, 5.0, "ms"), param("Hammer.damage", "Damage", "48", 0.0, 140.0, 1.0, "")
+        ]
+    }
+}
+
+fn event(at: f64, kind: str, text: str, level: str = "info") -> zlo.client.games.Event { zlo.client.games.Event { at, kind: kind.clone(), text: text.clone(), level: level.clone(), client: "p1" } }
+
+fn live(what: str) -> zlo.client.games.Live {
+    let one = player("p1", if what == "point" { "paused" } else { "playing" })
+    if what == "point" {
+        one.selection = .Some(zlo.client.games.Selection { entities: [zlo.client.games.Entity {
+            id: "3", kind: "brute", name: "Brute 3", box: [0.555, 0.30, 0.095, 0.17], source: .Some("src/rules.js")
+            state: zlo.client.Json { text: "{\"health\":124,\"doing\":\"about to strike\",\"velocity\":[0,0],\"x\":770,\"y\":276}" }
+        }] })
+    }
+    let clients: Vec<zlo.client.games.Player> = [one]
+    if what == "players" { clients.push(player("p2", "playing")); clients.push(player("p3", "paused")) }
+    zlo.client.games.Live {
+        clients, front: .Some("p1")
+        events: [
+            event(16_200.0, "wave", "Wave 2"), event(21_900.0, "attack", "The player swings the hammer"), event(22_160.0, "hit", "The player hits Grunt 1 for 48"), event(22_900.0, "death", "Grunt 1 falls")
+            event(28_400.0, "hurt", "The player loses 15"), event(34_000.0, "dodge", "The player dodges"), event(35_600.0, "hit", "The player hits Grunt 2 for 48"), event(36_100.0, "death", "Grunt 2 falls")
+            event(44_800.0, "wave", "Wave 3"), event(52_000.0, "attack", "The player swings the hammer"), event(52_300.0, "hit", "The player hits Brute 3 for 48"), event(58_700.0, "hurt", "The player loses 32")
+            event(63_000.0, "error", "Cannot read x of undefined (sparks.js:41)", "error"), event(66_900.0, "attack", "The player swings the hammer"), event(67_150.0, "hit", "The player hits Brute 3 for 48"), event(72_200.0, "dodge", "The player dodges")
+        ]
+        logs: [zlo.client.games.LogLine { from: "zlo", text: "$$ node zlo/serve.mjs 41705" }, zlo.client.games.LogLine { from: "zlo", text: "p1 is linked" }]
+        ready: if what == "play" { .Some(zlo.client.games.Ready { id: "r-2", note: "The slam cracks the ground when the hammer is down, not before, and shakes twice as long.", moment: .Some("m-1") }) } else { .None }
+        diverged: if what == "players" { .Some(zlo.client.games.Diverged { frame: .Some(3120), clients: ["p1", "p2"] }) } else { .None }
+    }
+}
+
+fn project() -> zlo.client.games.Project {
+    zlo.client.games.Project {
+        manifest: .Some(zlo.client.games.Manifest { launch: [zlo.client.games.Launch { name: "dev", command: .Some("node zlo/serve.mjs {port}") }], simulate: .Some("node zlo/zlo-sim.mjs") })
+        moments: moments(), findings: .Some(findings()), variants: .Some(variants())
+        labs: [zlo.client.games.LabHead { id: "lab-1", title: "Is the hammer too strong?", headline: "Lighter hammer is the most even (0.140 to 0.038)", runs: 1000, wall: NOW - 3_600_000 }, zlo.client.games.LabHead { id: "lab-2", title: "The game as it is", headline: "hammer wins 74 % of its matches", runs: 1000, wall: NOW - 7_200_000 }]
+        design: .Some(zlo.client.games.Design {
+            sections: [zlo.client.games.Section { name: "Vision", text: "A fight you win by waiting half a second longer than you want to." }]
+            rules: [
+                zlo.client.games.Rule { id: "r-1", section: "Rules", text: "Every swing can be broken off by a dodge until it lands.", status: "implemented", files: ["src/rules.js"], in_doubt: true, changed: ["src/rules.js"] }
+                zlo.client.games.Rule { id: "r-2", section: "Rules", text: "A heavy blow breaks off what the other was about to do.", status: "implemented", files: ["src/rules.js"] }
+                zlo.client.games.Rule { id: "r-3", section: "Rules", text: "The hammer breaks shields.", status: "intended" }
+            ]
+            decisions: [zlo.client.games.Decision { text: "No bar for stamina", why: "Players watched the bar and not the enemy." }]
+        })
+        art: .Some(zlo.client.games.Art { palettes: [zlo.client.games.ArtColors { name: "Ember", colors: ["#1b1410", "#5a4030", "#c96a4b", "#ffb347", "#f3e3bd"] }], lighting: "One warm lamp at the upper left; everything else falls into brown.", animation: "A wind-up that is seen, a strike in two frames, a recovery that can be punished.", avoid: "Outlines, and pure black." })
+    }
+}
+
+fn rate(name: str, win: f64) -> zlo.client.games.Rate { zlo.client.games.Rate { name: name.clone(), seen: 500, pick_rate: 0.5, win_rate: win, low: win - 0.04, high: win + 0.04 } }
+fn spread(mid: f64, bars: Vec<u64>) -> Option<zlo.client.games.Spread> { .Some(zlo.client.games.Spread { n: 1000, mean: mid, min: mid - 38.0, max: mid + 52.0, p10: mid - 21.0, p50: mid, p90: mid + 27.0, bars: bars.clone() }) }
+
+fn lab() -> zlo.client.games.Lab {
+    let (before, now): (Map<str, Option<zlo.client.games.Spread>>, Map<str, Option<zlo.client.games.Spread>>) = (Map.new(), Map.new())
+    before.insert("seconds", spread(47.0, [12, 38, 90, 160, 210, 190, 140, 90, 45, 25]))
+    now.insert("seconds", spread(55.0, [8, 25, 60, 110, 170, 220, 190, 120, 65, 32]))
+    zlo.client.games.Lab {
+        id: "lab-1", title: "Is the hammer too strong?", headline: "Lighter hammer is the most even", runs: 1000, caution: "These are bots. A balanced game can still be boring: play what looks best."
+        results: [
+            zlo.client.games.LabResult { name: "as it is", matches: 1000, picks: [rate("hammer", 0.74), rate("sword", 0.43)], numbers: before }
+            zlo.client.games.LabResult { name: "Lighter hammer", matches: 1000, picks: [rate("hammer", 0.52), rate("sword", 0.45)], numbers: now }
+        ]
+    }
+}
+
+fn measured() -> zlo.client.games.Measured {
+    zlo.client.games.Measured {
+        profile: zlo.client.games.Profile {
+            frames: 240, fps: 59.6, frame_ms: zlo.client.games.FrameTimes { mean: 7.2, p50: 6.8, p95: 9.4, p99: 21.0, worst: 38.1 }
+            parts: [zlo.client.games.Part { name: "picture", ms: 5.1 }, zlo.client.games.Part { name: "rules", ms: 0.9 }]
+            spikes: [zlo.client.games.Spike { at: 66_900.0, ms: 38.1, events: [event(66_900.0, "attack", "The player swings the hammer")] }, zlo.client.games.Spike { at: 44_800.0, ms: 21.0, events: [event(44_800.0, "wave", "Wave 3")] }]
+        }
+        budgets: [zlo.client.games.Held { name: "frame_ms_p95", most: 8.0, is: .Some(9.4), holds: .Some(false) }, zlo.client.games.Held { name: "entities", most: 200.0, is: .Some(7.0), holds: .Some(true) }]
+    }
+}
+
+fn assets() -> Vec<zlo.client.games.Asset> {
+    [
+        zlo.client.games.Asset { path: "assets/hammer.png", kind: "picture", bytes: 48_200, w: .Some(512), h: .Some(256), used_by: ["src/draw.js"], origin: zlo.client.games.Origin { origin: "made", license: "own" } }
+        zlo.client.games.Asset { path: "assets/hit-heavy.wav", kind: "sound", bytes: 19_448, seconds: .Some(0.22), used_by: ["src/draw.js"], origin: zlo.client.games.Origin { origin: "generated" } }
+        zlo.client.games.Asset { path: "assets/crowd.ogg", kind: "sound", bytes: 412_000, seconds: .Some(31.0) }
+    ]
+}
+
+/// A made-up picture of the game: an arena by lamplight, with the player, a brute and two grunts.
+fn arena(w: u64, h: u64) -> zlo.images.Picture {
+    let rgba: Vec<u8> = Vec.filled<u8>(w * h * 4, 255)
+    let bodies: [(f32, f32, f32, f32, f32, f32); 5] = [(0.42, 0.52, 0.028, 243.0, 227.0, 189.0), (0.60, 0.385, 0.052, 176.0, 78.0, 58.0), (0.30, 0.33, 0.026, 201.0, 106.0, 75.0), (0.24, 0.68, 0.026, 201.0, 106.0, 75.0), (0.78, 0.70, 0.022, 132.0, 148.0, 170.0)]
+    let wf = w.to_f32()
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x.to_f32() / wf, y.to_f32() / h.to_f32())
+            // The floor's tiles, and the lamp's pool of light over them.
+            let tile: f32 = if ((x / 40) + (y / 40)) % 2 == 0 { 1.0 } else { 0.90 }
+            let far = std.f32.hypot((fx - 0.45) * 1.1, (fy - 0.45) * 0.75)
+            let lit = std.f32.max(1.0 - far * 1.45, 0.12) * tile
+            let (r, g, b) = (92.0 * lit, 70.0 * lit, 50.0 * lit)
+            let ratio = h.to_f32() / wf
+            for (cx, cy, rad, cr, cg, cb) in bodies {
+                let d = std.f32.hypot(fx - cx, (fy - cy) * ratio)
+                let shade = std.f32.hypot(fx - cx - 0.006, (fy - cy) * ratio - 0.012)
+                if d < rad { let k = 0.72 + 0.28 * (1.0 - d / rad); r = cr * k; g = cg * k; b = cb * k } else if shade < rad { r = r * 0.55; g = g * 0.55; b = b * 0.55 }
+            }
+            // The player's life, at the upper left.
+            if y > 14 && y < 22 && x > 18 && x < 178 { let full = x < 114; r = if full { 230.0 } else { 40.0 }; g = if full { 120.0 } else { 30.0 }; b = if full { 70.0 } else { 26.0 } }
+            let at = (y * w + x) * 4
+            rgba[at] = r.to_u8()
+            rgba[at + 1] = g.to_u8()
+            rgba[at + 2] = b.to_u8()
+        }
+    }
+    zlo.images.Picture { w, h, rgba }
+}

@@ -56,6 +56,12 @@ pub fn keep(mut s: zlo.State, key: str, move picture: Picture) {
     s.acts.push(.Upload { key: key.clone(), picture })
 }
 
+/// `key` is on its way by another road (`.Decoded`): one that is not expected is thrown away.
+pub fn expect(mut s: zlo.State, key: str) {
+    s.images.slots.insert(key.clone(), .Loading)
+    s.images.order.push(key.clone())
+}
+
 /// Frees `key`, so asking again loads it anew.
 pub fn forget(mut s: zlo.State, key: str) {
     if s.images.slots.lookup_str(key) is .Some(.Ready { id, .. }) { s.acts.push(.DropImage { id }) }

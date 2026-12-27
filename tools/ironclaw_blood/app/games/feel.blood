@@ -1,0 +1,118 @@
+/// Feel: the numbers a game names, turned while it runs. What differs from the source is marked, can be compared with
+/// it in one press, and goes into the source once it is right.
+namespace zlo.games.feel
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+/// What a number is now, as the person sees it.
+fn now(x: zlo.games.studio.Studio, p: zlo.client.games.Param) -> zlo.client.Json { if x.turned.lookup(p.name) is .Some(v) { zlo.client.Json { text: v.clone() } } else { p.value.clone() } }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let all: Vec<zlo.client.games.Param> = if x.player() is .Some(c) { c.params.clone() } else { [] }
+    if all.is_empty() {
+        zlo.games.panes.quiet(s, mut v, "none", if x.runs() { "This game names no numbers yet. Ask for them: \"let me turn how the attack feels\". They appear here and can be changed while you play." } else { "The numbers that decide how the game feels stand here while it runs." })
+        return
+    }
+    let turned = all.count({ q => now(x, q) != q.default }) + (if x.apart is .Some(m) { m.len() } else { 0 })
+    v.row("all", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.games.panes.press(s, mut v, "apply", "Apply to source", msg(.Settle), true, turned > 0 && x.apart is .None)
+        if turned > 0 {
+            zlo.games.panes.press(s, mut v, "compare", if x.apart is .Some(_) { "Back to mine" } else { "Compare" }, msg(.Compare))
+            zlo.games.panes.soft(s, mut v, "reset", "Reset", msg(.Untuned))
+        }
+    }
+    let groups: Vec<str> = []
+    for q in all { if !groups.contains(q.group) { groups.push(q.group.clone()) } }
+    for g in groups {
+        v.col("g-$g", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            if !g.is_empty() { zlo.games.panes.heading(s, mut v, "t", g) }
+            for q in all { if q.group == g { one(s, mut v, x, q, w) } }
+        }
+    }
+    zlo.kit.para(mut v, l, "tip", "Changes last until the game is closed, unless you apply them.", zlo.mission.optics.small(p).tint(p.faint))
+}
+
+fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, q: zlo.client.games.Param, w: f32) {
+    let l = s.l
+    let p = l.p
+    let value = now(x, q)
+    let turned = value != q.default
+    let ink = if turned { zlo.mission.optics.ember(p) } else { p.text }
+    match q.kind {
+        "bool" => {
+            let on = value.text == "true"
+            v.row(q.name, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "n", q.label, zlo.mission.optics.line(p).tint(p.muted))
+                zlo.kit.push(mut v, "room")
+                zlo.pages.toggle(mut v, l, "sw", q.label, on, msg(.Turn { name: q.name.clone(), value: if on { "false" } else { "true" }, last: true }))
+            }
+        }
+        "choice" => {
+            v.col(q.name, ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                zlo.kit.line(mut v, l, "n", q.label, zlo.mission.optics.line(p).tint(p.muted))
+                v.row("c", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                    for i in 0..std.num.min<u64>(q.choices.len(), 6) { zlo.kit.chip(mut v, l, "c$i", q.choices[i].read<str>() ?? q.choices[i].text, q.choices[i] == value, msg(.Turn { name: q.name.clone(), value: q.choices[i].text.clone(), last: true })) }
+                }
+            }
+        }
+        "color" => zlo.games.panes.fact(s, mut v, q.name, q.label, value.read<str>() ?? value.text, .Some(ink))
+        _ => number(s, mut v, q, value.read<f64>() ?? 0.0, turned, w)
+    }
+}
+
+/// Where a place on the slider lies, as a step of the number.
+fn stepped(q: zlo.client.games.Param, part: f32) -> f64 {
+    let (lo, hi) = q.reach()
+    let raw = lo + std.num.clamp<f32>(part, 0.0, 1.0).to_f64() * (hi - lo)
+    let step = q.step ?? ((hi - lo) / 200.0)
+    if step <= 0.0 { return raw }
+    std.f64.min(std.f64.max(std.f64.round(raw / step) * step, lo), hi)
+}
+
+fn number(s: zlo.State, mut v: ui.View<zlo.Msg>, q: zlo.client.games.Param, value: f64, turned: bool, w: f32) {
+    let l = s.l
+    let p = l.p
+    let (lo, hi) = q.reach()
+    let part = if hi > lo { std.num.clamp<f32>(((value - lo) / (hi - lo)).to_f32(), 0.0, 1.0) } else { 0.0 }
+    let was = if hi > lo { std.num.clamp<f32>(((q.was() - lo) / (hi - lo)).to_f32(), 0.0, 1.0) } else { 0.0 }
+    let ink = if turned { zlo.mission.optics.ember(p) } else { p.text }
+    let unit = if q.unit.is_empty() { "" } else { " ${q.unit}" }
+    v.col(q.name, ui.Box { h: .Hug, gap: 3.0, pad: ui.Insets { top: 4.0, bottom: 5.0 } }) { mut v =>
+        v.row("n", ui.Box { h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line(mut v, l, "l", q.label, zlo.mission.optics.line(p).tint(if turned { p.text } else { p.muted }))
+            zlo.kit.push(mut v, "room")
+            if turned {
+                zlo.kit.line(mut v, l, "was", "was ${zlo.games.words.number(q.was())}", zlo.mission.optics.small(p).tint(p.faint))
+                zlo.games.clock.sign(s, mut v, "back", zlo.kit.glyphs.UNDO_2, "Back to ${zlo.games.words.number(q.was())}$unit", false, true, p.bg, msg(.Untune { name: q.name.clone() }), 20.0)
+            }
+            zlo.kit.line(mut v, l, "v", "${zlo.games.words.number(value)}$unit", l.mono().sized(12.5).tint(ink))
+        }
+        v.stack("bar", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 16.0 } }) { mut v =>
+            let y: f32 = 8.0
+            v.canvas_static("c", ui.Size { w, h: 16.0 }) { mut c =>
+                let r: f32 = 7.0
+                let span = w - 2.0 * r
+                c.line(ui.canvas.Pt { x: r, y }, ui.canvas.Pt { x: r + span, y }, ui.canvas.StrokeStyle { width: 4.0, ink: zlo.kit.tint(p.bg, p.text, 0.11), caps: ui.CAP_ROUND })
+                if turned { c.line(ui.canvas.Pt { x: r + span * std.f32.min(was, part), y }, ui.canvas.Pt { x: r + span * std.f32.max(was, part), y }, ui.canvas.StrokeStyle { width: 4.0, ink, caps: ui.CAP_ROUND }) }
+                else { c.line(ui.canvas.Pt { x: r, y }, ui.canvas.Pt { x: r + span * part, y }, ui.canvas.StrokeStyle { width: 4.0, ink: zlo.kit.tint(p.bg, p.text, 0.42), caps: ui.CAP_ROUND }) }
+                c.arc(ui.canvas.Pt { x: r + span * part, y }, 3.25, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 6.5, ink })
+            }
+            v.decorative()
+            v.rect("hand", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.describe(0, "${q.label}, ${zlo.games.words.number(value)}$unit")
+            v.on_drag { e =>
+                let to = std.json.encode(stepped(q, (e.x - e.rect.x - 7.0) / std.f32.max(w - 14.0, 1.0)))
+                .Some(msg(.Turn { name: q.name.clone(), value: to, last: e.kind is .End | .Cancel }))
+            }
+            // An arrow moves it by one of its steps, with Shift by ten.
+            for (key, way) in [(ui.KeyIn.Left, -1.0f64), (ui.KeyIn.Right, 1.0f64)] {
+                for (shift, times) in [(false, 1.0f64), (true, 10.0f64)] {
+                    let by = (q.step ?? ((hi - lo) / 100.0)) * times * way
+                    v.on_key(key, ui.Mods { shift }, msg(.Turn { name: q.name.clone(), value: std.json.encode(std.f64.min(std.f64.max(value + by, lo), hi)), last: true }))
+                }
+            }
+        }
+    }
+}

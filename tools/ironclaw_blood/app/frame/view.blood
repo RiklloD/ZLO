@@ -77,7 +77,7 @@ priv fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         zlo.kit.line_fill(mut v, s.l, "name", if s.page.is_settings() { "Settings" } else { "" }, s.l.sm().semibold())
     }
     grab(s, mut v)
-    v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.page.is_settings() { zlo.nav.draw(s, mut v) } else { zlo.mission.sidebar(s, mut v) } }
+    v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.page.is_settings() { zlo.nav.draw(s, mut v) } else if s.page is .Games { zlo.games.sidebar(s, mut v) } else { zlo.mission.sidebar(s, mut v) } }
 }
 
 /// Makes the container just closed a handle for moving the window; a double click fills the
@@ -94,9 +94,9 @@ pub fn grab(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     } }
 }
 
-/// Over a settings page: where the person is. Mission Control has a title bar of its own.
+/// Over a settings page: where the person is. Mission Control and the games have title bars of their own.
 priv fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
-    if s.page == .Mission { return }
+    if !s.page.is_settings() { return }
     let p = s.l.p
     let left = std.num.max<f32>(12.0, PAST_CLUSTER - side)
     v.row("band", ui.Box { w: .Fill, h: .Fixed { pt: BAND }, gap: 6.0, align: .Center, pad: ui.Insets { left, right: 12.0 } }) { mut v =>

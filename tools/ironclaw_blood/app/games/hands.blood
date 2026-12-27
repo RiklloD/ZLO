@@ -1,0 +1,92 @@
+/// The person's hands in the game: what is pressed on its live picture goes into the running game, in the order it was
+/// pressed. One bundle is on its way at a time, so nothing overtakes anything; what is pressed meanwhile goes with the
+/// next one.
+namespace zlo.games.hands
+
+/// How long a bundle may be on its way before the next one goes all the same.
+priv const LOST_NS: u64 = 1_500_000_000
+
+pub struct Part {
+    /// The picture has the keyboard.
+    pub focused: bool = false
+    /// The keys and buttons that are down, as the game names them.
+    down: Vec<str> = []
+    waiting: Vec<str> = []
+    sent_ns: u64 = 0
+}
+
+pub enum Msg {
+    Focus { on: bool }
+    Down { x: f32, y: f32, button: u64 }
+    Up { x: f32, y: f32, button: u64 }
+    Move { x: f32, y: f32 }
+    Wheel { dx: f32, dy: f32 }
+    Key { name: str, down: bool }
+    /// Nothing is held any more: the window went away, or the hand was taken off.
+    Rest
+    Flush
+}
+
+fn msg(move m: Msg) -> zlo.Msg { .Games(.Studio(.Hands(move m))) }
+
+/// A key as a game in a browser names it; nothing for one no game is given.
+pub fn name_of(k: ui.KeyIn) -> Option<str> {
+    match k {
+        .Left => .Some("ArrowLeft"), .Right => .Some("ArrowRight"), .Up => .Some("ArrowUp"), .Down => .Some("ArrowDown")
+        .Space => .Some("Space"), .Enter => .Some("Enter"), .Tab => .Some("Tab"), .Backspace => .Some("Backspace")
+        .Char { ch } => .Some(std.text.lower(std.text.from_scalar(ch)))
+        _ => .None
+    }
+}
+
+fn put(mut s: zlo.State, event: str, moves: bool = false) {
+    zlo.games.studio.change(mut s) { mut x =>
+        // Of a move only the last place counts.
+        if moves && !x.hands.waiting.is_empty() && x.hands.waiting[x.hands.waiting.len() - 1].starts_with("{\"kind\":\"move\"") { let _ = x.hands.waiting.pop() ?? "" }
+        x.hands.waiting.push(event.clone())
+    }
+    flush(mut s)
+}
+
+fn flush(mut s: zlo.State) {
+    let .Some(x) = s.games.open else { return }
+    if x.hands.waiting.is_empty() { return }
+    if x.hands.sent_ns != 0 && s.now_ns - x.hands.sent_ns < 16_000_000 { s.later("games-press", 16, msg(.Flush)); return }
+    let .Some(c) = x.player() else { return }
+    let fields = "\"quick\":true,\"client\":${std.json.encode(c.id)},\"events\":[${std.text.join(x.hands.waiting, ",")}]"
+    let id = x.id.clone()
+    let now = std.num.max<u64>(s.now_ns, 1)
+    zlo.games.studio.change(mut s) { mut y => y.hands.waiting.clear(); y.hands.sent_ns = now }
+    zlo.games.act(mut s, id, "input", fields)
+}
+
+/// Lets go of everything that is held, in the game too.
+pub fn rest(mut s: zlo.State) {
+    let held: Vec<str> = if s.games.open is .Some(x) { x.hands.down.clone() } else { return }
+    if held.is_empty() { return }
+    zlo.games.studio.change(mut s) { mut x => x.hands.down.clear() }
+    for k in held { put(mut s, if k.starts_with("button") { "{\"kind\":\"up\",\"x\":0.5,\"y\":0.5,\"button\":${k[6..]}}" } else { "{\"kind\":\"up\",\"key\":${std.json.encode(k)}}" }) }
+}
+
+fn hold(mut s: zlo.State, k: str, down: bool) -> bool {
+    let had = if s.games.open is .Some(x) { x.hands.down.contains(k) } else { return false }
+    if had == down { return false }
+    zlo.games.studio.change(mut s) { mut x => if down { x.hands.down.push(k.clone()) } else { x.hands.down.retain { d => d != k } } }
+    true
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Focus { on } => { if !on { rest(mut s) }; zlo.games.studio.change(mut s) { mut x => x.hands.focused = on } }
+        .Down { x, y, button } => if hold(mut s, "button$button", true) { put(mut s, "{\"kind\":\"down\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":$button}") }
+        .Up { x, y, button } => if hold(mut s, "button$button", false) { put(mut s, "{\"kind\":\"up\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":$button}") }
+        .Move { x, y } => {
+            let pressed = if s.games.open is .Some(o) { o.hands.down.any({ d => d.starts_with("button") }) } else { false }
+            put(mut s, "{\"kind\":\"move\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"buttons\":${if pressed { "1" } else { "0" }}}", true)
+        }
+        .Wheel { dx, dy } => put(mut s, "{\"kind\":\"wheel\",\"dx\":${std.json.encode(dx)},\"dy\":${std.json.encode(dy)}}")
+        .Key { name, down } => if hold(mut s, name, down) { put(mut s, "{\"kind\":\"${if down { "down" } else { "up" }}\",\"key\":${std.json.encode(name)}}") }
+        .Rest => rest(mut s)
+        .Flush => flush(mut s)
+    }
+}

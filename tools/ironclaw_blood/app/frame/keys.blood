@@ -12,6 +12,7 @@ pub fn bind(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.key(.Char { ch: 'y' }, shift, .Frame(.ToggleScheme))
     if !(s.conn is .Ready) { return }
     v.key(.Char { ch: 'k' }, cmd, .Command(.Toggle))
+    v.key(.Char { ch: 'g' }, cmd, .Games(.Toggle))
     let mac = std.os.target() is .MacOs
     v.key(.Char { ch: 'k' }, ui.Mods { cmd: true, opt: true, ctrl: mac, shift: !mac }, .General(.Tune(.Toggle)))
     if s.page.is_settings() {

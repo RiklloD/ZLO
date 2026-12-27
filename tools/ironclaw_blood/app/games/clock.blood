@@ -1,0 +1,214 @@
+/// Time in a game: the transport, and under it the timeline with what happened, what the console said, and how long
+/// every frame took. A press on the timeline takes the game there.
+namespace zlo.games.clock
+
+pub const ROW: f32 = 34.0
+pub const UNDER: f32 = 156.0
+priv const HEAD: f32 = 28.0
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+/// A sign that can be pressed; `on` when what it stands for holds.
+pub fn sign(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, glyph: str, label: str, on: bool, can: bool, under: ui.Color, move send: zlo.Msg, size: f32 = 28.0) {
+    let p = s.l.p
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(size, size) }) { mut v =>
+        let wash = zlo.kit.tint(under, p.text, 0.08)
+        let clear = ui.Color.clear()
+        if can {
+            v.on_click(send.clone())
+            v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(if on { zlo.kit.tint(under, p.text, 0.11) } else { clear }), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)
+            zlo.kit.tip(mut v, label)
+        } else { let _ = move send }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let ink = if on { p.text } else if can { p.muted } else { zlo.kit.tint(under, p.muted, 0.4) }
+            zlo.kit.icon(mut v, "i", glyph, if size < 24.0 { 12.0 } else { 16.0 }, ink, if can { .Some(p.text) } else { .None })
+        }
+        v.decorative()
+    }
+}
+
+/// Play, hold, step, the speed; the clock and the frame rate at the right.
+pub fn transport(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let runs = x.runs()
+    let held = x.held()
+    v.row("transport", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: ROW }, gap: 2.0, align: .Center }) { mut v =>
+        let on = p.bg
+        sign(s, mut v, "restart", zlo.kit.glyphs.ROTATE_CCW, "From the beginning  ${zlo.client.os_words.mac_or("⌘R", "Ctrl+R")}", false, runs, on, msg(.Restart))
+        sign(s, mut v, "hold", if runs && !held { zlo.kit.glyphs.PAUSE } else { zlo.kit.glyphs.PLAY }, "${if !runs { "Play" } else if held { "Go on" } else { "Hold" }}  ${zlo.client.os_words.mac_or("⌘P", "Ctrl+P")}", false, true, on, msg(if runs { .Hold } else { .Play { apart: false } }), 32.0)
+        sign(s, mut v, "step", zlo.kit.glyphs.STEP_FORWARD, "One frame on  →", false, runs, on, msg(.Step { on: true }))
+        let speed = if x.player() is .Some(c) { c.speed } else { 1.0 }
+        let said = "1×"
+        for (k, name) in zlo.games.studio.SPEEDS { if std.f64.abs(k - speed) < 0.01 { said = name.clone() } }
+        word(s, mut v, "speed", said, "How fast it runs", .Speed)
+        zlo.kit.gap_w(mut v, "g", 8.0)
+        sign(s, mut v, "keep", zlo.kit.glyphs.FLAG, "Keep this moment  ${zlo.client.os_words.mac_or("⌘D", "Ctrl+D")}", false, runs, on, msg(.Keep))
+        zlo.kit.push(mut v, "room")
+        if x.player() is .Some(c) && runs {
+            zlo.kit.line(mut v, l, "scene", c.scene, zlo.mission.optics.line(p).tint(p.muted))
+            zlo.kit.gap_w(mut v, "g2", 14.0)
+            v.col("at", ui.Box { w: .Fixed { pt: 62.0 }, h: .Hug, align: .End }) { mut v => zlo.kit.line(mut v, l, "t", zlo.games.words.clock(x.scrub ?? c.at), l.mono().sized(12.5).tint(p.text)) }
+            v.col("fps", ui.Box { w: .Fixed { pt: 58.0 }, h: .Hug, align: .End }) { mut v =>
+                let low = c.fps > 0.0 && c.fps < 50.0 && !held && c.speed == 1.0
+                zlo.kit.line(mut v, l, "t", if held { "held" } else { "${std.f64.round(c.fps).to_i64()} fps" }, l.mono().sized(12.5).tint(if low { zlo.mission.optics.ember(p) } else { p.faint }))
+            }
+        }
+    }
+}
+
+/// A word that opens a menu.
+pub fn word(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, label: str, menu: zlo.games.Menu) {
+    let p = s.l.p
+    let w = std.f32.ceil(v.measure_text(words, s.l.font(zlo.mission.optics.word(p)))) + 32.0
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let from = v.scope_id().child("hit")
+        let wash = zlo.kit.tint(p.bg, p.text, 0.08)
+        v.button_box("hit", "$label: $words", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: from })
+            .Pop(.Toggle { pop: zlo.pop.Pop { what: .Games(menu.clone()), from } }))
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+            zlo.kit.line(mut v, s.l, "t", words, zlo.mission.optics.word(p).tint(p.muted).lit(p.text))
+            zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHEVRON_DOWN, 12.0, p.faint, .Some(p.text))
+        }
+        v.decorative()
+    }
+}
+
+/// What lies under the game: time, events or the console.
+pub fn under(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    v.col("under", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: UNDER } }) { mut v =>
+        v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, gap: 4.0, align: .Center }) { mut v =>
+            let errors: u64 = if x.live is .Some(live) { live.events.count({ e => e.level == "error" }) } else { 0 }
+            for (what, name) in [(zlo.games.studio.Under.Time, "Time"), (zlo.games.studio.Under.Events, "Events"), (zlo.games.studio.Under.Console, "Console")] {
+                let label = if what is .Events && errors > 0 { "$name, ${zlo.games.words.count(errors, "error")}" } else { name.clone() }
+                let on = x.under == what
+                let tw = std.f32.ceil(v.measure_text(label, l.font(zlo.mission.optics.word(p)))) + 18.0
+                v.stack("tab-$what", ui.Box { w: .Fixed { pt: tw }, h: .Fixed { pt: 24.0 } }) { mut v =>
+                    let wash = zlo.kit.tint(p.bg, p.text, if on { 0.09 } else { 0.05 })
+                    v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(if on { wash } else { ui.Color.clear() }), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Under { what }))
+                    v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, l, "t", label, zlo.mission.optics.word(p).tint(if on { p.text } else { p.faint }).lit(p.text)) }
+                    v.decorative()
+                }
+            }
+            zlo.kit.push(mut v, "room")
+            if x.under is .Time && x.player() is .Some(c) && x.runs() { zlo.kit.line(mut v, l, "said", "${zlo.games.words.clock(c.at - c.from)} to go back to", zlo.mission.optics.small(p).tint(p.faint)) }
+        }
+        match x.under {
+            .Time => timeline(s, mut v, x, w, UNDER - HEAD)
+            .Events => events(s, mut v, x)
+            .Console => console(s, mut v, x)
+        }
+    }
+}
+
+/// The colour a kind of event has on the timeline.
+fn ink_of(p: zlo.kit.Palette, e: zlo.client.games.Event) -> ui.Color {
+    if e.level == "error" { return zlo.mission.optics.crimson(p) }
+    if e.level == "warn" { return zlo.mission.optics.ember(p) }
+    // The same kind has the same hue wherever it shows.
+    let h: u32 = 7
+    for c in e.kind.chars() { h = (h * 31 + c) % 360 }
+    zlo.mission.optics.tint(h.to_f32() * 0.017453292, 1.1)
+}
+
+/// Where a time stands across the timeline.
+@derive(Copy) struct Axis { from: f64, to: f64, pad: f32, span: f32 }
+fn Axis.place(a: Axis, at: f64) -> f32 { a.pad + ((at - a.from) / (a.to - a.from)).to_f32() * a.span }
+
+fn timeline(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32, h: f32) {
+    let l = s.l
+    let p = l.p
+    let fill = zlo.kit.tint(p.bg, p.text, if p.light { 0.03 } else { 0.035 })
+    v.stack("time", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle, clip_children: true }), w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        let .Some(c) = x.player() else { hint(s, mut v, "What happens while you play is written down here, and can be gone back to."); return }
+        if !x.runs() { hint(s, mut v, "What happens while you play is written down here, and can be gone back to."); return }
+        let (from, to) = (c.from, std.f64.max(c.at, c.from + 1_000.0))
+        let pad: f32 = 14.0
+        let span = std.f32.max(w - 2.0 * pad, 1.0)
+        let axis = Axis { from, to, pad, span }
+        let live: Vec<zlo.client.games.Event> = if x.live is .Some(k) { k.events.filter({ e => e.client == c.id && e.at >= from && e.at <= to }) } else { [] }
+        // The frames, newest at the right: a tall one took too long.
+        let n = std.num.min<u64>(c.frames.len(), 120)
+        let base = h - 12.0
+        v.canvas_static("frames", ui.Size { w, h }) { mut k =>
+            k.line(ui.canvas.Pt { x: pad, y: base - 16.7 * 1.1 }, ui.canvas.Pt { x: pad + span, y: base - 16.7 * 1.1 }, ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(fill, p.text, 0.07) })
+            let each = span / 120.0
+            for i in 0..n {
+                let ms = c.frames[c.frames.len() - n + i]
+                let tall = std.num.clamp<f32>(ms * 1.1, 1.5, 44.0)
+                let ink = if ms > 33.4 { zlo.mission.optics.crimson(p) } else if ms > 16.8 { zlo.mission.optics.ember(p) } else { zlo.kit.tint(fill, p.text, 0.20) }
+                let at = pad + span - (n - i).to_f32() * each + each / 2.0
+                k.line(ui.canvas.Pt { x: at, y: base }, ui.canvas.Pt { x: at, y: base - tall }, ui.canvas.StrokeStyle { width: std.f32.max(each - 1.5, 1.0), ink })
+            }
+        }
+        v.decorative()
+        let lane: f32 = 34.0
+        v.canvas_static("events", ui.Size { w, h }) { mut k =>
+            k.line(ui.canvas.Pt { x: pad, y: lane }, ui.canvas.Pt { x: pad + span, y: lane }, ui.canvas.StrokeStyle { width: 2.0, ink: zlo.kit.tint(fill, p.text, 0.12), caps: ui.CAP_ROUND })
+            // A canvas holds only so many strokes: the newest matter most.
+            for i in live.len().saturating_sub(160)..live.len() {
+                let e = live[i]
+                let at = axis.place(e.at)
+                let tall: f32 = if e.level == "error" { 12.0 } else { 7.0 }
+                k.line(ui.canvas.Pt { x: at, y: lane - tall }, ui.canvas.Pt { x: at, y: lane + tall }, ui.canvas.StrokeStyle { width: 2.0, ink: ink_of(p, e), caps: ui.CAP_ROUND })
+            }
+            for m in x.moments() {
+                if m.wall < c.since || m.to < from || m.from > to || m.scene.is_empty() { continue }
+                let (a, b) = (axis.place(std.f64.max(m.from, from)), axis.place(std.f64.min(m.to, to)))
+                k.line(ui.canvas.Pt { x: a, y: 13.0 }, ui.canvas.Pt { x: b, y: 13.0 }, ui.canvas.StrokeStyle { width: 4.0, ink: zlo.kit.tint(fill, zlo.mission.optics.ember(p), 0.75), caps: ui.CAP_ROUND })
+            }
+            let now = axis.place(x.scrub ?? c.at)
+            k.line(ui.canvas.Pt { x: now, y: 6.0 }, ui.canvas.Pt { x: now, y: h - 8.0 }, ui.canvas.StrokeStyle { width: 1.5, ink: p.text, caps: ui.CAP_ROUND })
+        }
+        v.decorative()
+        let can = c.can("restore")
+        v.rect("hand", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.describe(0, if can { "The last minute of play" } else { "The last minute of play. This game cannot go back yet: it tells ZLO no state" })
+        if !can { return }
+        v.on_drag { e =>
+            let part = std.num.clamp<f32>((e.x - e.rect.x - pad) / span, 0.0, 1.0).to_f64()
+            .Some(msg(.Scrub { at: from + part * (to - from), last: e.kind is .End | .Cancel }))
+        }
+    }
+}
+
+fn hint(s: zlo.State, mut v: ui.View<zlo.Msg>, words: str) {
+    v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v => zlo.kit.line(mut v, s.l, "t", words, zlo.mission.optics.line(s.l.p).tint(s.l.p.faint)) }
+}
+
+fn events(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio) {
+    let l = s.l
+    let p = l.p
+    let all: Vec<zlo.client.games.Event> = if x.live is .Some(k) { k.events.clone() } else { [] }
+    if all.is_empty() { hint(s, mut v, "Nothing has happened yet."); return }
+    let many = if x.live is .Some(k) { k.clients.len() > 1 } else { false }
+    v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for n in 0..std.num.min<u64>(all.len(), 120) {
+            // The newest first: it is what one looks for.
+            let e = all[all.len() - 1 - n]
+            zlo.kit.row(mut v, l, "e$n", zlo.kit.Row { label: "${e.text}, ${zlo.games.words.clock(e.at)}: go there", h: 26.0, gap: 10.0, on: .Some(p.bg) }, msg(.Go { at: e.at })) { mut v =>
+                v.col("at", ui.Box { w: .Fixed { pt: 52.0 }, h: .Hug, align: .End }) { mut v => zlo.kit.line(mut v, l, "t", zlo.games.words.clock(e.at), l.mono().sized(11.5).tint(p.faint)) }
+                v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink_of(p, e)), corners: .Circle }), ..ui.Box.fixed(7.0, 7.0) })
+                zlo.kit.line_fill(mut v, l, "t", e.text, zlo.mission.optics.line(p).tint(if e.level == "error" { zlo.mission.optics.crimson(p) } else { p.text }))
+                zlo.kit.line(mut v, l, "kind", if many { "${e.kind}, ${e.client}" } else { e.kind }, zlo.mission.optics.small(p).tint(p.faint))
+            }
+        }
+    }
+}
+
+fn console(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio) {
+    let l = s.l
+    let p = l.p
+    let all: Vec<zlo.client.games.LogLine> = if x.live is .Some(k) { k.logs.clone() } else { [] }
+    if all.is_empty() { hint(s, mut v, "The console is empty."); return }
+    v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("lines", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
+            for n in 0..std.num.min<u64>(all.len(), 120) {
+                let k = all[all.len() - 1 - n]
+                zlo.kit.para(mut v, l, "l$n", k.text, l.mono().sized(11.5).tint(if k.from == "err" { zlo.mission.optics.ember(p) } else if k.from == "zlo" { p.muted } else { p.text }))
+            }
+        }
+    }
+}

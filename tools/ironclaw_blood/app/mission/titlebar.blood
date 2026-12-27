@@ -3,9 +3,9 @@
 /// a little behind it so it stays legible when the lantern passes under.
 namespace zlo.mission.titlebar
 
-/// A stroke between two steps with the room round it, and the two signs at the right end.
+/// A stroke between two steps with the room round it, and the three signs at the right end.
 const SLASH: f32 = 11.0
-const ACTIONS: f32 = 58.0
+const ACTIONS: f32 = 88.0
 
 /// Below this width the sections leave the title bar to the crumbs.
 const SECTIONS_ROOM: f32 = 980.0
@@ -119,10 +119,17 @@ fn timeline_glyph(mut v: ui.View<zlo.Msg>, open: bool, ink: ui.Color, lit: ui.Co
     }
 }
 
-/// Every key, and the timeline.
+/// The other sky, every key, and the timeline.
 fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     v.row("mc-titlebar", ui.Box { w: .Hug, h: .Fill, gap: 2.0, align: .Center }) { mut v =>
+        v.stack("mc-games", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
+            let label = "Games  ${zlo.client.os_words.mac_or("⌘G", "Ctrl+G")}"
+            press(mut v, label, 7.0, zlo.mission.optics.wash(p).on(p.bg), .Games(.Toggle))
+            zlo.kit.tip(mut v, label)
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.GAMEPAD_2, 17.0, p.muted, .Some(p.text)) }
+            v.decorative()
+        }
         v.stack("mc-keys-toggle", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
             press(mut v, "Keys", 7.0, zlo.mission.optics.wash(p).on(p.bg), .Mission(.Keys))
             zlo.kit.tip(mut v, "Every key  ?")

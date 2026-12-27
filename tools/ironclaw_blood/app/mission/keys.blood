@@ -18,7 +18,7 @@ fn line(keys: Vec<str>, does: str) -> Line { Line { keys: keys.clone(), does: do
 
 pub fn groups() -> Vec<Group> {
     let mac = std.os.target() is .MacOs
-    let (back, any, nova, first, column) = if mac { ("⌘Z", "⌘K", "⌘N", "⌘1", "⌘B") } else { ("Ctrl+Z", "Ctrl+K", "Ctrl+N", "Ctrl+1", "Ctrl+B") }
+    let (back, any, nova, first, column, games) = if mac { ("⌘Z", "⌘K", "⌘N", "⌘1", "⌘B", "⌘G") } else { ("Ctrl+Z", "Ctrl+K", "Ctrl+N", "Ctrl+1", "Ctrl+B", "Ctrl+G") }
     [
         Group { name: "Get round", keys_w: 64.0, lines: [
             line(["Space"], "Catch up, one thing at a time")
@@ -40,6 +40,7 @@ pub fn groups() -> Vec<Group> {
         Group { name: "Open", keys_w: 90.0, lines: [
             line([any], "Anything, by its name")
             line([nova], "The talk with Nova")
+            line([games], "Your games, and back")
             line([first, "–", "5"], "The left column's places")
             line([column], "The left column")
             line(["T"], "The timeline, and put it away")
