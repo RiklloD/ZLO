@@ -3046,9 +3046,7 @@ mod postgres_tests {
                 // a database was resolved, so a failure is a broken setup, not
                 // an unconfigured one. Completing the `OnceCell` quietly with no
                 // triggers installed would let the whole PostgreSQL projection
-                // suite pass while testing nothing -- and the changed-coverage
-                // exemptions for those residual lines are justified by these
-                // tests running.
+                // suite pass while testing nothing.
                 let path = VirtualPath::new(format!(
                     "/secrets/leases/pgwarmup_{}",
                     uuid::Uuid::new_v4().simple()
@@ -3134,10 +3132,7 @@ mod postgres_tests {
         // Past the skip flag and a resolvable URL, every failure below is a
         // broken environment rather than an unconfigured one, so it panics.
         // Returning `None` instead would make the legacy-trigger sweep -- the
-        // only coverage for that path, and the basis for waiving its residual
-        // lines in the changed-coverage exemptions -- report success while
-        // never running. A role that cannot CREATE DATABASE would silence the
-        // test and the gate together.
+        // only coverage for that path -- report success while never running.
         let config = postgres_url()
             .await?
             .parse::<tokio_postgres::Config>()

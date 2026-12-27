@@ -311,6 +311,58 @@ run_gate
 check_rc "a stale exemption path fails" 1
 check_text "stale path is actionable" "names stale path"
 
+cat >"${work}/policy.toml" <<TOML
+[policy]
+line_percent = 100.0
+branch_percent = 100.0
+
+[[exemption]]
+path = "${source_path}"
+lines = [2]
+owner = "@nearai/testing"
+reason = "Synthetic expired review date."
+issue = "https://github.com/nearai/ironclaw/issues/6524"
+review_after = "2000-01-01"
+TOML
+run_gate
+check_rc "an expired exemption fails" 1
+check_text "expiry is actionable" "review date has expired: 2000-01-01"
+
+cat >"${work}/policy.toml" <<TOML
+[policy]
+line_percent = 100.0
+branch_percent = 100.0
+
+[[exemption]]
+path = "${source_path}"
+lines = [9999]
+owner = "@nearai/testing"
+reason = "Synthetic line past the end of the file."
+issue = "https://github.com/nearai/ironclaw/issues/6524"
+review_after = "2099-01-01"
+TOML
+run_gate
+check_rc "an exemption past the end of its file fails" 1
+check_text "the line past the end is actionable" "names a line beyond current EOF"
+
+# The committed manifest is policy-only once every exemption has been retired.
+cat >"${work}/policy.toml" <<'TOML'
+[policy]
+line_percent = 100.0
+branch_percent = 100.0
+TOML
+capture python3 "${gate}" \
+  --manifest "${work}/policy.toml" \
+  --repo-root "${case_root}" \
+  --validate-manifest-only
+check_rc "a manifest with no exemptions is valid" 0
+check_text "the empty exemption list is reported" "manifest valid: 0 exemptions"
+write_lcov 0 0 0
+run_gate
+check_rc "an empty exemption list still gates uncovered lines" 1
+check_text "the empty list still names the uncovered line" "${source_path}:2"
+write_lcov 1 1 1
+
 cat >"${work}/policy.toml" <<'TOML'
 [policy]
 line_percent = 100.0
