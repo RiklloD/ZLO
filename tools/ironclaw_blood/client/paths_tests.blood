@@ -1,0 +1,24 @@
+namespace zlo.client
+
+test "a path begins at a drive" {
+    assert drive_path("C:/Users/me")
+    assert drive_path("d:\\work")
+    assert !drive_path("C:")
+    assert !drive_path("C:name")
+    assert !drive_path("/home/me")
+    assert !drive_path("https://x")
+}
+
+test "a path of this system" {
+    if std.os.windows() {
+        assert slashes("C:\\Users\\me") == "C:/Users/me"
+        assert absolute("C:/Users/me") && absolute("//server/share") && !absolute("/home/me") && !absolute("notes")
+        assert written("C:/Users/me") == "C:\\Users\\me" && written("a/b") == "a/b"
+        assert program("zlo") == "zlo.exe"
+    } else {
+        assert slashes("a\\b") == "a\\b"
+        assert absolute("/home/me") && !absolute("notes") && !absolute("C:/Users/me")
+        assert written("/home/me") == "/home/me"
+        assert program("zlo") == "zlo"
+    }
+}

@@ -3,7 +3,7 @@
 ///
 /// Open at login is one file: on Linux an XDG autostart entry, on macOS a per-user LaunchAgent.
 /// The desktop session reads those folders at login, so writing or removing the file is the
-/// whole switch. It is offered only when the app runs from its install: a bare binary has no
+/// whole switch. On Windows it is a line in the person's own list of programs to start (`host/system_win.c`). It is offered only when the app runs from its install: a bare binary has no
 /// stable path worth registering.
 namespace zlo.startup
 
@@ -26,12 +26,12 @@ priv const CARRIED: [str; 7] = ["ZLO_HOME", "IRONCLAW_REBORN_HOME", "IRONCLAW_DE
 
 pub fn here(config: str) -> Here needs { std.sys.Env, std.sys.Process } {
     let user = ""
-    for k in ["USER", "LOGNAME"] {
+    for k in if std.os.windows() { ["USERNAME", "USER"] } else { ["USER", "LOGNAME"] } {
         let u = std.sys.Env.var(k) ?? ""
         if user.is_empty() && plain_name(u) { user = u }
     }
     let carried = [k.clone() for k in CARRIED if std.sys.Env.var_non_empty(k) is .Some(_)]
-    Here { home: zlo.client.home_dir(), config: config.clone(), user, exe: std.sys.Process.self_path() ?? "", carried }
+    Here { home: zlo.client.home_dir(), config: config.clone(), user, exe: zlo.client.own_path(), carried }
 }
 
 fn plain_name(u: str) -> bool {
@@ -55,7 +55,7 @@ pub fn installed_path(exe: str) -> str {
     if exe.ends_with(mark) { exe[0..exe.len() - mark.len()].clone() } else { exe.clone() }
 }
 
-/// The installed app this process runs as, if any: on Linux the program in a folder that also holds
+/// The installed app this process runs as, if any: on Linux and Windows the program in a folder that also holds
 /// its `zlo-backend`, or the `zlo-light` mark of a light install; on macOS the `.app`.
 pub fn bundle(h: Here) -> Option<str> needs { std.sys.Fs } {
     let exe = installed_path(h.exe)
@@ -66,7 +66,7 @@ pub fn bundle(h: Here) -> Option<str> needs { std.sys.Fs } {
         let up = std.path.parent(std.path.parent(dir) ?? "") ?? ""
         return if up.ends_with(".app") { .Some(up) } else { .None }
     }
-    if is_file(std.path.join(dir, "zlo-backend")) || is_file(std.path.join(dir, "zlo-light")) { .Some(exe) } else { .None }
+    if is_file(std.path.join(dir, zlo.finding.backend())) || is_file(std.path.join(dir, "zlo-light")) { .Some(exe) } else { .None }
 }
 
 pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
@@ -78,10 +78,23 @@ pub fn login_file_path(h: Here) -> str {
     if on_mac() { std.path.join(h.home, "Library/LaunchAgents/$LABEL.plist") } else { std.path.join(h.config, "autostart/$ENTRY") }
 }
 
-pub fn login_enabled(h: Here) -> bool needs { std.sys.Fs } { !h.home.is_empty() && (std.sys.Fs.exists(login_file_path(h)) ?? false) }
+/// The name Windows shows the entry under.
+priv const NAME: str = "ZLO"
+
+pub fn login_enabled(h: Here) -> bool needs { std.sys.Fs, zlo.host.Win } {
+    if std.os.windows() { return zlo.host.win_login(NAME) is .Some(_) }
+    !h.home.is_empty() && (std.sys.Fs.exists(login_file_path(h)) ?? false)
+}
+
+priv const NOT_INSTALLED: str = if std.os.windows() { "ZLO is not running from its install" } else { "ZLO is not running from its install (install-linux.sh)" }
 
 /// Writes or removes the file. Answers why it could not.
-pub fn set_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs } {
+pub fn set_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs, zlo.host.Win } {
+    if std.os.windows() {
+        let command = if !on { "" } else if bundle(h) is .Some(app) { "\"${zlo.client.written(app)}\"" } else { return .Some(NOT_INSTALLED.clone()) }
+        let code = zlo.host.win_set_login(NAME, command)
+        return if code == 0 { .None } else { .Some("Windows did not take the change (error $code)") }
+    }
     if h.home.is_empty() { return .Some("HOME is not set") }
     let path = login_file_path(h)
     if !on {
@@ -90,7 +103,7 @@ pub fn set_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs } {
         return .None
     }
     let .Some(app) = bundle(h) else {
-        return .Some(if on_mac() { "ZLO is not running from its .app bundle" } else { "ZLO is not running from its install (install-linux.sh)" })
+        return .Some(if on_mac() { "ZLO is not running from its .app bundle" } else { NOT_INSTALLED.clone() })
     }
     let dir = std.path.parent(path) ?? "/"
     std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => return .Some("cannot create $dir: ${kind.message()}") }
@@ -214,7 +227,7 @@ pub fn with_auto_login(text: str, user: str, on: bool) -> str {
 
 /// Turns automatic login on or off for this user, asking for the admin password in the desktop's
 /// own dialog where it is needed. Answers why nothing changed.
-pub fn set_auto_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+pub fn set_auto_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process, zlo.host.Win } {
     let path = gdm_config() ?? ""
     if path.is_empty() || h.user.is_empty() { return .Some("Automatic login needs GDM, GNOME's login screen.") }
     let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, .. } => return .Some("cannot read $path: ${kind.message()}"), std.Malformed { .. } => return .Some("cannot read $path: it is not text") }

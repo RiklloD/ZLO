@@ -8,11 +8,16 @@ $exe = (Resolve-Path $Binary).Path
 $root = Join-Path ([IO.Path]::GetTempPath()) ("zlo smoke é " + [Guid]::NewGuid().ToString('N'))
 $dataHome = Join-Path $root '.zlo'
 New-Item -ItemType Directory -Path $root | Out-Null
+# An empty variable is not an absent one, and $null given to .NET is empty.
+function Set-Env($name, $value) {
+    if ($null -eq $value) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+    else { Set-Item "Env:$name" $value }
+}
 $saved = @{}
 $set = @{ USERPROFILE = $root; HOME = $null; ZLO_HOME = $null; IRONCLAW_DISABLE_OS_KEYCHAIN = '1' }
 foreach ($name in $set.Keys) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-    [Environment]::SetEnvironmentVariable($name, $set[$name])
+    Set-Env $name $set[$name]
 }
 $out = Join-Path $root 'out.log'
 $err = Join-Path $root 'err.log'
@@ -60,5 +65,5 @@ catch {
 }
 finally {
     if ($serve -and -not $serve.HasExited) { $serve.Kill($true) }
-    foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    foreach ($name in $saved.Keys) { Set-Env $name $saved[$name] }
 }

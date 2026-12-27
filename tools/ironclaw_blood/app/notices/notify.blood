@@ -161,7 +161,7 @@ pub fn run(job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Ms
         .Show { tag, title, body, buttons, replaces, ask, icon } => {
             let words = body.clone()
             if ask is .Some(thread) && c is .Some(on_it) { words = zlo.client.threads.thread_label(on_it, thread) catch { zlo.client.Failure { .. } => body.clone() } }
-            if std.os.target() is .MacOs {
+            if !std.os.linux() {
                 let _ = zlo.crew.tell(msgs, wake, told_of(.Ready { tag: tag.clone(), title: title.clone(), body: words, buttons: [b.clone() for b in buttons] }))
                 return
             }

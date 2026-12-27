@@ -17,7 +17,7 @@ pub struct Zone {
 }
 
 /// The clock from a year before `now_ms` to two years after it.
-pub fn Zone.read(now_ms: i64) -> Zone needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
+pub fn Zone.read(now_ms: i64) -> Zone needs { std.sys.Clock, std.sys.Fs, std.sys.Env, zlo.host.Win } {
     let first = now_ms - 366 * DAY
     let shifts: Vec<Shift> = [Shift { from_ms: first, offset_s: offset_at(first) }]
     for d in 1i64..1100 {
@@ -42,8 +42,9 @@ priv fn offset_at(ms: i64) -> i64 needs { std.sys.Clock } {
     wall - std.i64.div_floor(ms, 1_000)
 }
 
-/// What `/etc/localtime` points at, past `zoneinfo/`, unless `TZ` says otherwise.
-priv fn named() -> str needs { std.sys.Fs, std.sys.Env } {
+/// What `/etc/localtime` points at, past `zoneinfo/`, unless `TZ` says otherwise; Windows is asked.
+priv fn named() -> str needs { std.sys.Fs, std.sys.Env, zlo.host.Win } {
+    if std.os.windows() { return zlo.host.win_zone() }
     let own = std.sys.Env.var("TZ") ?? ""
     if own.contains("/") && !own.starts_with("/") { return own.trim_matches(":") }
     let at = std.sys.Fs.resolve("/etc/localtime") ?? ""

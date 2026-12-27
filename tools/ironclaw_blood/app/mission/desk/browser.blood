@@ -137,7 +137,7 @@ pub fn open_page(mut s: zlo.State, url: str) {
 /// Looks for what is served on this computer.
 pub fn load(mut s: zlo.State) { if !s.places.user.is_empty() { s.run("desk-servers", .Mission(.Desk(.Browser(.Servers { home: s.places.user.clone() })))) } }
 
-pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { std.sys.Process, std.sys.Fs, zlo.host.Pipe } {
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { std.sys.Process, std.sys.Fs, zlo.host.Pipe, zlo.host.Win } {
     match move job { .Servers { home } => { let _ = zlo.crew.tell(msgs, wake, msg(.Served { servers: zlo.mission.desk.servers.in_folder(home) })) } }
 }
 

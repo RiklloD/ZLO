@@ -172,7 +172,7 @@ pub fn hints(s: zlo.State, key: str, label: str) -> Vec<str> {
     let .Done(both) = row.phase else { return [] }
     let linux = false
     if s.computers.pair.discovery is .Some(d) { for f in d.found { if f.descriptor.environment_id == key && std.text.eq_fold(f.peer.os, "linux") { linux = true } } }
-    zlo.computers.roles.operator_hints(both, label, linux, !(std.os.target() is .MacOs), zlo.client.os_words.THIS_COMPUTER)
+    zlo.computers.roles.operator_hints(both, label, linux, std.os.linux(), zlo.client.os_words.THIS_COMPUTER)
 }
 
 pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {

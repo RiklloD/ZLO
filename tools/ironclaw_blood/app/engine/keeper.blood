@@ -19,11 +19,16 @@ priv const LOG_TAIL: u64 = 65_536
 const SIGTERM: i32 = 15
 const SIGKILL: i32 = 9
 
-/// A process as `ps` shows it: its parent and its program's name.
+/// A process as the system shows it: its parent and its program's name.
 @derive(Eq, Show)
 pub struct Proc { pub parent: u64, pub name: str }
 
-pub fn proc(pid: u64) -> Option<Proc> needs { std.sys.Process } {
+pub fn proc(pid: u64) -> Option<Proc> needs { std.sys.Process, zlo.host.Win } {
+    if std.os.windows() {
+        if pid > 0xffff_ffff { return .None }
+        let (parent, path) = zlo.host.win_process(pid.to_u32())?
+        return .Some(Proc { parent: parent.to_u64(), name: path })
+    }
     let out = std.sys.Process.run_status(zlo.system.command(["/bin/ps", "-o", "ppid=,comm=", "-p", "$pid"])) catch { std.sys.IoError { .. } => return .None }
     parse_proc(out.stdout)
 }
@@ -87,7 +92,7 @@ fn noted_pid(home: str) -> u64 needs { std.sys.Fs } {
 }
 
 /// What is there now for the data in `home`. `env` is this process's, for a key kept there.
-pub fn look(home: str, env: [str]) -> Found needs { zlo.client.Wire, std.sys.Process, std.sys.Fs } {
+pub fn look(home: str, env: [str]) -> Found needs { zlo.client.Wire, std.sys.Process, std.sys.Fs, zlo.host.Win } {
     let pid = noted_pid(home)
     let noted: Option<Proc> = if pid > 1 { proc(pid) } else { .None }
     let keeper: Option<Proc> = if noted is .Some(p) && p.parent > 1 { proc(p.parent) } else { .None }
@@ -106,17 +111,34 @@ fn anyone_at(address: str) -> bool needs { zlo.client.Wire } {
 
 pub fn signal(pid: u64, sig: i32) needs { std.sys.Process } { std.sys.Process.kill(pid, sig) catch { std.os.Errno { .. } => return } }
 
+/// Asks an engine to end once its work is put away. Windows has no such signal: ours listens for its own way of being
+/// told (`win_stop`), and one that does not would never hear of it.
+pub fn ask_to_end(pid: u64) needs { std.sys.Process, zlo.host.Win } {
+    if !std.os.windows() { signal(pid, SIGTERM); return }
+    if pid <= 0xffff_ffff && !zlo.host.win_stop(pid.to_u32()) { let _ = zlo.host.win_kill(pid.to_u32()) }
+}
+
+fn end_now(pid: u64) needs { std.sys.Process, zlo.host.Win } {
+    if !std.os.windows() { signal(pid, SIGKILL) } else if pid <= 0xffff_ffff { let _ = zlo.host.win_kill(pid.to_u32()) }
+}
+
 /// Ends an engine whose window is gone, by force when it does not go in time.
-pub fn stop_leftover(pid: u64, cancel: std.tasks.CancelToken) needs { std.sys.Process, std.tasks.Tasks } {
-    signal(pid, SIGTERM)
+pub fn stop_leftover(pid: u64, cancel: std.tasks.CancelToken) needs { std.sys.Process, std.tasks.Tasks, zlo.host.Win } {
+    ask_to_end(pid)
     let waited: u64 = 0
     while waited < STOP_GRACE_MS {
         if !(proc(pid) is .Some(p) && is_engine(p.name)) { return }
         if cancel.wait_timeout(100_000_000) { return }
         waited += 100
     }
-    signal(pid, SIGKILL)
+    end_now(pid)
     let _ = cancel.wait_timeout(300_000_000)
+}
+
+/// Whether `entry` (`KEY=VALUE`) sets `key`. Windows calls PATH `Path` and takes either.
+fn sets(entry: str, key: str) -> bool {
+    if entry.len() <= key.len() || entry.byte(key.len()) != '=' { return false }
+    if std.os.windows() { std.text.is_char_boundary(entry, key.len()) && std.text.eq_fold(entry[..key.len()], key) } else { entry.starts_with(key) }
 }
 
 /// `env` with each of `set` in place of what it had.
@@ -124,7 +146,7 @@ fn with_env(env: [str], set: [(str, str)]) -> Vec<str> {
     let out: Vec<str> = []
     for e in env {
         let same = false
-        for (k, _) in set { if e.starts_with(k) && e.len() > k.len() && e.byte(k.len()) == '=' { same = true } }
+        for (k, _) in set { if sets(e, k) { same = true } }
         if !same { out.push(e.clone()) }
     }
     for (k, v) in set { out.push("$k=$v") }
@@ -213,8 +235,8 @@ fn settled_home(o: Order) -> Result<str, str> needs { std.sys.Process } {
     if !o.facts.home_problem.is_empty() { return .Err(o.facts.home_problem.clone()) }
     if !o.facts.unmoved { return .Ok(o.facts.home.clone()) }
     let out = std.sys.Process.run_status(zlo.system.command([o.engine.path.clone(), "config", "path", "--home"])) catch { std.sys.IoError { kind, .. } => return .Err(kind.message()) }
-    let line = out.stdout.trim_end()
-    if out.status is .Code { code: 0 } && line.starts_with("/") && !line.contains("\n") { .Ok(line.clone()) } else { .Ok(o.facts.home.clone()) }
+    let line = zlo.client.slashes(out.stdout.trim_end())
+    if out.status is .Code { code: 0 } && zlo.client.absolute(line) && !line.contains("\n") { .Ok(line.clone()) } else { .Ok(o.facts.home.clone()) }
 }
 
 /// Jobs that would run a second engine beside this app's: of `ironclaw service`, from before ZLO, and `zlo service`.
@@ -270,7 +292,7 @@ pub fn run(o: Order, cancel: std.tasks.CancelToken, started: |u32| -> ()) -> End
     if !path.asked { zlo.login_path.renew(o.facts, now) }
     if !stay(pid, o.bell, cancel) {
         // The app closes: it was asked to end (`zlo.engine.leave`), and ends when it has drained.
-        if cancel.is_cancelled() { signal(pid.to_u64(), SIGTERM) }
+        if cancel.is_cancelled() { ask_to_end(pid.to_u64()) }
         zlo.system.let_go(move child)
         return .LetGo
     }
@@ -281,7 +303,7 @@ pub fn run(o: Order, cancel: std.tasks.CancelToken, started: |u32| -> ()) -> End
 
 /// Waits until engine `pid` has ended (true) or the app closes (false), without a timer; where the
 /// system cannot do that, it is looked at every second.
-fn stay(pid: u32, bell: zlo.host.Wake, cancel: std.tasks.CancelToken) -> bool needs { std.sys.Process, zlo.host.Pipe, std.tasks.Tasks } {
+fn stay(pid: u32, bell: zlo.host.Wake, cancel: std.tasks.CancelToken) -> bool needs { std.sys.Process, zlo.host.Pipe, zlo.host.Win, std.tasks.Tasks } {
     let ended: Option<bool> = try {
         provide { std.sys.Poll.Live } {
             let watch = zlo.host.exit_watch(pid)?

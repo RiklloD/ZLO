@@ -151,6 +151,7 @@ pub fn changed(before: Map<str, zlo.client.Json>, now: Map<str, zlo.client.Json>
 
 /// `<config>/ZLO/prefs.json`. Folders of older names are the Rune app's to move.
 pub fn folder() -> Option<str> needs { std.sys.Env } {
+    if std.os.windows() { return if zlo.client.environments.config_dir() is .Some(root) { .Some(std.path.join(root, "ZLO")) } else { .None } }
     let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
     let home = zlo.client.home_dir()
     let root = if std.os.target() is .MacOs { std.path.join(home, "Library/Application Support") }

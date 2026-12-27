@@ -1,9 +1,17 @@
 /// Running what a person would run in a terminal: which shell, which PATH, a window of their own
-/// terminal, and the end of a whole process group.
+/// terminal, and the end of a whole process group. On Windows the shell is `cmd.exe`, and a program is
+/// looked for where PATH says now.
 namespace zlo.providers.shell
 
 /// A shell for one line of script, and what makes a pipe fail when any of its stages does.
 pub struct Script { pub program: str, pub strict: str }
+
+/// `line` as the shell runs it for an installer.
+pub fn script(line: str) -> std.sys.Command needs { std.sys.Fs } {
+    if std.os.windows() { return std.sys.Command.win_shell("C:/Windows/System32/cmd.exe", line) }
+    let sh = script_shell()
+    std.sys.argv_command([sh.program, "-lc", "${sh.strict}$line"])
+}
 
 pub fn script_shell() -> Script needs { std.sys.Fs } {
     if std.os.target() is .MacOs { return Script { program: "/bin/zsh", strict: "setopt pipefail; " } }
@@ -34,7 +42,8 @@ fn marked(out: str) -> str {
 
 /// Where a terminal of `user` looks for programs: an app opened from the desktop does not inherit
 /// that. The folders installers put theirs in come last.
-pub fn search_path(user: str, home: str) -> str needs { std.sys.Process, std.sys.Fs } {
+pub fn search_path(user: str, home: str) -> str needs { std.sys.Process, std.sys.Fs, zlo.host.Win } {
+    if std.os.windows() { return zlo.login_path.merge(zlo.host.win_path(), "$home/.local/bin;$home/AppData/Roaming/npm;$home/AppData/Local/agy/bin") }
     let ask = "printf '%s%s%s' $MARK \"$${PATH}\" $MARK"
     let cmd = zlo.system.command([login_shell(user), "-ilc", ask])
     std.sys.timeout(mut cmd, PATH_NS)
@@ -46,7 +55,8 @@ pub fn search_path(user: str, home: str) -> str needs { std.sys.Process, std.sys
 
 /// A login shell of `user` finds the program `binary` (where installers put theirs). One that takes
 /// too long to say counts as not found.
-pub fn has(binary: str, user: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+pub fn has(binary: str, user: str, home: str) -> bool needs { std.sys.Process, std.sys.Fs, zlo.host.Win } {
+    if std.os.windows() { return find_on(binary, search_path(user, home)) is .Some(_) }
     let cmd = std.sys.argv_command([login_shell(user), "-lc", "command -v ${quote(binary)}"])
     std.sys.timeout(mut cmd, LOOKUP_NS)
     let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
@@ -54,6 +64,7 @@ pub fn has(binary: str, user: str) -> bool needs { std.sys.Process, std.sys.Fs }
 }
 
 pub fn find_on(name: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if std.os.windows() { return zlo.system.find_on_path(name, path) }
     for dir in path.split(":") {
         if dir.is_empty() { continue }
         let at = std.path.join(dir, name)
@@ -102,7 +113,8 @@ priv const NO_MAC_TERMINAL: str = "Could not open Terminal. Copy the command and
 
 /// Opens a window of the person's terminal on `command`, which runs once they press Enter. Answers
 /// why it could not; nothing when it opened.
-pub fn in_terminal(command: str, user: str, home: str) -> str needs { std.sys.Process, std.sys.Fs } {
+pub fn in_terminal(command: str, user: str, home: str) -> str needs { std.sys.Process, std.sys.Fs, zlo.host.Win } {
+    if std.os.windows() { return if zlo.host.win_terminal(zlo.terminal.script_win(command), home) is .None { "" } else { "Could not open a terminal. Copy the command and run it yourself." } }
     if std.os.target() is .MacOs {
         let script = "tell application \"Terminal\"\nactivate\ndo script ${apple_text(asking(command))}\nend tell"
         let out = std.sys.Process.run_status(std.sys.argv_command(["osascript", "-e", script])) catch { std.sys.IoError { .. } => return NO_MAC_TERMINAL.clone() }
@@ -130,12 +142,18 @@ fn on_linux(command: str, path: str) -> str needs { std.sys.Process, std.sys.Fs 
     "No terminal app found. Copy the command and run it yourself."
 }
 
-/// Sends `signal` ("-TERM") to a whole process group; one that is gone already is fine.
+/// Sends `signal` ("-TERM") to a whole process group; one that is gone already is fine. Windows has no signals:
+/// the program and all it started are ended.
 pub fn signal_group(group: u32, signal: str) needs { std.sys.Process } {
+    if std.os.windows() {
+        let _ = std.sys.Process.run_status(std.sys.argv_command(["C:/Windows/System32/taskkill.exe", "/PID", "$group", "/T", "/F"])) catch { std.sys.IoError { .. } => return }
+        return
+    }
     let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/kill", signal.clone(), "--", "-$group"])) catch { std.sys.IoError { .. } => return }
 }
 
-pub fn group_lives(group: u32) -> bool needs { std.sys.Process } {
+pub fn group_lives(group: u32) -> bool needs { std.sys.Process, zlo.host.Win } {
+    if std.os.windows() { return zlo.host.win_process(group) is .Some(_) }
     let out = std.sys.Process.run_status(std.sys.argv_command(["/bin/kill", "-0", "--", "-$group"])) catch { std.sys.IoError { .. } => return false }
     out.status is .Code { code: 0 }
 }

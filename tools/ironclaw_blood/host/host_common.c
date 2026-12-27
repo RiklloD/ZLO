@@ -1,6 +1,6 @@
-// What every system does alike: the pipe that wakes the window. In C because `fcntl` takes a
-// variable list of arguments, which Apple silicon passes differently from named ones: called
-// through a plain foreign declaration it would read its flags from the wrong place.
+// What Linux and macOS do alike: the pipe that wakes the window (Windows: bell_win.c). In C because
+// `fcntl` takes a variable list of arguments, which Apple silicon passes differently from named ones:
+// called through a plain foreign declaration it would read its flags from the wrong place.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -24,3 +24,8 @@ int32_t zlo_wake_pipe(int32_t ends[2]) {
   ends[1] = p[1];
   return 0;
 }
+
+// By names of ZLO's own, so that Windows, which has no descriptors, can answer them too.
+int64_t zlo_pipe_read(int32_t fd, void *buf, uint64_t count) { return (int64_t)read(fd, buf, (size_t)count); }
+int64_t zlo_pipe_write(int32_t fd, const void *buf, uint64_t count) { return (int64_t)write(fd, buf, (size_t)count); }
+int32_t zlo_pipe_close(int32_t fd) { return close(fd); }

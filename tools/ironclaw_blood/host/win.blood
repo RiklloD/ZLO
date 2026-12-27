@@ -1,0 +1,184 @@
+namespace zlo.host
+
+/// What only Windows has, answered by the `*_win.c` files of this folder. A path goes in with `/` or `\` between
+/// its folders and comes out with `/`, which is how the app has every path.
+pub shareable extern service Win {
+    @target(os: "windows") fn open(what: [u8]) -> u64 = "zlo_win_open";
+    @target(os: "windows") fn show(path: [u8]) -> u64 = "zlo_win_show";
+    @target(os: "windows") fn terminal(line: [u8], dir: [u8]) -> u64 = "zlo_win_terminal";
+
+    @target(os: "windows") fn path(mut out: [u8]) -> i64 = "zlo_win_path";
+    @target(os: "windows") fn zone(mut out: [u8]) -> i64 = "zlo_win_zone";
+
+    @target(os: "windows") fn login_read(name: [u8], mut out: [u8]) -> i64 = "zlo_win_login_read";
+    @target(os: "windows") fn login_write(name: [u8], command: [u8]) -> u64 = "zlo_win_login_write";
+
+    @target(os: "windows") fn program(pid: u32, mut out: [u8]) -> i64 = "zlo_win_program";
+    @target(os: "windows") fn parent(pid: u32) -> u32 = "zlo_win_parent";
+    @target(os: "windows") fn listening(mut out: [u8]) -> i64 = "zlo_win_listening";
+    @target(os: "windows") fn stop(pid: u32) -> u64 = "zlo_win_stop";
+    @target(os: "windows") fn kill(pid: u32) -> u64 = "zlo_win_kill";
+    /// What `stop` rings in this process, for `Shell.fd`; 0 or less for none.
+    @target(os: "windows") fn stop_door() -> i32 = "zlo_win_stop_door";
+
+    /// Whether this is the first ZLO called `name`: a handle for `Shell.fd` that the later ones ring. 0 when an
+    /// earlier one took this launch over, less when that cannot be told.
+    @target(os: "windows") fn single(name: [u8]) -> i32 = "zlo_win_single";
+    @target(os: "windows") fn knocked(door: i32) = "zlo_win_knocked";
+
+    @target(os: "windows") fn replaced(path: [u8]) -> u64 = "zlo_win_replaced";
+    @target(os: "windows") fn reopen(path: [u8]) -> u64 = "zlo_win_reopen";
+    @target(os: "windows") fn after(pid: u32) = "zlo_win_after";
+
+    @target(os: "windows") fn ask(what: u32, title: [u8], at: [u8], named: [u8], kinds: [u8]) -> u64 = "zlo_win_ask";
+    @target(os: "windows") fn answer(mut out: [u8]) -> i64 = "zlo_win_answer";
+    @target(os: "windows") fn ask_end() = "zlo_win_ask_end";
+
+    @target(os: "windows") fn clip_has() -> u64 = "zlo_win_clip_has";
+    @target(os: "windows") fn clip_files(mut out: [u8]) -> i64 = "zlo_win_clip_files";
+    @target(os: "windows") fn clip_picture(mut out: [u8]) -> i64 = "zlo_win_clip_picture";
+}
+
+/// Opens a file, a folder or a link with what Windows has for it; why it could not otherwise.
+pub fn win_open(what: str) -> Option<str> needs { Win } { if std.os.target() is .Windows { refused(Win.open(std.bytes.of_str(what))) } else { .None } }
+
+/// The folder of `path` in Explorer, with it marked.
+pub fn win_show(path: str) -> Option<str> needs { Win } { if std.os.target() is .Windows { refused(Win.show(std.bytes.of_str(path))) } else { .None } }
+
+/// Whether an update has put another file at this program's own path `exe` since this was first asked.
+pub fn win_replaced(exe: str) -> bool needs { Win } { if std.os.target() is .Windows { Win.replaced(std.bytes.of_str(exe)) != 0 } else { false } }
+
+/// Starts `exe`, which opens its window once this process has ended (`win_after`); why it could not otherwise.
+pub fn win_reopen(exe: str) -> Option<str> needs { Win } { if std.os.target() is .Windows { refused(Win.reopen(std.bytes.of_str(exe))) } else { .None } }
+
+/// Waits for the process `pid` to end, a minute at most.
+pub fn win_after(pid: u32) needs { Win } { if std.os.target() is .Windows { Win.after(pid) } }
+
+/// A line for `cmd.exe` in a window of its own, in the folder `dir`; without a line only the window.
+pub fn win_terminal(line: str, dir: str) -> Option<str> needs { Win } { if std.os.target() is .Windows { refused(Win.terminal(std.bytes.of_str(line), std.bytes.of_str(dir))) } else { .None } }
+
+/// PATH as a program started now would have it. This process keeps the one it was started with, which an installer
+/// may have added to since; empty where that cannot be told.
+pub fn win_path() -> str needs { Win } {
+    if std.os.target() != .Windows { return "" }
+    let out: Vec<u8> = Vec.zeroed_u8(131_072)
+    let n = Win.path(mut out)
+    (said(out, n) ?? "").replace("\\", "/")
+}
+
+/// The time zone as IANA calls it; empty where Windows cannot tell.
+pub fn win_zone() -> str needs { Win } {
+    if std.os.target() != .Windows { return "" }
+    let out: Vec<u8> = Vec.zeroed_u8(256)
+    let n = Win.zone(mut out)
+    said(out, n) ?? ""
+}
+
+/// What an error code of Windows means to a person who opened something; 0 is none, and so is their own "no".
+fn refused(code: u64) -> Option<str> {
+    match code {
+        0 | 1223 => .None
+        2 | 3 => .Some("it is not there")
+        5 => .Some("Windows did not allow it")
+        1155 | 1156 | 1157 => .Some("no app on this computer opens it")
+        _ => .Some("Windows did not open it (error $code)")
+    }
+}
+
+/// The command Windows starts at login under `name`; none when there is none or the person turned it off.
+pub fn win_login(name: str) -> Option<str> needs { Win } {
+    if std.os.target() != .Windows { return .None }
+    let out: Vec<u8> = Vec.zeroed_u8(8_192)
+    let n = Win.login_read(std.bytes.of_str(name), mut out)
+    said(out, n)
+}
+
+/// Sets that command, or takes the entry out where it is empty; an error code of Windows, 0 for none.
+pub fn win_set_login(name: str, command: str) -> u64 needs { Win } { if std.os.target() is .Windows { Win.login_write(std.bytes.of_str(name), std.bytes.of_str(command)) } else { 0 } }
+
+/// The program process `pid` runs, and who started it (0 when that one is gone); none when there is no such process,
+/// or not one of this person's.
+pub fn win_process(pid: u32) -> Option<(u32, str)> needs { Win } {
+    if std.os.target() != .Windows { return .None }
+    let out: Vec<u8> = Vec.zeroed_u8(8_192)
+    let n = Win.program(pid, mut out)
+    let path = said(out, n)?
+    .Some((Win.parent(pid), path.replace("\\", "/")))
+}
+
+/// Who listens on a TCP port of this computer: the port, the program's file name and the folder it works in.
+pub fn win_listening() -> Vec<(u16, str, str)> needs { Win } {
+    if std.os.target() != .Windows { return [] }
+    let out: Vec<u8> = Vec.zeroed_u8(262_144)
+    let n = Win.listening(mut out)
+    let all: Vec<(u16, str, str)> = []
+    for l in lines(out, n) {
+        let parts = l.split("\t")
+        if parts.len() == 3 { all.push((std.num.parse_u16(parts[0]) ?? 0u16, parts[1].clone(), parts[2].replace("\\", "/"))) }
+    }
+    all
+}
+
+/// Asks the ZLO or the engine that runs as `pid` to end by itself; false where it does not listen for that.
+pub fn win_stop(pid: u32) -> bool needs { Win } { if std.os.target() is .Windows { Win.stop(pid) != 0 } else { false } }
+
+/// Ends `pid`, whatever it is doing.
+pub fn win_kill(pid: u32) -> bool needs { Win } { if std.os.target() is .Windows { Win.kill(pid) != 0 } else { false } }
+
+pub fn win_stop_door() -> i32 needs { Win } { if std.os.target() is .Windows { Win.stop_door() } else { -1 } }
+pub fn win_single(name: str) -> i32 needs { Win } { if std.os.target() is .Windows { Win.single(std.bytes.of_str(name)) } else { -1 } }
+pub fn win_knocked(door: i32) needs { Win } { if std.os.target() is .Windows { Win.knocked(door) } }
+
+/// What the system's dialog is to choose.
+@derive(Copy, Eq, Show)
+pub enum Choice { Folder, File, Files }
+
+/// Shows the dialog and waits for the person: the paths they chose, none when they closed it. `stop`
+/// takes the dialog away. `kinds` are the endings to show, under the words `named`.
+pub fn win_choose(what: Choice, title: str, at: str, named: str, kinds: [str], stop: Option<std.tasks.CancelToken>) -> Result<Vec<str>, str> needs { Win, std.tasks.Tasks, std.sys.Clock } {
+    if std.os.target() != .Windows { return .Err("There is no such dialog here.") }
+    let globs = std.text.join(["*.$k" for k in kinds], ";")
+    let how: u32 = match what { .Folder => 1, .File => 2, .Files => 3 }
+    if Win.ask(how, std.bytes.of_str(title), std.bytes.of_str(at), std.bytes.of_str(named), std.bytes.of_str(globs)) == 0 { return .Err("Another file dialog is open.") }
+    let out: Vec<u8> = Vec.zeroed_u8(65_536)
+    let told = false
+    loop {
+        let n = Win.answer(mut out)
+        if n == -2 { return .Err("Windows did not show its file dialog.") }
+        if n >= 0 { return .Ok(lines(out, n)) }
+        if !told && stop is .Some(c) && c.is_cancelled() { told = true; Win.ask_end() }
+        std.time.sleep(std.time.millis(40))
+    }
+}
+
+/// Takes a dialog away that stands: the app is about to close.
+pub fn win_choose_end() needs { Win } { if std.os.target() is .Windows { Win.ask_end() } }
+
+/// What a program put on the clipboard.
+@derive(Copy, Eq, Show)
+pub struct Clip { pub text: bool = false, pub picture: bool = false, pub files: bool = false }
+
+pub fn win_clip() -> Clip needs { Win } {
+    if std.os.target() != .Windows { return Clip {} }
+    let has = Win.clip_has()
+    Clip { text: has & 1 != 0, picture: has & 2 != 0, files: has & 4 != 0 }
+}
+
+pub fn win_clip_files() -> Vec<str> needs { Win } {
+    if std.os.target() != .Windows { return [] }
+    let out: Vec<u8> = Vec.zeroed_u8(262_144)
+    let n = Win.clip_files(mut out)
+    lines(out, n)
+}
+
+/// Writes the picture on the clipboard as a PNG into a new file beside other temporary ones; its path, none when
+/// there was no picture or it could not be written.
+pub fn win_clip_picture() -> Option<str> needs { Win } {
+    if std.os.target() != .Windows { return .None }
+    let out: Vec<u8> = Vec.zeroed_u8(4_096)
+    let n = Win.clip_picture(mut out)
+    if said(out, n) is .Some(path) { .Some(path.replace("\\", "/")) } else { .None }
+}
+
+fn said(out: [u8], n: i64) -> Option<str> { if n <= 0 { .None } else { .Some(std.text.from_utf8_lossy(out[0..n.to_u64()]).clone()) } }
+fn lines(out: [u8], n: i64) -> Vec<str> { if n <= 0 { return [] }; [l.clone() for l in std.text.from_utf8_lossy(out[0..n.to_u64()]).split("\n") if !l.is_empty()] }

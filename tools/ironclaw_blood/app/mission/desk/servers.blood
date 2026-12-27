@@ -20,7 +20,8 @@ pub struct Folder { pub pid: u32, pub path: str }
 const DEV: [str; 16] = ["node", "bun", "deno", "vite", "next", "python", "ruby", "puma", "php", "java", "uvicorn", "gunicorn", "hugo", "caddy", "http-server", "esbuild"]
 
 /// The dev servers running in `home` or below it, by port. Runs on a worker.
-pub fn in_folder(home: str) -> Vec<Server> needs { std.sys.Process, std.sys.Fs } {
+pub fn in_folder(home: str) -> Vec<Server> needs { std.sys.Process, std.sys.Fs, zlo.host.Win } {
+    if std.os.windows() { return on_windows(zlo.host.win_listening(), home) }
     let all = listening(lsof(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]))
     all.retain { x => DEV.any({ dev => std.text.ascii_lower_str(x.process).starts_with(dev) }) }
     if all.is_empty() { return [] }
@@ -35,6 +36,20 @@ pub fn in_folder(home: str) -> Vec<Server> needs { std.sys.Process, std.sys.Fs }
         let path = folders[at].path.clone()
         if path == root || path.starts_with("$root/") { out.push(Server { port: x.port, folder: if path == "/" { "" } else { std.path.file_name(path) ?? "" } }) }
     }
+    out
+}
+
+/// The same from what Windows tells of its listeners, which it has in no order and once for each address.
+fn on_windows(all: Vec<(u16, str, str)>, home: str) -> Vec<Server> {
+    let out: Vec<Server> = []
+    let root = std.text.ascii_lower_str(home)
+    for (port, program, at) in all {
+        let path = if at.ends_with("/") { at[..at.len() - 1].clone() } else { at.clone() }
+        let low = std.text.ascii_lower_str(path)
+        if port == 0u16 || out.any({ x => x.port == port }) || !DEV.any({ dev => std.text.ascii_lower_str(program).starts_with(dev) }) { continue }
+        if low == root || low.starts_with("$root/") { out.push(Server { port, folder: std.path.file_name(path) ?? "" }) }
+    }
+    out.sort_by { a, b => a.port.cmp(b.port) }
     out
 }
 

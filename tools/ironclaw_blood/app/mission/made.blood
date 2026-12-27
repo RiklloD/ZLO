@@ -268,9 +268,10 @@ priv fn told(mut s: zlo.State, name: str, why: str) {
 priv const ASK: str = "\"$$0\" \"$$1\" >/dev/null 2>&1 & p=$$!; i=0; while kill -0 $$p 2>/dev/null; do i=$$((i+1)); [ $$i -gt 75 ] && exit 0; sleep 0.04; done; wait $$p"
 
 /// Gives the file to the app the person has for it; why not, when it did not open.
-fn hand_over(path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+fn hand_over(path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, zlo.host.Win } {
     let there = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .Some("it is not there any more") }
     if !(there.kind is .File) { return .Some("it is not there any more") }
+    if std.os.windows() { return zlo.host.win_open(path) }
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, ASK)

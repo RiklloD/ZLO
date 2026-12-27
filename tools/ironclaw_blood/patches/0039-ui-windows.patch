@@ -1,0 +1,487 @@
+ui: what the app waits for, and what the pointer looks like, on Windows
+
+Shell.fd had no answer on Windows, so a window with one was drawn again every 4 milliseconds and told
+each time that every one of them had something to say. There is no descriptor to wait on there; what the
+system does wait on is a kernel object. blood_ui_watch_fd takes the handle of one (an event, a process:
+handles fit in 32 bits), waits for it on the system's own thread pool and posts the same event the other
+hosts post, once for each rearm.
+
+blood_win_window answers the window as the system knows it, for the app to maximise, raise and ask about,
+and blood_win_pointer shows a pointer blood_ui_set_cursor has no number for.
+
+A wheel's notch was 24 points in one jump. It is 120 now with a short ease, as on Linux
+(0009-linux-gestures-and-files.patch), more or less as the person set the lines of a notch in the system's
+settings; a touchpad's small parts of a notch go through as they come. Files dropped on the window are told as
+on Linux too (WM_DROPFILES: nothing is known of them before they are let go, so View.files_held stays false).
+The window shows the icon the program carries as its resource 1.
+
+The shaders take the two things only the other hosts had: a scroll view whose ends fade (clip_coverage, as
+in 0008-ui-scroll-fade.patch and 0030-ui-edge-fade.patch) and Gradient.ring (0007-ui-linux-backdrop-blur.patch). They are compiled ahead
+of time, so an edit of shaders.hlsl needs `sh pkg/ui/win/build-dxil.sh` with Microsoft's dxc 1.8 on a tree
+with every patch in it, and its shaders_dxil.inc copied over `patches/win-shaders_dxil.inc`: bootstrap puts
+that in place, for as a patch the bytes would be there twice.
+
+Still not on Windows: shadows under text, frosted glass on the base layer, text drawn on a scale.
+
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index 69244ce..535e2dc 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -49,7 +49,7 @@ Package {
+             c_sources: ["linux/wayland_stubs.c", "win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c", "ui_shader_none.c"]
+             include_dirs: ["win", "mac"]
+             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+-            libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
++            libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32", "shell32"]
+         }
+     } }
+     batches: [
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 935f152..5f71a05 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -867,7 +867,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+     d.styles.push(s)
+     if s.overlay { d.has_overlay = true }
+     if s.scales() { d.has_scale = true }
+-    if (s.scroll_fade > 0.0 || s.edge_fade > 0.0) && std.os.target() is .Linux | .MacOs { d.has_ends = true }
++    if (s.scroll_fade > 0.0 || s.edge_fade > 0.0) && std.os.target() is .Linux | .MacOs | .Windows { d.has_ends = true }
+     if !s.caret_for.is_none() { d.has_caret = true }
+     d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
+     d.palette.tail_node = node
+diff --git a/pkg/ui/win/shaders.hlsl b/pkg/ui/win/shaders.hlsl
+index 50ce6ff..a93ea75 100644
+--- a/pkg/ui/win/shaders.hlsl
++++ b/pkg/ui/win/shaders.hlsl
+@@ -122,7 +122,7 @@ bool clipped(float4 c, float2 pt) {
+ // All-zero rect is unclipped (1.0); max(radii) <= 0.01 keeps the exact AABB fast path (0 or 1).
+ // Inherited radii are never shrunk to the sub-rect, avoiding bleed on short lines/nested clips
+ // and eliminating midline discontinuities when r_i > min(w, h) * 0.5.
+-float clip_coverage(ClipRect cr, float2 pt, float aa) {
++float clip_shape(ClipRect cr, float2 pt, float aa) {
+     float4 c = cr.rect;
+     if (all(c == float4(0.0, 0.0, 0.0, 0.0))) { return 1.0; }
+     float x0 = c.x, y0 = c.y, x1 = c.x + c.z, y1 = c.y + c.w;
+@@ -145,6 +145,30 @@ float clip_coverage(ClipRect cr, float2 pt, float aa) {
+     return saturate(0.5 - d / (2.0 * aa));
+ }
+ 
++// The coverage of a clip, thinned towards the ends of a scroll view that fades there. Such a clip
++// packs both into its radii (pkg/ui/motion/ends.blood, faded_radii).
++float clip_coverage(ClipRect cr, float2 pt, float aa) {
++    if (!(cr.radii.x < 0.0)) { return clip_shape(cr, pt, aa); }
++    uint corners = (uint)(-cr.radii.x) - 1u;
++    ClipRect shape;
++    shape.rect = cr.rect;
++    shape.radii = float4((float)(corners & 63u), (float)((corners >> 6u) & 63u), (float)((corners >> 12u) & 63u), (float)((corners >> 18u) & 63u));
++    if (cr.radii.w < 0.0) {
++        // All four edges, evenly (faded_radii).
++        uint last = (uint)(-cr.radii.w) - 1u;
++        uint2 span = uint2((uint)cr.radii.y, (uint)cr.radii.z);
++        float2 from_pt = float2(span & 16383u) * 0.5;
++        float2 to_pt = float2((span >> 14u) | ((uint2(last >> 8u, last >> 12u) & 15u) << 10u)) * 0.5;
++        float2 near_edge = saturate(min(pt - from_pt, to_pt - pt) / max((float)(last & 255u), 1.0));
++        return clip_shape(shape, pt, aa) * near_edge.x * near_edge.y;
++    }
++    uint soft = (uint)cr.radii.w;
++    float2 gone = float2((float)((soft >> 8u) & 255u), (float)((soft >> 16u) & 255u)) / 255.0;
++    float2 into = smoothstep(float2(0.0, 0.0), float2(1.0, 1.0), float2(pt.y - cr.radii.y, cr.radii.z - pt.y) / max((float)(soft & 255u), 1.0));
++    float2 left = float2(1.0, 1.0) - gone * (float2(1.0, 1.0) - into);
++    return clip_shape(shape, pt, aa) * left.x * left.y;
++}
++
+ // Abramowitz & Stegun 7.1.26 polynomial erf (max error < 1.5e-7) for Wallace analytical box shadows.
+ float poly_erf(float x) {
+     float s = sign(x);
+@@ -373,6 +397,13 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
+         float ty = saturate((inp.pt.y - q.rect.y) / max(q.rect.w, 1.0));
+         float t = (gsh.x > 0.5) ? ty : tx;
+         float4 grad = lerp(fill, unpack_f16x4(q.second_ink), t);
++        // A negative rim alpha: the ring alone, in the gradient's own inks (ui.Gradient.ring).
++        if (gsh.y < 0.0) {
++            float only = saturate(fill_cov - saturate(0.5 - (d + max(gb.x, 0.5)) / (2.0 * aa)));
++            float4 rcol = grad * (only * clip_cov);
++            if (rcol.a <= 0.0005) { discard; }
++            return rcol;
++        }
+         float ra = 0.0;
+         if (gb.x > 0.01 && gsh.y > 0.001) {
+             float ring = saturate(fill_cov - saturate(0.5 - (d + gb.x) / (2.0 * aa)));
+diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
+index f3dea31..515bbcf 100644
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -27,6 +27,7 @@
+ #include <objbase.h>
+ #include <dwmapi.h>
+ #include <imm.h>
++#include <shellapi.h>
+ #include <math.h>
+ #include <stdbool.h>
+ #include <stddef.h>
+@@ -95,6 +96,12 @@ _Static_assert(EV_QUIT == UI_INBOX_EV_QUIT, "EV_QUIT must match UI_INBOX_EV_QUIT
+ #ifndef UNICODE_NOCHAR
+ #define UNICODE_NOCHAR                0xFFFFu
+ #endif
++
++// The app's own icon, where its build put one into the program.
++#define UI_WIN_APP_ICON               1
++#define UI_WIN_GLIDE_TIMER            1u
++#define UI_WIN_DROP_TIMER             2u
++#define UI_WIN_NOTCH_PT               120.0
+ #ifndef IS_HIGH_SURROGATE
+ #define IS_HIGH_SURROGATE(wch)        (((wch) >= 0xD800u) && ((wch) <= 0xDBFFu))
+ #endif
+@@ -234,6 +241,10 @@ static bool win_wndclass_acquire(void) {
+     wc.lpfnWndProc = blood_win_wndproc;
+     wc.hInstance = hinst;
+     wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
++    wc.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(UI_WIN_APP_ICON), IMAGE_ICON,
++                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
++    wc.hIconSm = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(UI_WIN_APP_ICON), IMAGE_ICON,
++                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+     wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
+     wc.lpszClassName = g_wndclass_name;
+     bool ok = false;
+@@ -421,6 +432,17 @@ typedef struct WinShell {
+     size_t            icon_text_cap;
+     ClipRect         *icon_clips;
+     size_t            icon_clips_cap;
++
++    // A wheel's notch that is still under way: points left to go, of `glide_whole`.
++    double            glide_x, glide_y;
++    double            glide_owe_x, glide_owe_y;
++    uint32_t          glide_mods;
++    uint64_t          glide_last_ns;
++
++    // Files let go over the window that the queue has not taken yet.
++    HDROP             drop;
++    UINT              drop_at, drop_n;
++    int32_t           drop_x, drop_y;
+ } WinShell;
+ 
+ static UiHostTable g_shells = UI_HOST_TABLE_INIT;
+@@ -1178,6 +1200,113 @@ static inline LRESULT def_window_proc_unborrowed(
+     return DefWindowProcW(hwnd, msg, wp, lp);
+ }
+ 
++static bool win_wants_stillness(void) {
++    BOOL moves = TRUE;
++    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0u, &moves, 0u) && !moves;
++}
++
++// Sends what is owed in sixteenths of a point and keeps the rest for the next step.
++static void win_scroll(WinShell *s, double dx, double dy, uint32_t mods) {
++    s->glide_owe_x += dx * 16.0;
++    s->glide_owe_y += dy * 16.0;
++    double a = trunc(s->glide_owe_x), b = trunc(s->glide_owe_y);
++    if (a == 0.0 && b == 0.0) return;
++    s->glide_owe_x -= a;
++    s->glide_owe_y -= b;
++    (void)push_event_shell(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .a = (int32_t)a, .b = (int32_t)b, .t_ns = mono_ns() });
++}
++
++static void win_glide_stop(WinShell *s, HWND hwnd) {
++    s->glide_x = s->glide_y = 0.0;
++    (void)KillTimer(hwnd, UI_WIN_GLIDE_TIMER);
++}
++
++// The wheel turned by 'nx', 'ny' notches, positive to the left and up as the Mac's deltas. A whole notch is
++// 120 points with a short ease, as on Linux (linux/glide_linux.c); a touchpad sends small parts of one that
++// follow the fingers, and coasts by itself.
++static void win_wheel(WinShell *s, HWND hwnd, double nx, double ny, uint32_t mods) {
++    UINT lines = 3u;
++    (void)SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0u, &lines, 0u);
++    double pt = UI_WIN_NOTCH_PT * (lines == 0u || lines > 100u ? 1.0 : (double)lines / 3.0);
++    bool fine = fabs(nx) + fabs(ny) < 0.99;
++    if (fine || win_wants_stillness()) {
++        win_glide_stop(s, hwnd);
++        win_scroll(s, nx * pt, ny * pt, mods | (fine ? UI_WHEEL_PRECISE : 0u));
++        return;
++    }
++    // The turn itself is told at once, by the least step there is; the rest of the way follows.
++    (void)push_event_shell(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .a = nx > 0.0 ? 1 : nx < 0.0 ? -1 : 0, .b = ny > 0.0 ? 1 : ny < 0.0 ? -1 : 0, .t_ns = mono_ns() });
++    if (s->glide_x == 0.0 && s->glide_y == 0.0) s->glide_last_ns = mono_ns();
++    // A turn the other way ends what was left of the last one.
++    s->glide_x = (s->glide_x * nx < 0.0 ? 0.0 : s->glide_x) + nx * pt;
++    s->glide_y = (s->glide_y * ny < 0.0 ? 0.0 : s->glide_y) + ny * pt;
++    s->glide_mods = mods;
++    if (!SetTimer(hwnd, UI_WIN_GLIDE_TIMER, USER_TIMER_MINIMUM, NULL)) {
++        win_scroll(s, s->glide_x, s->glide_y, mods);
++        s->glide_x = s->glide_y = 0.0;
++    }
++}
++
++static void win_glide_step(WinShell *s, HWND hwnd) {
++    uint64_t now = mono_ns();
++    double dt = (double)(now - s->glide_last_ns) * 1e-9;
++    s->glide_last_ns = now;
++    double part = 1.0 - exp(-dt / 0.045);
++    double dx = s->glide_x * part, dy = s->glide_y * part;
++    if (fabs(s->glide_x - dx) + fabs(s->glide_y - dy) < 0.5) { dx = s->glide_x; dy = s->glide_y; }
++    s->glide_x -= dx;
++    s->glide_y -= dy;
++    // WHEEL_PHASE_CHANGED in the momentum bits: this is not the hand any more.
++    win_scroll(s, dx, dy, s->glide_mods | (3u << 19));
++    if (s->glide_x == 0.0 && s->glide_y == 0.0) win_glide_stop(s, hwnd);
++}
++
++// Files dragged onto the window from another program. Each one is a UI_EV_FILES, its path in the queue IME
++// commits use; that holds a few, so the rest wait for the next turn of the timer.
++static void win_files_feed(WinShell *s, HWND hwnd) {
++    while (s->drop && s->drop_at < s->drop_n) {
++        wchar_t wide[UI_IME_BUF_CAP];
++        char path[UI_IME_BUF_CAP];
++        UINT n = DragQueryFileW(s->drop, s->drop_at, NULL, 0u);
++        int len = 0;
++        if (n > 0u && n < UI_IME_BUF_CAP && DragQueryFileW(s->drop, s->drop_at, wide, UI_IME_BUF_CAP) == n) {
++            len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)n, path, (int)sizeof(path) - 1, NULL, NULL);
++        }
++        if (len <= 0) { s->drop_at++; continue; }
++        AcquireSRWLockExclusive(&s->mu);
++        bool taken = false;
++        if (s->ime_commits.count + 4u < UI_IME_COMMIT_MAX && ui_ime_commit_queue_push(&s->ime_commits, (const uint8_t *)path, (size_t)len) == (uint32_t)len) {
++            taken = push_locked(s, (HostEvent){ .kind = UI_EV_FILES, .mods = 2u, .a = s->drop_x, .b = s->drop_y, .t_ns = mono_ns() });
++            if (!taken) ui_ime_commit_queue_unpush(&s->ime_commits);
++        }
++        ReleaseSRWLockExclusive(&s->mu);
++        if (!taken) {
++            (void)SetTimer(hwnd, UI_WIN_DROP_TIMER, 15u, NULL);
++            return;
++        }
++        s->drop_at++;
++    }
++    (void)KillTimer(hwnd, UI_WIN_DROP_TIMER);
++    if (s->drop) DragFinish(s->drop);
++    s->drop = NULL;
++}
++
++static void win_files_drop(WinShell *s, HWND hwnd, HDROP drop) {
++    if (s->drop) DragFinish(s->drop);
++    POINT pt = { 0, 0 };
++    (void)DragQueryPoint(drop, &pt);
++    float es = effective_scale(s);
++    s->drop = drop;
++    s->drop_at = 0u;
++    s->drop_n = DragQueryFileW(drop, 0xFFFFFFFFu, NULL, 0u);
++    if (s->drop_n > 256u) s->drop_n = 256u;
++    s->drop_x = clamp_fp16((double)pt.x / (double)es);
++    s->drop_y = clamp_fp16((double)pt.y / (double)es);
++    (void)push_event_shell(s, (HostEvent){ .kind = EV_MOVE, .a = s->drop_x, .b = s->drop_y, .t_ns = mono_ns() });
++    (void)SetForegroundWindow(hwnd);
++    win_files_feed(s, hwnd);
++}
++
+ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+     UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
+     if (msg == WM_NCCREATE) {
+@@ -1457,15 +1586,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             uint32_t mods = win_current_mods();
+             uint64_t ts = mono_ns();
+             push_wheel_pointer(s, hwnd, lp, mods, ts);
+-            short delta = (short)HIWORD(wp);
+-            double dy = ((double)delta / (double)WHEEL_DELTA) * 24.0;
+-            (void)push_event_shell(s, (HostEvent){
+-                .kind = EV_SCROLL,
+-                .mods = mods,
+-                .a = 0,
+-                .b = clamp_fp16(dy),
+-                .t_ns = ts,
+-            });
++            win_wheel(s, hwnd, 0.0, (double)(short)HIWORD(wp) / (double)WHEEL_DELTA, mods);
+             return 0;
+         }
+ 
+@@ -1473,18 +1594,19 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             uint32_t mods = win_current_mods();
+             uint64_t ts = mono_ns();
+             push_wheel_pointer(s, hwnd, lp, mods, ts);
+-            short delta = (short)HIWORD(wp);
+-            double dx = -((double)delta / (double)WHEEL_DELTA) * 24.0;
+-            (void)push_event_shell(s, (HostEvent){
+-                .kind = EV_SCROLL,
+-                .mods = mods,
+-                .a = clamp_fp16(dx),
+-                .b = 0,
+-                .t_ns = ts,
+-            });
++            win_wheel(s, hwnd, -(double)(short)HIWORD(wp) / (double)WHEEL_DELTA, 0.0, mods);
+             return 0;
+         }
+ 
++        case WM_TIMER:
++            if (wp == UI_WIN_GLIDE_TIMER) { win_glide_step(s, hwnd); return 0; }
++            if (wp == UI_WIN_DROP_TIMER) { win_files_feed(s, hwnd); return 0; }
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++
++        case WM_DROPFILES:
++            win_files_drop(s, hwnd, (HDROP)wp);
++            return 0;
++
+         case WM_KEYDOWN:
+         case WM_SYSKEYDOWN: {
+             uint64_t ts = mono_ns();
+@@ -1970,6 +2092,7 @@ static bool init_windowed_surface(WinShell *s) {
+         }
+ 
+         apply_dwm_attributes(s);
++        if (!s->is_panel && !s->ignores_mouse) DragAcceptFiles(hwnd, TRUE);
+ 
+         if (use_dcomp) {
+             BloodDCompTarget *target = NULL;
+@@ -2061,6 +2184,7 @@ static void destroy_shell(WinShell *s, bool save_png) {
+         }
+     }
+ 
++    if (s->drop) DragFinish(s->drop);
+     if (s->hwnd) {
+         for (uint32_t i = 0u; i < MAX_HOTKEYS; i++) {
+             if (s->hotkeys[i].used) {
+@@ -3858,22 +3982,138 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+     return n;
+ }
+ 
+-// 44. blood_ui_watch_fd (unsupported on Windows; returns 0 cleanly)
++// 44. blood_ui_watch_fd: here `fd` is a kernel object that can be waited on (an event, a process),
++// by its handle: those fit in 32 bits. Fires once when it is signalled, again after a rearm, as the
++// other hosts do with a readable descriptor.
++#define UI_WIN_WATCH_CAP 64u
++
++typedef struct WinWatch {
++    uint64_t host;
++    uint64_t handle;
++    HANDLE   object; // our own duplicate, so the caller may close theirs
++    HANDLE   wait;
++    int32_t  fd;
++    uint32_t kind;
++    bool     armed;
++} WinWatch;
++
++static SRWLOCK  g_watch_mu = SRWLOCK_INIT;
++static WinWatch g_watches[UI_WIN_WATCH_CAP];
++
++static WinWatch *win_watch_locked(uint64_t handle) {
++    uint32_t slot = (uint32_t)(handle & 0xffffu);
++    if (!slot || slot > UI_WIN_WATCH_CAP) return NULL;
++    WinWatch *w = &g_watches[slot - 1u];
++    return w->host && w->handle == handle ? w : NULL;
++}
++
++static VOID CALLBACK win_watch_fired(PVOID ctx, BOOLEAN timed_out) {
++    (void)timed_out;
++    uint64_t handle = (uint64_t)(uintptr_t)ctx, host = 0uLL;
++    uint32_t kind = 0u;
++    int32_t fd = 0;
++    AcquireSRWLockExclusive(&g_watch_mu);
++    WinWatch *w = win_watch_locked(handle);
++    if (w && w->armed) {
++        w->armed = false;
++        host = w->host;
++        kind = w->kind;
++        fd = w->fd;
++    }
++    ReleaseSRWLockExclusive(&g_watch_mu);
++    if (!host) return;
++    BORROW_SHELL(s, host);
++    if (!s) return;
++    AcquireSRWLockExclusive(&s->mu);
++    bool ok = push_locked(s, (HostEvent){ .kind = kind, .a = fd, .t_ns = mono_ns() });
++    if (ok && s->wake_event) (void)SetEvent(s->wake_event);
++    ReleaseSRWLockExclusive(&s->mu);
++    if (ok) signal_wake_post_hwnd(s);
++}
++
++static bool win_watch_arm_locked(WinWatch *w) {
++    w->armed = true;
++    if (RegisterWaitForSingleObject(&w->wait, w->object, win_watch_fired, (PVOID)(uintptr_t)w->handle, INFINITE, WT_EXECUTEONLYONCE)) return true;
++    w->armed = false;
++    w->wait = NULL;
++    return false;
++}
++
+ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
+-    (void)host; (void)fd; (void)event_kind;
+-    return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s || fd <= 0) return 0uLL;
++    if (s->headless) {
++        AcquireSRWLockShared(&s->mu);
++        bool scripted = !s->custom_headless;
++        ReleaseSRWLockShared(&s->mu);
++        if (scripted) return 0uLL;
++    }
++    HANDLE copy = NULL;
++    if (!DuplicateHandle(GetCurrentProcess(), (HANDLE)(intptr_t)fd, GetCurrentProcess(), &copy, SYNCHRONIZE, FALSE, 0u)) return 0uLL;
++    uint64_t handle = 0uLL;
++    AcquireSRWLockExclusive(&g_watch_mu);
++    for (uint32_t i = 0u; i < UI_WIN_WATCH_CAP; i++) {
++        WinWatch *w = &g_watches[i];
++        if (w->host) continue;
++        uint32_t gen = (uint32_t)(w->handle >> 16) + 1u;
++        if (!gen) gen = 1u;
++        handle = ((uint64_t)gen << 16) | (i + 1u);
++        *w = (WinWatch){ .host = host, .handle = handle, .object = copy, .fd = fd, .kind = event_kind };
++        if (!win_watch_arm_locked(w)) { w->host = 0uLL; handle = 0uLL; }
++        break;
++    }
++    ReleaseSRWLockExclusive(&g_watch_mu);
++    if (!handle) (void)CloseHandle(copy);
++    return handle;
+ }
+ 
+-// 45. blood_ui_rearm_fd (unsupported on Windows; returns 0 cleanly)
++// 45. blood_ui_rearm_fd
+ uint64_t blood_ui_rearm_fd(uint64_t watch) {
+-    (void)watch;
+-    return 0uLL;
++    uint64_t ok = 0uLL;
++    AcquireSRWLockExclusive(&g_watch_mu);
++    WinWatch *w = win_watch_locked(watch);
++    if (w && w->armed) ok = 1uLL;
++    else if (w) {
++        // Fired: the wait is over, only its registration is left.
++        if (w->wait) (void)UnregisterWaitEx(w->wait, NULL);
++        ok = win_watch_arm_locked(w) ? 1uLL : 0uLL;
++    }
++    ReleaseSRWLockExclusive(&g_watch_mu);
++    return ok;
+ }
+ 
+-// 46. blood_ui_unwatch_fd (unsupported on Windows; returns 0 cleanly)
++// 46. blood_ui_unwatch_fd
+ uint64_t blood_ui_unwatch_fd(uint64_t watch) {
+-    (void)watch;
+-    return 0uLL;
++    HANDLE wait = NULL, object = NULL;
++    AcquireSRWLockExclusive(&g_watch_mu);
++    WinWatch *w = win_watch_locked(watch);
++    if (w) {
++        wait = w->wait;
++        object = w->object;
++        w->host = 0uLL;
++        w->armed = false;
++    }
++    ReleaseSRWLockExclusive(&g_watch_mu);
++    if (!w) return 0uLL;
++    // The object may only be closed once no wait looks at it any more.
++    if (wait) (void)UnregisterWaitEx(wait, INVALID_HANDLE_VALUE);
++    if (object) (void)CloseHandle(object);
++    return 1uLL;
++}
++
++// The window as the system knows it, for what the app does with it itself; NULL without one.
++void *blood_win_window(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && !s->headless ? (void *)s->hwnd : NULL;
++}
++
++// A pointer `blood_ui_set_cursor` has no number for; it stays until the next one is set.
++uint64_t blood_win_pointer(uint64_t host, void *cursor) {
++    BORROW_SHELL(s, host);
++    if (!s || s->headless || !cursor) return 0uLL;
++    s->hcursor = (HCURSOR)cursor;
++    SetCursor(s->hcursor);
++    return 1uLL;
+ }
+ 
+ // 47. blood_ui_font_features (unsupported on Windows; returns 0 cleanly)

@@ -1,11 +1,11 @@
 /// The words ZLO uses for the computer it runs on, its file manager, its token
 /// store and its shortcut keys, picked for the operating system the app was
 /// built for: "this Mac", Finder and ⌘N on macOS; "this computer", Files and
-/// Ctrl+N on Linux.
+/// Ctrl+N on Linux and Windows.
 ///
 /// Every text a person reads that names something of the platform goes through
 /// here instead of spelling the Mac word out. Shortcut hints are written both
-/// ways with `mac_or`: "⇧⌘P" on macOS, "Ctrl+Shift+P" on Linux.
+/// ways with `mac_or`: "⇧⌘P" on macOS, "Ctrl+Shift+P" elsewhere.
 namespace zlo.client.os_words
 
 /// `mac` on macOS, `other` elsewhere.
@@ -16,6 +16,6 @@ pub const THIS_COMPUTER: str = if std.os.macos() { "this Mac" } else { "this com
 /// The same at the start of a sentence.
 pub const THIS_COMPUTER_UPPER: str = if std.os.macos() { "This Mac" } else { "This computer" }
 /// Where device tokens are kept (`zlo.client.keychain`), as an error prefix.
-pub const TOKEN_STORE: str = if std.os.macos() { "Keychain" } else { "Token file" }
+pub const TOKEN_STORE: str = if std.os.macos() { "Keychain" } else if std.os.windows() { "Credential Manager" } else { "Token file" }
 /// A terminal window, mid-sentence: "Run it in Terminal instead".
 pub const A_TERMINAL: str = if std.os.macos() { "Terminal" } else { "a terminal" }

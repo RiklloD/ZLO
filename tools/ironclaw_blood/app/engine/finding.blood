@@ -31,6 +31,9 @@ pub struct Facts {
 @derive(Eq, Show)
 pub struct Engine { pub path: str, pub ours: bool }
 
+/// The engine's file as a desktop app has it beside its own.
+pub fn backend() -> str { zlo.client.program("zlo-backend") }
+
 /// The file `install-linux.sh --light` puts beside the app's program.
 priv const LIGHT_MARK: str = "zlo-light"
 
@@ -45,16 +48,18 @@ pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
 pub fn places(exe: str, user_home: str, data_home: str) -> Vec<Engine> {
     let out: Vec<Engine> = []
     let dir = std.path.parent(exe) ?? ""
-    if !dir.is_empty() { out.push(Engine { path: std.path.join(dir, "zlo-backend"), ours: true }) }
+    if !dir.is_empty() { out.push(Engine { path: std.path.join(dir, backend()), ours: true }) }
     if user_home.is_empty() { return out }
     if std.os.target() is .MacOs {
         for at in ["/Applications", std.path.join(user_home, "Applications")] { out.push(Engine { path: std.path.join(at, "ZLO.app/Contents/MacOS/zlo-backend"), ours: true }) }
+    } else if std.os.windows() {
+        out.push(Engine { path: std.path.join(std.path.join(user_home, "AppData/Local/Programs/ZLO"), backend()), ours: true })
     } else {
         let data = if data_home.is_empty() { std.path.join(user_home, ".local/share") } else { data_home.clone() }
         out.push(Engine { path: std.path.join(data, "zlo/app/zlo-backend"), ours: true })
     }
-    out.push(Engine { path: std.path.join(user_home, ".zlo/bin/zlo"), ours: false })
-    out.push(Engine { path: std.path.join(user_home, ".ironclaw/bin/ironclaw"), ours: false })
+    out.push(Engine { path: std.path.join(user_home, zlo.client.program(".zlo/bin/zlo")), ours: false })
+    out.push(Engine { path: std.path.join(user_home, zlo.client.program(".ironclaw/bin/ironclaw")), ours: false })
     out
 }
 
@@ -64,18 +69,18 @@ pub fn engine(exe: str, user_home: str, data_home: str) -> Option<Engine> needs 
 }
 
 /// Whether the program at `exe` is an install without an engine: on macOS an app bundle, on
-/// Linux a folder with the light mark, and no `zlo-backend` beside it.
+/// Linux and Windows a folder with the light mark, and no `zlo-backend` beside it.
 pub fn is_light(exe: str) -> bool needs { std.sys.Fs } {
     let dir = std.path.parent(exe) ?? ""
     if dir.is_empty() { return false }
-    let engine = is_file(std.path.join(dir, "zlo-backend"))
+    let engine = is_file(std.path.join(dir, backend()))
     if is_file(std.path.join(dir, LIGHT_MARK)) { return !engine }
     let bundle = std.path.parent(std.path.parent(dir) ?? "") ?? ""
     dir.ends_with("/Contents/MacOS") && bundle.ends_with(".app") && !engine
 }
 
 pub fn read() -> Facts needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let exe = std.sys.Process.self_path() ?? ""
+    let exe = zlo.client.own_path()
     let user_home = zlo.client.home_dir()
     let f = Facts {
         exe: exe.clone(), user_home: user_home.clone(), config: zlo.client.environments.config_dir() ?? ""

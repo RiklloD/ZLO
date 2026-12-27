@@ -1,5 +1,5 @@
 // The window service of `zlo.host` (`Window` in host.blood says what each call is for): one set of
-// calls, answered by host_mac.m or host_linux.c.
+// calls, answered by host_mac.m, host_linux.c or host_win.c.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

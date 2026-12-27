@@ -1,0 +1,95 @@
+/// The socket's half of TLS on Windows, where the shim cannot have it: std's descriptors there are numbers
+/// of std's own. The shim says that it needs bytes from the socket or has some for it, and they are carried here.
+namespace zlo.tls
+
+priv const NEEDS_IN: i64 = -10
+priv const NEEDS_OUT: i64 = -11
+priv const PART: u64 = 32_768
+
+/// How it went with the socket: so many bytes, not now, or never again. Its number stays whose it was.
+@derive(Copy, Eq) priv enum Went { Some(u64), Later, Gone }
+
+priv fn went(e: std.sys.IoError) -> Went { if e.kind is .WouldBlock { .Later } else { .Gone } }
+
+priv fn send(raw: i32, data: std.bytes.Bytes) -> Went needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let how: Went = try { .Some(std.sys.Net.send_from(fd, data, 0)?) } catch { e => went(e) }
+    let _ = std.os.into_raw(move fd)
+    how
+}
+
+priv fn receive(raw: i32, mut into: std.bytes.Bytes) -> Went needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let how: Went = try { .Some(std.sys.Net.recv_upto(fd, mut into, PART)?) } catch { e => went(e) }
+    let _ = std.os.into_raw(move fd)
+    how
+}
+
+fn never_wait(raw: i32) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let done = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = std.os.into_raw(move fd)
+    done
+}
+
+/// Sends what waits to go out, as much as the socket takes now: false when it takes nothing more yet, and none when
+/// the connection is gone.
+priv fn flush(conn: u64, raw: i32) -> Option<bool> needs { Native, std.sys.Net } {
+    if std.os.target() != .Windows { return .None }
+    let part: Vec<u8> = Vec.zeroed_u8(PART)
+    loop {
+        let n = Native.pending(conn, mut part)
+        if n < 0 { return .None }
+        if n == 0 { return .Some(true) }
+        let data = std.bytes.Bytes.new()
+        data.push_bytes(part[0..n.to_u64()])
+        match send(raw, data) {
+            .Some(0) | .Later => return .Some(false)
+            .Some(k) => { let _ = Native.sent(conn, k) }
+            .Gone => return .None
+        }
+    }
+}
+
+/// Does what the answer `r` asks for, for `wait_ms` at most; false for an answer that asks for nothing.
+fn carry(conn: u64, r: i64, wait_ms: i64) -> bool needs { Native, std.sys.Net, std.sys.Poll } {
+    if std.os.target() != .Windows || r != NEEDS_IN && r != NEEDS_OUT { return false }
+    let at = Native.socket(conn)
+    if at < 0 { return false }
+    let raw = at.to_i32()
+    if r == NEEDS_OUT {
+        match flush(conn, raw) {
+            // Nothing more goes out, and the shim says so at its next call.
+            .None => { let _ = Native.sent(conn, 0xffff_ffff); let _ = Native.feed(conn, []) }
+            .Some(false) => ready(raw, .Writable, wait_ms)
+            .Some(true) => {}
+        }
+        return true
+    }
+    let into = std.bytes.Bytes.new()
+    match receive(raw, mut into) {
+        .Later => { ready(raw, .Readable, wait_ms); true }
+        .Some(_) => Native.feed(conn, into.view_of()) == 0
+        .Gone => Native.feed(conn, []) == 0
+    }
+}
+
+/// Waits until the socket is ready, or `ms` have passed. An error shows at the next read or write.
+priv fn ready(raw: i32, what: std.sys.InterestFlag, ms: i64) needs { std.sys.Poll } {
+    let p = std.sys.Poll.open() catch { std.sys.IoError { .. } => return }
+    let got: Vec<std.sys.PollEvent> = []
+    let _ = try {
+        std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(what))?
+        std.sys.Poll.wait(mut p, mut got, .Some(std.num.max<i64>(ms, 1).to_u64() * 1_000_000))?
+    }
+    std.sys.Poll.close(mut p) ?? ()
+}
+
+/// Says goodbye as far as the socket takes it at once, and closes it.
+fn hang_up(conn: u64) needs { Native, std.sys.Net } {
+    if std.os.target() != .Windows { return }
+    let at = Native.socket(conn)
+    if at >= 0 && Native.bye(conn) == 0 { let _ = flush(conn, at.to_i32()) }
+    Native.release(conn)
+    if at >= 0 { std.sys.Net.close_quiet(std.os.from_raw(at.to_i32())) }
+}

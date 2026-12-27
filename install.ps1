@@ -94,6 +94,17 @@ function Install-Zlo {
         & $backend --version | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'The downloaded ZLO does not start on this computer.' }
 
+        $installed = Join-Path $dir 'zlo-backend.exe'
+        # Its supervisor would start the backend again under our hands.
+        $service = $false
+        $listening = $null
+        if ([Threading.EventWaitHandle]::TryOpenExisting('Local\zlo-service-stop', [ref]$listening)) {
+            $listening.Dispose()
+            if (Test-Path -LiteralPath $installed) {
+                $service = $true
+                & $installed service stop | Out-Null
+            }
+        }
         Stop-Zlo $dir
 
         $bin = Join-Path $dir 'bin'
@@ -105,7 +116,6 @@ function Install-Zlo {
         foreach ($item in Get-ChildItem -LiteralPath $window -Force) {
             Move-Item -LiteralPath $item.FullName -Destination (Join-Path $dir $item.Name) -Force
         }
-        $installed = Join-Path $dir 'zlo-backend.exe'
         Move-Item -LiteralPath $backend -Destination $installed -Force
         # `zlo` in a folder of its own: in $dir it would be ZLO.exe, the app.
         $command = Join-Path $bin 'zlo.exe'
@@ -126,6 +136,8 @@ function Install-Zlo {
     $shortcut.Save()
 
     Write-Uninstaller $dir $app $installed
+
+    if ($service) { & $installed service start | Out-Null }
 
     # `zlo update` and the app follow the same release.
     & $command update enable --release | Out-Null
@@ -168,10 +180,10 @@ function Stop-Zlo($dir) {
     }
     foreach ($process in $found) {
         # The backend listens under this name for a request to stop.
-        $event = $null
-        if ([Threading.EventWaitHandle]::TryOpenExisting("Local\zlo-stop-$($process.Id)", [ref]$event)) {
-            $event.Set() | Out-Null
-            $event.Dispose()
+        $signal = $null
+        if ([Threading.EventWaitHandle]::TryOpenExisting("Local\zlo-stop-$($process.Id)", [ref]$signal)) {
+            $signal.Set() | Out-Null
+            $signal.Dispose()
         }
     }
     for ($i = 0; $i -lt 50 -and @(& $running); $i++) { Start-Sleep -Milliseconds 200 }
@@ -180,7 +192,7 @@ function Stop-Zlo($dir) {
 }
 
 # Put $bin on the user's PATH; whether it had to be added. Written as the
-# registry holds it: read through [Environment], the `%…%` in other entries
+# registry holds it: read through [Environment], the percent signs in other entries
 # would be expanded for good.
 function Add-ToUserPath($bin) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
@@ -215,7 +227,7 @@ function Write-Uninstaller($dir, $app, $backend) {
     $lines = @(
         '# Removes ZLO from this computer. Your data (%USERPROFILE%\.zlo) stays.',
         "`$dir = '$quoted'",
-        "function Stop-Zlo(`$dir) {${function:Stop-Zlo}}",
+        "function Stop-Zlo {${function:Stop-Zlo}}",
         '& (Join-Path $dir "zlo-backend.exe") service uninstall 2>$null | Out-Null',
         'Stop-Zlo $dir',
         '$bin = Join-Path $dir "bin"',
@@ -229,11 +241,14 @@ function Write-Uninstaller($dir, $app, $backend) {
         'Remove-Item (Join-Path ([Environment]::GetFolderPath("Programs")) "ZLO.lnk") -ErrorAction SilentlyContinue',
         'Remove-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZLO" -Recurse -ErrorAction SilentlyContinue',
         'Set-Location $env:TEMP',
+        '# What the app itself adds to the registry.',
+        'Remove-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ZLO" -ErrorAction SilentlyContinue',
+        'Remove-Item "HKCU:\Software\Classes\AppUserModelId\ZLO" -Recurse -ErrorAction SilentlyContinue',
         '# Only what the installer put there: the folder stays while it holds more.',
-        'foreach ($name in "ZLO.exe", "zlo-backend.exe", "bin", "assets", "uninstall.ps1") {',
+        'foreach ($name in "ZLO.exe", "zlo-backend.exe", "vcruntime140.dll", "bin", "assets", "LICENSE-blood",',
+        '        "THIRD-PARTY-NOTICES-blood.md", "uninstall.ps1") {',
         '    Remove-Item -LiteralPath (Join-Path $dir $name) -Recurse -Force -ErrorAction SilentlyContinue',
         '}',
-        'Get-ChildItem -LiteralPath $dir -Filter "*.dll" | Remove-Item -Force -ErrorAction SilentlyContinue',
         'Get-ChildItem -LiteralPath $dir -Filter "*.zlo-old-*" | Remove-Item -Force -ErrorAction SilentlyContinue',
         'if (-not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir -Force }'
     )

@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.head_ref || github.ref_name }}
+  group: windows-${{ github.head_ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -64,12 +64,78 @@ jobs:
           ! grep -iE 'vcruntime|msvcp|ucrtbase' dependents.txt
       - name: Start it
         run: python scripts/ci/smoke-release-binary.py --binary target/debug/zlo.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend
+          path: target/debug/zlo.exe
+          retention-days: 1
       - name: Serve, answer, stop
         shell: pwsh
         run: scripts/ci/smoke-windows-serve.ps1 -Binary target\debug\zlo.exe
       - name: Service on, running, off
         shell: pwsh
         run: scripts/ci/smoke-windows-service.ps1 -Binary target\debug\zlo.exe
+
+  desktop:
+    name: Desktop app
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/blood*
+            tools/ironclaw_blood/vendor
+          key: windows-blood-${{ hashFiles('tools/ironclaw_blood/bootstrap.sh', 'tools/ironclaw_blood/bootstrap.ps1', 'tools/ironclaw_blood/patches/*') }}
+      # Windows PowerShell 5.1, which every Windows has.
+      - name: Build it and draw a picture
+        shell: powershell
+        run: |
+          $env:ZLO_KEEP_SNAP = "$env:RUNNER_TEMP\window.png"
+          ./tools/ironclaw_blood/build-windows.ps1 -Stage "$env:RUNNER_TEMP\stage"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: picture
+          path: ${{ runner.temp }}/window.png
+          if-no-files-found: ignore
+          retention-days: 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window
+          path: ${{ runner.temp }}/stage
+          retention-days: 1
+
+  install:
+    name: Install, run, uninstall
+    needs: [backend, desktop]
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            install.ps1
+            scripts/ci
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: window
+          path: stage/window
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend
+          path: stage
+      - name: Install, run, uninstall
+        shell: pwsh
+        run: |
+          Move-Item stage\zlo.exe stage\zlo-backend.exe
+          scripts/ci/smoke-windows-install.ps1 -Stage stage
 
   tests:
     name: Tests

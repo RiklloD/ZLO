@@ -136,7 +136,7 @@ priv fn begin(mut s: zlo.State) {
 }
 
 /// The engine in this app's own bundle, which knows every flag this app passes.
-fn bundled(facts: zlo.finding.Facts, engine: zlo.finding.Engine) -> bool { engine.path == std.path.join(std.path.parent(facts.exe) ?? "", "zlo-backend") }
+fn bundled(facts: zlo.finding.Facts, engine: zlo.finding.Engine) -> bool { engine.path == std.path.join(std.path.parent(facts.exe) ?? "", zlo.finding.backend()) }
 
 /// Starts the worker of engine number `turn`, with `grants` for it to read; nothing once that one is history.
 pub fn keep(mut s: zlo.State, turn: u64, grants: str) {
@@ -192,7 +192,7 @@ pub fn leave(s: zlo.State) needs { zlo.host.Pipe } { if s.engine.bell is .Some(b
 
 /// Waits until the engine this app ran is gone, at most `ms`: after a SIGTERM, so a window opened
 /// right after does not find it still holding the port.
-pub fn wait_gone(s: zlo.State, ms: u64) needs { std.sys.Process, std.sys.Clock } {
+pub fn wait_gone(s: zlo.State, ms: u64) needs { std.sys.Process, std.sys.Clock, zlo.host.Win } {
     let .Running { pid } = s.engine.phase else { return }
     let waited: u64 = 0
     while waited < ms && zlo.keeper.proc(pid.to_u64()) is .Some(p) && !p.name.contains("defunct") {
@@ -207,6 +207,6 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             let how = zlo.keeper.run(order, cancel) { pid => { let _ = zlo.crew.tell(msgs, wake, .Engine(.Started { turn, pid })) } }
             let _ = zlo.crew.tell(msgs, wake, .Engine(.Ended { turn, how }))
         }
-        .Signal { pid } => zlo.keeper.signal(pid.to_u64(), zlo.keeper.SIGTERM)
+        .Signal { pid } => zlo.keeper.ask_to_end(pid.to_u64())
     }
 }

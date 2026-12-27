@@ -3,6 +3,9 @@
 /// The login shell's PATH is asked for, put ahead of this process's own and handed to the engine;
 /// the answer is kept on disk (the file is shared with the Rune app) while the shell's startup
 /// files have not changed.
+///
+/// Windows has no login shell: there PATH is the one the system would give a program started now, which
+/// holds what an installer added since this app was opened.
 namespace zlo.login_path
 
 /// How long the login shell may take: a slow profile must not hold up the engine's start.
@@ -136,10 +139,11 @@ pub fn ask(shell: str, within_ns: u64 = SHELL_NS) -> Option<str> needs { std.sys
 
 /// `first`'s folders, then `second`'s, empty and repeated ones left out.
 pub fn merge(first: str, second: str) -> str {
+    let between = if std.os.windows() { ";" } else { ":" }
     let out: Vec<str> = []
-    for dir in first.split(":") { if !dir.is_empty() && !out.contains(dir) { out.push(dir.clone()) } }
-    for dir in second.split(":") { if !dir.is_empty() && !out.contains(dir) { out.push(dir.clone()) } }
-    std.text.join(out, ":")
+    for dir in first.split(between) { if !dir.is_empty() && !out.contains(dir) { out.push(dir.clone()) } }
+    for dir in second.split(between) { if !dir.is_empty() && !out.contains(dir) { out.push(dir.clone()) } }
+    std.text.join(out, between)
 }
 
 /// The PATH to start the engine with. `asked` is false when it came from disk: ask the shell
@@ -151,7 +155,8 @@ pub fn cache_file(f: zlo.finding.Facts) -> str { if f.config.is_empty() { "" } e
 
 pub fn shell_of(f: zlo.finding.Facts) -> str needs { std.sys.Fs } { zlo.system.login_shell(f.shell) }
 
-pub fn read(f: zlo.finding.Facts, now_secs: u64) -> Path needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn read(f: zlo.finding.Facts, now_secs: u64) -> Path needs { std.sys.Fs, std.sys.Process, std.sys.Clock, zlo.host.Win } {
+    if std.os.windows() { return Path { path: merge(zlo.host.win_path(), zlo.client.slashes(f.path)), asked: true } }
     let shell = shell_of(f)
     let file = cache_file(f)
     let now = stamps(watched(shell, f.user_home, f.zdotdir, f.xdg_config, "/etc"))

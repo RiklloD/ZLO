@@ -1,9 +1,21 @@
 #include "queue.h"
 
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+typedef SRWLOCK pthread_mutex_t;
+#define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
+#define pthread_mutex_lock AcquireSRWLockExclusive
+#define pthread_mutex_unlock ReleaseSRWLockExclusive
+// The bell is an event there (`host/bell_win.c`).
+static int ring(int bell) { return SetEvent((HANDLE)(intptr_t)bell) ? 1 : -1; }
+#else
+#include <pthread.h>
 #include <unistd.h>
+static int ring(int bell) { return (int)write(bell, "v", 1); }
+#endif
 
 // One piece of news as the app reads it: the kind, the code, the session, then the text.
 #define HEAD (1 + 8 + 8)
@@ -44,7 +56,7 @@ void zlo_speech_push(uint8_t kind, int64_t code, uint64_t session, const char *t
     int fd = bell;
     pthread_mutex_unlock(&lock);
     // A full pipe already has a wake waiting.
-    if (fd >= 0 && write(fd, "v", 1) < 0) return;
+    if (fd >= 0 && ring(fd) < 0) return;
 }
 
 // How long the next piece of news is; 0 when there is none.

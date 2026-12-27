@@ -14,28 +14,28 @@ test "the usual folders share one name, other data has its own" {
 /// What the second launch of an app gets, while the first one answers.
 fn second(path: str) -> str needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     match zlo.single.claim(path, "token-7") {
-        .First { listener } => { std.sys.Fs.close_quiet(move listener); "first" }
+        .First { door } => { zlo.single.close(move door); "first" }
         .HandedOver => "handed over"
         .Alone => "alone"
     }
 }
 
 test "a second launch hands over to the first, and takes over from one that died" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Win } {
         let path = "/tmp/zlo-single-${std.sys.Process.pid()}.sock"
         let got = zlo.single.claim(path, "")
         match move got {
-            .First { listener } => {
+            .First { door } => {
                 let answer = ""
                 let heard: Option<str> = .None
                 scope {
                     let t = fork { second(path) }
                     let since = std.time.Timer.start()
-                    while heard is .None && since.elapsed_ns() < 2_000_000_000 { heard = zlo.single.knocked(listener) }
+                    while heard is .None && since.elapsed_ns() < 2_000_000_000 { heard = zlo.single.knocked(door) }
                     answer = t.join_ok()
                 }
                 assert "$answer/${heard ?? "none"}" == "handed over/token-7"
-                std.sys.Fs.close_quiet(move listener)
+                zlo.single.close(move door)
             }
             .HandedOver | .Alone => { assert false }
         }

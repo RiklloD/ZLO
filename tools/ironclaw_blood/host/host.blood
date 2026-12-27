@@ -9,16 +9,19 @@ pub struct Drain { pub b: [u8; 64] }
 pub shareable extern service Pipe {
     /// Two ends that neither block nor reach the programs ZLO starts.
     fn open(mut ends: [i32]) -> i32 fails { std.os.Errno } = "zlo_wake_pipe";
-    fn read(fd: i32, mut buf: Drain, count: u64) -> i64 fails { std.os.Errno } = "read";
-    fn write(fd: i32, buf: OneByte, count: u64) -> i64 fails { std.os.Errno } = "write";
-    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    fn read(fd: i32, mut buf: Drain, count: u64) -> i64 fails { std.os.Errno } = "zlo_pipe_read";
+    fn write(fd: i32, buf: OneByte, count: u64) -> i64 fails { std.os.Errno } = "zlo_pipe_write";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "zlo_pipe_close";
     // Watching a program end (`exit_watch`).
     @target(os: "linux") fn pidfd_open(number: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
     @target(os: "macos") fn kqueue() -> i32 fails { std.os.Errno } = "kqueue";
+    @target(os: "windows") fn process(pid: u32) -> i32 fails { std.os.Errno } = "zlo_win_process";
+    @target(os: "windows") fn first_of(one: i32, two: i32) -> i32 fails { std.os.Errno } = "zlo_win_first_of";
     @target(os: "macos") fn kevent(kq: i32, change: Kevent, changes: i32, events: u64, room: i32, timeout: u64) -> i32 fails { std.os.Errno } = "kevent";
 }
 
-/// Wakes the window from any task: a byte in a pipe the window waits on.
+/// Wakes the window from any task: a byte in a pipe the window waits on. On Windows both ends are
+/// handles of one event with the bytes beside it (`bell_win.c`), as `Shell.fd` waits on those there.
 @derive(Copy)
 pub struct Wake { pub rx: i32, priv tx: i32 }
 
@@ -47,8 +50,8 @@ pub fn Wake.close(w: Wake) needs { Pipe } {
     let _ = Pipe.close(w.tx) ?? 0
 }
 
-/// The window as the system has it: one set of calls, answered by `host_mac.m` or
-/// `host_linux.c`. What a system does not have answers 0.
+/// The window as the system has it: one set of calls, answered by `host_mac.m`, `host_linux.c` or
+/// `host_win.c`. What a system does not have answers 0.
 pub extern service Window {
     /// Before anything else: the name a Linux desktop knows the app by, its icon for a Dock that
     /// has none, and the pipe to ring when something below changed.

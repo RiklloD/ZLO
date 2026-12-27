@@ -65,7 +65,8 @@ pub enum Msg {
 }
 
 pub enum Job {
-    Run { generation: u64, user: str, home: str }
+    /// `env` is this process's, for a system without a shell that adds to it.
+    Run { generation: u64, user: str, home: str, env: Vec<str> }
     Hand { generation: u64, line: zlo.host.Line, code: str }
     CloseLine { line: zlo.host.Line }
 }
@@ -84,7 +85,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.providers.agy.generation += 1
             let generation = s.providers.agy.generation
             s.providers.agy.current = .Some(Login { generation })
-            s.run("agy-login", .Providers(.Agy(.Run { generation, user: s.here.user.clone(), home: s.here.home.clone() })))
+            s.run("agy-login", .Providers(.Agy(.Run { generation, user: s.here.user.clone(), home: s.here.home.clone(), env: if std.os.windows() { s.engine.facts.env.clone() } else { [] } })))
         }
         .Listening { generation, line } => {
             if s.providers.agy.current is .Some(l) && l.generation == generation { s.providers.agy.current = .Some(Login { line: .Some(line), ..l.clone() }) }
@@ -158,7 +159,7 @@ fn spaced(s: str) -> bool {
 
 pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     match move job {
-        .Run { generation, user, home } => {
+        .Run { generation, user, home, env } => {
             let why = try {
                 let line = zlo.host.Line.open()?
                 let _ = zlo.crew.tell(msgs, wake, .Providers(.Agy(.Listening { generation, line })))
@@ -167,7 +168,7 @@ pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, 
                     let profile = profile_dir(home)
                     let trouble = private_dir(profile)
                     if trouble.is_empty() {
-                        sign_in(command(agy, profile, path), LIMIT_NS, cancel, line, { url => { let _ = zlo.crew.tell(msgs, wake, .Providers(.Agy(.Link { generation, url: url.clone() }))) } })
+                        sign_in(if std.os.windows() { command_win(agy, profile, path, env) } else { std.sys.argv_command(command(agy, profile, path)) }, LIMIT_NS, cancel, line, { url => { let _ = zlo.crew.tell(msgs, wake, .Providers(.Agy(.Link { generation, url: url.clone() }))) } })
                     } else { "Could not prepare Antigravity's profile: $trouble" }
                 } else { "agy is not installed on this computer. Install it first." }
             } catch { std.os.Errno { .. } => "Could not start Antigravity sign-in: no way to hand it the code." }
@@ -187,7 +188,9 @@ fn profile_dir(home: str) -> str needs { std.sys.Fs } {
 }
 
 /// Makes the folder `dir`, for this person alone like the engine makes it; answers why it could not.
-fn private_dir(dir: str) -> str needs { std.sys.Process } {
+fn private_dir(dir: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    // Below the person's own folder nobody else reads on Windows.
+    if std.os.windows() { std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => return kind.message() }; return "" }
     let made = std.sys.Process.run_status(zlo.system.command(["/bin/sh", "-c", "umask 077; mkdir -p -- \"$1\" 2>&1", "sh", dir.clone()])) catch { std.sys.IoError { kind, .. } => return kind.message() }
     if made.status is .Code { code: 0 } { "" } else { made.stdout.trim() }
 }
@@ -201,12 +204,20 @@ fn command(agy: str, profile: str, path: str) -> Vec<str> {
     ["/bin/sh", "-c", line, "agy-login", agy.clone(), profile.clone(), path.clone()]
 }
 
+/// The same on Windows, which has no shell in between. A link of npm's is a script for `cmd.exe`, which `spawn` starts.
+fn command_win(agy: str, profile: str, path: str, env: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(agy)
+    cmd.args = ["acp", "--gemini-dir", profile.clone(), "--app-data-dir", "antigravity-acp", "--disable-telemetry", "--login"]
+    cmd.env = .Some(zlo.keeper.with_env(env, [("PATH", path.clone()), ("GEMINI_HOME", profile.clone()), ("AGY_ACP_FORCE_FILE_STORAGE", "1"), ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0")]))
+    cmd
+}
+
 /// Runs a sign-in to its end: `link` gets the address to open, what arrives at `typed` goes to the
 /// program. Answers why it failed, in words; nothing when it signed in or was stopped.
-fn sign_in(argv: Vec<str>, limit_ns: u64, cancel: std.tasks.CancelToken, typed: zlo.host.Line, link: |str| -> ()) -> str needs { std.sys.Process, zlo.host.Pipe, std.tasks.Tasks, std.sys.Clock } {
+fn sign_in(cmd: std.sys.Command, limit_ns: u64, cancel: std.tasks.CancelToken, typed: zlo.host.Line, link: |str| -> ()) -> str needs { std.sys.Process, zlo.host.Pipe, zlo.host.Win, std.tasks.Tasks, std.sys.Clock } {
     if cancel.is_cancelled() { return "" }
     let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
-    let child = std.sys.spawn_io(std.sys.argv_command(argv), opts) catch {
+    let child = std.sys.spawn_io(cmd, opts) catch {
         std.sys.IoError { kind, .. } => return "Could not start Antigravity sign-in: ${kind.message()}"
     }
     let group = child.pid()

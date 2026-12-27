@@ -1,6 +1,6 @@
 /// What the desktop prefers, dark or light and with less motion, followed while the app runs. On
 /// Linux the settings portal says it to every desktop's apps, asked with `gdbus`; on macOS it is
-/// read with `defaults` every so often.
+/// read with `defaults` every so often. Windows tells the window itself (`zlo.host.facts`).
 namespace zlo.desktop
 
 priv const PORTAL: str = "org.freedesktop.portal.Desktop"
@@ -43,6 +43,7 @@ fn say(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, dark: Option<bool>,
 
 /// Runs until the app closes, or until there is nothing to follow.
 pub fn watch(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.tasks.Tasks } {
+    if std.os.windows() { return }
     if std.os.target() is .MacOs { on_mac(msgs, wake, cancel); return }
     let gnome = read("org.gnome.desktop.interface", "enable-animations")
     let calm = reduced_of(read("org.freedesktop.appearance", "reduced-motion")) ?? (reduced_of(gnome) ?? false)

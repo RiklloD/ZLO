@@ -1,7 +1,7 @@
 /// `http.Tls` over the operating system's own TLS library, for computers reached by https.
 /// Blood's own TLS says of itself that it is unaudited, so ZLO does not use it for a person's
 /// data. `tls_shim.c` is the whole native surface: OpenSSL (3 or 4, loaded at run time, so a
-/// build needs none of its files) on Linux, Network.framework on macOS.
+/// build needs none of its files) on Linux, Network.framework on macOS, Schannel on Windows (`tls_win.h`).
 Package {
     name: "zlo.tls"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
@@ -9,7 +9,7 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]
     ffi: Ffi {
-        symbols: ["zlo_tls_open", "zlo_tls_handshake", "zlo_tls_read", "zlo_tls_write", "zlo_tls_name", "zlo_tls_close", "zlo_tls_release"]
+        symbols: ["zlo_tls_open", "zlo_tls_handshake", "zlo_tls_read", "zlo_tls_write", "zlo_tls_name", "zlo_tls_close", "zlo_tls_release", "zlo_tls_socket", "zlo_tls_feed", "zlo_tls_pending", "zlo_tls_sent", "zlo_tls_bye"]
         linux: Link {
             c_sources: ["tls_shim.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
@@ -18,6 +18,11 @@ Package {
             c_sources: ["tls_shim.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
             frameworks: ["Network", "Security", "CoreFoundation"]
+        }
+        windows: Link {
+            c_sources: ["tls_shim.c"]
+            c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]
+            libs: ["secur32", "crypt32"]
         }
     }
 }

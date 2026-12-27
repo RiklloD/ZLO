@@ -5,16 +5,20 @@ refused is refused, for the right reason, and a good one carries data whole.
     blood build zlo.probe.main -o build/zlo-probe && dev/tls-check
     dev/tls-check --stress     # the C shim alone, under clang's address and thread checkers
 
+On Windows the program is `build/zlo-probe.exe`; ZLO_PROBE names another, with what runs it
+(`ZLO_PROBE="wine build/zlo-probe.exe"`).
+
 It makes a certificate authority of its own in a temporary folder and trusts it
-for the probe only (SSL_CERT_FILE, on macOS through `probe/anchor.c`); the
+for the probe only (SSL_CERT_FILE, on macOS and Windows through `probe/anchor.c`); the
 system's trust store is not touched. Needs OpenSSL's own `openssl` command, 3.4
 or newer (macOS's is LibreSSL: Homebrew's is found by itself), and Python's `ssl`.
 """
-import functools, os, pathlib, shutil, warnings, socket, ssl, subprocess, sys, tempfile, threading, time
+import functools, os, pathlib, shlex, shutil, warnings, socket, ssl, subprocess, sys, tempfile, threading, time
 
 warnings.simplefilter("ignore", DeprecationWarning)  # old TLS is offered on purpose
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PROBE = ROOT / "build" / "zlo-probe"
+WIN = os.name == "nt"
+PROBE = shlex.split(os.environ.get("ZLO_PROBE", "")) or [str(ROOT / "build" / ("zlo-probe.exe" if WIN else "zlo-probe"))]
 MAC = sys.platform == "darwin"
 BIG = bytes((i * 31 + 17) % 251 for i in range(3_000_000))
 
@@ -192,7 +196,7 @@ def stress():
 def main():
     if "--stress" in sys.argv:
         stress()
-    if not PROBE.exists():
+    if not os.path.exists(PROBE[-1]):
         sys.exit("build it first: blood build zlo.probe.main -o build/zlo-probe")
     with tempfile.TemporaryDirectory(prefix="zlo-tls-") as tmp:
         d = pathlib.Path(tmp)
@@ -221,7 +225,7 @@ def main():
         ]
         env = {**os.environ, "SSL_CERT_FILE": str(d / "trusted.pem"), "SSL_CERT_DIR": str(d / "none")}
         # Every case is independent, so they run beside each other.
-        runs = [(what, want, subprocess.Popen([PROBE, "--get", url], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        runs = [(what, want, subprocess.Popen([*PROBE, "--get", url], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
                 for what, url, want in cases]
         bad = 0
         for what, want, p in runs:

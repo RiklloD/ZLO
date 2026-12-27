@@ -1,5 +1,5 @@
 // The login Keychain's generic passwords, for `keychain.blood`: one secret per service and account.
-// On any other system the calls answer "unimplemented" and are never made.
+// Windows has `keychain_win.c`; on any other system the calls answer "unimplemented" and are never made.
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -66,7 +66,7 @@ int64_t zlo_keychain_words(int64_t status, uint8_t *out, size_t cap) {
   if (words) CFRelease(words);
   return (int64_t)strlen((char *)out);
 }
-#else
+#elif !defined(_WIN32)
 enum { UNIMPLEMENTED = -4 };
 int64_t zlo_keychain_get(const uint8_t *s, size_t sn, const uint8_t *a, size_t an, uint8_t *out, size_t cap) { (void)s; (void)sn; (void)a; (void)an; (void)out; (void)cap; return UNIMPLEMENTED; }
 int64_t zlo_keychain_set(const uint8_t *s, size_t sn, const uint8_t *a, size_t an, const uint8_t *v, size_t vn) { (void)s; (void)sn; (void)a; (void)an; (void)v; (void)vn; return UNIMPLEMENTED; }

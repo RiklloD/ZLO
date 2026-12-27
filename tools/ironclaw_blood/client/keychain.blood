@@ -3,7 +3,8 @@
 /// `environments.json`; every writer takes the same lock, so none drops another's change.
 /// On macOS they are items of the login Keychain (`keychain_mac.c`). macOS ties an item to
 /// the bundle id and the signature of the app that made it: any other program that wants to
-/// read it makes macOS ask the person first.
+/// read it makes macOS ask the person first. On Windows they are generic credentials of the
+/// Credential Manager (`keychain_win.c`), encrypted for the person who is signed in.
 ///
 /// Calls block, and on macOS may wait for the person's answer: run them off the UI
 /// thread. Tests use a file (`Keychain.file`) and `std.sys.MemFs`.
@@ -16,7 +17,7 @@ priv const OWNER_ONLY: u32 = 384
 /// The permission bits of everyone else (0077).
 priv const OTHERS: u16 = 63
 
-/// The calls of `keychain_mac.c`. Below zero is the system's own status.
+/// The calls of `keychain_mac.c` and `keychain_win.c`. Below zero is the system's own status.
 pub shareable extern service Login {
     fn get(service: [u8], account: [u8], mut out: [u8]) -> i64 = "zlo_keychain_get";
     fn set(service: [u8], account: [u8], secret: [u8]) -> i64 = "zlo_keychain_set";
@@ -29,19 +30,19 @@ priv const NOT_FOUND: i64 = -25300
 /// A device token is far shorter.
 priv const LONGEST: u64 = 8192
 
-/// Where the tokens are kept: in the file `path`, or in the login Keychain under `service`.
+/// Where the tokens are kept: in the file `path`, or in the system's own store under `service`.
 pub struct Keychain { pub path: str = "", pub service: str = "" }
 
 /// The store of this system; `config_dir` is the settings folder
 /// `zlo.client.environments.config_dir` found.
 pub fn Keychain.at(config_dir: str) -> Keychain {
-    if std.os.macos() { Keychain { service: SERVICE.clone() } } else { Keychain.file(config_dir) }
+    if std.os.macos() || std.os.windows() { Keychain { service: SERVICE.clone() } } else { Keychain.file(config_dir) }
 }
 
 /// A file whatever the system.
 pub fn Keychain.file(config_dir: str) -> Keychain { Keychain { path: std.path.join(config_dir, "ZLO/device-tokens.json") } }
 
-priv fn trouble(why: str) -> zlo.client.Failure { zlo.client.Failure.config("Keychain: $why") }
+priv fn trouble(why: str) -> zlo.client.Failure { zlo.client.Failure.config("${if std.os.windows() { "Credential Manager" } else { "Keychain" }}: $why") }
 
 priv fn blank(n: u64) -> Vec<u8> { Vec.from_fn(n, { _ => 0u8 }) }
 

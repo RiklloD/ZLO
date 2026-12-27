@@ -6,22 +6,32 @@
 // A connection is a slot in a fixed table plus a generation, packed into 64
 // bits, so a stale handle finds nothing. A call takes its slot for as long as it
 // runs; closing meanwhile only marks it, and the call frees it on its way out.
+//
+// On Windows the socket stays with `windows.blood`, which carries the bytes: std's sockets there are
+// numbers of its own that mean nothing to C. A call then answers NEEDS_IN or NEEDS_OUT where it would
+// wait elsewhere.
 #define _GNU_SOURCE
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
-#include <pthread.h>
-#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 // Answers below zero. `tls.blood` knows the same numbers.
 enum {
   WAITED = -1, CLOSED = -2, HANDSHAKE = -3, PROTOCOL = -4, UNKNOWN_CA = -5,
   BAD_CERT = -6, WRONG_NAME = -7, EXPIRED = -8, NO_LIBRARY = -9,
+  NEEDS_IN = -10, NEEDS_OUT = -11, // Windows alone
 };
 
 enum { SLOTS = 256, NAME_MAX_LEN = 255 };
@@ -36,47 +46,64 @@ typedef struct {
 } Conn;
 
 static Conn conns[SLOTS];
+
+#ifdef _WIN32
+static SRWLOCK table = SRWLOCK_INIT;
+static void lock(void) { AcquireSRWLockExclusive(&table); }
+static void unlock(void) { ReleaseSRWLockExclusive(&table); }
+static int64_t now_ms(void) { return (int64_t)GetTickCount64(); }
+static void hang_up(int fd) { (void)fd; }
+static const char *never_wait(int fd) { (void)fd; return NULL; }
+#else
 static pthread_mutex_t table = PTHREAD_MUTEX_INITIALIZER;
-
-static void say(char *err, size_t cap, const char *what) {
-  if (cap) snprintf(err, cap, "%s", what ? what : "unknown error");
-}
-
+static void lock(void) { pthread_mutex_lock(&table); }
+static void unlock(void) { pthread_mutex_unlock(&table); }
 static int64_t now_ms(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static void hang_up(int fd) { if (fd >= 0) close(fd); }
+// Why the socket could not be told to; NULL when it was.
+static const char *never_wait(int fd) {
+  int flags = fcntl(fd, F_GETFL);
+  return flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ? strerror(errno) : NULL;
+}
+#endif
+
+static void say(char *err, size_t cap, const char *what) {
+  if (cap) snprintf(err, cap, "%s", what ? what : "unknown error");
 }
 
 static void backend_free(Conn *c, int say_goodbye);
 
 static void wipe(Conn *c, int say_goodbye) {
   backend_free(c, say_goodbye);
-  if (c->fd >= 0) close(c->fd);
-  pthread_mutex_lock(&table);
+  hang_up(c->fd);
+  lock();
   uint32_t gen = c->gen;
   memset(c, 0, sizeof *c);
   c->gen = gen;
   c->fd = -1;
-  pthread_mutex_unlock(&table);
+  unlock();
 }
 
 static Conn *enter(uint64_t h) {
   uint32_t slot = (uint32_t)h, gen = (uint32_t)(h >> 32);
   if (slot >= SLOTS) return NULL;
   Conn *c = &conns[slot];
-  pthread_mutex_lock(&table);
+  lock();
   int ok = c->used && c->gen == gen && !c->busy && !c->closing;
   if (ok) c->busy = 1;
-  pthread_mutex_unlock(&table);
+  unlock();
   return ok ? c : NULL;
 }
 
 static int64_t leave(Conn *c, int64_t answer) {
-  pthread_mutex_lock(&table);
+  lock();
   c->busy = 0;
   int gone = c->closing;
-  pthread_mutex_unlock(&table);
+  unlock();
   if (gone) wipe(c, 0);
   return answer;
 }
@@ -93,14 +120,11 @@ int64_t zlo_tls_open(int32_t fd, const uint8_t *name, size_t name_len, uint64_t 
     say(err, cap, "the server's name is not one a certificate can carry");
     return HANDSHAKE;
   }
-  int flags = fcntl(fd, F_GETFL);
-  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-    say(err, cap, strerror(errno));
-    return HANDSHAKE;
-  }
+  const char *stubborn = never_wait(fd);
+  if (stubborn) { say(err, cap, stubborn); return HANDSHAKE; }
   Conn *c = NULL;
   uint32_t slot = 0;
-  pthread_mutex_lock(&table);
+  lock();
   for (; slot < SLOTS; slot++) {
     if (!conns[slot].used) {
       c = &conns[slot];
@@ -109,7 +133,7 @@ int64_t zlo_tls_open(int32_t fd, const uint8_t *name, size_t name_len, uint64_t 
       break;
     }
   }
-  pthread_mutex_unlock(&table);
+  unlock();
   if (!c) { say(err, cap, "too many secure connections are open"); return HANDSHAKE; }
   c->fd = fd;
   memcpy(c->name, name, name_len);
@@ -131,7 +155,7 @@ int64_t zlo_tls_handshake(uint64_t h, int64_t wait_ms, char *err, size_t cap) {
   if (until < 0 || until > c->deadline_ms) until = c->deadline_ms;
   int64_t r = backend_handshake(c, until, err, cap);
   if (r == 1) c->open = 1;
-  if (r == WAITED && now_ms() >= c->deadline_ms) { say(err, cap, "TLS handshake timed out"); r = HANDSHAKE; }
+  if ((r == WAITED || r == NEEDS_IN || r == NEEDS_OUT) && now_ms() >= c->deadline_ms) { say(err, cap, "TLS handshake timed out"); r = HANDSHAKE; }
   return leave(c, r);
 }
 
@@ -165,11 +189,11 @@ static void finish(uint64_t h, int keep_socket) {
   uint32_t slot = (uint32_t)h, gen = (uint32_t)(h >> 32);
   if (slot >= SLOTS) return;
   Conn *c = &conns[slot];
-  pthread_mutex_lock(&table);
+  lock();
   int mine = c->used && c->gen == gen && !c->closing;
   int now = mine && !c->busy;
   if (mine) c->closing = 1;
-  pthread_mutex_unlock(&table);
+  unlock();
   if (!now) return;
   if (keep_socket) {
     backend_free(c, 0);
@@ -184,7 +208,9 @@ void zlo_tls_close(uint64_t h) { finish(h, 0); }
 // Forgets a connection that was never made; the socket stays the caller's.
 void zlo_tls_release(uint64_t h) { finish(h, 1); }
 
-#ifndef __APPLE__
+#if defined(_WIN32)
+#include "tls_win.h"
+#elif !defined(__APPLE__)
 // ---------------------------------------------------------------- OpenSSL
 #include <dlfcn.h>
 #include <poll.h>
