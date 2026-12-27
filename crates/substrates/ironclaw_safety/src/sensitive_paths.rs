@@ -33,7 +33,7 @@ const SENSITIVE_PATH_PATTERNS: &[&str] = &[
     "/.config/op/",
     "/.claude/.credentials.json",
     "/.codex/auth.json",
-    // The same on Windows: gcloud, gpg, `gh` (its folder is "GitHub CLI") and
+    // The same on Windows: gcloud, gpg, `gh` (in a folder "... CLI") and
     // PostgreSQL keep theirs under AppData, curl reads `_netrc`.
     "/appdata/roaming/gcloud/",
     "/appdata/roaming/gnupg/",
