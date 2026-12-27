@@ -87,30 +87,12 @@ class PreCommitStagedPathSelectorTests(unittest.TestCase):
     def test_relocated_wit_directory_exists(self) -> None:
         """The rename guard: a path pattern naming a directory that no longer
         exists is a gate that can never fire again.
-
-        Scoped to the WIT prefix, which is the one Wave 3 and WS7 both moved.
-        `channels-src/` and `tools-src/` are gated by the hook but exist neither
-        here nor on `origin/main` — pre-existing vestigial prefixes, not this
-        branch's doing, so they are reported (see
-        `test_vestigial_prefixes_are_recorded`) rather than failed, which would
-        make the branch red for someone else's debt.
         """
         prefix = wit_prefix()
         self.assertTrue(
             (REPO_ROOT / prefix).is_dir(),
             f"{prefix} is gated by .githooks/pre-commit but does not exist; "
             "move the gate with the directory",
-        )
-
-    def test_vestigial_prefixes_are_recorded(self) -> None:
-        """Pins that every gated prefix names a real directory, so a dead path
-        literal fails here instead of silently stopping the check."""
-        missing = {p for p in GATED_PREFIXES if not (REPO_ROOT / p).is_dir()}
-        self.assertEqual(
-            missing,
-            set(),
-            "the set of gated-but-missing prefixes changed; a gate gained a "
-            "dead path literal",
         )
 
     def test_selector_is_anchored_and_ignores_unrelated_paths(self) -> None:

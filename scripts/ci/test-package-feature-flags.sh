@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Pin the explicit per-crate feature recipes in package-feature-flags.sh.
-# Only explicit case arms are asserted here — the fallback branch shells out
-# to `cargo metadata`, which this self-test deliberately avoids so it stays
-# hermetic and instant.
+# A crate without a case arm gets no flags.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

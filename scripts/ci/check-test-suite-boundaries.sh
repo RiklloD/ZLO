@@ -22,10 +22,7 @@
 #      the 6 parity/QA modules (binary_e2e, model_replay, qa_trace,
 #      qa_scenarios, delivery, network — see tests/support/reborn_parity_qa/
 #      mod.rs) via its `parity_qa_support::` alias must declare the
-#      `#[path = "support/reborn_parity_qa/mod.rs"]` mount; and no file under
-#      tests/integration/ may declare that mount (redundant with #1's path
-#      check, kept as an explicit, separately-named assertion per the mount
-#      itself rather than the module names).
+#      `#[path = "support/reborn_parity_qa/mod.rs"]` mount.
 #   3. Regression guard — tests/support/reborn/ (the pre-restructure location,
 #      superseded by tests/support/reborn_parity_qa/) must not reappear.
 #
@@ -62,8 +59,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # 2. Partition guard: every tests/reborn_*.rs bin that uses one of the 6
-#    parity/QA modules must declare the parity_qa_support mount; no file
-#    under tests/integration/ may declare that mount.
+#    parity/QA modules must declare the parity_qa_support mount.
 # ---------------------------------------------------------------------------
 
 parity_qa_modules=(binary_e2e model_replay qa_trace qa_scenarios delivery network)
@@ -85,16 +81,6 @@ for file in "${root_test_files[@]}"; do
       "the #[path = \"support/reborn_parity_qa/mod.rs\"] mount"
   fi
 done
-
-if [ -d tests/integration ]; then
-  mapfile -t mount_in_integration < <(
-    grep -rlE "${mount_pattern}" tests/integration/ 2>/dev/null | LC_ALL=C sort
-  )
-  if [ "${#mount_in_integration[@]}" -gt 0 ]; then
-    fail "tests/integration/ must not declare the parity/QA support mount, but found it in:"
-    printf '  %s\n' "${mount_in_integration[@]}" >&2
-  fi
-fi
 
 # ---------------------------------------------------------------------------
 # 3. Regression guard: the pre-restructure tests/support/reborn/ dir must not

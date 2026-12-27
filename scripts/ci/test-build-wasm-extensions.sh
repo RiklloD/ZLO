@@ -29,8 +29,6 @@ FAIL=0
 CAP_OUT=""
 CAP_RC=0
 
-capture() { CAP_RC=0; CAP_OUT="$("$@" 2>&1)" || CAP_RC=$?; }
-
 assert_rc() {
     local name="$1" want="$2" got="$3"
     if [ "${got}" -eq "${want}" ]; then PASS=$((PASS+1));

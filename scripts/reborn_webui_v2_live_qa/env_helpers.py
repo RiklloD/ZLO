@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import re
-
 from scripts.live_canary.common import env_secret
 
 
@@ -27,19 +24,3 @@ def _first_env_value(
         if value:
             return name, value
     return None
-
-
-def _section_env_name(config_text: str, key: str, default: str) -> str:
-    match = re.search(
-        rf"^\s*{key}\s*=\s*\"([A-Za-z_][A-Za-z0-9_]*)\"",
-        config_text,
-        re.MULTILINE,
-    )
-    return match.group(1) if match else default
-
-
-def _non_empty_env(name: str, default: str) -> str:
-    value = os.environ.get(name)
-    if value and value.strip():
-        return value.strip()
-    return default

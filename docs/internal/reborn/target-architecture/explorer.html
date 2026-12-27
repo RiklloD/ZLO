@@ -43,10 +43,6 @@
   .hero h1 em{color:var(--accent);font-style:normal}
   .hero p{color:var(--ink-soft);max-width:74ch;margin:0 0 10px;font-size:1.04rem}
   .hint{display:inline-flex;align-items:center;gap:8px;margin-top:14px;font-family:var(--mono);font-size:.78rem;color:var(--accent);background:var(--accent-soft);border:1px solid var(--accent-line);border-radius:100px;padding:6px 14px}
-  .legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:16px;font-family:var(--mono);font-size:.76rem;color:var(--ink-soft)}
-  .legend span{display:inline-flex;align-items:center;gap:7px}
-  .legend i{width:9px;height:9px;border-radius:50%;display:inline-block}
-  .legend .done{background:var(--kept)}.legend .wip{background:var(--accent)}.legend .planned{background:var(--ink-faint)}
 
   .explorer{padding-bottom:20px}
   .diagram{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:4px 22px 10px}
@@ -72,18 +68,10 @@
   .tag{cursor:pointer;flex:0 0 auto;font-family:var(--mono);font-size:.78rem;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:7px;padding:5px 11px;position:relative;transition:border-color .12s;display:inline-flex;align-items:center;gap:7px}
   .tag:hover{border-color:var(--accent-line)}
   .tag:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-  .tag.active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent)}
   .tag .nb{font-size:.58rem;letter-spacing:.08em;color:var(--sub);border:1px solid var(--sub);border-radius:4px;padding:0 4px;font-weight:700}
   .tgrow{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}
   .tg-label{font-family:var(--mono);font-size:.76rem;color:var(--ink-faint);margin-right:4px;user-select:none}
-  .karrow{align-self:center;color:var(--accent-line);font-family:var(--mono);font-size:.72rem;user-select:none}
-  .fam.k{margin:0 -22px;padding-left:19px;padding-right:22px;border-left:3px solid var(--accent);background:linear-gradient(90deg,color-mix(in srgb,var(--accent-soft) 45%,transparent),transparent 72%)}
-  .fam.k .fam-hd h3{color:var(--accent)}
-  .fam.k .tag{border-color:var(--accent-line);background:color-mix(in srgb,var(--accent-soft) 40%,var(--surface-2))}
   .uflag{font-family:var(--mono);font-size:.58rem;letter-spacing:.1em;text-transform:uppercase;color:var(--gone);border:1px solid var(--gone);border-radius:5px;padding:1px 5px;margin-left:7px;vertical-align:2px}
-
-  .sdot{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--surface);flex:none}
-  .sdot.done{background:var(--kept)}.sdot.wip{background:var(--accent)}.sdot.planned{background:var(--ink-faint)}
 
   .modal-ov{position:fixed;inset:0;z-index:80;background:color-mix(in srgb,var(--bg) 52%,transparent);backdrop-filter:blur(7px);display:flex;align-items:flex-start;justify-content:center;padding:5vh 20px 8vh;overflow-y:auto}
   .modal-ov[hidden]{display:none}
@@ -148,16 +136,6 @@
   .m-foot .fr{font-size:.85rem;color:var(--ink)}
   .m-foot .fr b{font-family:var(--mono);font-size:.64rem;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-faint);font-weight:600;display:block;margin-bottom:3px}
   .insp-kind{font-family:var(--mono);font-size:.64rem;letter-spacing:.13em;text-transform:uppercase;font-weight:700}
-  .insp-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.78rem;font-family:var(--mono);padding:9px 11px;border-radius:8px;margin:2px 0 16px;border:1px solid var(--line)}
-  .insp-status.done{background:var(--kept-soft);color:var(--kept);border-color:var(--kept)}
-  .insp-status.wip{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-line)}
-  .insp-status.planned{background:var(--surface-2);color:var(--ink-soft)}
-  .insp-status .prs{display:inline-flex;gap:5px;flex-wrap:wrap}
-  .insp-status .prs a{color:inherit;text-underline-offset:2px}
-  .insp-field{padding:13px 0 3px;border-top:1px solid var(--line)}
-  .insp-field:first-child{border-top:none}
-  .insp-field .k{font-family:var(--mono);font-size:.64rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);font-weight:600;margin-bottom:6px}
-  .insp-field .v{font-size:.87rem;color:var(--ink)}
   .insp-sig{font-family:var(--mono);font-size:.74rem;line-height:1.75;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:12px 15px;overflow-x:auto;white-space:pre;max-width:100%;min-width:0}
   .m-body .insp-sig{white-space:pre-wrap;word-break:break-word}
   .insp-sig .hk{color:var(--accent)}
@@ -171,108 +149,20 @@
   .insp-note{font-size:.82rem;color:var(--ink-soft);border-left:3px solid var(--accent);padding-left:12px;margin:4px 0 0}
   .insp-note.kept{border-color:var(--kept)}.insp-note.gone{border-color:var(--gone)}
   .kind-kernel,.kind-capability{color:var(--accent)}.kind-substrate,.kind-interface{color:var(--sub)}.kind-product{color:var(--ink-soft)}.kind-lane{color:var(--gone)}
-  .insp-empty{padding:40px 22px;text-align:center;color:var(--ink-faint)}
-  .insp-empty .big{font-family:var(--mono);font-size:2.4rem;color:var(--accent);opacity:.5}
-  .insp-empty p{font-size:.88rem;margin:12px 0 0}
 
   section.block{padding:44px 0;border-top:1px solid var(--line)}
   .sec-num{font-family:var(--mono);font-size:.72rem;color:var(--ink-faint);letter-spacing:.08em;display:block;margin-bottom:10px}
   h2{font-size:clamp(1.3rem,2.4vw,1.8rem);letter-spacing:-.015em;margin:0 0 8px;text-wrap:balance}
-  .lede{color:var(--ink-soft);max-width:76ch;font-size:1.02rem;margin:0 0 20px}
-  .lede strong{color:var(--ink)}
 
   .prog-hero{display:flex;flex-wrap:wrap;gap:10px 26px;align-items:baseline;margin:4px 0 22px}
   .prog-stat{font-family:var(--mono)}
   .prog-stat b{font-size:1.7rem;color:var(--accent);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
   .prog-stat span{display:block;font-size:.72rem;color:var(--ink-faint);text-transform:uppercase;letter-spacing:.08em;margin-top:2px}
-  .slices{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
-  .slice{background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:18px 19px;display:flex;flex-direction:column}
-  .slice.full{grid-column:1/-1}
-  .slice-hd{display:flex;align-items:center;gap:12px;margin-bottom:4px}
-  .slice-letter{font-family:var(--mono);font-weight:700;font-size:.8rem;width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent-line);flex:none}
-  .slice-hd h3{margin:0;font-size:1rem;letter-spacing:-.01em;flex:1}
-  .pill-status{font-family:var(--mono);font-size:.66rem;letter-spacing:.06em;text-transform:uppercase;font-weight:700;padding:4px 9px;border-radius:100px;white-space:nowrap}
-  .pill-status.done{background:var(--kept-soft);color:var(--kept)}.pill-status.wip{background:var(--accent-soft);color:var(--accent)}.pill-status.planned{background:var(--surface-2);color:var(--ink-soft)}
-  .slice-sub{font-family:var(--mono);font-size:.72rem;color:var(--ink-faint);margin:0 0 12px}
-  .pips{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:14px}
-  .pip{max-width:15px;height:15px;border-radius:4px;background:var(--surface-2);border:1px solid var(--line);flex:1 1 12px}
-  .pip.done{background:var(--kept);border-color:var(--kept)}.pip.wip{background:var(--accent);border-color:var(--accent-line)}.pip.planned{background:transparent}
-  .slice-meta{display:flex;flex-direction:column;gap:10px}
-  .metarow{font-size:.82rem;color:var(--ink-soft)}
-  .metarow .k{font-family:var(--mono);font-size:.64rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);display:block;margin-bottom:5px}
-  .prchips{display:flex;flex-wrap:wrap;gap:5px}
-  .pr{font-family:var(--mono);font-size:.72rem;text-decoration:none;padding:2px 7px;border-radius:5px;border:1px solid}
-  .pr.merged{color:var(--kept);border-color:var(--kept);background:var(--kept-soft)}
-  .pr.open{color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}
-  .dod{font-size:.8rem;color:var(--ink-soft);border-left:3px solid var(--line-strong);padding-left:12px}
-  .dod b{color:var(--ink);font-weight:600}
-  .remain{font-family:var(--mono);font-size:.8rem;color:var(--gone);font-variant-numeric:tabular-nums}
-  .remain.zero{color:var(--kept)}
-
-  .demo-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);background:var(--surface)}
-  table.demo{width:100%;border-collapse:collapse;font-size:.88rem;min-width:720px}
-  table.demo th{text-align:left;font-family:var(--mono);font-size:.64rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);padding:11px 14px;border-bottom:1px solid var(--line);font-weight:600}
-  table.demo td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}
-  tr.stage td{background:var(--surface-2);font-family:var(--mono);font-size:.7rem;letter-spacing:.07em;text-transform:uppercase;color:var(--accent);font-weight:700;padding:9px 14px}
-  tr.stage .st{font-size:.62rem;padding:2px 8px;border-radius:100px;margin-left:8px;font-weight:700}
-  tr.stage .st.done{background:var(--kept-soft);color:var(--kept)}tr.stage .st.wip{background:var(--accent-soft);color:var(--accent)}tr.stage .st.planned{background:var(--surface);color:var(--ink-soft);border:1px solid var(--line)}
-  .del{font-family:var(--mono);font-size:.82rem;color:var(--gone);line-height:1.55}
-  .del s{text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--gone) 55%,transparent);text-decoration-thickness:1.5px}
-  .del .sub{display:block;color:var(--ink-faint);font-size:.74rem;margin-top:2px}
-  .mag{font-family:var(--mono);font-size:.82rem;color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600}
-  .mag em{display:block;font-style:normal;font-weight:400;color:var(--ink-faint);font-size:.72rem;margin-top:2px;white-space:normal}
-  .becomes{font-family:var(--mono);font-size:.82rem;color:var(--kept)}
-  .gate{font-size:.79rem;color:var(--ink-soft)}
-  .gate code{font-family:var(--mono);font-size:.82em;background:var(--surface-2);padding:.04em .3em;border-radius:4px}
-  .principle{margin-top:16px;display:flex;gap:14px;align-items:flex-start;background:var(--accent-soft);border:1px solid var(--accent-line);border-radius:var(--radius);padding:15px 17px}
-  .principle .arrow{font-family:var(--mono);color:var(--accent);font-weight:700;white-space:nowrap;font-size:.82rem;padding-top:1px}
-  .principle p{margin:0;font-size:.87rem;color:var(--ink)}
-  .principle b{color:var(--accent)}
-
-  .dep-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px}
-  .dep-controls .lbl{font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);margin-right:4px}
-  .lens{cursor:pointer;font-family:var(--mono);font-size:.74rem;color:var(--ink-soft);background:var(--surface);border:1px solid var(--line-strong);border-radius:100px;padding:5px 13px}
-  .lens:hover{border-color:var(--accent-line);color:var(--ink)}
-  .lens.on{color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line);font-weight:600}
-  .lens.on.sub{color:var(--sub);background:var(--sub-soft);border-color:var(--sub)}
-  .dep-wrap{position:relative;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px;overflow-x:auto}
-  .dep-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}
-  .dep-svg .e{fill:none;stroke-width:1.4;opacity:.85}
-  .dep-svg .e-dep{stroke:var(--accent)}
-  .dep-svg .e-use{stroke:var(--sub)}
-  .dep-svg .e-all{stroke:var(--ink-faint);opacity:.13;stroke-width:1}
-  .dep-svg .e-inv{stroke:var(--gone);stroke-dasharray:4 4;opacity:.9}
-  .dep-grid{position:relative;z-index:2;display:flex;flex-direction:column;gap:9px;min-width:860px}
-  .dep-row{display:flex;align-items:center;gap:8px}
-  .dep-fam{flex:0 0 96px;font-family:var(--mono);font-size:.66rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);text-align:right;padding-right:6px}
-  .dep-row.kern .dep-fam{color:var(--accent);font-weight:700}
-  .dep-cells{display:flex;flex-wrap:wrap;gap:6px;flex:1}
-  .dnode{cursor:pointer;font-family:var(--mono);font-size:.72rem;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:7px;padding:5px 9px;display:inline-flex;align-items:baseline;gap:7px;transition:opacity .12s,border-color .12s;position:relative}
-  .dnode:hover{border-color:var(--accent-line)}
-  .dnode:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-  .dnode .fio{font-size:.6rem;color:var(--ink-faint);font-variant-numeric:tabular-nums}
-  .dnode.dim{opacity:.22}
-  .dnode.sel{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
-  .dnode.up{border-color:var(--sub);background:var(--sub-soft)}
-  .dnode.dn{border-color:var(--accent-line);background:var(--accent-soft)}
-  .dnode.hl{border-color:var(--gone);background:var(--gone-soft);color:var(--gone);font-weight:600}
-  .dep-row.kern .dnode{border-color:var(--accent-line)}
-  .dep-detail{margin-top:14px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:15px 18px}
-  .dep-detail h3{margin:0 0 2px;font-family:var(--mono);font-size:.95rem;color:var(--accent)}
-  .dep-detail .drole{font-size:.82rem;color:var(--ink-soft);margin:0 0 10px}
-  .dep-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-  @media (max-width:760px){.dep-cols{grid-template-columns:1fr}}
-  .dep-col .k{font-family:var(--mono);font-size:.64rem;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-faint);font-weight:600;margin-bottom:6px}
-  .dep-col .k b{color:var(--ink-soft)}
   .dchips{display:flex;flex-wrap:wrap;gap:5px}
   .dchip{cursor:pointer;font-family:var(--mono);font-size:.7rem;border-radius:6px;padding:2px 8px;border:1px solid}
   .dchip.dn{color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line)}
   .dchip.up{color:var(--sub);background:var(--sub-soft);border-color:var(--sub)}
   .dchip.none{cursor:default;color:var(--ink-faint);background:var(--surface-2);border-color:var(--line)}
-  .dflag{margin-top:12px;font-size:.8rem;color:var(--ink-soft);border-left:3px solid var(--accent);padding-left:11px}
-  .dep-legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:12px;font-family:var(--mono);font-size:.72rem;color:var(--ink-faint)}
-  .dep-legend i{display:inline-block;width:16px;height:0;border-top:2px solid;vertical-align:middle;margin-right:5px}
-  .dep-legend .li-dep i{border-color:var(--accent)}.dep-legend .li-use i{border-color:var(--sub)}.dep-legend .li-inv i{border-color:var(--gone);border-top-style:dashed}
 
   .waveline{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 10px;margin:6px 0 16px;font-family:var(--mono);font-size:.8rem;color:var(--ink)}
   .waveline .wv{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:6px 11px}
@@ -282,7 +172,7 @@
   footer{padding:40px 0 64px;border-top:1px solid var(--line);color:var(--ink-faint);font-size:.82rem}
   footer .mono{color:var(--ink-soft)}
 
-  @media (max-width:900px){.slices{grid-template-columns:1fr}.fam{grid-template-columns:1fr;gap:8px}}
+  @media (max-width:900px){.fam{grid-template-columns:1fr;gap:8px}}
 </style>
 
 <div class="topbar"><div class="wrap">
@@ -349,7 +239,7 @@ const META = {
   repo: "nearai/ironclaw",
   asOf: "refreshed 2026-07-30 · main @ 457088c8f",
   footSrc: "docs/internal/reborn/target-architecture/ — README · PROPOSAL · families/ · CHECKLIST · PLAN (on main)",
-  footNote: "Forward-looking target map: the architecture as designed, one family per row, one panel per crate. Migration status, waves, and the demolition ledger live in the sections below the map; the written specification is docs/internal/reborn/target-architecture/."
+  footNote: "Forward-looking target map: the architecture as designed, one family per row, one panel per crate. The migration waves live in the section below the map; the written specification is docs/internal/reborn/target-architecture/."
 };
 
 const LAYERS = [{"type": "band", "name": "app/", "role": "assembly & enforcement — wires owners, proves boundaries, owns no domain", "nodes": [{"id": "composition", "label": "composition", "sub": "selects & wires"}, {"id": "cli", "label": "cli", "sub": "binary `ironclaw`"}, {"id": "config", "label": "config", "sub": "boot contract"}, {"id": "architecture_tests", "label": "architecture_tests", "sub": "the tests"}]}, {"type": "band", "name": "product/", "role": "first-party userland — asks the kernel, never decides", "nodes": [{"id": "assistant", "label": "assistant", "sub": "the assistant · surface impl"}, {"id": "operator", "label": "operator", "sub": "deployment admin"}, {"id": "openai_compat", "label": "openai_compat", "sub": "wire adapter"}, {"id": "webui", "label": "webui", "sub": "routes · auth · SPA"}, {"id": "host_ingress", "label": "host_ingress", "sub": "route carriers"}]}, {"type": "band", "name": "extensions/", "role": "installable packages — vendor code only in packages/ and its extension_support crate", "nodes": [{"id": "extension_registry", "label": "extension_registry", "sub": "manifests · records"}, {"id": "extension_host", "label": "extension_host", "sub": "verify · bind · deliver"}, {"id": "extension_manager", "label": "extension_manager", "sub": "product-side mgmt"}, {"id": "extension_support", "label": "extension_support", "sub": "inventory · executors"}, {"id": "pkg_slack", "label": "slack", "sub": "protocol only", "pkg": true}, {"id": "pkg_telegram", "label": "telegram", "sub": "protocol only", "pkg": true}, {"id": "pkg_memory_native", "label": "memory-native", "sub": "[memory] provider", "pkg": true}, {"id": "pkg_mem0", "label": "mem0", "sub": "[memory] provider", "pkg": true}, {"id": "pkg_github", "label": "github", "sub": "data only", "pkg": true, "data": true}, {"id": "pkg_gmail", "label": "gmail", "sub": "data only", "pkg": true, "data": true}, {"id": "pkg_google", "label": "google-*", "sub": "data only", "pkg": true, "data": true}, {"id": "pkg_web_access", "label": "web-access", "sub": "data only", "pkg": true, "data": true}, {"id": "pkg_notion", "label": "notion-mcp", "sub": "data only", "pkg": true, "data": true}, {"id": "pkg_nearai", "label": "nearai-mcp", "sub": "data only", "pkg": true, "data": true}]}, {"type": "band", "name": "loop/", "role": "agent behavior & its hosting — everything privileged crosses ports", "variant": "untrusted", "nodes": [{"id": "agent_loop", "label": "agent_loop", "sub": "sealed strategies"}, {"id": "loop_host", "label": "loop_host", "sub": "port adapters"}, {"id": "turn_runner", "label": "turn_runner", "sub": "drivers · turn executor"}, {"id": "hooks", "label": "hooks", "sub": "restrict, never grant"}]}, {"type": "band", "name": "kernel/", "role": "the authority perimeter — one crate per pipeline stage", "variant": "kernel", "nodes": [{"id": "trust", "label": "trust", "sub": "requested → effective ceiling, sealed variants."}, {"id": "authorization", "label": "authorization", "sub": "default-deny grants; resume-only leases."}, {"id": "approvals", "label": "approvals", "sub": "exact-invocation consent, fingerprinted."}, {"id": "resources", "label": "resources", "sub": "reserve → reconcile → release; quotas."}, {"id": "runtime_policy", "label": "runtime_policy", "sub": "pure policy math; monotone safety."}, {"id": "capabilities", "label": "capabilities", "sub": "the membrane; seals Authorized."}, {"id": "processes", "label": "processes", "sub": "one journal, one supervisor."}, {"id": "turns", "label": "turns", "sub": "admission; exits are claims."}, {"id": "host_runtime", "label": "host_runtime", "sub": "mediated services; closed lanes."}]}, {"type": "band", "name": "lanes/", "role": "already-authorized execution — isolated, no authority of their own", "nodes": [{"id": "wasm", "label": "wasm", "sub": "WIT sandbox"}, {"id": "wasm_limiter", "label": "wasm_limiter", "sub": "shared limiter"}, {"id": "mcp", "label": "mcp", "sub": "mediated JSON-RPC"}, {"id": "sandbox", "label": "sandbox", "sub": "container lane"}]}, {"type": "band", "name": "domains/", "role": "typed record & service domains — backend-neutral, never an effect decision (two narrow sealed-trust mints)", "nodes": [{"id": "threads", "label": "threads"}, {"id": "conversations", "label": "conversations"}, {"id": "triggers", "label": "triggers"}, {"id": "memory", "label": "memory"}, {"id": "skills", "label": "skills"}, {"id": "auth", "label": "auth"}, {"id": "attachments", "label": "attachments"}, {"id": "extractors", "label": "extractors"}, {"id": "identity", "label": "identity", "sub": null}, {"id": "llm", "label": "llm"}, {"id": "trace_commons", "label": "trace_commons"}, {"id": "outbound", "label": "outbound"}]}, {"type": "band", "name": "events/", "role": "evidence → derived views → streams — never write authority", "nodes": [{"id": "event_log", "label": "event_log", "sub": "vocabulary"}, {"id": "event_store", "label": "event_store", "sub": "durable backends"}, {"id": "event_projections", "label": "event_projections", "sub": "replay-derived"}, {"id": "event_streams", "label": "event_streams", "sub": "admission-checked"}]}, {"type": "band", "name": "substrates/", "role": "privileged mechanisms the kernel mediates", "nodes": [{"id": "filesystem", "label": "filesystem", "sub": "mounts · CAS"}, {"id": "libsql_runtime", "label": "libsql_runtime", "sub": "1 writer · N readers"}, {"id": "secrets", "label": "secrets", "sub": "one-shot leases"}, {"id": "network", "label": "network", "sub": "egress policy"}, {"id": "safety", "label": "safety", "sub": "scan · redact"}, {"id": "observability", "label": "observability", "sub": "trace macros"}]}, {"type": "band", "name": "contracts/", "role": "the leaf tier — neutral vocabulary & ports, depends on nothing outside the tier", "nodes": [{"id": "host_api", "label": "host_api", "sub": "authority vocabulary"}, {"id": "common", "label": "common", "sub": "primitives"}, {"id": "prompt_envelope", "label": "prompt_envelope", "sub": "injection fence"}, {"id": "loop_contracts", "label": "loop_contracts", "sub": "NEW"}, {"id": "extension_contracts", "label": "extension_contracts", "sub": "NEW"}, {"id": "product_contracts", "label": "product_contracts", "sub": "NEW"}]}, {"type": "band", "name": "…workspace", "role": "outside the ten families — one excluded diagnostic and the root test suite", "nodes": [{"id": "stress", "label": "stress", "sub": "tools/ · excluded"}, {"id": "integration_tests", "label": "integration_tests", "sub": "workspace root · tests"}]}];

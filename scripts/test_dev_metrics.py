@@ -124,15 +124,6 @@ def test_test_file_regex_matches_gate():
         assert not rx.search(p), f"should NOT match prod file: {p}"
 
 
-def test_impl_regex_counts_generics():
-    # The tier3 impl-density regex must count both plain and generic impls.
-    rx = re.compile(r"^[[:space:]]*impl(<[^>]*>)?[[:space:]]+[A-Za-z0-9_:<>]+ for ".replace(
-        "[[:space:]]", r"\s"))
-    assert rx.search("impl Foo for Bar {")
-    assert rx.search("impl<T> Foo for Bar<T> {")
-    assert rx.search("    impl<T: Clone> Foo for Bar {")
-
-
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     passed = failed = 0

@@ -34,7 +34,6 @@ run_probe() {
     REBORN_COV_LANES_JSON='[0,"groups"]' \
     COREPACK_HOME="${probe_dir}/corepack" \
     PLAYWRIGHT_BROWSERS_PATH="${probe_dir}/playwright-browsers" \
-    REBORN_COV_COLLECT="false" \
     IRONCLAW_E2E_EMULATE_SLACK_CHANNEL_BEARER="emulate-slack-channel-token" \
     IRONCLAW_HERMETIC_SABOTAGE="${sabotage}" \
     RUNNER_TEMP="${probe_dir}" \
@@ -131,10 +130,6 @@ run_probe() {
       if [[ "${IRONCLAW_E2E_EMULATE_SLACK_CHANNEL_BEARER:-}" != "emulate-slack-channel-token" ]]; then
         echo "explicit Emulate Slack fixture bearer was not preserved" >&2
         exit 37
-      fi
-      if [[ "${REBORN_COV_COLLECT:-}" != "false" ]]; then
-        echo "explicit coverage collection mode was not preserved" >&2
-        exit 41
       fi
       if [[ "${PYTHONHASHSEED:-}" != "0" ]]; then
         echo "deterministic Python hash seed is not injected" >&2

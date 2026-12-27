@@ -40,15 +40,6 @@ run_test_exact() {
   echo "::endgroup::"
 }
 
-run_lib_test() {
-  local package="$1"
-  local test_filter="$2"
-  echo "::group::cargo test -p ${package} --lib ${test_filter}"
-  # shellcheck disable=SC2086 # extra_args intentionally expands into cargo's trailing args.
-  cargo test -p "${package}" --lib "${test_filter}" ${extra_args}
-  echo "::endgroup::"
-}
-
 run_lib_test_exact() {
   local package="$1"
   local test_name="$2"

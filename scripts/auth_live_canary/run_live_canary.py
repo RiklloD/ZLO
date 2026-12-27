@@ -109,8 +109,6 @@ MODE_CONFIG = {
         "extra_gateway_env_names": (
             "GOOGLE_OAUTH_CLIENT_ID",
             "GOOGLE_OAUTH_CLIENT_SECRET",
-            "GITHUB_OAUTH_CLIENT_ID",
-            "GITHUB_OAUTH_CLIENT_SECRET",
         ),
         "failure_label": "Browser auth canary",
     },
@@ -660,40 +658,6 @@ async def handle_notion_popup(popup: Any, case_key: str) -> None:
     )
 
 
-async def handle_github_popup(popup: Any, case_key: str) -> None:
-    username = provider_username(case_key)
-    password = provider_password(case_key)
-
-    await popup.wait_for_load_state("domcontentloaded", timeout=30000)
-
-    if username:
-        username_input = popup.locator(
-            'input[name="login"], input#login_field, input[autocomplete="username"]'
-        ).first
-        try:
-            await username_input.wait_for(state="visible", timeout=8000)
-            await username_input.fill(username)
-        except Exception:
-            pass
-
-    if password:
-        password_input = popup.locator(
-            'input[name="password"], input#password, input[type="password"]'
-        ).first
-        try:
-            await password_input.wait_for(state="visible", timeout=8000)
-            await password_input.fill(password)
-            await click_first_button_with_text(popup, ["Sign in", "Log in"], timeout_ms=8000)
-        except Exception:
-            pass
-
-    await click_first_button_with_text(
-        popup,
-        ["Authorize", "Authorize IronClaw", "Continue", "Approve", "Grant access"],
-        timeout_ms=10000,
-    )
-
-
 async def complete_provider_auth(
     popup: Any,
     case: BrowserProviderCase,
@@ -703,8 +667,6 @@ async def complete_provider_auth(
         await handle_google_popup(popup, case.key)
     elif case.key == "notion":
         await handle_notion_popup(popup, case.key)
-    elif case.key == "github":
-        await handle_github_popup(popup, case.key)
     else:
         raise CanaryError(f"No popup handler for provider {case.key}")
 
@@ -1118,13 +1080,8 @@ _HYDRATED_SECRET_NAMES: tuple[str, ...] = (
     "AUTH_LIVE_GOOGLE_ACCESS_TOKEN",
     "AUTH_LIVE_GOOGLE_REFRESH_TOKEN",
     "AUTH_LIVE_GITHUB_TOKEN",
-    "AUTH_LIVE_NOTION_ACCESS_TOKEN",
-    "AUTH_LIVE_NOTION_REFRESH_TOKEN",
-    "AUTH_LIVE_NOTION_CLIENT_SECRET",
     "GOOGLE_OAUTH_CLIENT_SECRET",
-    "GITHUB_OAUTH_CLIENT_SECRET",
     "AUTH_BROWSER_GOOGLE_PASSWORD",
-    "AUTH_BROWSER_GITHUB_PASSWORD",
     "AUTH_BROWSER_NOTION_PASSWORD",
 )
 

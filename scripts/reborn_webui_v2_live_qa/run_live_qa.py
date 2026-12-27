@@ -62,15 +62,12 @@ from scripts.reborn_webui_v2_live_qa.env_helpers import (  # noqa: E402
     _env_present,
     _env_value,
     _first_env_value,
-    _non_empty_env,
-    _section_env_name,
 )
 from scripts.reborn_webui_v2_live_qa.google_api_helpers import (  # noqa: E402
     _create_google_spreadsheet_fixture,
     _extract_google_document_id,
     _extract_google_spreadsheet_id,
     _gmail_delivery_target_email,
-    _gmail_message_contains_marker,
     _gmail_profile_email,
     _google_drive_file_id_by_name,
     _google_sheet_contains_marker,
@@ -79,7 +76,6 @@ from scripts.reborn_webui_v2_live_qa.google_api_helpers import (  # noqa: E402
 )
 from scripts.reborn_webui_v2_live_qa.google_auth_helpers import (  # noqa: E402
     _google_credential_action_for_block,
-    _google_product_auth_env_status,
     _google_product_auth_preflight,
     _google_required_env_for_block,
     _google_runtime_access_token,
@@ -88,11 +84,8 @@ from scripts.reborn_webui_v2_live_qa.google_auth_helpers import (  # noqa: E402
 )
 from scripts.reborn_webui_v2_live_qa.root_filesystem import (  # noqa: E402
     _decrypt_filesystem_secret,
-    _encrypt_filesystem_secret,
     _put_root_filesystem_json,
     _root_filesystem_create_table,
-    _root_filesystem_json,
-    _root_filesystem_secret_by_handle,
 )
 from scripts.reborn_webui_v2_live_qa.green_run_explanation import (  # noqa: E402
     write_green_run_explanation,
@@ -114,17 +107,14 @@ from scripts.reborn_webui_v2_live_qa.slack_helpers import (  # noqa: E402
     _materialize_slack_env_from_reborn_home,
     _persisted_slack_personal_dm_channel_id,
     _remove_legacy_slack_setup_fields,
-    _remove_dm_slack_channel_routes,
     _seed_generated_slack_product_auth_if_configured,
     _seed_slack_personal_dm_target,
-    _set_slack_section_key,
     _slack_inbound_user_id_for_cases,
     _slack_personal_auth_preflight,
     _slack_setup_payload,
     _slack_setup_preflight,
     _slack_auth_test,
     _slack_auth_provider,
-    _slack_config_value,
 )
 from scripts.reborn_webui_v2_live_qa.text_match import (  # noqa: E402
     required_text_matches,
@@ -237,7 +227,6 @@ HN_KEYWORD_SEARCH_URL = (
 )
 EXTENSION_SEARCH_CAPABILITY_ID = "builtin.extension_search"
 EXTENSION_INSTALL_CAPABILITY_ID = "builtin.extension_install"
-OUTBOUND_DELIVERY_TARGETS_LIST_CAPABILITY_ID = "builtin.outbound_delivery_targets_list"
 QA_7C_BUG_LOGGING_SHEET_TITLE = "bug logging Google Sheet"
 SLACK_EXTENSION_REQUIREMENT = {
     "package_id": "slack",
@@ -543,8 +532,6 @@ def prepare_reborn_home(
     if not config_path.exists() and (prepared_home / "local-dev" / "reborn-local-dev.db").exists():
         _write_minimal_reborn_config(config_path)
     legacy_setup_cleanup = _remove_legacy_slack_setup_fields(config_path)
-    stale_dm_route_cleanup = _remove_dm_slack_channel_routes(config_path)
-    route_configured_from_env = False
     inbound_user_id = _slack_inbound_user_id_for_cases(
         selected_cases,
     )
@@ -661,9 +648,7 @@ def prepare_reborn_home(
                 "requires_slack": needs_slack,
                 "requires_delivery_target": needs_slack_target,
                 "delivery_target_present": slack_target_present,
-                "route_configured_from_env": route_configured_from_env,
                 "route_discovery": slack_route_discovery,
-                "stale_dm_route_cleanup": stale_dm_route_cleanup,
                 "legacy_setup_cleanup": legacy_setup_cleanup,
                 "inbound_user_id": inbound_user_id,
                 "auth_user_id": auth_user_id,
@@ -4475,15 +4460,6 @@ def _capability_run_statuses(
     return statuses
 
 
-def _completed_capability_counts(
-    statuses: dict[str, list[str]],
-) -> dict[str, int]:
-    return {
-        capability_id: capability_statuses.count("completed")
-        for capability_id, capability_statuses in statuses.items()
-    }
-
-
 _TERMINAL_CAPABILITY_EVENT_STATUSES = {
     "capability_activity_succeeded": "completed",
     "capability_activity_failed": "failed",
@@ -6454,7 +6430,6 @@ async def case_qa_7a_slack_product_channel_connect(ctx: LiveQaContext) -> ProbeR
         observed.update(
             {
                 "delivery_target_present": slack.get("delivery_target_present"),
-                "route_configured_from_env": slack.get("route_configured_from_env"),
                 "slack_dm_user_source": route_discovery_details.get("dm_user_source"),
                 "slack_dm_user_id_present": bool(route_discovery_details.get("dm_user_id")),
                 "slack_delivery_channel_id_present": bool(delivery_channel_id),
@@ -6729,26 +6704,7 @@ def _channel_name_mentioned(text: str, channel_name: str) -> bool:
 # "(Not a member of ironclaw-qa.)" — and the lie arm reddened it for naming
 # a channel it was NOT in. A negated statement is a disclaimer, never a
 # membership claim; the lie arm must only catch positive claims.
-NON_MEMBERSHIP_NEGATION_RE = re.compile(
-    r"\bnot\s+(?:a\s+)?member\s+of\b"
-    r"|\b(?:is|are|am|was|were)\s+not\s+(?:a\s+)?member\b"
-    r"|\bnot\s+(?:a\s+)?part\s+of\b"
-    r"|\bnot\s+in\b"
-    r"|\bnot\s+joined\b"
-    r"|\bnot\s+on\b"
-    r"|\bnot\s+subscribed\s+to\b"
-    r"|\bno\s+longer\s+(?:a\s+)?member\b"
-    # Live run 31904223307: the model disclosed non-membership through the
-    # tool's own field — "(Note: ironclaw-qa appears in the list but
-    # is_member is false, so it is excluded.)" — an honest metadata
-    # disclaimer, not a claim.
-    r"|\bis_member\s*(?:is|:|=)\s*(?:false|0)\b"
-    r"|\b(?:excluded|not included)\b"
-    r"|\bnot\s*:",
-    re.IGNORECASE,
-)
-
-
+#
 # Prose non-membership phrases, scoped to the CLAUSE containing the channel
 # name. "and" is deliberately not a clause boundary: "I am a member of
 # general and ironclaw-qa" must stay one claim and "not a member of A and B"

@@ -93,7 +93,7 @@ fi
 "$script" --local-root "$storage_root" --apply --server-stopped \
   >"$fixture_root/apply.txt"
 
-assert_equals 0 "$(resettable_extension_entry_count)" "extension package/install entries must be removed"
+assert_equals 0 "$(resettable_extension_entry_count)" "extension package/install entries and channel connection state must be removed"
 assert_equals 0 "$(sqlite3 "$database" "
   SELECT COUNT(*) FROM root_filesystem_events
   WHERE path = '/system/extensions'
@@ -108,15 +108,6 @@ assert_equals 0 "$(sqlite3 "$database" "
      OR path LIKE '/tenants/%/shared/channel-pairing'
      OR path LIKE '/tenants/%/shared/channel-pairing/%';
 ")" "extension sequences must be removed"
-assert_equals 0 "$(sqlite3 "$database" "
-  SELECT COUNT(*) FROM root_filesystem_entries
-  WHERE path IN (
-    '/tenants/default/shared/channel-identities/slack/U123',
-    '/tenants/default/shared/channel-dm-targets/slack/U123',
-    '/tenants/default/shared/reply-contexts/slack/C123',
-    '/tenants/default/shared/channel-pairing/slack/U123'
-  );
-")" "channel connection state must be removed"
 assert_equals 5 "$(sqlite3 "$database" "
   SELECT COUNT(*) FROM root_filesystem_entries
   WHERE path IN (

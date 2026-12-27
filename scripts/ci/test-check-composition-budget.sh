@@ -123,16 +123,11 @@ budget() {  # enforce ceiling_bp tolerance_bp [arc_ceiling=0] [arc_tol=0] [loc_c
 enforce = $1
 ceiling_bp = $2
 tolerance_bp = $3
-observed_bp = $2
 arc_dyn_ceiling = ${4:-0}
 arc_dyn_tolerance = ${5:-0}
-arc_dyn_observed = ${4:-0}
 loc_ceiling = ${6:-1000000}
 loc_tolerance = 0
 loc_nudge_slack = ${7:-1000000}
-loc_observed = ${6:-1000000}
-loc_observed_date = "2026-08-04"
-observed_date = "2026-07-16"
 EOF
 }
 
@@ -416,16 +411,11 @@ cat > "${tmp}/budget.toml" <<'EOF'
 enforce = true
 ceiling_bp = 3000
 tolerance_bp = 30
-observed_bp = 3000
 arc_dyn_ceiling = 0
 arc_dyn_tolerance = 0
-arc_dyn_observed = 0
 loc_ceiling = 3000
 loc_tolerance = 619
 loc_nudge_slack = 1000000
-loc_observed = 3000
-loc_observed_date = "2026-08-04"
-observed_date = "2026-07-16"
 EOF
 run_gate
 assert_rc       "L4 within tolerance exits 0"      0 "${CAP_RC}"

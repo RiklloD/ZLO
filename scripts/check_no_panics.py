@@ -43,19 +43,6 @@ CONST_STATIC_ITEM_PATTERN = re.compile(
     r"(?:(?:pub(?:\([^)]*\))?|crate)\s+)?"
     r"(const|static)\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b"
 )
-OUT_OF_LINE_MOD_PATTERN = re.compile(
-    r"^\s*"
-    r"(?:(?:pub(?:\([^)]*\))?|crate)\s+)?"
-    r"mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"
-)
-INLINE_MOD_PATTERN = re.compile(
-    r"^\s*"
-    r"(?:(?:pub(?:\([^)]*\))?|crate)\s+)?"
-    r"mod\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-)
-PATH_ATTR_PATTERN = re.compile(
-    r'^\s*#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]'
-)
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 REBORN_BASELINE_PATH = REPO_ROOT / "scripts" / "no_panics_reborn_baseline.txt"
@@ -86,7 +73,6 @@ class SourceScan:
     line_comments: tuple[str | None, ...]
     test_contexts: tuple[bool, ...]
     item_contexts: tuple[str, ...]
-    module_directories: tuple[pathlib.Path, ...]
 
 
 class RustScanner:
@@ -110,7 +96,6 @@ class RustScanner:
             line_comments=comments,
             test_contexts=tuple(line_test_contexts_from_code(code, lines)),
             item_contexts=tuple(line_item_contexts(code)),
-            module_directories=tuple(line_module_directories(resolved, code)),
         )
         self._cache[resolved] = scan
         return scan
@@ -511,11 +496,11 @@ def line_test_contexts_from_code(
     return contexts
 
 
-_DECLARATION_SCANS: dict[tuple[pathlib.Path, str], tuple["SourceScan", list[bool]]] = {}
+_DECLARATION_SCANS: dict[tuple[pathlib.Path, str], "SourceScan"] = {}
 
 
-def _declaration_scan(path: pathlib.Path) -> tuple["SourceScan", list[bool]]:
-    """Lex ``path`` once per distinct content, with strict test contexts.
+def _declaration_scan(path: pathlib.Path) -> "SourceScan":
+    """Lex ``path`` once per distinct content.
 
     Keyed by content, not path alone: a long-lived process (the LOC counter's
     self-tests) may rewrite a declaring file between lookups.
@@ -534,11 +519,9 @@ def _declaration_scan(path: pathlib.Path) -> tuple["SourceScan", list[bool]]:
         line_comments=comments,
         test_contexts=tuple(line_test_contexts_from_code(code, lines)),
         item_contexts=(),
-        module_directories=tuple(line_module_directories(path, code)),
     )
-    strict = line_test_contexts_from_code(code, lines, test_support_is_test=False)
-    _DECLARATION_SCANS[key] = (scan, strict)
-    return scan, strict
+    _DECLARATION_SCANS[key] = scan
+    return scan
 
 
 def has_cfg_test_module_declaration(
@@ -555,8 +538,8 @@ def has_cfg_test_module_declaration(
     The declarations are found the way rustc resolves them, on lexed code:
 
     * only ``mod <stem>;`` items whose enclosing module directory *is* the
-      file's directory (``line_module_directories``) — the actual parent
-      module — or a ``#[path]`` item that resolves to exactly this file; a
+      file's directory (``module_items``), the actual parent
+      module, or a ``#[path]`` item that resolves to exactly this file; a
       same-named module elsewhere in an ancestor file is not the parent;
     * comments and string literals are blanked by the lexer first, so a
       ``// #[cfg(test)] mod x_tests;`` comment declares nothing;
@@ -589,7 +572,7 @@ def has_cfg_test_module_declaration(
     for candidate in sorted(candidates):
         resolved = candidate.resolve()
         try:
-            scan, _strict_contexts = _declaration_scan(resolved)
+            scan = _declaration_scan(resolved)
         except (OSError, UnicodeError):
             continue
         declarations, unresolved = module_items(scan, test_support_is_test=False)
@@ -623,38 +606,6 @@ def root_module_directory(source: pathlib.Path) -> pathlib.Path:
     if source.name in {"lib.rs", "main.rs", "mod.rs"}:
         return source.parent
     return source.parent / source.stem
-
-
-def line_module_directories(
-    source: pathlib.Path,
-    code_lines: tuple[str, ...],
-) -> list[pathlib.Path]:
-    root = root_module_directory(source)
-    directories: list[pathlib.Path] = []
-    block_stack: list[pathlib.Path] = []
-    pending_inline: pathlib.Path | None = None
-
-    for code in code_lines:
-        current = block_stack[-1] if block_stack else root
-        directories.append(current)
-        item = split_leading_attributes(code)[1]
-        module = INLINE_MOD_PATTERN.match(item)
-        if module is not None and OUT_OF_LINE_MOD_PATTERN.match(item) is None:
-            pending_inline = current / module.group(1)
-
-        for char in code:
-            if char == "{":
-                block_stack.append(pending_inline or current)
-                pending_inline = None
-            elif char == "}" and block_stack:
-                block_stack.pop()
-                current = block_stack[-1] if block_stack else root
-
-        stripped = code.strip()
-        if pending_inline is not None and stripped.endswith(";"):
-            pending_inline = None
-
-    return directories
 
 
 def line_item_contexts(code_lines: tuple[str, ...]) -> list[str]:
@@ -1129,20 +1080,6 @@ def _is_poisoned(target: pathlib.Path, declaring: pathlib.Path, unresolved) -> b
         target == declaring or directory == target or directory in target.parents
         for directory, _why, _kind in unresolved
     )
-
-
-def module_declarations(
-    scan: SourceScan,
-    test_support_is_test: bool = True,
-) -> list[tuple[str, tuple[pathlib.Path, ...], bool]]:
-    """Every module edge in ``scan``: name, candidate files, test-only gated.
-
-    ``module_items``' declarations: every out-of-line ``mod name;`` on any
-    line, plus the ungated edges of literal ``include!``-family calls and of
-    ``#[cfg_attr(…, path = "…")]``. Matches lexed code, so commented-out or
-    string-embedded declarations are not modules.
-    """
-    return module_items(scan, test_support_is_test)[0]
 
 
 def module_edges(

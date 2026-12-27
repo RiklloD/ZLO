@@ -9,7 +9,6 @@ if [[ "$#" -gt 0 ]]; then
 fi
 
 frontend_corepack_home=""
-postgres_image_prepared=0
 webui_frontend_dir=""
 
 cleanup() {
@@ -49,15 +48,11 @@ prepare_command_dependencies() {
 }
 
 prepare_postgres_test_image() {
-  if [[ "${postgres_image_prepared}" == "1" ]]; then
-    return
-  fi
   if ! command -v docker >/dev/null 2>&1; then
     echo "Docker is required to prepare postgres:16-alpine for hermetic tests" >&2
     return 2
   fi
   docker pull postgres:16-alpine
-  postgres_image_prepared=1
 }
 
 run_root_partitions() {
@@ -119,10 +114,6 @@ run_python_e2e() {
 
 prepare_frontend_dependencies() {
   local package_manager
-  if [[ -n "${frontend_corepack_home}" ]]; then
-    return
-  fi
-
   resolve_webui_frontend_dir
   package_manager="$(
     jq -r '.packageManager' \
