@@ -52,6 +52,7 @@ fn where_and_when() -> Map<String, Value> {
     "dir": {"type": "string", "description": "new, add, setup: its folder."},
     "engine": {"type": "string", "enum": ["web", "godot", "bevy", "unity", "unreal"]},
     "variant": {"type": "string"},
+    "command": {"type": "string", "description": "play, simulate, check, moment_test: after confirm_launch, exactly the lines it names."},
     "clients": {"type": "integer", "description": "play: how many at once, for multiplayer."},
     "headless": {"type": "boolean", "description": "play: without a window (default for you)."},
     "frames": {"type": "integer", "description": "step."},

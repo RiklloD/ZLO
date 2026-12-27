@@ -91,6 +91,9 @@ struct State {
     /// What the list shows changed last at, and each game's own two.
     list_rev: u64,
     revs: HashMap<String, Revs>,
+    /// What lay in each game's files at which of its revisions, and when that
+    /// was looked at (`views`).
+    seen: HashMap<String, (u64, Instant, Value)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -206,6 +209,16 @@ impl Inner {
             .keys
             .insert(key.clone(), (game.to_string(), client.to_string()));
         key
+    }
+
+    /// The keys of clients that are over open nothing any more.
+    pub(crate) fn drop_keys(&self, game: &str) {
+        let mut state = self.state();
+        let State { keys, live, .. } = &mut *state;
+        let clients = live.get(game).map(|l| l.session.clients.as_slice());
+        keys.retain(|key, (g, _)| {
+            g != game || clients.is_some_and(|all| all.iter().any(|c| c.key == *key && !c.over))
+        });
     }
 
     pub(crate) fn base(&self) -> Result<String, GameError> {
@@ -449,16 +462,16 @@ impl Inner {
             A::Moments => moments::all(&found),
             A::Moment => moments::one(&found, &args),
             A::Replay => self.replay(&found, &args).await,
-            A::MomentTest => self.moment_test(&found, &args).await,
+            A::MomentTest => self.moment_test(caller, &found, &args).await,
             A::MomentResolve => self.moment_resolve(&found, &args),
             A::Params | A::Tune | A::TuneApply | A::TuneReset => {
                 self.tune(&found, action, &args).await
             }
-            A::Simulate => self.simulate(&found, &args).await,
+            A::Simulate => self.simulate(caller, &found, &args).await,
             A::Labs => lab::all(&found),
             A::Lab => lab::one(&found, &args),
             A::Profile => self.profile(&found, &args).await,
-            A::Check => self.check(&found, &args).await,
+            A::Check => self.check(caller, &found, &args).await,
             A::Variants => self.variants(&found),
             A::VariantAdd => self.variant_add(caller, &found, &args).await,
             A::VariantRemove => self.variant_remove(&found, &args).await,
@@ -585,8 +598,16 @@ impl GameBridge for Games {
         loop {
             changed.borrow_and_update();
             let owed = game.is_some_and(|game| self.inner.owed(game));
-            if let Some(document) = self.inner.newer(user.as_str(), game, after) {
-                return document;
+            // It may read files of the game.
+            let look = {
+                let (inner, user) = (Arc::clone(&self.inner), user.as_str().to_string());
+                let game = game.map(str::to_string);
+                move || inner.newer(&user, game.as_deref(), after)
+            };
+            match tokio::task::spawn_blocking(look).await {
+                Ok(Some(document)) => return document,
+                Ok(None) => {}
+                Err(error) => tracing::debug!(%error, "a look at a game was cut short"),
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -664,7 +685,7 @@ impl GameBridge for Games {
         let until = Instant::now() + Duration::from_millis(wait).min(Duration::from_secs(20));
         loop {
             let (down, bell) = self.inner.with_session(&game, |s| {
-                let Some(c) = s.clients.iter_mut().find(|c| c.key == key) else {
+                let Some(c) = s.clients.iter_mut().find(|c| c.key == key && !c.over) else {
                     return (Vec::new(), None);
                 };
                 c.seen = now_ms();
@@ -701,7 +722,7 @@ impl GameBridge for Games {
             .ok_or(GameLinkError::UnknownKey)?;
         let side = |name: &str| u32::try_from(header[name].as_u64().unwrap_or(0)).unwrap_or(0);
         self.inner.with_session(&game, |s| {
-            if let Some(c) = s.client_mut(Some(&client)) {
+            if let Some(c) = s.clients.iter_mut().find(|c| c.id == client) {
                 c.seen = now_ms();
                 let seq = c.picture.as_ref().map_or(1, |p| p.seq + 1);
                 c.keep_picture(GamePicture {
@@ -717,6 +738,14 @@ impl GameBridge for Games {
     }
 
     fn reachable_at(&self, base: String) {
+        // Nothing was launched yet: profiles that are here were left behind
+        // by a backend that did not end in order.
+        let left = self.inner.home.join("browsers");
+        if let Err(error) = std::fs::remove_dir_all(left)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::debug!(%error, "old browser profiles could not be taken away");
+        }
         *self
             .inner
             .base
@@ -725,6 +754,8 @@ impl GameBridge for Games {
     }
 
     async fn stop_all(&self) {
+        // Nothing is started or heard any more.
+        self.inner.state().keys.clear();
         let running: Vec<Running> = {
             let mut state = self.inner.state();
             state
@@ -733,8 +764,7 @@ impl GameBridge for Games {
                 .flat_map(|live| std::mem::take(&mut live.running))
                 .collect()
         };
-        // Dropping one ends it.
-        drop(running);
+        run::end_all(running).await;
     }
 }
 
@@ -751,5 +781,7 @@ pub(crate) fn record(owner: &str, name: &str, dir: PathBuf, engine: Engine) -> G
         profile: None,
         thread: None,
         trusted: Vec::new(),
+        named: Vec::new(),
+        copies: Vec::new(),
     }
 }

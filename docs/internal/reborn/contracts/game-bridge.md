@@ -13,7 +13,7 @@ game.
 |---|---|---|
 | Launching, the link, the recording, moments, feel, laboratory, speed, variants, design, assets, the plugins | `crates/lanes/ironclaw_game` | Bind a listener, call a model, draw anything |
 | The tool, whose thread calls and in which folder | `ironclaw_orchestrator::games` | Know what a game is |
-| Asking before an action that changes something | `ironclaw_assistant::orchestration::tools` (`GameAction::reads_only`) | Ask for looking |
+| Asking before an action that changes something | `ironclaw_assistant::orchestration::tools` (`GameAction::reads_only`) for ZLO's own agents, the bridge's MCP route (`bridge_tools::SELF_GATED_BRIDGE_TOOLS`) for a command-line agent | Ask for looking |
 | The app's routes and the game's two | `ironclaw_webui::games` | Decide what an action means |
 | Wiring | `ironclaw_composition::modules::games` | Own any of the above |
 | The game sky and the studio | `tools/ironclaw_blood/app/games/` | Keep state the engine does not have |
@@ -30,6 +30,9 @@ game.
 | `POST /api/game/link` | a launched game | what it has to say; the answer is what it shall do, and waits for it |
 | `POST /api/game/link/frame` | a launched game | a line of JSON, then the picture |
 
+A paired device needs `OrchestrationRead` for the documents and the picture, `FilesystemRead` for `/file`, and `TerminalOperate`
+for `/act`, which runs commands (`device_scopes`).
+
 ## The link
 
 ZLO launches the game with `ZLO_GAME_LINK=<url of the link>` and `ZLO_GAME_KEY=<key>` in its environment
@@ -42,21 +45,30 @@ A message is `{"key", "up": [...], "wait_ms"?}`. Each entry of `up` carries its 
 something. The game answers each with a `reply` of the same `id`, `ok: false` when it cannot do it. `hello` names what it can do (`caps`):
 the app offers only that.
 
+What the person says in the game itself comes as the `text` of a `selected`.
+
 Pictures (JPEG or PNG) are sent only while somebody watches or a recording needs its one a second.
 
 ## Invariants
 
-1. **Only this computer.** The link answers a loopback peer alone, and only with the key of a launch that still runs. A launch's
-   key ends with it (`410`, and the plugin stops asking). The answer lets any page read it, because the key alone opens it: no
-   cookie and no bearer is looked at.
+1. **Only this computer.** The link answers a loopback peer alone, not what a proxy or a tailnet hands on (`games::FromHere`), and only
+   with the key of a launch that still runs. A launch's key ends with its process, with "Stop" and with the start of the next one
+   (`410`, and the plugin stops asking). The answer lets any page read it, because the key alone opens it: no cookie and no bearer is
+   looked at.
 2. **Nothing of it ships.** The plugins do nothing without a key. The web one is a script tag a release leaves out, Godot's and
    Unity's do nothing or are not compiled outside development builds, Bevy's is a cargo feature, Unreal's module is a developer tool.
-3. **A repository decides what "Play" runs, so the person sees that command** before it runs the first time and again whenever it
-   changes (`confirm_launch`). An agent's call is approved like any other command of that agent.
-4. **Every action that changes something asks** as that agent's other calls do. Looking (`GameAction::reads_only`) does not.
-5. **Nothing outside the game's folder** is read or written. Links are followed before that is judged.
-6. **A replay says what it proved.** `same: false` names what came out differently. `compared` says what was looked at: `state`
-   (with the events), or only `events` when the game tells no state.
+3. **A repository decides what "Play", a simulation, a check and a moment test run, so whoever allows it sees that command.** The first
+   time, and whenever it changes, such a call is refused with `confirm_launch` and the command. It runs once the call carries `command`
+   with exactly those lines: the app sends what its dialog showed, an agent what the approval of its call then shows. A command that
+   changed in between is asked about again. What a person allowed counts for agents too; what an agent named counts for agents only
+   (`trusted` and `named` in the game's record). ZLO's own commands in a game it has just made are known.
+4. **Every action that changes something asks** as that agent's other calls do, on every way an agent has to it. Looking
+   (`GameAction::reads_only`) does not.
+5. **Nothing outside the game's folder** is read or written, by the engine or by the development server it ships. Links are followed
+   before that is judged. A variant's copy is a git worktree of that game, which ZLO made or the game's own repository lists; its branch
+   is never set back.
+6. **A replay says what it proved.** `same: false` names what came out differently. Events are always compared, up to the moment's end;
+   the state is compared when the game tells it. `compared` says which: `state` (with the events), or only `events`.
 7. **The laboratory says what it is.** Its numbers come from the game's own rules played by simulated players, with the interval that
    goes with the number of matches. It never claims that something is fun.
 8. **What was applied is read back.** `tune_apply` finds the number in the source, writes it, reads the file again and answers with file
@@ -68,6 +80,9 @@ Pictures (JPEG or PNG) are sent only while somebody watches or a recording needs
     memory, bounded in bytes, and is gone when the game ends; what is worth keeping is kept as a moment.
 11. **Games do not cross a link between computers.** `zlo_game` is refused over a peer link, because it acts in this thread's folder.
 12. **Divergence is told only between copies of the same game.** A variant beside the source differs on purpose.
+13. **What is said in a game goes to nobody by itself.** A page can say things too, so it waits in the studio (`live.asks`) until the
+    person sends it to the agent or drops it.
+14. **Presses keep their order.** The app has one bundle of input on its way at a time, and lets a key go in the player it was held in.
 
 ## What a game must tell
 
@@ -85,8 +100,9 @@ The guide agents read (`action=guide`) is `crates/lanes/ironclaw_game/guide/`; i
 
 ## Limits
 
-12 clients at once; 48 MB of snapshots and 24 MB of pictures a client; 6 000 events; 200 000 simulated matches and 30 minutes a run;
-8 MB a message.
+12 clients at once; 48 MB of snapshots and 24 MB of pictures a client; 6 000 events; 20 things said in a game; 200 000 simulated matches
+and 30 minutes a run, 256 MB of output; 16 KB a line of the console; 8 MB a message; 2 000 characters of a command. What a client may
+send of frames, marks, numbers, texts and selections is cut to fixed sizes (`live.rs`).
 
 ## Compatibility
 

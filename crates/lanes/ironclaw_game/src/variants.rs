@@ -41,8 +41,16 @@ impl Variant {
     }
 }
 
+/// The game's variants. A repository may bring such a file along: a path in it
+/// that nobody took in here leads nowhere.
 pub(crate) fn list(found: &Found) -> Result<Vec<Variant>, GameError> {
-    Ok(project::read(&found.game.dir, FILE)?.unwrap_or_default())
+    let mut all: Vec<Variant> = project::read(&found.game.dir, FILE)?.unwrap_or_default();
+    all.retain(|v| {
+        v.path
+            .as_ref()
+            .is_none_or(|p| found.game.copies.contains(p))
+    });
+    Ok(all)
 }
 
 pub(crate) fn named(found: &Found, name: &str) -> Result<Variant, GameError> {
@@ -57,7 +65,11 @@ pub(crate) fn at(found: &Found, dir: &Path) -> Option<Variant> {
     list(found)
         .ok()? // silent-ok: variants that cannot be read are told of by `variants`
         .into_iter()
-        .find(|v| v.path.as_deref() == Some(dir))
+        .find(|v| {
+            v.path
+                .as_deref()
+                .is_some_and(|path| path == dir || dir.canonicalize().is_ok_and(|dir| dir == path))
+        })
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -108,9 +120,13 @@ impl Inner {
         let before = known.map(|ix| all[ix].clone());
         let (path, branch, own_copy) = match (copy, &before) {
             (Some(path), _) => {
-                if !path.is_dir() {
+                let path = path
+                    .canonicalize()
+                    .map_err(|e| GameError::io(path.display(), e))?;
+                if !is_copy_of(&path, found).await {
                     return Err(GameError::invalid(format!(
-                        "{} is no folder",
+                        "{} is no working copy of this game: make one with `git worktree add`, or \
+                         leave path out and ZLO does",
                         path.display()
                     )));
                 }
@@ -123,6 +139,9 @@ impl Inner {
                 (Some(path), Some(branch), true)
             }
         };
+        if let Some(path) = path.as_ref().filter(|p| !found.game.copies.contains(p)) {
+            self.change_record(found.id(), |g| g.copies.push(path.clone()))?;
+        }
         let variant = Variant {
             id: id.clone(),
             label: label.to_string(),
@@ -157,11 +176,11 @@ impl Inner {
     /// A working copy on a branch of its own, from the game as it is committed.
     async fn copy_of(&self, found: &Found, id: &str) -> Result<(PathBuf, String), GameError> {
         let folder = self.home.join("variants").join(found.id()).join(id);
-        let branch = format!("game/{id}");
+        let branch = free_branch(found, id).await?;
         let quoted = folder.to_string_lossy().replace('\'', "'\\''");
         // `id` is a slug and the game's id was made here: neither needs quoting.
         let line =
-            format!("git worktree add -B {branch} '{quoted}' HEAD && git rev-parse --show-prefix");
+            format!("git worktree add -b {branch} '{quoted}' HEAD && git rev-parse --show-prefix");
         let done = run::to_the_end(&line, &found.game.dir, GIT_WITHIN).await?;
         if done.code != 0 {
             return Err(GameError::new(
@@ -182,6 +201,9 @@ impl Inner {
             .trim()
             .to_string();
         let path = folder.join(prefix);
+        let path = path
+            .canonicalize()
+            .map_err(|e| GameError::io(path.display(), e))?;
         // What Git leaves out but the game needs to start.
         let packages = "node_modules";
         let (from, to) = (found.game.dir.join(packages), path.join(packages));
@@ -197,6 +219,9 @@ impl Inner {
         let mut all = list(found)?;
         all.retain(|v| v.id != gone.id);
         project::write(&found.game.dir, FILE, &all)?;
+        if let Some(path) = &gone.path {
+            self.change_record(found.id(), |g| g.copies.retain(|p| p != path))?;
+        }
         let mut kept = Value::Null;
         if gone.own_copy
             && let Some(path) = &gone.path
@@ -234,11 +259,52 @@ impl Inner {
     }
 }
 
+/// A branch for a new variant. One of an earlier variant of that name keeps
+/// what was committed to it.
+async fn free_branch(found: &Found, id: &str) -> Result<String, GameError> {
+    let line = "git for-each-ref --format='%(refname:short)' refs/heads/game";
+    let done = run::to_the_end(line, &found.game.dir, GIT_WITHIN).await?;
+    let taken: Vec<&str> = done.out.lines().map(str::trim).collect();
+    let mut branch = format!("game/{id}");
+    let mut n = 2;
+    while taken.contains(&branch.as_str()) {
+        branch = format!("game/{id}-{n}");
+        n += 1;
+    }
+    Ok(branch)
+}
+
+/// Whether `path` is the same game elsewhere: its manifest says so, or it is
+/// the same folder of the same repository.
+async fn is_copy_of(path: &Path, found: &Found) -> bool {
+    let given: Option<Value> = project::read(path, "game.json").ok().flatten(); // silent-ok: a folder without a readable manifest may still be a copy
+    if given.is_some_and(|g| g["id"] == found.id()) {
+        return true;
+    }
+    let line = "git rev-parse --path-format=absolute --git-common-dir --show-prefix";
+    let (there, here) = (
+        run::to_the_end(line, path, GIT_WITHIN).await,
+        run::to_the_end(line, &found.game.dir, GIT_WITHIN).await,
+    );
+    matches!((there, here), (Ok(a), Ok(b)) if a.code == 0 && b.code == 0 && a.out == b.out)
+}
+
 fn link(from: &Path, to: &Path) {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(from, to);
+    // A junction: a symbolic link needs a right most accounts do not have.
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_dir(from, to);
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(to)
+        .arg(from)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .and_then(|done| match done.success() {
+            true => Ok(()),
+            false => Err(std::io::Error::other(format!("mklink ended with {done}"))),
+        });
     if let Err(error) = made {
         tracing::debug!(%error, "a variant could not borrow the game's packages");
     }

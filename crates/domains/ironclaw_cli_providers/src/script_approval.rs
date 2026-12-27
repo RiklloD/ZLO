@@ -7,8 +7,14 @@
 //! Antigravity asks with a tool's name alone. On the route every CLI's call is
 //! asked about once, with the very arguments that then run. Reading (`guide`,
 //! `tools`, `check`) asks nobody.
+//!
+//! `zlo_game` stands here for the same reasons: it starts what a game's folder
+//! names, and steers and changes the game. What only looks asks nobody, and the
+//! first call that runs a command of the folder carries that command
+//! (`ironclaw_game`), so the card shows it whole.
 
 use ironclaw_host_api::script::MAX_SCRIPT_SOURCE_BYTES;
+use ironclaw_product_contracts::games::{GAME_TOOL, GameAction};
 use serde_json::{Value, json};
 
 use crate::bridge::{CliBridge, PLAIN_DECLINE, SessionGrant, ToolDecision};
@@ -31,6 +37,13 @@ fn is_tool(tool: &str, name: &str) -> bool {
 
 fn given(input: &Value, field: &str) -> bool {
     input.get(field).is_some_and(|value| !value.is_null())
+}
+
+/// Whether the call of the route's tool `name` is asked about here: one that
+/// carries a program, or acts on a game.
+pub(crate) fn asked_here(name: &str, arguments: &Value) -> bool {
+    let looks = || GameAction::named(arguments).is_some_and(GameAction::reads_only);
+    carries_program(name, arguments) || name == GAME_TOOL && !looks()
 }
 
 /// Whether the route's tool `name` called with `arguments` would run or store
@@ -92,10 +105,33 @@ fn pretty(value: &Value) -> String {
     format!("{shown}… ({more} more characters)")
 }
 
+/// Text whose characters stand in the order in which they run.
+fn in_order(text: &str) -> String {
+    text.chars()
+        .map(|c| if reorders(c) { '\u{FFFD}' } else { c })
+        .collect()
+}
+
+/// What the card shows of a call on a game: the command it runs, whole and
+/// first, then what else is asked.
+fn game_body(input: &Value) -> Option<String> {
+    let mut rest = input.as_object()?.clone();
+    let command = rest.remove("command");
+    let mut parts = Vec::new();
+    if let Some(command) = command.as_ref().and_then(Value::as_str) {
+        parts.push(in_order(command));
+    }
+    parts.push(in_order(&pretty(&Value::Object(rest))));
+    Some(parts.join("\n\n"))
+}
+
 /// What the card shows of a call that carries a program, before redaction:
 /// what it may use, the program whole, and what it is given. `None`: any other
 /// call.
 pub(crate) fn body(tool: &str, input: &Value) -> Option<String> {
+    if is_tool(tool, GAME_TOOL) {
+        return game_body(input);
+    }
     let program = program(tool, input)?;
     let mut parts = Vec::new();
     match input.get("uses") {
@@ -122,19 +158,14 @@ pub(crate) fn body(tool: &str, input: &Value) -> Option<String> {
             parts.push(pretty(&Value::Object(rest)));
         }
     }
-    parts.push(
-        program
-            .chars()
-            .map(|c| if reorders(c) { '\u{FFFD}' } else { c })
-            .collect(),
-    );
+    parts.push(in_order(program));
     if let Some(data) = input.get("input").filter(|data| !data.is_null()) {
         parts.push(format!("Input:\n{}", pretty(data)));
     }
     Some(parts.join("\n\n"))
 }
 
-/// Ask about a call of the route that carries a program. `Some` is why it does
+/// Ask about a call of the route that is asked about here. `Some` is why it does
 /// not run: the MCP result the model reads.
 pub(crate) async fn refusal(
     bridge: &CliBridge,
@@ -142,7 +173,7 @@ pub(crate) async fn refusal(
     name: &str,
     arguments: &Value,
 ) -> Option<Value> {
-    if !carries_program(name, arguments) {
+    if !asked_here(name, arguments) {
         return None;
     }
     // Never asked about in part: the card shows a program whole.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::error::{Answer, GameError};
-use crate::live::{Ask, Ready};
+use crate::live::{Ask, MAX_ASKS, Ready};
 use crate::project::{self, now_ms};
 use crate::{Found, Inner};
 
@@ -21,6 +21,31 @@ fn clip(text: &str, most: usize) -> String {
     if text.chars().count() > most {
         out.push('…');
     }
+    out
+}
+
+/// `template` with each `{name}` replaced by its value, once: what a value says
+/// is not looked at again.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let known = after
+            .split_once('}')
+            .and_then(|(name, on)| Some((values.iter().find(|v| v.0 == name)?.1, on)));
+        match known {
+            Some((value, on)) => {
+                out.push_str(value);
+                rest = on;
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -71,10 +96,9 @@ impl Inner {
         let selection = selection.map_or_else(
             || "nothing: they mean the game as a whole".to_string(),
             |s| {
-                clip(
-                    &serde_json::to_string_pretty(&s).unwrap_or_default(),
-                    MAX_SELECTION,
-                )
+                let whole = serde_json::to_string_pretty(&s).unwrap_or_default();
+                // The game's own words stay within the fence they are quoted in.
+                clip(&whole.replace('`', "\\u0060"), MAX_SELECTION)
             },
         );
         let kept = moment.as_ref().map_or_else(
@@ -89,14 +113,18 @@ impl Inner {
         let replay = moment.as_ref().map_or_else(String::new, |id| {
             format!("action=replay moment={id} plays that very moment again and says what came out differently.")
         });
-        let prompt = PROMPT
-            .replace("{name}", &found.game.name)
-            .replace("{id}", found.id())
-            .replace("{dir}", &found.dir.to_string_lossy())
-            .replace("{text}", &text.replace('\n', "\n> "))
-            .replace("{selection}", &selection)
-            .replace("{moment}", &kept)
-            .replace("{replay}", &replay);
+        let prompt = fill(
+            PROMPT,
+            &[
+                ("name", &found.game.name),
+                ("id", found.id()),
+                ("dir", &found.dir.to_string_lossy()),
+                ("text", &text.replace('\n', "\n> ")),
+                ("selection", &selection),
+                ("moment", &kept),
+                ("replay", &replay),
+            ],
+        );
         let ask = Ask {
             id: project::id("ask"),
             game: found.id().to_string(),
@@ -107,7 +135,11 @@ impl Inner {
         };
         // Taken at once by whoever asked for it to be; else it waits for the app.
         if raw["take"] != true {
-            self.with_session(found.id(), |s| s.asks.push(ask.clone()));
+            self.with_session(found.id(), |s| {
+                s.asks.push(ask.clone());
+                let over = s.asks.len().saturating_sub(MAX_ASKS);
+                s.asks.drain(..over);
+            });
         }
         self.touch(found.id());
         Ok(json!({"ask": ask}))
@@ -169,5 +201,19 @@ impl Inner {
         });
         self.touch(found.id());
         Ok(json!({"ready": ready}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_person_says_is_not_read_as_a_part_of_the_message() {
+        let said = fill(
+            "{name}: {text} {json: 1}",
+            &[("name", "{text}"), ("text", "why {name}?")],
+        );
+        assert_eq!(said, "{text}: why {name}? {json: 1}");
     }
 }

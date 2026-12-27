@@ -224,21 +224,119 @@ async fn the_person_sees_a_command_before_it_runs_and_again_when_it_changes() {
     let added = games
         .act(&me, GameAction::Add, json!({"dir": dir_name}))
         .await;
-    let play = |confirm: bool| {
-        games.act(
-            &me,
-            GameAction::Play,
-            json!({"game": added["game"], "confirm": confirm}),
-        )
+    let play = |who: GameCaller, shown: Option<&'static str>| {
+        let args = json!({"game": added["game"], "command": shown});
+        let games = &games;
+        async move { games.act(&who, GameAction::Play, args).await }
     };
-    let first = play(false).await;
+    // An agent names the command in the call that is approved, and has then
+    // not answered for the person.
+    let helper = agent(dir.path());
+    let unnamed = play(helper.clone(), None).await;
+    assert_eq!(unnamed["error"], "confirm_launch");
+    assert!(unnamed["message"].as_str().unwrap().ends_with("\nexit 3"));
+    let named = play(helper.clone(), Some("exit 3")).await;
+    assert_eq!(named["error"], "not_serving", "{named}");
+    assert_eq!(play(helper, None).await["error"], "not_serving");
+
+    let first = play(me.clone(), None).await;
     assert_eq!(
         (&first["error"], &first["message"]),
         (&json!("confirm_launch"), &json!("exit 3"))
     );
     // Allowed once, it is tried without asking (and says why it does not serve).
-    assert_eq!(play(true).await["error"], "not_serving");
-    assert_eq!(play(false).await["error"], "not_serving");
+    assert_eq!(
+        play(me.clone(), Some("exit 3")).await["error"],
+        "not_serving"
+    );
+    assert_eq!(play(me.clone(), None).await["error"], "not_serving");
+    // What was shown is what runs: it changed in between.
     command("exit 4");
-    assert_eq!(play(false).await["error"], "confirm_launch");
+    let late = play(me.clone(), Some("exit 3")).await;
+    assert_eq!(late["message"], "exit 4");
+
+    // The same goes for the other lines a repository brings.
+    let ran = dir.path().join("ran");
+    std::fs::create_dir_all(dir.path().join("zlo/tests")).unwrap();
+    std::fs::write(dir.path().join("zlo/headless.mjs"), "").unwrap();
+    std::fs::write(
+        dir.path().join("zlo/game.json"),
+        json!({"engine": "web", "simulate": "touch ran", "test": "touch ran"}).to_string(),
+    )
+    .unwrap();
+    for (action, line) in [
+        (GameAction::Simulate, "touch ran"),
+        (GameAction::Check, "node zlo/zlo-sim.mjs\ntouch ran"),
+    ] {
+        let asked = games.act(&me, action, json!({"game": added["game"]})).await;
+        assert_eq!(
+            (&asked["error"], &asked["message"]),
+            (&json!("confirm_launch"), &json!(line))
+        );
+    }
+    assert!(!ran.exists());
+}
+
+#[tokio::test]
+async fn a_launch_that_is_over_is_not_heard_again() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    a_game(dir.path());
+    let games = Games::new(home.path());
+    games.reachable_at("http://127.0.0.1:4100".into());
+    let agent = agent(dir.path());
+    games.act(&agent, GameAction::Add, json!({})).await;
+    let launch = || async {
+        let started = games
+            .act(&agent, GameAction::Play, json!({"headless": false}))
+            .await;
+        let url = started["open"][0].as_str().unwrap().to_string();
+        let key = url.split_once("zlo=4100.").unwrap().1;
+        key.split('&').next().unwrap().to_string()
+    };
+    let says = |key: &str, up: Value| {
+        let message = json!({"key": key, "up": [up]});
+        let games = &games;
+        async move { games.link(message).await }
+    };
+    let hello = json!({"t": "hello", "engine": "test", "caps": []});
+
+    let first = launch().await;
+    assert!(says(&first, hello.clone()).await.is_ok());
+    // A page that loads itself again says goodbye and comes back.
+    assert!(says(&first, json!({"t": "bye"})).await.is_ok());
+    assert!(says(&first, hello.clone()).await.is_ok());
+    // The next launch takes its place, and a stop ends that one.
+    let second = launch().await;
+    let gone = Err(GameLinkError::UnknownKey);
+    assert_eq!(says(&first, hello.clone()).await, gone);
+    assert!(says(&second, hello.clone()).await.is_ok());
+    games.act(&agent, GameAction::Stop, json!({})).await;
+    assert_eq!(says(&second, hello.clone()).await, gone);
+    let status = games.act(&agent, GameAction::Status, json!({})).await;
+    assert_eq!(status["clients"][0]["state"], "gone", "{status}");
+
+    // Another agent for it, and another conversation with that.
+    let named = json!({"profile": "smith", "thread": "t9"});
+    games.act(&agent, GameAction::Update, named).await;
+    let other = json!({"profile": "ada", "thread": null});
+    let now = games.act(&agent, GameAction::Update, other).await;
+    assert_eq!(
+        (&now["game"]["profile"], &now["game"]["thread"]),
+        (&json!("ada"), &Value::Null)
+    );
+
+    // A folder that is not this game is no variant of it, whoever names it.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().to_string_lossy().into_owned();
+    let taken = json!({"label": "Fast", "path": path, "ready": true});
+    let refused = games.act(&agent, GameAction::VariantAdd, taken).await;
+    assert_eq!(refused["error"], "invalid_request", "{refused}");
+    std::fs::create_dir_all(dir.path().join("zlo/local")).unwrap();
+    std::fs::write(
+        dir.path().join("zlo/local/variants.json"),
+        json!([{"id": "fast", "label": "Fast", "path": path}]).to_string(),
+    )
+    .unwrap();
+    let variants = games.act(&agent, GameAction::Variants, json!({})).await;
+    assert_eq!(variants["variants"], json!([]));
 }

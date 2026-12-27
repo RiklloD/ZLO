@@ -21,7 +21,7 @@ use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
 use ironclaw_product_contracts::games::{
     GameAction, GameBridge, GameCaller, GameLinkError, GamePicture,
 };
-use ironclaw_webui::{WebuiServeConfig, game_route_mount, webui_v2_app};
+use ironclaw_webui::{WebuiServeConfig, game_route_mount, identity_listener_router, webui_v2_app};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -220,6 +220,14 @@ async fn a_game_links_from_this_computer_with_the_key_of_its_launch() {
     for (path, body) in [(LINK, hello.clone().into_bytes()), (FRAME, picture.clone())] {
         let far = from_a_game(path, [192, 168, 1, 20], body);
         assert_eq!(status(&app, far).await, StatusCode::FORBIDDEN, "{path}");
+        // Nor is one a proxy on this computer speaks for.
+        let mut proxied = from_a_game(path, [127, 0, 0, 1], hello.clone());
+        let other = HeaderValue::from_static("192.168.1.20");
+        proxied.headers_mut().insert("x-forwarded-for", other);
+        assert_eq!(status(&app, proxied).await, StatusCode::FORBIDDEN);
+        let through = identity_listener_router(app.clone());
+        let tailnet = from_a_game(path, [127, 0, 0, 1], hello.clone());
+        assert_eq!(status(&through, tailnet).await, StatusCode::FORBIDDEN);
     }
     let here = |path, body: Vec<u8>| from_a_game(path, [127, 0, 0, 1], body);
     // The key of an ended launch is gone for good, and what is no message is told apart from it.

@@ -19,6 +19,17 @@ const MAX_EVENTS: usize = 6_000;
 const MAX_LOGS: usize = 2_000;
 const MAX_INPUTS: usize = 60_000;
 const MAX_PERF: usize = 2_400;
+/// What one sample, event or input may hold: a game is not trusted to be brief.
+const MAX_FRAMES: usize = 600;
+const MAX_MARKS: usize = 64;
+const MAX_TEXT: usize = 1_000;
+const MAX_DATA_BYTES: usize = 16 * 1024;
+const MAX_INPUT_BYTES: usize = 2 * 1024;
+const MAX_SELECTION_BYTES: usize = 256 * 1024;
+const MAX_PARAMS: usize = 1_000;
+const MAX_DOWN: usize = 512;
+/// What was said in the game and not taken up yet.
+pub(crate) const MAX_ASKS: usize = 20;
 /// All snapshots of one client's recording together.
 const MAX_SNAP_BYTES: usize = 48 * 1024 * 1024;
 const MAX_FILM_BYTES: usize = 24 * 1024 * 1024;
@@ -27,6 +38,7 @@ const FILM_EVERY_MS: i64 = 1_000;
 /// A client that said nothing this long is gone. It says something every
 /// 20 seconds at the least.
 pub(crate) const LOST_MS: i64 = 45_000;
+const LOOKS_BEFORE_LOST: u8 = 8;
 
 /// What a running game says.
 #[derive(Debug, Deserialize)]
@@ -102,6 +114,9 @@ pub(crate) struct Perf {
     pub(crate) texture_mb: Option<f64>,
     /// How long the game's own parts took, by the names it gave them.
     pub(crate) marks: BTreeMap<String, f64>,
+    /// When it was heard of: the game's clock goes back, this one does not.
+    #[serde(skip)]
+    pub(crate) wall: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -180,7 +195,12 @@ pub(crate) struct Client {
     /// When it was started, by the wall clock: its recording holds nothing older.
     since: i64,
     pub(crate) seen: i64,
+    /// It is not there now. A page may come back: it loads itself again.
     pub(crate) gone: bool,
+    /// Its launch is over, and with it its key: it does not come back.
+    pub(crate) over: bool,
+    /// How many looks in a row found it silent.
+    quiet: u8,
     /// What it is told next, and the answers waited for.
     pub(crate) down: VecDeque<Value>,
     pub(crate) bell: Arc<Notify>,
@@ -215,6 +235,8 @@ impl Client {
             since: now_ms(),
             seen: now_ms(),
             gone: false,
+            over: false,
+            quiet: 0,
             down: VecDeque::new(),
             bell: Arc::new(Notify::new()),
             answers: HashMap::new(),
@@ -254,10 +276,20 @@ impl Client {
 
     pub(crate) fn tell(&mut self, command: Value) {
         self.down.push_back(command);
+        // One that does not listen is told the newest things once it does.
+        while self.down.len() > MAX_DOWN {
+            self.down.pop_front();
+        }
         self.bell.notify_one();
     }
 
-    /// It ended: whoever waits for an answer of it is told so.
+    /// Its launch ended: what still runs under its key is not heard again.
+    pub(crate) fn end(&mut self) {
+        self.over = true;
+        self.leave();
+    }
+
+    /// It went away: whoever waits for an answer of it is told so.
     pub(crate) fn leave(&mut self) {
         self.gone = true;
         self.watched = None;
@@ -495,7 +527,12 @@ impl Session {
                 );
                 return Heard::Changed;
             }
-            Up::Perf(perf) => {
+            Up::Perf(mut perf) => {
+                perf.wall = now_ms();
+                perf.ms.truncate(MAX_FRAMES);
+                while perf.marks.len() > MAX_MARKS {
+                    perf.marks.pop_last();
+                }
                 client.status.at = client.status.at.max(perf.at);
                 client.perf.push_back(perf);
                 while client.perf.len() > MAX_PERF {
@@ -505,6 +542,14 @@ impl Session {
             Up::Event(mut event) => {
                 event.client = client.id.clone();
                 event.wall = now_ms();
+                for words in [&mut event.kind, &mut event.text] {
+                    if words.chars().count() > MAX_TEXT {
+                        *words = words.chars().take(MAX_TEXT).collect();
+                    }
+                }
+                if event.data.to_string().len() > MAX_DATA_BYTES {
+                    event.data = json!("too large to keep");
+                }
                 if event.level.is_empty() {
                     event.level = "info".into();
                 }
@@ -513,7 +558,8 @@ impl Session {
                 return if loud { Heard::Changed } else { Heard::Moved };
             }
             Up::Input { events } => {
-                client.inputs.extend(events);
+                let brief = |e: &Value| e.to_string().len() <= MAX_INPUT_BYTES;
+                client.inputs.extend(events.into_iter().filter(brief));
                 let oldest = client.status.at - span;
                 while client.inputs.len() > MAX_INPUTS
                     || client
@@ -533,12 +579,15 @@ impl Session {
                     return self.compare(&name, frame, &hash);
                 }
             }
-            Up::Params { list } => {
+            Up::Params { mut list } => {
+                list.truncate(MAX_PARAMS);
                 client.params = list;
                 return Heard::Changed;
             }
             Up::Selected { selection, text } => {
-                client.selection = (!selection.is_null()).then_some(selection);
+                client.selection = (!selection.is_null()
+                    && selection.to_string().len() <= MAX_SELECTION_BYTES)
+                    .then_some(selection);
                 let said = text.filter(|t| !t.trim().is_empty());
                 return match said {
                     Some(text) => Heard::Asked {
@@ -633,13 +682,22 @@ impl Session {
     pub(crate) fn mind(&mut self) -> bool {
         let now = now_ms();
         let mut any = false;
-        for client in &mut self.clients {
-            if !client.gone && client.hello.is_some() && now - client.seen > LOST_MS {
-                client.leave();
+        for client in self.clients.iter_mut().filter(|c| !c.over) {
+            // Before it linked it may be compiled, or wait for the editor.
+            let silent = client.hello.is_some() && now - client.seen > LOST_MS;
+            client.quiet = if silent { client.quiet + 1 } else { 0 };
+            // A computer that slept finds every client silent at first.
+            if client.quiet > LOOKS_BEFORE_LOST {
+                client.end();
                 any = true;
             }
         }
         any
+    }
+
+    /// A launch is on: something runs, or may still come back.
+    pub(crate) fn open(&self) -> bool {
+        self.clients.iter().any(|c| !c.over)
     }
 }
 

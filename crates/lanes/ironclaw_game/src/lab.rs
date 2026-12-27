@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use ironclaw_product_contracts::games::GameCaller;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -81,7 +82,7 @@ pub(crate) fn one(found: &Found, raw: &Value) -> Answer {
 }
 
 impl Inner {
-    pub(crate) async fn simulate(&self, found: &Found, raw: &Value) -> Answer {
+    pub(crate) async fn simulate(&self, caller: &GameCaller, found: &Found, raw: &Value) -> Answer {
         let a: Simulate = args(raw)?;
         let manifest = Manifest::read(&found.dir)?;
         let line = manifest
@@ -91,7 +92,7 @@ impl Inner {
                     .dir
                     .join("zlo/headless.mjs")
                     .is_file()
-                    .then(|| "node zlo/zlo-sim.mjs".to_string())
+                    .then(|| crate::moments::SIM.to_string())
             })
             .ok_or_else(|| {
                 GameError::new(
@@ -101,6 +102,7 @@ impl Inner {
                      (guide simulate).",
                 )
             })?;
+        self.allowed(caller, found, &[&line], raw)?;
         let runs = a.runs.unwrap_or(1_000).clamp(1, MAX_RUNS);
         let seed = a.seed.unwrap_or(1);
         if a.candidates.len() > MAX_CANDIDATES {

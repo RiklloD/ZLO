@@ -2,7 +2,7 @@
 //! of sprites, sound effects, loops and loudness. Each writes a new file, or
 //! says that one is in the way.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use image::{Rgba, RgbaImage};
 use serde::Deserialize;
@@ -310,6 +310,16 @@ fn make(found: &Found, a: &Make) -> Answer {
                 GameError::invalid(format!("They do not fit into {MAX_SIDE} × {MAX_SIDE}"))
             })?;
             let (name, whole) = a.target(found, "png")?;
+            let map = project::inside(
+                dir,
+                &project::slashed(&Path::new(&name).with_extension("json")),
+            )?;
+            if map.exists() && !a.replace {
+                return Err(GameError::invalid(format!(
+                    "{} is there already: replace=true writes over it",
+                    project::slashed(&Path::new(&name).with_extension("json"))
+                )));
+            }
             let mut sheet = RgbaImage::new(w, h);
             for (picture, (x, y)) in pictures.iter().zip(&places) {
                 image::imageops::replace(&mut sheet, picture, i64::from(*x), i64::from(*y));
@@ -321,7 +331,10 @@ fn make(found: &Found, a: &Make) -> Answer {
                 .zip(&places)
                 .zip(&sizes)
                 .map(|((path, (x, y)), (w, h))| {
-                    let key = path.rsplit('/').next().unwrap_or(path).to_string();
+                    let short = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+                    // Two of one name in different folders keep their folders.
+                    let alike = a.paths.iter().filter(|p| short(p) == short(path)).count() > 1;
+                    let key = if alike { path.clone() } else { short(path) };
                     (
                         key,
                         json!({"frame": {"x": x, "y": y, "w": w, "h": h},
@@ -329,7 +342,6 @@ fn make(found: &Found, a: &Make) -> Answer {
                     )
                 })
                 .collect();
-            let map = whole.with_extension("json");
             project::write_json(
                 &map,
                 &json!({"frames": frames, "meta": {"image": name.rsplit('/').next(),

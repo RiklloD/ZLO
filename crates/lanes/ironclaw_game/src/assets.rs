@@ -215,7 +215,10 @@ pub(crate) fn read(found: &Found, raw: &Value) -> Answer {
             .take(8)
             .collect();
         item["used_by"] = json!(used);
-        item["origin"] = json!(origins.get(&name));
+        // Left out where nobody noted one.
+        if let Some(origin) = origins.get(&name) {
+            item["origin"] = json!(origin);
+        }
         items.push(item);
     }
     let unused: Vec<&str> = items

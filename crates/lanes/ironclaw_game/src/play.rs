@@ -20,6 +20,7 @@ const LINKS_WITHIN: Duration = Duration::from_secs(30);
 /// A native game may have to be compiled first.
 const BUILDS_WITHIN: Duration = Duration::from_secs(600);
 const MAX_CLIENTS: usize = 12;
+const MAX_COMMAND: usize = 2_000;
 const LOOKS_EVERY: Duration = Duration::from_millis(900);
 
 #[derive(Debug, Default, Deserialize)]
@@ -34,8 +35,6 @@ struct Play {
     seed: Option<u64>,
     moment: Option<String>,
     network: Option<Value>,
-    /// The person read the command and lets it run.
-    confirm: bool,
     width: Option<u32>,
     height: Option<u32>,
 }
@@ -77,18 +76,25 @@ impl Inner {
             return self.in_the_editor(found, &dir, &base);
         }
         let launch = manifest.launch(a.launch.as_deref())?;
-        self.allowed(caller, found, &launch, a.confirm)?;
+        let lines: Vec<&str> = [&launch.server, &launch.command]
+            .into_iter()
+            .filter_map(|line| line.as_deref())
+            .collect();
+        self.allowed(caller, found, &lines, raw)?;
         crate::setup::refresh(&dir, manifest.engine)?;
 
         let clients = a.clients.unwrap_or(1).clamp(1, MAX_CLIENTS);
         let web = launch.url.is_some();
         // An agent has no window to look at; the person asks for what they want.
         let headless = web && a.headless.unwrap_or(caller.thread_id.is_some());
+        // Held here until the game is served: dropped with an error, it ends.
+        let matches = self.match_server(found, &dir, &launch)?;
         let port = if web {
             Some(self.serve(found, &dir, &launch).await?)
         } else {
             None
         };
+        self.with_running(found.id(), |r| r.extend(matches));
 
         let mut ids = Vec::new();
         let mut open = Vec::new();
@@ -125,13 +131,18 @@ impl Inner {
             match (&url, headless) {
                 (Some(url), true) => {
                     let size = (a.width.unwrap_or(1280), a.height.unwrap_or(720));
-                    let browser = run::unseen(self, found.id(), &id, url, &dir, size)?;
-                    self.with_running(found.id(), |r| r.push(browser));
+                    match run::unseen(self, found.id(), (&id, &key), url, &dir, size) {
+                        Ok(browser) => self.with_running(found.id(), |r| r.push(browser)),
+                        Err(error) => {
+                            self.forget_client(found.id(), &id);
+                            return Err(error);
+                        }
+                    }
                 }
                 (Some(url), false) => open.push(url.clone()),
                 (None, _) => {
                     let line = launch.command.clone().unwrap_or_default();
-                    let game = run::command(
+                    let started = run::command(
                         self,
                         found.id(),
                         Start {
@@ -139,23 +150,29 @@ impl Inner {
                             line: &line,
                             dir: &dir,
                             port: None,
-                            client: Some(&id),
+                            client: Some((&id, &key)),
                             env: vec![
                                 ("ZLO_GAME_LINK", format!("{base}{GAME_LINK_PATH}")),
-                                ("ZLO_GAME_KEY", key),
+                                ("ZLO_GAME_KEY", key.clone()),
                                 ("ZLO_GAME_PLAYER", number.to_string()),
                                 ("ZLO_GAME_SEED", a.seed.unwrap_or_default().to_string()),
                             ],
                         },
-                    )?;
-                    self.with_running(found.id(), |r| r.push(game));
+                    );
+                    match started {
+                        Ok(game) => self.with_running(found.id(), |r| r.push(game)),
+                        Err(error) => {
+                            self.forget_client(found.id(), &id);
+                            return Err(error);
+                        }
+                    }
                 }
             }
             ids.push(id);
         }
         self.change_record(found.id(), |g| g.last_played = Some(now_ms()))?;
         self.touch(found.id());
-        self.keep_minding(found, &launch);
+        self.keep_minding(found, launch.hot_reload);
 
         // Somebody has to open the window first.
         if !open.is_empty() {
@@ -195,7 +212,7 @@ impl Inner {
     }
 
     /// The editor starts the game itself: the plugin finds its key in a file.
-    fn in_the_editor(&self, found: &Found, dir: &Path, base: &str) -> Answer {
+    fn in_the_editor(self: &Arc<Self>, found: &Found, dir: &Path, base: &str) -> Answer {
         self.forget_client(found.id(), "p1");
         let key = self.key_for(found.id(), "p1");
         crate::project::local(dir)?;
@@ -208,6 +225,7 @@ impl Inner {
             s.clients.push(Client::new("p1".into(), key));
             s.front = Some("p1".into());
         });
+        self.keep_minding(found, false);
         self.touch(found.id());
         Ok(json!({
             "clients": ["p1"], "state": "starting",
@@ -215,31 +233,81 @@ impl Inner {
         }))
     }
 
-    /// A repository decides what "Play" runs. The person sees that command
-    /// once, and again whenever it changes. An agent's call was approved
-    /// like any other command.
-    fn allowed(
+    /// A repository decides what "Play", a simulation and a check run. Who
+    /// calls has to name those very lines the first time and whenever they
+    /// change: the person after they were shown them, an agent in the call
+    /// that is then approved like any other command of it.
+    pub(crate) fn allowed(
         &self,
         caller: &GameCaller,
         found: &Found,
-        launch: &Launch,
-        confirm: bool,
+        lines: &[&str],
+        raw: &Value,
     ) -> Result<(), GameError> {
-        let lines: Vec<&str> = [&launch.server, &launch.command]
-            .into_iter()
-            .filter_map(|line| line.as_deref())
-            .collect();
-        if lines.is_empty() {
+        let whole = lines.join("\n");
+        if whole.trim().is_empty() {
             return Ok(());
         }
-        let mark = hex::encode(Sha256::digest(lines.join("\n")));
-        if found.game.trusted.contains(&mark) {
+        // Longer than anybody reads, and than an approval shows.
+        if whole.chars().count() > MAX_COMMAND {
+            return Err(GameError::invalid(format!(
+                "zlo/game.json names a command of more than {MAX_COMMAND} characters. Put it in a script."
+            )));
+        }
+        let mark = mark_of_command(&whole);
+        let person = caller.thread_id.is_none();
+        let known =
+            found.game.trusted.contains(&mark) || (!person && found.game.named.contains(&mark));
+        if known {
             return Ok(());
         }
-        if caller.thread_id.is_none() && !confirm {
-            return Err(GameError::new("confirm_launch", lines.join("\n")));
+        if raw["command"].as_str().map(str::trim) != Some(whole.trim()) {
+            return Err(GameError::new(
+                "confirm_launch",
+                if person {
+                    whole
+                } else {
+                    format!(
+                        "This runs a command of the game's folder, which whoever approves the \
+                         call has to see. Call again with command set to exactly:\n{whole}"
+                    )
+                },
+            ));
         }
-        self.change_record(found.id(), |g| g.trusted.push(mark))
+        self.change_record(found.id(), |g| {
+            let list = if person { &mut g.trusted } else { &mut g.named };
+            list.push(mark);
+        })
+    }
+
+    /// The server several clients meet at, unless it runs already.
+    fn match_server(
+        self: &Arc<Self>,
+        found: &Found,
+        dir: &Path,
+        launch: &Launch,
+    ) -> Result<Option<Running>, GameError> {
+        const LABEL: &str = "the match server";
+        let Some(line) = &launch.server else {
+            return Ok(None);
+        };
+        let runs = self.with_running(found.id(), |running| {
+            running
+                .iter()
+                .any(|r| r.label == LABEL && r.dir == dir && !r.ended.is_over())
+        });
+        if runs {
+            return Ok(None);
+        }
+        let start = Start {
+            label: LABEL,
+            line,
+            dir,
+            port: None,
+            client: None,
+            env: Vec::new(),
+        };
+        run::command(self, found.id(), start).map(Some)
     }
 
     /// The dev server for `dir`: the one that runs, or a new one.
@@ -259,27 +327,13 @@ impl Inner {
         if let Some(port) = known {
             return Ok(port);
         }
-        if let Some(line) = &launch.server {
-            let server = run::command(
-                self,
-                found.id(),
-                Start {
-                    label: "the match server",
-                    line,
-                    dir,
-                    port: None,
-                    client: None,
-                    env: Vec::new(),
-                },
-            )?;
-            self.with_running(found.id(), |r| r.push(server));
-        }
         let url = launch.url.clone().unwrap_or_default();
         let Some(line) = &launch.command else {
             // Somebody else serves it.
-            return port_of(&url).ok_or_else(|| {
+            let port = port_of(&url).ok_or_else(|| {
                 GameError::invalid("The launch has neither a command nor a url with a port.")
-            });
+            })?;
+            return Ok(port);
         };
         let port = if line.contains("{port}") || url.contains("{port}") {
             run::free_port()?
@@ -297,7 +351,16 @@ impl Inner {
                 dir,
                 port: Some(port),
                 client: None,
-                env: Vec::new(),
+                // A variant borrows the packages of the game it was made from.
+                env: vec![(
+                    "ZLO_GAME_PACKAGES",
+                    found
+                        .game
+                        .dir
+                        .join("node_modules")
+                        .to_string_lossy()
+                        .into_owned(),
+                )],
             },
         )?;
         if !run::answers(&server, port, SERVES_WITHIN).await {
@@ -316,7 +379,9 @@ impl Inner {
                 format!("`{line}` does not answer on port {port}:\n{said}"),
             ));
         }
-        self.with_running(found.id(), |r| r.push(server));
+        self.with_running(found.id(), |r| {
+            r.push(server);
+        });
         Ok(port)
     }
 
@@ -357,11 +422,12 @@ impl Inner {
             running.retain(|r| r.client.as_deref() != Some(id));
         });
         self.with_session(game, |s| {
-            if let Some(c) = s.client_mut(Some(id)).filter(|c| c.id == id) {
-                c.leave();
+            for c in s.clients.iter_mut().filter(|c| c.id == id) {
+                c.end();
             }
             s.clients.retain(|c| c.id != id);
         });
+        self.drop_keys(game);
     }
 
     pub(crate) fn stop(&self, found: &Found, raw: &Value) -> Answer {
@@ -370,7 +436,7 @@ impl Inner {
             Some(client) => {
                 self.with_session(found.id(), |s| {
                     if let Some(c) = s.client_mut(Some(client)) {
-                        c.leave();
+                        c.end();
                     }
                 });
                 self.with_running(found.id(), |running| {
@@ -384,7 +450,7 @@ impl Inner {
             None => {
                 self.with_session(found.id(), |s| {
                     for c in &mut s.clients {
-                        c.leave();
+                        c.end();
                     }
                 });
                 self.with_running(found.id(), std::mem::take)
@@ -393,12 +459,13 @@ impl Inner {
         let ended: Vec<String> = gone.iter().map(|r| r.label.clone()).collect();
         // Dropping one ends it.
         drop(gone);
+        self.drop_keys(found.id());
         self.touch(found.id());
         Ok(json!({"stopped": ended}))
     }
 
     /// While a game runs: clients that fell silent, and files that changed.
-    fn keep_minding(self: &Arc<Self>, found: &Found, launch: &Launch) {
+    fn keep_minding(self: &Arc<Self>, found: &Found, hot_reload: bool) {
         let game = found.id().to_string();
         {
             let mut state = self.state();
@@ -408,21 +475,23 @@ impl Inner {
             }
         }
         let inner = Arc::clone(self);
-        let reloads = launch.hot_reload && found.game.engine == Engine::Web;
+        let reloads = hot_reload && found.game.engine == Engine::Web;
         let own = found.game.dir.clone();
         tokio::spawn(async move {
             let mut seen: std::collections::HashMap<std::path::PathBuf, u64> = Default::default();
             loop {
                 tokio::time::sleep(LOOKS_EVERY).await;
-                let plays = inner.with_session(&game, |s| (s.mind(), s.plays()));
-                if plays.0 {
+                let (lost, plays, open) =
+                    inner.with_session(&game, |s| (s.mind(), s.plays(), s.open()));
+                if lost {
+                    inner.drop_keys(&game);
                     inner.touch(&game);
                 }
                 let serving = inner.with_running(&game, |r| r.iter().any(|r| !r.ended.is_over()));
-                if !plays.1 && !serving {
+                if !open && !serving {
                     break;
                 }
-                if !reloads || !plays.1 {
+                if !reloads || !plays {
                     continue;
                 }
                 let dirs: Vec<std::path::PathBuf> = inner.with_running(&game, |r| {
@@ -477,6 +546,8 @@ impl Inner {
             }
             s.log("zlo", "files changed: the game loads itself again");
         });
+        // Rules of the design may be in doubt now.
+        self.touch_project(game);
         self.touch(game);
     }
 
@@ -529,6 +600,10 @@ fn mark_of(dir: &Path) -> u64 {
         }
     }
     hasher.finish()
+}
+
+pub(crate) fn mark_of_command(lines: &str) -> String {
+    hex::encode(Sha256::digest(lines))
 }
 
 fn port_of(url: &str) -> Option<u16> {

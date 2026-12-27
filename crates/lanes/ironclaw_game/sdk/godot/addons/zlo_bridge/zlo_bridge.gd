@@ -599,7 +599,8 @@ func _press(events: Array) -> int:
 	var last := at
 	for e: Dictionary in events:
 		var n := maxi(1, roundi(float(e.get("ms", 80 if e.kind == "tap" else 400)) * HZ / 1000.0))
-		var button := int(e.get("button", 0)) + 1
+		# A browser counts left, middle, right; Godot left, right, middle.
+		var button: int = [1, 3, 2][clampi(int(e.get("button", 0)), 0, 2)]
 		match e.kind:
 			"tap", "hold":
 				_put(at, _key_event(str(e.key), true))

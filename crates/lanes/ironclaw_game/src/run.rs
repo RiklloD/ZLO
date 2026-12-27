@@ -10,7 +10,7 @@ use std::time::Duration;
 use ironclaw_host_os::process::{GroupCommand, group_of, kill_group, terminate_group};
 use ironclaw_host_os::program::on_path;
 use ironclaw_host_os::shell::{Script, program as shell};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Notify;
 
@@ -19,6 +19,12 @@ use crate::error::GameError;
 
 /// How long a program that was asked to end may take.
 const ENDS_WITHIN: Duration = Duration::from_secs(3);
+/// The longest line of a program's output that is kept; what follows is let go.
+const MAX_LINE: usize = 16 * 1024;
+/// What a command run to its end may print: 200 000 matches fit well.
+const MAX_OUT: u64 = 256 * 1024 * 1024;
+/// How much of its complaints is kept, from the end.
+const MAX_ERR: usize = 64 * 1024;
 
 /// A program ZLO started for a game. Dropping it ends the program and all it
 /// started.
@@ -31,8 +37,6 @@ pub(crate) struct Running {
     pub(crate) client: Option<String>,
     group: Option<i32>,
     pub(crate) ended: Arc<Ended>,
-    /// A browser's own profile folder, gone with it.
-    _profile: Option<TempProfile>,
 }
 
 #[derive(Default)]
@@ -47,12 +51,54 @@ impl Ended {
     }
 }
 
-struct TempProfile(PathBuf);
+/// Takes a browser's own profile folder away once the browser is gone. Its
+/// helpers may hold files of it for a moment longer.
+async fn clear(folder: PathBuf) {
+    for _ in 0..10 {
+        let gone = folder.clone();
+        match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(gone)).await {
+            Ok(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                tracing::debug!(%error, "a browser's profile folder is still in use");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            _ => return,
+        }
+    }
+}
 
-impl Drop for TempProfile {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            tracing::debug!(%error, "a browser's profile folder was left behind");
+/// Ends all of them and waits until they are gone: the backend stops next, and
+/// nobody would be left to insist.
+pub(crate) async fn end_all(running: Vec<Running>) {
+    let over = |within: Duration| {
+        let ended: Vec<Arc<Ended>> = running.iter().map(|r| Arc::clone(&r.ended)).collect();
+        async move {
+            let until = tokio::time::Instant::now() + within;
+            while !ended.iter().all(|e| e.is_over()) && tokio::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    for one in &running {
+        one.ask_to_end();
+    }
+    over(ENDS_WITHIN).await;
+    for one in running.iter().filter(|r| !r.ended.is_over()) {
+        if let Some(group) = one.group
+            && let Err(error) = kill_group(group)
+        {
+            tracing::debug!(%error, "a game's program could not be ended");
+        }
+    }
+    over(Duration::from_millis(500)).await;
+}
+
+impl Running {
+    fn ask_to_end(&self) {
+        if let Some(group) = self.group
+            && !self.ended.is_over()
+            && let Err(error) = terminate_group(group)
+        {
+            tracing::debug!(%error, "a game's program did not take the request to end");
         }
     }
 }
@@ -63,9 +109,7 @@ impl Drop for Running {
         if self.ended.is_over() {
             return;
         }
-        if let Err(error) = terminate_group(group) {
-            tracing::debug!(%error, "a game's program did not take the request to end");
-        }
+        self.ask_to_end();
         let ended = Arc::clone(&self.ended);
         let end = move || {
             if !ended.is_over()
@@ -92,7 +136,9 @@ pub(crate) struct Start<'a> {
     pub(crate) line: &'a str,
     pub(crate) dir: &'a Path,
     pub(crate) port: Option<u16>,
-    pub(crate) client: Option<&'a str>,
+    /// The client it is, and the key of that very launch: a later launch may
+    /// have a client of the same name.
+    pub(crate) client: Option<(&'a str, &'a str)>,
     pub(crate) env: Vec<(&'static str, String)>,
 }
 
@@ -122,7 +168,7 @@ fn spawn(
     game: &str,
     mut command: Command,
     start: &Start<'_>,
-    profile: Option<TempProfile>,
+    profile: Option<PathBuf>,
 ) -> Result<Running, GameError> {
     command
         .stdin(Stdio::null())
@@ -146,7 +192,7 @@ fn spawn(
         game.to_string(),
         start.label.to_string(),
     );
-    let client = start.client.map(str::to_string);
+    let key = start.client.map(|(_, key)| key.to_string());
     tokio::spawn(async move {
         let how = match child.wait().await {
             Ok(status) => status
@@ -158,22 +204,25 @@ fn spawn(
         told.bell.notify_waiters();
         inner.with_session(&game, |session| {
             session.log("zlo", format!("{label} {how}"));
-            if let Some(client) = client.as_deref()
-                && let Some(client) = session.client_mut(Some(client))
+            if let Some(key) = &key
+                && let Some(client) = session.clients.iter_mut().find(|c| c.key == *key)
             {
-                client.leave();
+                client.end();
             }
         });
+        inner.drop_keys(&game);
         inner.touch(&game);
+        if let Some(folder) = profile {
+            clear(folder).await;
+        }
     });
     Ok(Running {
         label: start.label.to_string(),
         dir: start.dir.to_path_buf(),
         port: start.port,
-        client: start.client.map(str::to_string),
+        client: start.client.map(|(client, _)| client.to_string()),
         group,
         ended,
-        _profile: profile,
     })
 }
 
@@ -182,9 +231,9 @@ async fn read(inner: Arc<Inner>, game: String, from: &'static str, stream: impl 
     let mut line = Vec::new();
     loop {
         line.clear();
-        match lines.read_until(b'\n', &mut line).await {
-            Ok(0) => return,
-            Ok(_) => {}
+        match one_line(&mut lines, &mut line).await {
+            Ok(false) => return,
+            Ok(true) => {}
             Err(error) => {
                 tracing::debug!(%error, "a game's output could not be read on");
                 return;
@@ -196,6 +245,30 @@ async fn read(inner: Arc<Inner>, game: String, from: &'static str, stream: impl 
         }
         inner.with_session(&game, |session| session.log(from, text));
         inner.moved(&game);
+    }
+}
+
+/// The next line of `from`, of which `MAX_LINE` bytes are kept: a program may
+/// print without ever ending a line. False at the end.
+async fn one_line(
+    from: &mut (impl AsyncBufRead + Unpin),
+    line: &mut Vec<u8>,
+) -> std::io::Result<bool> {
+    let mut any = false;
+    loop {
+        let part = from.fill_buf().await?;
+        if part.is_empty() {
+            return Ok(any);
+        }
+        any = true;
+        let end = part.iter().position(|b| *b == b'\n');
+        let took = end.map_or(part.len(), |at| at + 1);
+        let room = MAX_LINE.saturating_sub(line.len()).min(took);
+        line.extend(part.iter().take(room));
+        from.consume(took);
+        if end.is_some() {
+            return Ok(true);
+        }
     }
 }
 
@@ -365,7 +438,7 @@ fn browser() -> Option<Browser> {
 pub(crate) fn unseen(
     inner: &Arc<Inner>,
     game: &str,
-    client: &str,
+    client: (&str, &str),
     url: &str,
     dir: &Path,
     size: (u32, u32),
@@ -429,7 +502,7 @@ pub(crate) fn unseen(
         client: Some(client),
         env: Vec::new(),
     };
-    spawn(inner, game, command, &start, Some(TempProfile(folder)))
+    spawn(inner, game, command, &start, Some(folder))
 }
 
 /// Runs a command to its end and answers what it printed.
@@ -449,27 +522,75 @@ pub(crate) async fn to_the_end(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .lead_group();
-    let child = command
+    let mut child = command
         .spawn()
         .map_err(|e| GameError::io("could not start the command", e))?;
-    let group = group_of(&child);
-    match tokio::time::timeout(within, child.wait_with_output()).await {
-        Ok(Ok(out)) => Ok(Finished {
-            code: out.status.code().unwrap_or(-1),
-            out: String::from_utf8_lossy(&out.stdout).into_owned(),
-            err: String::from_utf8_lossy(&out.stderr).into_owned(),
-        }),
-        Ok(Err(error)) => Err(GameError::io("the command", error)),
-        Err(_) => {
+    let end = {
+        let group = group_of(&child);
+        move || {
             if let Some(group) = group
                 && let Err(error) = kill_group(group)
             {
-                tracing::debug!(%error, "a command past its time could not be ended");
+                tracing::debug!(%error, "a command could not be ended");
             }
+        }
+    };
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let out = async {
+        let mut all = Vec::new();
+        if let Some(from) = stdout {
+            from.take(MAX_OUT + 1).read_to_end(&mut all).await?;
+        }
+        if all.len() as u64 > MAX_OUT {
+            // Nobody reads on, so it would wait for ever.
+            end();
+        }
+        Ok::<_, std::io::Error>(all)
+    };
+    let work = async { tokio::try_join!(out, tail_of(stderr), child.wait()) };
+    match tokio::time::timeout(within, work).await {
+        Ok(Ok((out, _, _))) if out.len() as u64 > MAX_OUT => Err(GameError::new(
+            "too_much",
+            format!(
+                "The command printed more than {} MB.",
+                MAX_OUT / 1024 / 1024
+            ),
+        )),
+        Ok(Ok((out, err, status))) => Ok(Finished {
+            code: status.code().unwrap_or(-1),
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+        }),
+        Ok(Err(error)) => {
+            end();
+            Err(GameError::io("the command", error))
+        }
+        Err(_) => {
+            end();
             Err(GameError::new(
                 "timed_out",
                 format!("The command took longer than {} s.", within.as_secs()),
             ))
+        }
+    }
+}
+
+/// The last of what a stream says, read to its end.
+async fn tail_of(from: Option<impl AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
+    let mut kept: Vec<u8> = Vec::new();
+    let Some(mut from) = from else {
+        return Ok(kept);
+    };
+    let mut part = vec![0; 8 * 1024];
+    loop {
+        let n = from.read(&mut part).await?;
+        if n == 0 {
+            kept.drain(..kept.len().saturating_sub(MAX_ERR));
+            return Ok(kept);
+        }
+        kept.extend(part.iter().take(n));
+        if kept.len() > 2 * MAX_ERR {
+            kept.drain(..kept.len() - MAX_ERR);
         }
     }
 }
@@ -528,6 +649,19 @@ mod tests {
             Some(windows)
         );
         assert_eq!(chromium_program(&dir.path().join("Nothing")), None);
+    }
+
+    #[tokio::test]
+    async fn a_line_without_an_end_is_cut_and_the_next_one_is_whole() {
+        let long = format!("{}\nnext\nlast", "x".repeat(3 * MAX_LINE));
+        let mut from = BufReader::new(long.as_bytes());
+        let mut lines = Vec::new();
+        let mut line = Vec::new();
+        while one_line(&mut from, &mut line).await.unwrap() {
+            lines.push(std::mem::take(&mut line));
+        }
+        assert_eq!(lines[0].len(), MAX_LINE);
+        assert_eq!(lines[1..], [b"next\n".to_vec(), b"last".to_vec()]);
     }
 
     #[test]

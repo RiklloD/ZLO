@@ -250,7 +250,12 @@ void UZloBridgeSubsystem::Obey(const FObject& Order)
     else if (Op == TEXT("tune"))
     {
         const FObject* Values = nullptr; if (A->TryGetObjectField(TEXT("values"), Values)) for (const auto& V : (*Values)->Values) if (FTune* T = Tunes().Find(V.Key)) T->Value = V.Value->AsNumber();
-        if (A->HasField(TEXT("reset"))) for (auto& T : Tunes()) T.Value.Value = T.Value.First;
+        // `null` means all of them, a list those it names.
+        if (A->HasField(TEXT("reset")))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Named = nullptr; const bool bSome = A->TryGetArrayField(TEXT("reset"), Named);
+            for (auto& T : Tunes()) if (!bSome || Named->ContainsByPredicate([&T](const TSharedPtr<FJsonValue>& V) { return V->AsString() == T.Key; })) T.Value.Value = T.Value.First;
+        }
         const TArray<TSharedPtr<FJsonValue>>* Done = nullptr; if (A->TryGetArrayField(TEXT("settled"), Done)) for (const auto& V : *Done) if (FTune* T = Tunes().Find(V->AsString())) T->First = T->Value;
         TellTunes(); Answer(Id, MakeShared<FJsonValueBoolean>(true));
     }

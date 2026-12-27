@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use ironclaw_product_contracts::games::GamePicture;
+use ironclaw_product_contracts::games::{GameCaller, GamePicture};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -218,7 +218,8 @@ impl Inner {
         })?;
         let folder = project::local(&found.dir)?.join("moments").join(&moment.id);
         for (n, (at, picture)) in film.iter().enumerate() {
-            let name = format!("{n:03}.jpg");
+            let ending = crate::control::ending(picture);
+            let name = format!("{n:03}.{ending}");
             project::write_bytes(&folder.join(&name), &picture.bytes)?;
             moment.film.push(json!({
                 "at": at, "path": format!("zlo/local/moments/{}/{name}", moment.id)
@@ -330,7 +331,7 @@ impl Inner {
             "build": build_of(&found.dir).await,
             "same": differs.is_empty(),
             // A game that tells no state is compared by what happened alone.
-            "compared": if moment.end_state.is_null() || after["state"].is_null() { "events" } else { "state" },
+            "compared": if tells_state(&moment, &after) { "state" } else { "events" },
             "differs": differs,
         });
         moment.replays.insert(0, result.clone());
@@ -346,7 +347,12 @@ impl Inner {
     }
 
     /// Writes a test that plays the moment without a picture.
-    pub(crate) async fn moment_test(&self, found: &Found, raw: &Value) -> Answer {
+    pub(crate) async fn moment_test(
+        &self,
+        caller: &GameCaller,
+        found: &Found,
+        raw: &Value,
+    ) -> Answer {
         let mut moment = load(found, raw["moment"].as_str().unwrap_or_default())?;
         let expect = raw["expect"].clone();
         if expect.as_array().is_none_or(Vec::is_empty) {
@@ -355,10 +361,10 @@ impl Inner {
                  [{\"path\":\"units.0.hp\",\"op\":\">\",\"value\":0}, {\"event\":\"death\",\"never\":true}] (guide moments)",
             ));
         }
-        let slug = project::slug(&moment.title);
-        let name = format!("zlo/tests/{slug}.test.json");
+        self.allowed(caller, found, &[SIM], raw)?;
+        let name = test_name(found, &moment);
         project::write_json(
-            &found.dir.join(&name),
+            &project::inside(&found.dir, &name)?,
             &json!({
                 "title": moment.title, "moment": moment.id, "expect": expect,
                 "why": raw["note"].as_str().unwrap_or(&moment.note),
@@ -384,19 +390,25 @@ impl Inner {
     }
 }
 
-/// How a replay came out otherwise than the moment did.
+/// Whether both ends of a replay can be compared by the game's state.
+fn tells_state(moment: &Moment, after: &Value) -> bool {
+    !moment.end_state.is_null() && !after["state"].is_null()
+}
+
+/// How a replay came out otherwise than the moment did: in what the game told
+/// of its state, and in what happened. The hash of a frame says nothing here:
+/// it covers what players share, not all there is.
 fn differences(moment: &Moment, after: &Value, events: &[Event]) -> Vec<Value> {
     let mut out = Vec::new();
-    let hash = after["hash"].as_str();
-    if let (Some(before), Some(now)) = (moment.end_hash.as_deref(), hash)
-        && before == now
-    {
-        return out;
+    if tells_state(moment, after) {
+        states("", &moment.end_state, &after["state"], &mut out);
     }
-    states("", &moment.end_state, &after["state"], &mut out);
     let count = |events: &[Event]| {
         let mut kinds = std::collections::BTreeMap::<String, usize>::new();
-        for e in events {
+        // What fell into the very frame it begins at is part of its state
+        // already, and what came after its end belongs to neither.
+        let within = |e: &&Event| e.at > moment.from && e.at <= moment.to;
+        for e in events.iter().filter(within) {
             *kinds.entry(e.kind.clone()).or_default() += 1;
         }
         kinds
@@ -477,6 +489,31 @@ pub(crate) async fn build_of(dir: &Path) -> Option<String> {
     })
 }
 
+/// Plays the game's rules without a picture: ZLO's program, over the game's own
+/// `zlo/headless.mjs`.
+pub(crate) const SIM: &str = "node zlo/zlo-sim.mjs";
+
+/// The file of a moment's test: the one it has, else one no other moment's
+/// test is in, however alike their titles are.
+fn test_name(found: &Found, moment: &Moment) -> String {
+    let slug = project::slug(&moment.title);
+    let plain = format!("tests/{slug}.test.json");
+    let own = |name: &str| match project::read::<Value>(&found.dir, name) {
+        Ok(there) => there.is_none_or(|test| test["moment"] == moment.id.as_str()),
+        Err(_) => false, // silent-ok: what cannot be read is somebody's all the same
+    };
+    if own(&plain) {
+        return format!("zlo/{plain}");
+    }
+    let last = moment.id.rsplit('-').next().unwrap_or_default();
+    format!("zlo/tests/{slug}-{last}.test.json")
+}
+
+/// There are tests, and what runs them.
+pub(crate) fn has_tests(found: &Found) -> bool {
+    found.dir.join("zlo/tests").is_dir() && found.dir.join("zlo/headless.mjs").is_file()
+}
+
 /// Runs the tests made of moments: all of them, or one.
 pub(crate) async fn run_tests(found: &Found, only: Option<&str>) -> Answer {
     let folder = found.dir.join("zlo/tests");
@@ -492,8 +529,8 @@ pub(crate) async fn run_tests(found: &Found, only: Option<&str>) -> Answer {
     }
     let line = match only {
         // Its name was made by `slug`.
-        Some(name) => format!("node zlo/zlo-sim.mjs --test {name}"),
-        None => "node zlo/zlo-sim.mjs --test zlo/tests".to_string(),
+        Some(name) => format!("{SIM} --test {name}"),
+        None => format!("{SIM} --test zlo/tests"),
     };
     let done = run::to_the_end(&line, &found.dir, std::time::Duration::from_secs(180)).await?;
     let report = done
@@ -511,19 +548,33 @@ pub(crate) async fn run_tests(found: &Found, only: Option<&str>) -> Answer {
 mod tests {
     use super::*;
 
+    fn event(kind: &str, at: f64) -> Event {
+        Event {
+            kind: kind.into(),
+            at,
+            ..Event::default()
+        }
+    }
+
     #[test]
     fn a_replay_is_compared_by_what_it_came_to() {
         let moment = Moment {
+            to: 100.0,
             end_state: json!({"units": [{"hp": 10.0}, {"hp": 0}]}),
             end_hash: Some("a".into()),
-            events: vec![Event {
-                kind: "death".into(),
-                ..Event::default()
-            }],
+            events: vec![event("death", 50.0), event("wave", 0.0)],
             ..Moment::default()
         };
-        assert!(differences(&moment, &json!({"hash": "a"}), &[]).is_empty());
-        let now = json!({"hash": "b", "state": {"units": [{"hp": 10.000000001}, {"hp": 4}]}});
+        // One game tells no state: then it is what happened that counts, also
+        // where what the players share is the same.
+        let silent = json!({"hash": "a"});
+        assert!(differences(&moment, &silent, &[event("death", 60.0)]).is_empty());
+        let broken = [event("death", 60.0), event("error", 61.0)];
+        assert_eq!(
+            differences(&moment, &silent, &broken),
+            [json!({"event": "error", "before": 0, "now": 1})]
+        );
+        let now = json!({"hash": "a", "state": {"units": [{"hp": 10.000000001}, {"hp": 4}]}});
         let differs = differences(&moment, &now, &[]);
         assert_eq!(
             differs,

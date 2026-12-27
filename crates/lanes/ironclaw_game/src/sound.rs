@@ -52,7 +52,7 @@ impl Sound {
                 }
                 Some(b"data") => {
                     let (kind, channels, rate, bits) = form?;
-                    if channels == 0 || rate == 0 {
+                    if !(1..=32).contains(&channels) || !(1..=768_000).contains(&rate) {
                         return None;
                     }
                     let samples: Vec<f32> = match (kind, bits) {
@@ -104,8 +104,9 @@ impl Sound {
 
     /// As a 16-bit WAV.
     pub(crate) fn bytes(&self) -> Vec<u8> {
-        let data = u32::try_from(self.samples.len() * 2).unwrap_or(u32::MAX - 36);
-        let frame = self.channels * 2;
+        let data =
+            u32::try_from(self.samples.len() * 2).map_or(u32::MAX - 36, |n| n.min(u32::MAX - 36));
+        let frame = self.channels.saturating_mul(2);
         let mut out = Vec::with_capacity(44 + self.samples.len() * 2);
         out.extend(b"RIFF");
         out.extend((36 + data).to_le_bytes());
@@ -114,7 +115,7 @@ impl Sound {
         out.extend(1u16.to_le_bytes());
         out.extend(self.channels.to_le_bytes());
         out.extend(self.rate.to_le_bytes());
-        out.extend((self.rate * u32::from(frame)).to_le_bytes());
+        out.extend(self.rate.saturating_mul(u32::from(frame)).to_le_bytes());
         out.extend(frame.to_le_bytes());
         out.extend(16u16.to_le_bytes());
         out.extend(b"data");

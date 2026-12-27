@@ -1,6 +1,8 @@
 //! What the app and an agent are shown: the list of games, and one of them
 //! with everything that runs.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
 use crate::error::{Answer, GameError};
@@ -12,6 +14,9 @@ use crate::{Found, Inner};
 const ROUND: usize = 6;
 const LOGS: usize = 160;
 const EVENTS: usize = 400;
+/// How long what lies in a game's files is shown without another look at them.
+/// What ZLO itself changes shows at once.
+const LOOKS_AGAIN: Duration = Duration::from_secs(10);
 
 impl Inner {
     pub(crate) fn list(&self, owner: &str) -> Value {
@@ -28,16 +33,7 @@ impl Inner {
 
     /// One game as a planet: what runs, and what stands round it.
     fn head(&self, game: &GameRecord) -> Value {
-        let found = Found {
-            game: game.clone(),
-            dir: game.dir.clone(),
-        };
-        let there = game.dir.is_dir();
-        let moments = crate::moments::list(&game.dir);
-        // silent-ok: a file that cannot be read is told of where the game is open
-        let findings = crate::findings::list(&game.dir).unwrap_or_default();
-        let variants = crate::variants::list(&found).unwrap_or_default(); // silent-ok: as above
-        let doubts = crate::design::in_doubt(&found).map_or(0, |d| d.len());
+        let mut head = self.in_files(game);
         let live = self.with_session(&game.id, |s| {
             let front = s.client(None);
             json!({
@@ -50,11 +46,44 @@ impl Inner {
                 "errors": s.events.iter().rev().take(200).filter(|e| e.level == "error").count(),
             })
         });
-        json!({
+        let known = json!({
             "id": game.id, "name": game.name, "engine": game.engine, "dir": game.dir,
-            "there": there, "profile": game.profile, "thread": game.thread,
+            "profile": game.profile, "thread": game.thread,
             "added_at": game.added_at, "last_played": game.last_played,
             "live": live,
+        });
+        if let (Some(head), Value::Object(known)) = (head.as_object_mut(), known) {
+            head.extend(known);
+        }
+        head
+    }
+
+    /// What of a planet lies in the game's files. Reading it means reading every
+    /// moment and every file a design rule rests on, and a running game asks
+    /// several times a second.
+    fn in_files(&self, game: &GameRecord) -> Value {
+        let rev = {
+            let state = self.state();
+            let rev = state.revs.get(&game.id).map_or(0, |r| r.project);
+            if let Some((of, at, seen)) = state.seen.get(&game.id)
+                && *of == rev
+                && at.elapsed() < LOOKS_AGAIN
+            {
+                return seen.clone();
+            }
+            rev
+        };
+        let found = Found {
+            game: game.clone(),
+            dir: game.dir.clone(),
+        };
+        let moments = crate::moments::list(&game.dir);
+        // silent-ok: a file that cannot be read is told of where the game is open
+        let findings = crate::findings::list(&game.dir).unwrap_or_default();
+        let variants = crate::variants::list(&found).unwrap_or_default(); // silent-ok: as above
+        let doubts = crate::design::in_doubt(&found).map_or(0, |d| d.len());
+        let seen = json!({
+            "there": game.dir.is_dir(),
             "counts": {
                 "moments": moments.len(),
                 "open_moments": moments.iter().filter(|m| m["status"] == "open").count(),
@@ -70,7 +99,12 @@ impl Inner {
             "findings": findings.iter().filter(|f| f.status == "open").take(ROUND).map(|f| json!({
                 "id": f.id, "title": f.title, "severity": f.severity,
             })).collect::<Vec<_>>(),
-        })
+        });
+        let mut state = self.state();
+        state
+            .seen
+            .insert(game.id.clone(), (rev, Instant::now(), seen.clone()));
+        seen
     }
 
     /// What an agent reads first.

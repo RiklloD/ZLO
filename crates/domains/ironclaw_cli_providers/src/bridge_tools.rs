@@ -101,12 +101,17 @@ pub enum BridgeCallApproval {
 
 /// Bridge tools that hold their own approval gate for the exact call they
 /// make (`plugin_call` asks about the plugin tool and its input, `zlo_script`
-/// is asked about on the route with its whole program, `script_approval`), so a
+/// is asked about on the route with its whole program and `zlo_game` with the
+/// command it runs, `script_approval`), so a
 /// driver that can verify the call reaches ZLO's route lets the outer MCP
 /// call through instead of asking twice. Claude can (`--strict-mcp-config`:
 /// ZLO's is its only MCP server); so can Antigravity, whose sessions know
 /// ZLO's server by a per-runtime random name no other server can borrow.
-pub const SELF_GATED_BRIDGE_TOOLS: [&str; 2] = ["plugin_call", crate::script_approval::SCRIPT_TOOL];
+pub const SELF_GATED_BRIDGE_TOOLS: [&str; 3] = [
+    "plugin_call",
+    crate::script_approval::SCRIPT_TOOL,
+    ironclaw_product_contracts::games::GAME_TOOL,
+];
 
 /// Whether the call of `server`'s tool `tool` with `arguments` is asked about
 /// by ZLO's own route: one of the self-gated tools, or a schedule that carries
@@ -145,7 +150,8 @@ pub(crate) async fn handle_with_tools(
                 "error": {"code": -32602, "message": "unknown tool"}}));
         }
     }
-    // A program runs, or is stored to run, only once the person has read it.
+    // A program runs, or is stored to run, only once the person has read it,
+    // and a game is acted on only once they allowed it.
     if method == "tools/call"
         && let Some(id) = message.get("id")
     {

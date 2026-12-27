@@ -18,7 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Extension, Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -36,7 +37,9 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::environment_access::{descriptor, operator_policy, public_policy};
+use crate::environment_access::{
+    came_through_the_tailnet, descriptor, operator_policy, public_policy,
+};
 use crate::webui_v2::WebUiV2Capabilities;
 
 const ACT_BODY: NonZeroU64 = NonZeroU64::new(512 * 1024).expect("512 KiB != 0"); // safety: const-evaluated, literal non-zero
@@ -296,8 +299,33 @@ fn for_the_page(mut response: Response) -> Response {
     response
 }
 
-fn from_here(peer: Option<Extension<ConnectInfo<SocketAddr>>>) -> bool {
-    peer.is_some_and(|Extension(ConnectInfo(peer))| peer.ip().to_canonical().is_loopback())
+/// A game on this computer, and on no other. A proxy that runs here has a peer
+/// address of here as well: the tailnet's leaves its mark, any other names whom
+/// it speaks for, and a game speaks for nobody.
+struct FromHere;
+
+impl<S: Send + Sync> FromRequestParts<S> for FromHere {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
+        let near = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|ConnectInfo(peer)| peer.ip().to_canonical().is_loopback());
+        let for_another = came_through_the_tailnet(&parts.extensions)
+            || ["forwarded", "x-forwarded-for", "x-real-ip"]
+                .iter()
+                .any(|name| parts.headers.contains_key(*name));
+        if near && !for_another {
+            Ok(Self)
+        } else {
+            Err(refused(
+                StatusCode::FORBIDDEN,
+                "not_here",
+                "Games link from this computer only.",
+            ))
+        }
+    }
 }
 
 fn link_refusal(error: GameLinkError) -> Response {
@@ -309,18 +337,7 @@ fn link_refusal(error: GameLinkError) -> Response {
     refused(status, code, "This launch is not linked.")
 }
 
-async fn link(
-    State(routes): State<GameRoutes>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> Response {
-    if !from_here(peer) {
-        return refused(
-            StatusCode::FORBIDDEN,
-            "not_here",
-            "Games link from this computer only.",
-        );
-    }
+async fn link(State(routes): State<GameRoutes>, _: FromHere, body: Bytes) -> Response {
     let answer = match serde_json::from_slice::<Value>(&body) {
         Ok(message) => match routes.games.link(message).await {
             Ok(document) => Json(document).into_response(),
@@ -334,18 +351,7 @@ async fn link(
     for_the_page(answer)
 }
 
-async fn link_frame(
-    State(routes): State<GameRoutes>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> Response {
-    if !from_here(peer) {
-        return refused(
-            StatusCode::FORBIDDEN,
-            "not_here",
-            "Games link from this computer only.",
-        );
-    }
+async fn link_frame(State(routes): State<GameRoutes>, _: FromHere, body: Bytes) -> Response {
     // The header is one short line before the picture.
     let head = body.iter().take(1_024).position(|b| *b == b'\n');
     let header = head.and_then(|end| {

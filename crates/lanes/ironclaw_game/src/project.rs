@@ -81,6 +81,14 @@ pub(crate) struct GameRecord {
     /// that changes what "Play" starts is asked about again.
     #[serde(default)]
     pub(crate) trusted: Vec<String>,
+    /// The same for commands an agent named in a call that was then allowed.
+    /// The person was perhaps not asked, so they still see each once.
+    #[serde(default)]
+    pub(crate) named: Vec<String>,
+    /// Working copies of it that were taken in as variants. A path the game's
+    /// own files name is one only when it stands here too.
+    #[serde(default)]
+    pub(crate) copies: Vec<PathBuf>,
 }
 
 /// One way to start the game.
@@ -256,7 +264,10 @@ fn web_launch(dir: &Path) -> Launch {
 
 /// `zlo/<name>` of a game, `None` when it is not there.
 pub(crate) fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>, GameError> {
-    let path = dir.join(FOLDER).join(name);
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let path = inside(dir, &format!("{FOLDER}/{name}"))?;
     match std::fs::metadata(&path) {
         Ok(meta) if meta.len() > MAX_FILE_BYTES => {
             return Err(GameError::io(path.display(), "the file is too large"));
@@ -272,7 +283,7 @@ pub(crate) fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Option
 }
 
 pub(crate) fn write<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<(), GameError> {
-    write_json(&dir.join(FOLDER).join(name), value)
+    write_json(&inside(dir, &format!("{FOLDER}/{name}"))?, value)
 }
 
 /// Written whole beside it and moved into place: a reader never sees half.
@@ -287,20 +298,39 @@ pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), GameError> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(fail)?;
     }
+    // A name nobody else has, made anew: two writers never share one, and a
+    // link lying there under that name is not written through.
     let mut beside = path.as_os_str().to_owned();
-    beside.push(".tmp");
+    beside.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
     let beside = PathBuf::from(beside);
-    std::fs::write(&beside, bytes).map_err(fail)?;
-    std::fs::rename(&beside, path).map_err(fail)
+    let put = || {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&beside)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        // A script stays one that can be run.
+        if let Ok(before) = std::fs::metadata(path) {
+            file.set_permissions(before.permissions())?;
+        }
+        drop(file);
+        std::fs::rename(&beside, path)
+    };
+    put().map_err(|error| {
+        if let Err(left) = std::fs::remove_file(&beside) {
+            tracing::debug!(error = %left, "half a file was left behind");
+        }
+        fail(error)
+    })
 }
 
 /// `zlo/local`, which Git never sees.
 pub(crate) fn local(dir: &Path) -> Result<PathBuf, GameError> {
-    let folder = dir.join(FOLDER).join("local");
+    let folder = inside(dir, &format!("{FOLDER}/local"))?;
     std::fs::create_dir_all(&folder).map_err(|e| GameError::io(folder.display(), e))?;
     let ignore = folder.join(".gitignore");
     if !ignore.exists() {
-        std::fs::write(&ignore, "*\n").map_err(|e| GameError::io(ignore.display(), e))?;
+        write_bytes(&ignore, b"*\n")?;
     }
     Ok(folder)
 }
@@ -324,6 +354,8 @@ pub(crate) fn inside(dir: &Path, path: &str) -> Result<PathBuf, GameError> {
     let real = loop {
         match known.canonicalize() {
             Ok(real) => break real,
+            // A link that leads nowhere yet would be written through.
+            Err(_) if known.symlink_metadata().is_ok() => return Err(outside()),
             Err(_) => known = known.parent().ok_or_else(outside)?,
         }
     };
@@ -438,7 +470,35 @@ mod tests {
         {
             std::os::unix::fs::symlink("/etc", dir.path().join("art/out")).unwrap();
             assert!(inside(dir.path(), "art/out/passwd").is_err());
+            // One that leads nowhere yet would be written through, and a whole
+            // folder that is a link takes everything in it outside.
+            let away = tempfile::tempdir().unwrap();
+            let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+            link(away.path().join("new"), dir.path().join("art/later")).unwrap();
+            assert!(inside(dir.path(), "art/later").is_err());
+            link(away.path().into(), dir.path().join(FOLDER)).unwrap();
+            assert!(write(dir.path(), "findings.json", &1).is_err());
+            assert!(local(dir.path()).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_replaced_whole_and_stays_what_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, secret) = (dir.path().join("tool.sh"), dir.path().join("secret"));
+        std::fs::write(&tool, "one").unwrap();
+        std::fs::write(&secret, "mine").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Where an earlier version put its half-written file.
+        std::os::unix::fs::symlink(&secret, dir.path().join("tool.sh.tmp")).unwrap();
+        write_bytes(&tool, b"two").unwrap();
+        assert_eq!(std::fs::read(&tool).unwrap(), b"two");
+        assert_eq!(std::fs::read(&secret).unwrap(), b"mine");
+        let mode = std::fs::metadata(&tool).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 
     #[test]

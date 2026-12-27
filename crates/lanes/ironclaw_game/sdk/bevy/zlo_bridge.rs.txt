@@ -226,9 +226,9 @@ fn press(world: &mut World, events: &[Value]) -> u64 {
         let n = (e["ms"].as_f64().unwrap_or(if e["kind"] == "tap" { 80.0 } else { 400.0 }) * 60.0 / 1000.0).round().max(1.0) as u64;
         let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
         match (e["kind"].as_str().unwrap_or_default(), e["key"].as_str().and_then(key)) {
-            ("down" | "tap" | "hold", Some(k)) => { keys.press(k); if e["kind"] != "down" { world.commands().spawn(LetGo { key: k, after: frames + n }); frames += n; } }
+            ("down" | "tap" | "hold", Some(k)) => { keys.press(k); if e["kind"] != "down" { world.commands().spawn(LetGo { what: Held::Key(k), after: frames + n }); frames += n; } }
             ("up", Some(k)) => keys.release(k),
-            ("click", _) => { world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left); frames += 4; }
+            ("click", _) => { world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left); world.commands().spawn(LetGo { what: Held::Left, after: frames + 4 }); frames += 4; }
             _ => frames += n,
         }
     }
@@ -237,7 +237,10 @@ fn press(world: &mut World, events: &[Value]) -> u64 {
 }
 
 #[derive(Component)]
-struct LetGo { key: KeyCode, after: u64 }
+struct LetGo { what: Held, after: u64 }
+
+#[derive(Clone, Copy)]
+enum Held { Key(KeyCode), Left }
 
 fn hold(world: &mut World, on: bool) {
     let mut time = world.resource_mut::<Time<Virtual>>();
@@ -309,8 +312,11 @@ fn tell(world: &mut World) {
     let (t, dt) = (real.elapsed_secs(), f64::from(real.delta_secs()) * 1000.0);
     let frame = world.resource::<Play>().frame;
     let mut held = world.query::<(Entity, &mut LetGo)>();
-    let gone: Vec<(Entity, KeyCode)> = held.iter_mut(world).filter_map(|(e, mut l)| { l.after = l.after.saturating_sub(1); (l.after == 0).then_some((e, l.key)) }).collect();
-    for (e, k) in gone { world.resource_mut::<ButtonInput<KeyCode>>().release(k); world.despawn(e); }
+    let gone: Vec<(Entity, Held)> = held.iter_mut(world).filter_map(|(e, mut l)| { l.after = l.after.saturating_sub(1); (l.after == 0).then_some((e, l.what)) }).collect();
+    for (e, what) in gone {
+        match what { Held::Key(k) => world.resource_mut::<ButtonInput<KeyCode>>().release(k), Held::Left => world.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left) }
+        world.despawn(e);
+    }
     if world.resource::<Play>().steps != 0 && frame >= world.resource::<Play>().steps { world.resource_mut::<Play>().steps = 0; hold(world, true); }
     while world.resource::<Play>().waiting.front().is_some_and(|w| frame >= w.0) {
         let Some((_, id, state)) = world.resource_mut::<Play>().waiting.pop_front() else { break };

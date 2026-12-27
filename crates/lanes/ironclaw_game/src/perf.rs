@@ -1,9 +1,10 @@
 //! What a stretch of play cost: frame times, their spikes and what went on at
 //! each, and whether the game keeps to its budgets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
+use ironclaw_product_contracts::games::GameCaller;
 use serde_json::{Value, json};
 
 use crate::error::{Answer, GameError};
@@ -183,25 +184,45 @@ pub(crate) fn against_budgets(budgets: &Budgets, report: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The samples from `from` to `to` on the game's clock, heard since `since`,
+/// back to where that clock last jumped: before that lies another run of the
+/// same seconds.
+fn last_run(all: &VecDeque<Perf>, from: f64, to: f64, since: i64) -> Vec<Perf> {
+    let mut run: Vec<Perf> = Vec::new();
+    for sample in all.iter().rev() {
+        let jumped = run.last().is_some_and(|later| sample.at > later.at);
+        if jumped || sample.wall < since || sample.at < from {
+            break;
+        }
+        if sample.at <= to {
+            run.push(sample.clone());
+        }
+    }
+    run.reverse();
+    run
+}
+
 impl Inner {
     /// Measures `seconds` of play from now, or a moment played again.
     pub(crate) async fn profile(&self, found: &Found, raw: &Value) -> Answer {
         let client = raw["client"].as_str();
         let clock = |s: &crate::live::Session| s.client(client).map_or(0.0, |c| c.status.at);
-        let (from, replay) = if raw["moment"].is_string() {
-            let since = crate::project::now_ms();
+        // The game's clock goes back with a moment or on the timeline: what was
+        // measured then counts from now, by the clock on the wall.
+        let since = crate::project::now_ms();
+        let (from, since, replay) = if raw["moment"].is_string() {
             let replayed = self
                 .replay(found, &json!({"moment": raw["moment"], "client": client}))
                 .await?;
             let moment = crate::moments::load(found, raw["moment"].as_str().unwrap_or_default())?;
-            tracing::debug!(
-                took = crate::project::now_ms() - since,
-                "a moment was measured"
-            );
-            (moment.from, replayed["result"].clone())
+            (moment.from, since, replayed["result"].clone())
         } else if let Some(back) = raw["last_seconds"].as_f64() {
             let now = self.with_session(found.id(), |s| clock(s));
-            (now - back.clamp(1.0, 600.0) * 1_000.0, Value::Null)
+            (
+                now - back.clamp(1.0, 600.0) * 1_000.0,
+                i64::MIN,
+                Value::Null,
+            )
         } else {
             let from = self.with_session(found.id(), |s| {
                 s.client(client)
@@ -216,16 +237,23 @@ impl Inner {
             })?;
             let seconds = raw["seconds"].as_f64().unwrap_or(5.0).clamp(1.0, 120.0);
             tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
-            (from, Value::Null)
+            (from, since, Value::Null)
         };
         let (samples, events) = self.with_session(found.id(), |s| {
             let to = clock(s) + 1.0;
-            let within = |at: f64| at >= from && at <= to;
-            let samples: Vec<Perf> = s
-                .client(client)
-                .map(|c| c.perf.iter().filter(|p| within(p.at)).cloned().collect())
-                .unwrap_or_default();
-            let events: Vec<Event> = s.events.iter().filter(|e| within(e.at)).cloned().collect();
+            let Some(c) = s.client(client) else {
+                return (Vec::new(), Vec::new());
+            };
+            let samples = last_run(&c.perf, from, to, since);
+            let begun = samples.first().map_or(i64::MAX, |p| p.wall);
+            let events: Vec<Event> = s
+                .events
+                .iter()
+                .filter(|e| e.client == c.id && e.at >= from && e.at <= to)
+                // An event is told a moment before the sample it falls into.
+                .filter(|e| e.wall >= begun.saturating_sub(1_000).max(since))
+                .cloned()
+                .collect();
             (samples, events)
         });
         let report = report(&samples, &events);
@@ -235,8 +263,14 @@ impl Inner {
 
     /// Everything a change has to keep: budgets, the design's rules, the
     /// tests made of moments, the game's own tests.
-    pub(crate) async fn check(&self, found: &Found, raw: &Value) -> Answer {
+    pub(crate) async fn check(&self, caller: &GameCaller, found: &Found, raw: &Value) -> Answer {
         let manifest = found.manifest()?;
+        let mut lines: Vec<&str> = Vec::new();
+        if crate::moments::has_tests(found) {
+            lines.push(crate::moments::SIM);
+        }
+        lines.extend(manifest.test.as_deref());
+        self.allowed(caller, found, &lines, raw)?;
         let running = self.with_session(found.id(), |s| {
             s.client(raw["client"].as_str())
                 .is_some_and(|c| !c.gone && c.perf.len() > 5)

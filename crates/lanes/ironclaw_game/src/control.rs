@@ -46,6 +46,15 @@ struct Steer {
     keep: Option<bool>,
 }
 
+/// How the file of a picture ends.
+pub(crate) fn ending(picture: &GamePicture) -> &'static str {
+    if picture.mime_type == "image/png" {
+        "png"
+    } else {
+        "jpg"
+    }
+}
+
 /// Bare ground is pointed at too ("a door here"). Outside the picture is
 /// nowhere, which is how a selection is let go.
 fn spot(raw: &Value) -> Value {
@@ -214,12 +223,7 @@ impl Inner {
             .fresh_picture(found.id(), raw["client"].as_str())
             .await?;
         let folder = project::local(&found.dir)?.join("shots");
-        let ending = if picture.mime_type == "image/png" {
-            "png"
-        } else {
-            "jpg"
-        };
-        let path = folder.join(format!("{}.{ending}", project::id("shot")));
+        let path = folder.join(format!("{}.{}", project::id("shot"), ending(&picture)));
         project::write_bytes(&path, &picture.bytes)?;
         Ok(json!({"path": path, "width": picture.width, "height": picture.height}))
     }
@@ -348,14 +352,17 @@ impl Inner {
         };
         let params = self.call(found.id(), client, "tune", args).await?;
         // The game tells its numbers a moment later; what is applied next is already these.
-        match serde_json::from_value(params.clone()) {
-            Ok(turned) => self.with_session(found.id(), |s| {
-                if let Some(c) = s.client_mut(client) {
-                    c.params = turned;
-                }
-            }),
-            Err(error) => tracing::debug!(%error, "a game answered with other numbers"),
-        }
+        // A plugin that only says yes has told them just before.
+        let params = self.with_session(found.id(), |s| {
+            let Some(c) = s.client_mut(client) else {
+                return params;
+            };
+            match serde_json::from_value(params) {
+                Ok(turned) => c.params = turned,
+                Err(error) => tracing::debug!(%error, "a game answered without its numbers"),
+            }
+            json!(c.params)
+        });
         self.touch(found.id());
         Ok(json!({"params": params}))
     }
@@ -371,7 +378,12 @@ impl Inner {
                 .unwrap_or_default()
         });
         let dir = match variant {
-            Some(variant) => crate::variants::named(found, &variant)?.dir(found),
+            Some(variant) => match crate::variants::named(found, &variant) {
+                Ok(variant) => variant.dir(found),
+                // An agent's working copy that was started without being named one.
+                Err(_) if found.dir != found.game.dir => found.dir.clone(),
+                Err(error) => return Err(error),
+            },
             None => found.dir.clone(),
         };
         let turned: Vec<_> = params
@@ -390,8 +402,9 @@ impl Inner {
         let (mut written, mut left) = (Vec::new(), Vec::new());
         for param in turned {
             match crate::setup::write_param(&dir, &param)? {
-                Some(file) => written.push(json!({
-                    "name": param.name, "from": param.default, "to": param.value, "file": file
+                Some((file, line)) => written.push(json!({
+                    "name": param.name, "from": param.default, "to": param.value,
+                    "file": file, "line": line,
                 })),
                 None => left.push(json!({
                     "name": param.name, "from": param.default, "to": param.value

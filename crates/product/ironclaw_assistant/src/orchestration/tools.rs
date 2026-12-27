@@ -90,11 +90,19 @@ fn approval(tool: &str) -> SyntheticApproval {
         });
     }
     if tool == GAME_TOOL {
-        // Looking at a game changes nothing; starting it runs its command.
-        return SyntheticApproval::new(
-            GAME_APPROVAL_SUMMARY,
-            "Start, steer or change the game in this thread's folder",
-        )
+        // Looking at a game changes nothing. The first call that runs a command
+        // of its folder names that command, or the bridge refuses it.
+        return SyntheticApproval::with_input_reason(GAME_APPROVAL_SUMMARY, |input| {
+            // Only a word the bridge knows is repeated.
+            let action = GameAction::named(input)
+                .and_then(|_| input["action"].as_str())
+                .unwrap_or("act on it");
+            let action = format!("{action}: the game in this thread's folder");
+            match input["command"].as_str() {
+                Some(command) => format!("{action}. It runs: {command}"),
+                None => action,
+            }
+        })
         .except_reading(|input| GameAction::named(input).is_some_and(GameAction::reads_only));
     }
     let name = tool.to_string();

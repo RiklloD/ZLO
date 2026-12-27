@@ -476,7 +476,7 @@
 
   // ── pictures and numbers ────────────────────────────────────────────────
   const camera = (() => {
-    let sheet = null, streamUntil = 0, every = 1000, wide = 480, last = 0, busy = false;
+    let sheet = null, streamUntil = 0, every = 1000, wide = 480, last = 0, busy = false, told = false;
     const self = {
       take: false, waits: [],
       main() {
@@ -494,8 +494,14 @@
       /** While the picture is still there: right after the game drew it. */
       grab(large) {
         const c = self.main();
-        if (!c || !c.width || busy) return;
+        if (!c || !c.width || !c.height || busy) return;
         busy = true; self.take = false; last = native.now();
+        // Whatever comes of it, the next picture can be taken, and who waits for this one is answered.
+        const done = () => { busy = false; for (const f of self.waits.splice(0)) f(); };
+        // A sheet with a foreign picture on it cannot be read again: the next one is new.
+        try { self.draw(c, large, done); } catch (error) { sheet = null; done(); if (!told) { told = true; console.warn(`ZLO cannot take a picture of this game: ${error.message}`); } }
+      },
+      draw(c, large, done) {
         const to = Math.min(large ? wide > 480 ? wide : 1280 : 480, c.width), k = to / c.width;
         sheet = sheet || document.createElement('canvas');
         const w = Math.round(to), h = Math.max(1, Math.round(c.height * k));
@@ -511,10 +517,10 @@
           }
         } catch (_) { g.drawImage(c, 0, 0, w, h); }
         sheet.toBlob(blob => {
-          if (!blob) { busy = false; return; }
+          if (!blob) return done();
           const head = JSON.stringify({ key: link.key, w, h }) + '\n';
           native.fetch(link.url + '/frame', { method: 'POST', body: new Blob([head, blob], { type: 'text/plain' }) })
-            .catch(() => {}).finally(() => { busy = false; for (const f of self.waits.splice(0)) f(); });
+            .catch(() => {}).finally(done);
         }, 'image/jpeg', large ? 0.78 : 0.6);
       },
     };
