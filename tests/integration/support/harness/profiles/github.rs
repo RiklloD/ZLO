@@ -7,7 +7,6 @@ use ironclaw_host_api::{
     dispatch::CredentialStageError,
     ids::{CapabilityId, SecretHandle, UserId},
     mount::MountPermissions,
-    runtime::RuntimeKind,
 };
 use ironclaw_host_runtime::{READ_FILE_CAPABILITY_ID, WRITE_FILE_CAPABILITY_ID};
 
@@ -57,9 +56,7 @@ pub(crate) fn file_and_github_auth_tools_profile() -> HarnessResult<ToolsProfile
     let github_fixture_response =
         br#"{"id":1,"full_name":"octocat/hello-world","private":false}"#.to_vec();
     // Recording (not just dyn) so the handle is retained: scenarios need to
-    // script statuses onto this lane and read back the captured requests, and
-    // `with_network_http_egress_for_test` alone wires the transport without
-    // keeping anything to observe it through.
+    // script statuses onto this lane and read back the captured requests.
     let network_egress = Arc::new(RecordingNetworkHttpEgress::with_body(
         github_fixture_response,
     ));
@@ -88,11 +85,6 @@ pub(crate) fn file_and_github_auth_tools_profile() -> HarnessResult<ToolsProfile
             "reborn-e2e-file-github-auth-user",
         )?
     })
-}
-
-/// See [`file_and_github_auth_tools_profile`].
-pub(crate) async fn file_and_github_auth_tools() -> HarnessResult<HostRuntimeCapabilityHarness> {
-    file_and_github_auth_tools_profile()?.build().await
 }
 
 /// Wires the GitHub first-party WASM capabilities behind `GithubHarnessAuthorizer`.
@@ -170,7 +162,6 @@ fn github_issue_tools_with_credential_result(
         mounts,
         capability_mount_overrides: Vec::new(),
         capability_ids: github_support::capability_ids()?,
-        runtime_kind: RuntimeKind::Wasm,
         effect_kinds: github_support::effect_kinds(),
         network_policy: github_support::api_policy(),
         secrets: github_support::secret_handles()?,

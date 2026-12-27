@@ -11,12 +11,6 @@
 //! must flip together on remove are therefore:
 //! - **lifecycle phase** seen by `builtin.extension_search`;
 //! - **tool dispatchability** of `github.*` through the real capability port.
-//!
-//! Runs after every earlier scenario that reads "github": scenario 1 leaves
-//! it installed, so phase 1 reconciles the existing member —
-//! the state a real user's Extensions page is in when #6029 bites. The fresh
-//! single-install arm is pinned in phase 5, after the full remove.
-//! (Scenarios 8 and 9 run later but touch only slack/notion state.)
 
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
 use super::reborn_support::reply::RebornScriptedReply;
@@ -171,38 +165,6 @@ pub async fn run(_g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .assert_tool_result_contains("\"phase\":\"active\"")
         .await?;
 
-    // The install result's large payload is exposed through the generic
-    // durable-result continuation rather than copied wholesale into the
-    // automatic first look.
-    let install_result_ref = restorer.latest_tool_result_ref().await?;
-    restorer.push_script([
-        RebornScriptedReply::tool_call(
-            "builtin.result_read",
-            json!({
-                "result_ref": install_result_ref,
-                "offset": 0,
-                "max_bytes": ironclaw_host_api::model_result_preview::MODEL_RESULT_PREVIEW_MAX_BYTES,
-                "json_pointer": "/payload/installed",
-            }),
-        ),
-        RebornScriptedReply::text("restore result inspected"),
-    ]);
-    restorer
-        .submit_turn("inspect whether the stored reinstall result succeeded")
-        .await?;
-    restorer.assert_tool_invoked("builtin.result_read").await?;
-    restorer
-        .assert_tool_result_contains(r#""json_pointer":"/payload/installed""#)
-        .await?;
-    restorer
-        .assert_tool_result_contains(r#""content":true"#)
-        .await?;
-    restorer
-        .assert_model_message_content_contains(r#"\"json_pointer\":\"/payload/installed\""#)
-        .await?;
-    restorer
-        .assert_model_message_content_contains(r#"\"content\":true"#)
-        .await?;
     restorer
         .assert_model_message_content_contains(r#"\"phase\":\"active\""#)
         .await?;

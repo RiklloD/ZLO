@@ -109,7 +109,6 @@ async fn reborn_trace_core_builtin_tools_parity() {
         .await
         .expect("harness");
     seed_workspace(&harness);
-    harness.start();
 
     let submitted = harness
         .submit_text("event-trace-core-builtins", "exercise core builtins")

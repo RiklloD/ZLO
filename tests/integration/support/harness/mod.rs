@@ -49,7 +49,6 @@ use ironclaw_host_api::{
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
     resource::ResourceScope,
-    runtime::RuntimeKind,
     scope::Principal,
 };
 use ironclaw_host_runtime::HostRuntime;
@@ -111,8 +110,7 @@ fn write_system_skill_fixture(
 
 /// Write a USER-scoped skill into the local-dev store, at the path the boot import migrates from.
 ///
-/// Same layout `seed_user_skill_for_test` writes, extracted so it can run BEFORE the runtime is
-/// built. That ordering is the point: skills are read from the database tree, and the host-disk
+/// It must run BEFORE the runtime is built: skills are read from the database tree, and the host-disk
 /// store is migrated into it at boot, so a user skill written afterwards is never seen by the run.
 fn write_user_skill_fixture(
     storage_root: &std::path::Path,
@@ -164,13 +162,6 @@ impl HarnessCapabilityMode {
     /// `HostRuntimeCapabilityHarness::install_durable_capability_io`'s doc
     /// for why the durable-io swap must happen here rather than at harness
     /// construction (issue #5838).
-    ///
-    /// `turn_store` is the caller's REAL shared turn-state store
-    /// (`group.rs`'s `GroupSharedStorage.turn_store`), consumed only by the
-    /// `HostRuntime` arm and only when that harness opted into
-    /// `.with_trigger_active_run_lookup_for_test()` — see
-    /// `HostRuntimeCapabilityHarness::install_trigger_active_run_lookup_for_test`'s
-    /// doc (#5886).
     pub(crate) fn into_parts(
         self,
         milestone_sink: Arc<dyn ironclaw_loop_contracts::LoopHostMilestoneSink>,
@@ -299,7 +290,6 @@ pub(crate) struct HostRuntimeCapabilityHarness {
     mounts: MountView,
     capability_mount_overrides: Vec<(CapabilityId, MountView)>,
     capability_ids: Vec<CapabilityId>,
-    runtime_kind: RuntimeKind,
     effect_kinds: Vec<EffectKind>,
     network_policy: NetworkPolicy,
     secrets: Vec<SecretHandle>,
@@ -669,15 +659,6 @@ impl HostRuntimeCapabilityHarness {
         Ok(revoked)
     }
 
-    /// The fixed user this harness dispatches first-party capabilities under
-    /// (see [`Self::with_user_id`]). Credential seeding aimed at a capability's
-    /// dispatch-time account selection must use THIS user — for groups that do
-    /// not align the capability user to the binding subject, it differs from
-    /// the thread's binding actor.
-    pub(crate) fn capability_user_id(&self) -> &UserId {
-        &self.user_id
-    }
-
     async fn enable_global_auto_approve_for_product_and_harness_users(&self) -> HarnessResult<()> {
         let product_scope = product_scope();
         self.enable_global_auto_approve(product_scope.clone())
@@ -737,30 +718,6 @@ impl HostRuntimeCapabilityHarness {
             })
             .await?;
         Ok(())
-    }
-
-    async fn new(
-        service_label: &'static str,
-        capability_ids: Vec<CapabilityId>,
-        effect_kinds: Vec<EffectKind>,
-        secrets: Vec<SecretHandle>,
-        provider_id: ExtensionId,
-        user_id: UserId,
-        runtime_policy: Option<ironclaw_host_api::runtime_policy::EffectiveRuntimePolicy>,
-    ) -> HarnessResult<Self> {
-        Self::new_with_options(
-            service_label,
-            capability_ids,
-            effect_kinds,
-            secrets,
-            provider_id,
-            user_id,
-            HostRuntimeHarnessOptions::new(
-                workspace_mounts(MountPermissions::read_write_list_delete())?,
-                runtime_policy,
-            ),
-        )
-        .await
     }
 
     async fn new_with_options(
@@ -1106,7 +1063,6 @@ impl HostRuntimeCapabilityHarness {
             mounts,
             capability_mount_overrides: Vec::new(),
             capability_ids,
-            runtime_kind: RuntimeKind::FirstParty,
             effect_kinds,
             network_policy: NetworkPolicy::default(),
             secrets,
@@ -1318,7 +1274,7 @@ impl HostRuntimeCapabilityHarness {
     /// the web-access backend's `push_response_body` FIFO queue rather than the
     /// keyed matcher — the three-leg Exa MCP handshake (`initialize` →
     /// `notifications/initialized` → `tools/call`) all target the same
-    /// URL/method/capability, so only the FIFO queue can script them
+    /// URL/method, so only the FIFO queue can script them
     /// independently. Errors if this harness wired no recording egress. Called
     /// from `RebornIntegrationHarnessBuilder::build` (build-time only — no
     /// post-build mutation).
@@ -1346,7 +1302,7 @@ impl HostRuntimeCapabilityHarness {
             .unwrap_or_default()
     }
 
-    /// Install URL/method/capability-keyed scripted responses into the recording
+    /// Install URL/method-keyed scripted responses into the recording
     /// HTTP egress (§3.6 P1 ergonomics). Errors if this harness wired no
     /// recording egress (e.g. the live-HTTP variant).
     pub(crate) fn install_http_responses(
@@ -1486,11 +1442,6 @@ impl HostRuntimeCapabilityHarness {
         Ok(())
     }
 
-    /// Deny a pending local-dev approval gate (the model-declined path). Mirrors
-    /// [`approve_standalone_gate`](Self::approve_standalone_gate) but resolves the
-    /// persisted request to `Denied` (no lease issued) via `ApprovalResolver::deny`.
-    /// The caller then resumes the run with `GateResumeDisposition::Denied` so the
-    /// executor surfaces a non-retryable authorization failure to the model.
     /// The durable status of the approval request behind `gate_ref`.
     pub(crate) async fn approval_status(
         &self,
@@ -1516,6 +1467,11 @@ impl HostRuntimeCapabilityHarness {
         Ok(record.status)
     }
 
+    /// Deny a pending local-dev approval gate (the model-declined path). Mirrors
+    /// [`approve_standalone_gate`](Self::approve_standalone_gate) but resolves the
+    /// persisted request to `Denied` (no lease issued) via `ApprovalResolver::deny`.
+    /// The caller then resumes the run with `GateResumeDisposition::Denied` so the
+    /// executor surfaces a non-retryable authorization failure to the model.
     pub(crate) async fn deny_standalone_gate(
         &self,
         gate_ref: &TurnGateRef,
@@ -1723,7 +1679,7 @@ impl HostRuntimeCapabilityHarness {
     /// W4-ASK-EACH-ONCE: install a `ToolPermissionOverride::AskEachTime`
     /// override for `capability_id` under `(tenant_id, user_id)` via the real
     /// local-dev per-tool permission override store — generalizes
-    /// `disable_outbound_target_set_tool`'s shape to any host-runtime-backed
+    /// `disable_notification_channels_set_tool`'s shape to any host-runtime-backed
     /// harness/group. Errors if this harness wired no such store (i.e. not
     /// built via `new_with_options`).
     pub(crate) async fn set_ask_each_time_override_for_test(
@@ -1838,69 +1794,6 @@ impl HostRuntimeCapabilityHarness {
         prompt: &str,
     ) -> HarnessResult<()> {
         write_system_skill_fixture(&self.storage_root_for_test(), name, description, prompt)?;
-        Ok(())
-    }
-
-    /// C-SYNTH `skill_activate` `AmbiguousSkill` seeding arm: seed a
-    /// USER-scoped skill (writes
-    /// `<storage_root>/tenants/<tenant>/users/<user>/skills/<name>/SKILL.md`)
-    /// so a name shared with a system-scoped skill
-    /// (`seed_system_skill_for_test`) resolves to TWO Trusted candidates
-    /// (`System` and `User` roots both default `Trusted`), triggering
-    /// `SkillActivationSelectionError::AmbiguousSkill`. `tenant`/`user` must
-    /// match the driving thread's run scope (`harness.binding`), or the user
-    /// root never matches the run's own `/skills` mount. Tests only.
-    pub(crate) fn seed_user_skill_for_test(
-        &self,
-        tenant: &TenantId,
-        user: &UserId,
-        name: &str,
-        description: &str,
-        prompt: &str,
-    ) -> HarnessResult<()> {
-        let dir = self
-            .storage_root_for_test()
-            .join("tenants")
-            .join(tenant.as_str())
-            .join("users")
-            .join(user.as_str())
-            .join("skills")
-            .join(name);
-        std::fs::create_dir_all(&dir)?;
-        let body = format!(
-            "---\nname: {name}\ndescription: {description}\nactivation:\n  keywords: [\"{name}\"]\n---\n\n{prompt}"
-        );
-        std::fs::write(dir.join("SKILL.md"), body)?;
-        Ok(())
-    }
-
-    /// C-SKILL baseline: seed the same user-scoped bundle shape as
-    /// [`Self::seed_user_skill_for_test`], then add the URL-install provenance
-    /// sidecar that makes the production filesystem source downgrade its trust
-    /// to `Installed`. This drives the caller-level "listed but not
-    /// model-activatable" behavior without bypassing descriptor discovery.
-    pub(crate) fn seed_installed_user_skill_for_test(
-        &self,
-        tenant: &TenantId,
-        user: &UserId,
-        name: &str,
-        description: &str,
-        prompt: &str,
-    ) -> HarnessResult<()> {
-        self.seed_user_skill_for_test(tenant, user, name, description, prompt)?;
-        let metadata_path = self
-            .storage_root_for_test()
-            .join("tenants")
-            .join(tenant.as_str())
-            .join("users")
-            .join(user.as_str())
-            .join("skills")
-            .join(name)
-            .join(".ironclaw-install.json");
-        std::fs::write(
-            metadata_path,
-            br#"{"source":"installed_url","source_url":"https://skills.example.test/SKILL.md"}"#,
-        )?;
         Ok(())
     }
 
@@ -2613,51 +2506,6 @@ mod harness_trust_tests {
             "a harness with no activation-backed decision for this provider must still mint \
              its ad-hoc provider's trust entry, or that provider's capabilities become \
              invisible: {result:?}"
-        );
-    }
-
-    /// The gap this fix closes (CI diagnostician finding, post-#5902
-    /// rebase): `file_and_github_auth_tools_profile` /
-    /// `extension_visibility_probe_tools_profile` build through
-    /// `new_with_options` (so `reborn_services` IS wired) but only ever call
-    /// the `publish_bundled_extension_for_test` shortcut for their provider
-    /// -- no enabled installation, so `standalone_active_extension_authority_for_test`
-    /// never reports a trust entry for it. The OLD `has_reborn_services: bool`
-    /// gate treated "reborn_services wired" as "activation-backed" and
-    /// wrongly suppressed this provider's only trust source. The per-provider
-    /// `activation_backed_providers` set must NOT contain such a
-    /// shortcut-only provider, so its synthetic entry is still minted.
-    #[test]
-    fn shortcut_published_provider_without_activation_still_gets_trust_entry() {
-        let builtin_provider =
-            ExtensionId::new(ironclaw_host_runtime::BUILTIN_FIRST_PARTY_PROVIDER)
-                .expect("builtin provider id");
-        let visprobe_provider = ExtensionId::new("visprobe").expect("visprobe provider id");
-        let effects = standalone_all_effects();
-        let additional = vec![(visprobe_provider.clone(), effects.clone())];
-        // reborn_services is wired for this harness shape (`new_with_options`)
-        // but `visprobe` was only ever `publish_bundled_extension_for_test`'d,
-        // never installed to active -- so it must be ABSENT from
-        // `activation_backed_providers`, not folded in via a blanket
-        // `reborn_services.is_some()` check.
-        let activation_backed_providers: std::collections::HashSet<ExtensionId> =
-            std::collections::HashSet::new();
-
-        let result = HostRuntimeCapabilityHarness::build_additional_provider_trust(
-            &builtin_provider,
-            &effects,
-            &additional,
-            &activation_backed_providers,
-        );
-
-        assert_eq!(
-            result
-                .get(&visprobe_provider)
-                .map(|decision| &decision.authority_ceiling.allowed_effects),
-            Some(&effects),
-            "a publish-only (never installed to active) provider must still get its \
-             synthetic trust entry even when the harness has `reborn_services` wired, \
-             or its capabilities become invisible: {result:?}"
         );
     }
 }

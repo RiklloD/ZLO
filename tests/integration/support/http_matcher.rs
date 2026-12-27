@@ -1,4 +1,4 @@
-//! `ScriptedHttpResponse` — the canonical URL/method/capability-keyed scripting
+//! `ScriptedHttpResponse` — the canonical URL/method-keyed scripting
 //! layer over `RecordingRuntimeHttpEgress`, letting a multi-step tool-HTTP flow
 //! script a different body per request. First-match-wins scripted list, falling
 //! back to the FIFO queue then the default body. A match can also script a
@@ -29,11 +29,10 @@ pub enum ScriptedHttpOutcome {
 }
 
 /// One scripted HTTP response keyed by request attributes; first-match-wins in
-/// scripted order. URL-substring-only matches any method/capability; narrow
-/// with [`with_method`]/[`with_capability`].
+/// scripted order. URL-substring-only matches any method; narrow with
+/// [`with_method`].
 ///
 /// [`with_method`]: ScriptedHttpResponse::with_method
-/// [`with_capability`]: ScriptedHttpResponse::with_capability
 #[derive(Debug, Clone)]
 pub struct ScriptedHttpResponse {
     /// Required: the request URL must contain this substring.
@@ -41,8 +40,6 @@ pub struct ScriptedHttpResponse {
     /// Optional: lowercase HTTP method (`NetworkMethod` Display form, e.g.
     /// `"get"`/`"post"`). Compared case-insensitively.
     method: Option<String>,
-    /// Optional: the request's capability id must equal this exactly.
-    capability_id: Option<String>,
     /// Scripted outcome returned when this response matches.
     outcome: ScriptedHttpOutcome,
 }
@@ -55,7 +52,6 @@ impl ScriptedHttpResponse {
         Self {
             url_contains: url_substr.into(),
             method: None,
-            capability_id: None,
             outcome: ScriptedHttpOutcome::Body {
                 status: 200,
                 bytes: body.into(),
@@ -70,7 +66,6 @@ impl ScriptedHttpResponse {
         Self {
             url_contains: url_substr.into(),
             method: None,
-            capability_id: None,
             outcome: ScriptedHttpOutcome::Error(error),
         }
     }
@@ -123,12 +118,6 @@ impl ScriptedHttpResponse {
         self
     }
 
-    /// Narrow the key to a specific capability id (e.g. `"builtin.http"`).
-    pub fn with_capability(mut self, capability_id: impl Into<String>) -> Self {
-        self.capability_id = Some(capability_id.into());
-        self
-    }
-
     /// True when every present key component matches `request`.
     pub(crate) fn matches(&self, request: &RuntimeHttpEgressRequest) -> bool {
         if !request.url.contains(&self.url_contains) {
@@ -136,11 +125,6 @@ impl ScriptedHttpResponse {
         }
         if let Some(method) = &self.method
             && !request.method.to_string().eq_ignore_ascii_case(method)
-        {
-            return false;
-        }
-        if let Some(capability_id) = &self.capability_id
-            && request.capability_id.as_str() != capability_id
         {
             return false;
         }

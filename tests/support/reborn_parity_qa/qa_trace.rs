@@ -473,7 +473,7 @@ pub async fn send_qa_phrase(runtime: &RebornRuntime, phrase: &str) -> AssistantR
 
 fn live_credentials_for_fixture(fixture_name: &str) -> &'static [&'static LiveCredentialSeed] {
     match fixture_name {
-        "routine_meeting_prep" | "routine_crm_inbox" => &[&GOOGLE_LIVE_CREDENTIAL],
+        "routine_crm_inbox" => &[&GOOGLE_LIVE_CREDENTIAL],
         "investigate_ci_job" => &[&GITHUB_LIVE_CREDENTIAL],
         // `github_notifications` deliberately seeds no credential: the scenario
         // exercises the unauthenticated onboarding / auth-gate path.
@@ -675,7 +675,6 @@ async fn preflight_seeded_google_credential(
 ) {
     let required_extension_scopes = match fixture_name {
         "routine_crm_inbox" => &[GOOGLE_GMAIL_READONLY_SCOPE][..],
-        "routine_meeting_prep" => &["https://www.googleapis.com/auth/calendar.readonly"][..],
         _ => &[][..],
     };
     for required_scope in required_extension_scopes {
@@ -752,11 +751,6 @@ fn qa_runtime_credential_binding(
 
     let granted = match fixture_name {
         "routine_crm_inbox" => &["gmail", "google-sheets"][..],
-        // `routine_meeting_prep`'s recorded trace was retired with
-        // `builtin.outbound_delivery_target_set`, but this row is retained as
-        // the multi-extension (3 grants) case for
-        // `qa_runtime_credential_binding` — see the unit test below.
-        "routine_meeting_prep" => &["gmail", "google-calendar", "google-drive"][..],
         _ => &[][..],
     };
     if granted.is_empty() {
@@ -1752,38 +1746,6 @@ fn assert_recorded_tool_call(
     );
 }
 
-fn assert_recorded_final_reply_contains(
-    fixture_name: &str,
-    fixture_path: &Path,
-    trace: &LlmTrace,
-    fragments: &[&str],
-) {
-    let final_reply = trace
-        .turns
-        .iter()
-        .flat_map(|turn| turn.steps.iter())
-        .rev()
-        .find_map(|step| match &step.response {
-            TraceResponse::Text { content, .. } => Some(content.as_str()),
-            _ => None,
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "recorded QA fixture {fixture_name:?} did not include a final text reply; trace \
-                 was flushed to {} for inspection",
-                fixture_path.display()
-            )
-        });
-    assert!(
-        fragments
-            .iter()
-            .all(|fragment| final_reply.contains(fragment)),
-        "recorded QA fixture {fixture_name:?} final reply did not contain {fragments:?}; reply: \
-         {final_reply:?}; trace was flushed to {} for inspection",
-        fixture_path.display()
-    );
-}
-
 fn anthropic_llm_config(api_key: String, model: &str) -> LlmConfig {
     LlmConfig {
         backend: "anthropic".to_string(),
@@ -2057,39 +2019,6 @@ mod tests {
                 .granted_extensions
                 .contains(&ExtensionId::new("google-sheets").unwrap())
         );
-    }
-
-    #[test]
-    fn qa_runtime_credential_binding_grants_meeting_prep_google_extensions() {
-        let account = CredentialAccount {
-            id: ironclaw_auth::CredentialAccountId::new(),
-            scope: AuthProductScope::new(qa_recording_resource_scope(), AuthSurface::Api),
-            provider: AuthProviderId::new("google").unwrap(),
-            label: ironclaw_auth::CredentialAccountLabel::new("qa google").unwrap(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(SecretHandle::new("qa-google-access").unwrap()),
-            refresh_secret: None,
-            scopes: Vec::new(),
-            provider_identity: None,
-            link_revision: 0,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-        };
-
-        let binding = qa_runtime_credential_binding(&account, "routine_meeting_prep");
-
-        assert_eq!(binding.ownership, CredentialOwnership::SharedAdminManaged);
-        for extension_id in ["gmail", "google-calendar", "google-drive"] {
-            assert!(
-                binding
-                    .granted_extensions
-                    .contains(&ExtensionId::new(extension_id).unwrap()),
-                "{extension_id} should be granted"
-            );
-        }
     }
 }
 // arch-exempt: large_file, parity trace support remains centralized, plan #6175

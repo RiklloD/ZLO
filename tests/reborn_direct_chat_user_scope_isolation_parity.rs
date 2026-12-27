@@ -56,9 +56,6 @@ async fn reborn_direct_chat_user_scope_isolation_parity() {
         .await
         .expect("bob harness");
 
-    alice_harness.start();
-    bob_harness.start();
-
     let alice = alice_harness
         .submit_text_for(
             DIRECT_ROOM,

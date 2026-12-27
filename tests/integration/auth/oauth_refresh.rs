@@ -14,7 +14,9 @@
 use crate::reborn_support;
 
 use chrono::{Duration, Utc};
-use ironclaw_auth::{AuthProductScope, AuthSurface, CredentialAccountLookupRequest};
+use ironclaw_auth::{
+    AuthProductScope, AuthSurface, CredentialAccountLookupRequest, CredentialAccountStatus,
+};
 use ironclaw_composition::{
     KeepaliveSweepSettings, test_support::build_google_oauth_product_auth_for_test,
 };
@@ -96,6 +98,11 @@ async fn credential_refresh_sweep_refreshes_idle_google_account() {
         .await
         .expect("get_account must not error after the refresh sweep")
         .expect("account must still be persisted after a successful refresh");
+    assert_eq!(
+        refreshed.status,
+        CredentialAccountStatus::Configured,
+        "account must remain Configured after a successful refresh sweep"
+    );
     let refreshed_access_handle = refreshed
         .access_secret
         .expect("refreshed account must still carry an access-token handle");

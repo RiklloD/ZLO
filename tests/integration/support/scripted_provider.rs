@@ -188,12 +188,6 @@ impl ParkingModelGate {
     }
 }
 
-impl Default for ParkingModelGate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

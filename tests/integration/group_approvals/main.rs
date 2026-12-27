@@ -35,8 +35,7 @@
 //! `BlockedApproval` simultaneously on the shared `TurnCoordinator`, resolved
 //! independently by `run_id`), `failure_category_demasked`,
 //! `gate_ref_edge_cases::{stale_gate_ref_resume, missing_gate_bare_resolve}`
-//! (C-DENYEDGE rows 7 & 10), `approval_request_persists_after_reopen`
-//! (C-DURABLE). Then `approve_always_persists_cross_thread` (HEADLINE) flips
+//! (C-DENYEDGE rows 7 & 10). Then `approve_always_persists_cross_thread` (HEADLINE) flips
 //! the toggle ON and MUST run before `ask_each_time_resumes_once`
 //! (W4-ASK-EACH-ONCE, #5306 class), which installs a persistent group-wide
 //! `AskEachTime` override on `builtin.write_file` and so must run LAST.
@@ -48,7 +47,6 @@ mod reborn_support;
 #[path = "../../support/mod.rs"]
 mod support;
 
-mod scenario_approval_request_persists_after_reopen;
 mod scenario_approve_always_persists_cross_thread;
 mod scenario_ask_each_time_resumes_once;
 mod scenario_concurrent_dual_gate_resume;
@@ -102,12 +100,6 @@ async fn approvals_group_e2e() {
     report.record(
         "missing_gate_bare_resolve",
         scenario_gate_ref_edge_cases::missing_gate_bare_resolve(&g).await,
-    );
-    // C-DURABLE: approval-request store is always on-disk regardless of the
-    // group's `StorageMode`, so no `StorageMode::LibSql` variant is needed.
-    report.record(
-        "approval_request_persists_after_reopen",
-        scenario_approval_request_persists_after_reopen::run(&g).await,
     );
     // Dependent: must run last (flips the (tenant, user) auto-approve toggle ON).
     scenario_approve_always_persists_cross_thread::run(&g)

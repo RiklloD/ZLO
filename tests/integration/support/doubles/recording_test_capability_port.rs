@@ -58,7 +58,6 @@ enum CapabilityMode {
     Echo,
     NoProgress,
     ApprovalThenEcho,
-    SpawnAuthThenApprovalThenEcho,
     InvocationError,
     RecoverablePortError,
     InvalidInputThenEcho,
@@ -108,20 +107,8 @@ impl RecordingTestCapabilityPort {
         Self::new(CapabilityMode::ApprovalThenEcho, false, false)
     }
 
-    pub fn approval_then_echo_with_spawn_subagent() -> Self {
-        Self::new(CapabilityMode::ApprovalThenEcho, true, false)
-    }
-
     pub fn approval_then_allowed_tool_with_spawn_subagent() -> Self {
         Self::new(CapabilityMode::ApprovalThenEcho, true, true)
-    }
-
-    pub fn spawn_auth_then_approval_then_echo_with_spawn_subagent() -> Self {
-        Self::new(CapabilityMode::SpawnAuthThenApprovalThenEcho, true, false)
-    }
-
-    pub fn spawn_auth_then_approval_then_allowed_tool_with_spawn_subagent() -> Self {
-        Self::new(CapabilityMode::SpawnAuthThenApprovalThenEcho, true, true)
     }
 
     fn new(
@@ -395,22 +382,6 @@ impl LoopCapabilityPort for RecordingTestCapabilityPort {
                 None,
             )
             .resolution);
-        }
-        if matches!(self.mode, CapabilityMode::SpawnAuthThenApprovalThenEcho) {
-            match self.approval_calls.fetch_add(1, Ordering::SeqCst) {
-                0 => {
-                    return Ok(self.completed_result(&input_ref));
-                }
-                1 => {
-                    return Ok(resolution::approval_required(
-                        LoopGateRef::new("gate:test-approval").expect("valid gate ref"),
-                        "test approval required".to_string(),
-                        None,
-                    )
-                    .resolution);
-                }
-                _ => {}
-            }
         }
         Ok(self.completed_result(&input_ref))
     }

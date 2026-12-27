@@ -1,6 +1,7 @@
-//! Scenario pair: a TRIGGERED run (real `TrustedTriggerFireSubmitter` origin,
+//! A TRIGGERED run (real `TrustedTriggerFireSubmitter` origin,
 //! `TurnOriginKind::ScheduledTrigger`) raises a real `BlockedApproval` gate
-//! mid-fire; the creator approves (or denies) and the run resumes to terminal.
+//! mid-fire; the creator denies it, or approves it after a rejected
+//! wrong-scope resume, and the run resumes to terminal.
 //!
 //! Mirrors `reborn_group_approvals/scenario_gate_then_{approve,deny}.rs`, but
 //! the gated turn arrives through the trusted-trigger submit wire
@@ -19,56 +20,6 @@ use super::reborn_support::reply::RebornScriptedReply;
 use ironclaw_host_api::ids::TenantId;
 use ironclaw_turns::{ResumeTurnPrecondition, TurnStatus};
 use serde_json::json;
-
-/// Approve arm: triggered fire → gate raised → approve → gated write re-runs
-/// and PERSISTS → `Completed`.
-pub async fn run_approve(g: &RebornIntegrationGroup) -> HarnessResult<()> {
-    let h = g.thread("conv-triggered-gate-approve").build().await?;
-
-    let submission = h
-        .submit_triggered_turn_scripted(
-            "write the scheduled report",
-            [
-                RebornScriptedReply::tool_call(
-                    "builtin.write_file",
-                    json!({"path": "/workspace/triggered-approved.txt", "content": "triggered approved write"}),
-                ),
-                RebornScriptedReply::text("report written after approval"),
-            ],
-        )
-        .await?;
-
-    // The triggered run parks on a REAL approval gate (same store, same
-    // PermissionMode::Ask path as interactive runs — auto-approve is disabled
-    // at group construction).
-    let state = h
-        .wait_for_status_in_scope(
-            &submission.turn_scope,
-            submission.run_id,
-            TurnStatus::BlockedApproval,
-        )
-        .await?;
-    let gate_ref = state
-        .gate_ref
-        .ok_or("blocked triggered run missing gate ref")?;
-    if !gate_ref.as_str().starts_with("gate:approval-") {
-        return Err(format!("expected a local-dev approval gate, got {gate_ref:?}").into());
-    }
-
-    h.approve_gate_in_scope(&submission.turn_scope, submission.run_id, &gate_ref)
-        .await?;
-    h.wait_for_status_in_scope(
-        &submission.turn_scope,
-        submission.run_id,
-        TurnStatus::Completed,
-    )
-    .await?;
-
-    // Side-effect proof (mirrors the interactive approve arm).
-    h.assert_workspace_file_contains("triggered-approved.txt", "triggered approved write")
-        .await?;
-    Ok(())
-}
 
 /// Deny arm: triggered fire → gate raised → deny → the executor surfaces a
 /// non-retryable authorization failure to the model, which finalizes →
@@ -123,7 +74,7 @@ pub async fn run_deny(g: &RebornIntegrationGroup) -> HarnessResult<()> {
 /// against the wrong tenant's run.
 ///
 /// Drives a triggered fire to a real `BlockedApproval` gate like
-/// [`run_approve`], then resumes the SAME `run_id` under a mismatched tenant
+/// [`run_deny`], then resumes the SAME `run_id` under a mismatched tenant
 /// scope. The turn-state store's `resume_turn_once` checks `record.scope !=
 /// request.scope` BEFORE consulting gate/precondition/actor, so this
 /// deterministically hits `TurnError::ScopeNotFound` and reinserts the

@@ -1,6 +1,5 @@
 //! Shared axum mounting + request helpers for the real `webui_v2_router`
-//! over a real `RebornServices` service (W5-WEBUI-API-1). Mirrors
-//! `webui_v2_router_smoke.rs::smoke_router`'s shape; auth bypassed by
+//! over a real `RebornServices` service (W5-WEBUI-API-1). Auth is bypassed by
 //! injecting `ProductSurfaceCaller` directly instead of the bearer middleware.
 
 use std::sync::Arc;

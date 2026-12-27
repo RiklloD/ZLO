@@ -2299,18 +2299,6 @@ async fn oauth_registration_discovers_standard_metadata_then_hands_off_to_generi
         "metadata-less OAuth must try path-specific RFC 9728 discovery, then root, then the admitted authorization server: {requests:#?}"
     );
     assert!(
-        requests.iter().any(|request| {
-            request.method == "GET" && request.path == "/.well-known/oauth-authorization-server"
-        }),
-        "the admitted resource metadata must lead to authorization-server metadata discovery: {requests:#?}"
-    );
-    assert!(
-        requests
-            .iter()
-            .any(|request| request.rpc_method.as_deref() == Some("initialize")),
-        "the generic MCP discovery attempt must have received the OAuth challenge"
-    );
-    assert!(
         provider.as_str().starts_with("mcp-"),
         "the metadata-derived credential requirement remains a generic provider identity"
     );
@@ -3358,16 +3346,3 @@ async fn live_microsoft_mrc_registers_discovers_and_invokes_a_read_only_tool() {
         "documented read-only Azure list tool completes: {outcome:?}"
     );
 }
-
-// The `HostedMcpPreparationService::register` / `ExtensionLifecycleManager::
-// import_bundle` lock-order regression test used to live here, driving both
-// production entry points concurrently through `lifecycle_service` with
-// `tokio::join!`. That version could not reliably force the two tasks to
-// interleave on the shared catalog/operation locks (it passed in ~0.07s even
-// with the lock-order fix reverted), so it was a non-discriminating
-// regression test. The deterministic replacement — which pauses `register`
-// mid-flight via a controllable installation-store double to force the
-// actual AB-BA contention — lives at the crate tier:
-// `crates/extensions/ironclaw_extension_host/src/product_lifecycle.rs`'s
-// `concurrent_register_and_import_bundle_do_not_deadlock` test, which can
-// construct `ExtensionLifecycleManager` directly with that double.

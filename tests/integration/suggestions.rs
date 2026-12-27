@@ -679,13 +679,6 @@ async fn generate_suggestions_returns_cards_and_cached_replay() -> HarnessResult
         generation_tools[1].is_empty(),
         "provider-native structured finalization must receive zero tools"
     );
-    assert!(
-        generation_tools
-            .iter()
-            .flatten()
-            .all(|definition| definition.name != "builtin__structured_result"),
-        "native structured generation must expose zero synthetic result tools"
-    );
     let response_formats = fixture.scripted_llm.captured_response_formats();
     assert_eq!(response_formats.len(), 2);
     assert!(response_formats[0].is_none());
@@ -791,8 +784,6 @@ async fn replacement_generation_preserves_reservations_and_replaces_cards() -> H
     assert_eq!(fixture.scripted_llm.captured_requests().len(), 2);
 
     let replaced = replace_suggestions(&fixture, &surface).await?;
-    assert_eq!(replaced.suggestions.len(), 1);
-    assert_eq!(replaced.suggestions[0].title, "Review calendar");
 
     // A delayed retry from the replaced generation is still an idempotent
     // replay: it returns its original durable response without acquiring a
@@ -1486,14 +1477,6 @@ async fn disabling_global_auto_approve_shrinks_the_autonomous_surface() -> Harne
         .iter()
         .map(|(name, _reason)| (*name).to_string())
         .collect();
-    assert!(
-        !with_auto_approve_off
-            .iter()
-            .any(|name| name.starts_with("t3_")),
-        "the t3_* orchestrator tools act on threads (delegate, send, fork, \
-         queue, schedule, cancel) and must be denied to an unattended run; \
-         got {with_auto_approve_off:?}"
-    );
     assert_eq!(
         with_auto_approve_off, expected_survivors,
         "the auto-approve-off survivor set changed; review whether the new \

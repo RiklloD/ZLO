@@ -54,7 +54,6 @@ async fn reborn_single_stale_model_request_redrives_in_loop_to_completion() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -128,7 +127,6 @@ async fn reborn_model_failure_is_retryable_and_retry_resumes_to_completion() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     // 1) The run fails with a sanitized, actionable category — not a borking
     //    `HostUnavailable` executor error reaching the user.
@@ -206,7 +204,6 @@ async fn reborn_invalid_model_request_fails_without_in_loop_retry() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-invalid-model-request", "Answer my question")
@@ -245,7 +242,6 @@ async fn reborn_inflight_model_cancelled_preserves_interrupted_unexpectedly() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -308,7 +304,6 @@ async fn reborn_capability_failure_recovers_model_visibly_with_one_durable_event
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -373,7 +368,6 @@ async fn reborn_capability_failure_is_retryable_and_retry_resumes_to_completion(
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(

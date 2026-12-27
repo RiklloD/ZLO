@@ -46,7 +46,6 @@ async fn reborn_trace_error_path_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-trace-error-path", "Read a file for me")
@@ -126,7 +125,6 @@ async fn reborn_trace_invalid_input_recovers_with_changed_action() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -197,7 +195,6 @@ async fn reborn_trace_unadvertised_capability_is_rejected() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-trace-unadvertised-capability", "Read a file for me")

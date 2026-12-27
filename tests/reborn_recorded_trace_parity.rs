@@ -28,7 +28,6 @@ async fn reborn_recorded_trace_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-recorded-trace", "use a tool")

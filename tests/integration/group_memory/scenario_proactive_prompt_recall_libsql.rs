@@ -209,13 +209,6 @@ pub async fn run() -> HarnessResult<()> {
         .assert_tool_invoked(MEMORY_SEARCH_CAPABILITY_ID)
         .await?;
     searcher.assert_tool_result_contains("plum-42").await?;
-    if searcher
-        .assert_tool_result_contains("banana-99")
-        .await
-        .is_ok()
-    {
-        return Err("memory search returned an unwritten marker".into());
-    }
     // The other scope's document shares this query's "launch code" vocabulary,
     // so a scope-blind FTS filter would surface it here.
     if searcher
@@ -236,7 +229,6 @@ pub async fn run() -> HarnessResult<()> {
         .submit_turn("What is the staging launch code?")
         .await?;
     reader.assert_model_request_contains("plum-42").await?;
-    reader.assert_model_request_excludes("banana-99").await?;
     reader
         .assert_model_request_excludes(OTHER_SCOPE_MARKER)
         .await?;

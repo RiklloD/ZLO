@@ -57,7 +57,6 @@ async fn reborn_trace_file_tools_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-trace-file-tools", "write the greeting file")
@@ -128,7 +127,6 @@ async fn reborn_trace_file_write_standalone_approval_gate_bubbles() {
         )
         .await
         .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-trace-file-approval", "write an approval gated file")

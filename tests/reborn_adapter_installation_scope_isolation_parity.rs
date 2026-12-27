@@ -59,7 +59,6 @@ async fn reborn_adapter_installation_scope_isolation_parity() {
         .submit_text_for(ROOM, "alice", EVENT, "installation alpha turn")
         .await
         .expect("submit installation alpha turn");
-    install_a.start();
     install_a
         .wait_for_submitted_status(&alpha, TurnStatus::Completed)
         .await
@@ -70,7 +69,6 @@ async fn reborn_adapter_installation_scope_isolation_parity() {
         .submit_text_for(ROOM, "alice", EVENT, "installation beta turn")
         .await
         .expect("submit installation beta turn with same external event id");
-    install_b.start();
     install_b
         .wait_for_submitted_status(&beta, TurnStatus::Completed)
         .await

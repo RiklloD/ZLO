@@ -57,7 +57,6 @@ async fn reborn_identity_prompt_scope_isolation_parity() {
         .expect("submit alice turn");
     identity_source.set_identity(alice.actor.user_id.as_str(), ALICE_IDENTITY);
 
-    harness.start();
     harness
         .wait_for_submitted_status(&alice, TurnStatus::Completed)
         .await

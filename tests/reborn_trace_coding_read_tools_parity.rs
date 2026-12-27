@@ -74,7 +74,6 @@ async fn reborn_trace_coding_read_tools_parity() {
     .await
     .expect("harness");
     seed_workspace(&harness);
-    harness.start();
 
     let submitted = harness
         .submit_text("event-trace-coding-read-tools", "inspect workspace notes")

@@ -333,9 +333,9 @@ fn processes_filesystem() -> Arc<ScopedFilesystem<InMemoryBackend>> {
         mounts,
     ))
 }
-// ─── Task 8 (2c): background-delivery integration scenarios ───────────────
-//
-// Composes the REAL production components the resolver tail runs against in
+
+// The background-delivery tests below compose the REAL production
+// components the resolver tail runs against in
 // `ironclaw_composition::runtime` — `DefaultTurnCoordinator` over the shared
 // process journal, `InMemorySessionThreadService`, and `InMemoryHostInputQueue`
 // — rather than the crate-tier test doubles `resolver/tests.rs` uses for the
@@ -756,8 +756,6 @@ async fn ack_batch(fixture: &BgIntegrationFixture, run_id: TurnRunId, batch: &Ho
         .expect("ack queued subagent result inputs");
 }
 
-// ─── Scenario 1: per-child delivery while the parent keeps running ────────
-
 /// Two background children settle (in this call order) while the parent's
 /// own spawning run is still live — the delivery tail's live-run branch, not
 /// the parked branch. Each settle produces its own framed transcript row and
@@ -862,8 +860,6 @@ async fn background_child_result_is_delivered_per_child_while_parent_runs() {
     }
 }
 
-// ─── Scenario 2: RunClosed race healed by activation ──────────────────────
-
 /// Simulates the `RunClosed` race: an independent terminal-reconciliation
 /// pass closes the live run's input queue AND completes its process record
 /// between `deliver_background`'s live-run read (which must see the run as
@@ -942,8 +938,6 @@ async fn run_closed_race_is_healed_by_activation() {
     );
 }
 
-// ─── Scenario 3: parked/completed parent activated with System provenance ─
-
 #[tokio::test]
 async fn parked_parent_is_activated_with_system_provenance() {
     let fixture = build_bg_fixture("parked").await;
@@ -981,8 +975,6 @@ async fn parked_parent_is_activated_with_system_provenance() {
         "assert via the submitted run record's journaled subagent_activation_provenance"
     );
 }
-
-// ─── Scenario 4: idempotent replay ─────────────────────────────────────────
 
 /// Fails exactly one scripted `transition_process_dependency` call to the
 /// requested target state, simulating a crash between a durable side effect
@@ -1126,8 +1118,6 @@ async fn background_delivery_replay_is_idempotent() {
             .is_none()
     );
 }
-
-// ─── Scenario 5: streak-capped result waits for a human ───────────────────
 
 #[tokio::test]
 async fn streak_capped_result_waits_for_human() {

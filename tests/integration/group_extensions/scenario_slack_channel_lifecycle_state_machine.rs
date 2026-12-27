@@ -257,7 +257,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     lifecycle
         .seed_capability_credential_account("slack", "itest slack", SLACK_SCOPES)
         .await?;
-    eprintln!("SLACK-LIFECYCLE PHASE1-install begin");
     lifecycle.submit_turn("install slack").await?;
     lifecycle
         .assert_tool_result_contains("\"installed\":true")
@@ -279,7 +278,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     assert_slack_installation_phase(g, "active", "after-activate").await?;
     // …and the §6.5 configure step binds the connection-scoping values the
     // generic identity bind validates proven identities against.
-    eprintln!("SLACK-LIFECYCLE PHASE1b-configure begin");
     configure_slack_connection_scoping(g).await?;
     register_slack_channel_egress_credentials(g)?;
     // …but neither activation nor configuration is connection (the #6091
@@ -326,7 +324,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         ])
         .build()
         .await?;
-    eprintln!("SLACK-LIFECYCLE PHASE3-search begin");
     caller.submit_turn("search my slack messages").await?;
     caller.assert_tool_invoked("slack.search_messages").await?;
     caller.assert_reply_contains("searched slack").await?;
@@ -343,7 +340,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         ])
         .build()
         .await?;
-    eprintln!("SLACK-LIFECYCLE PHASE4-remove begin");
     remover.submit_turn("remove slack").await?;
     remover
         .assert_tool_invoked("builtin.extension_remove")
@@ -371,7 +367,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         ])
         .build()
         .await?;
-    eprintln!("SLACK-LIFECYCLE PHASE4c-viewer begin");
     viewer.submit_turn("search slack after removal").await?;
     if viewer
         .assert_tool_result_contains(r#""installation_phase":"active""#)
@@ -391,7 +386,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .await?;
 
     // ── Phase 5: use after remove — the identical call no longer dispatches ─
-    eprintln!("SLACK-LIFECYCLE PHASE5-send-after-remove begin");
     caller.submit_turn("send a slack message").await?;
     if caller
         .assert_tool_invoked("slack.send_message")
@@ -426,7 +420,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     restorer
         .seed_capability_credential_account("slack", "itest slack reconnect", SLACK_SCOPES)
         .await?;
-    eprintln!("SLACK-LIFECYCLE PHASE6-reinstall begin");
     restorer.submit_turn("reinstall slack").await?;
     restorer
         .assert_tool_invoked("builtin.extension_install")
@@ -453,7 +446,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     .await?;
 
     // ── Phase 7: use again — the same call that was rejected now dispatches ─
-    eprintln!("SLACK-LIFECYCLE PHASE7-send-again begin");
     caller.submit_turn("send the slack message again").await?;
     caller.assert_tool_invoked("slack.send_message").await?;
     caller.assert_reply_contains("sent slack message").await?;

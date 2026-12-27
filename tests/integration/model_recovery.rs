@@ -6,7 +6,6 @@
 use crate::reborn_support;
 
 use ironclaw_loop_contracts::LoopRecoveryClass;
-use ironclaw_threads::SessionThreadError;
 use ironclaw_turns::{TurnEventKind, TurnStatus};
 use reborn_support::builder::{RebornIntegrationHarness, StorageMode};
 use reborn_support::http_matcher::ScriptedHttpResponse;
@@ -54,14 +53,6 @@ fn call_probe_distinguishes_missing_and_leaking_boundary_traffic() {
         clean_probe.post_text_interactive_message_content_contains("secret"),
         Some(false)
     );
-}
-
-#[test]
-fn transcript_backend_error_classification_is_detail_free() {
-    let error = SessionThreadError::Backend("storage credential sk-secret".to_string());
-
-    assert_eq!(error.kind_name(), "backend");
-    assert!(!error.kind_name().contains("sk-secret"));
 }
 
 #[tokio::test]

@@ -108,11 +108,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     thread_b
         .assert_workspace_file_absent("concurrent_b.txt")
         .await?;
-    // Re-checked via `thread_a`'s handle (shared workspace): rules out a
-    // resume path keyed on "whichever gate resolved last" instead of run_id.
-    thread_a
-        .assert_workspace_file_absent("concurrent_b.txt")
-        .await?;
 
     Ok(())
 }

@@ -55,7 +55,6 @@ async fn reborn_provider_tool_arguments_are_schema_coerced_before_http_dispatch(
         )
         .await
         .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -155,7 +154,6 @@ async fn reborn_provider_tool_scalar_arguments_are_schema_coerced_before_file_di
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(

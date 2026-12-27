@@ -153,34 +153,18 @@ fn hosted_mcp_discovery_fixture_response(
 
 /// [`extension_lifecycle_tools_profile`], plus a composition-time Google
 /// OAuth backend (the "config set" + restart arm of the provider-instance
-/// readiness map) — the no-false-positive counterpart proving the
-/// readiness-map check clears
-/// once an operator configures the instance, and the run falls through to
-/// the ordinary per-account credential gate instead.
-pub(crate) fn extension_lifecycle_tools_profile_google_oauth_configured()
--> HarnessResult<ToolsProfile> {
-    let mut profile = extension_lifecycle_tools_profile()?;
-    profile.options = profile.options.with_google_oauth_backend_for_test();
-    Ok(profile)
-}
-
-/// [`extension_lifecycle_tools_profile_google_oauth_configured`], seeded under a
-/// caller-supplied `user_id` — the same fixed-user/aligned-user split
+/// readiness map), seeded under a caller-supplied `user_id` — the same
+/// fixed-user/aligned-user split
 /// [`extension_lifecycle_tools_profile_for_user`] documents. Callers that align
 /// the harness's dispatch scope to a real turn's binding subject (the
 /// `RebornBinaryE2EHarness` extension-lifecycle constructor) need BOTH the
-/// aligned seed user and the configured-instance signal, which neither
-/// single-axis constructor above provides on its own.
+/// aligned seed user and the configured-instance signal.
 pub(crate) fn extension_lifecycle_tools_profile_google_oauth_configured_for_user(
     user_id: &str,
 ) -> HarnessResult<ToolsProfile> {
     let mut profile = extension_lifecycle_tools_profile_for_user(user_id)?;
     profile.options = profile.options.with_google_oauth_backend_for_test();
     Ok(profile)
-}
-
-pub(crate) async fn extension_lifecycle_tools() -> HarnessResult<HostRuntimeCapabilityHarness> {
-    extension_lifecycle_tools_profile()?.build().await
 }
 
 /// Model-visible capability of the visibility-probe fixture extension.
@@ -1927,11 +1911,6 @@ pub(crate) fn extension_runtime_acme_tools_profile_with_vendor_script(
     profile.options = profile
         .options
         .with_fixture_extension_dir(acme_fixture_dir(), "acme-messenger")
-        // The real Slack package declares `[channel.reply]`; activation
-        // fails closed unless the deployment binds its reply sink, exactly
-        // as the shipping binary does — so this profile binds the real
-        // adapter like the delivery profile.
-        .with_channel_extension_binding(slack_channel_extension_binding())
         .with_native_extension_factory(Arc::new(AcmeFixtureFactory {
             fallback_egress: Arc::clone(&fallback_egress),
         }));
@@ -2148,8 +2127,6 @@ pub(crate) fn extension_delivery_tools_profile() -> HarnessResult<ToolsProfile> 
     profile.options = profile
         .options
         .with_native_extension_factory(Arc::new(TelegramFixtureFactory))
-        .with_channel_extension_binding(slack_channel_extension_binding())
-        .with_channel_extension_binding(telegram_channel_extension_binding())
         .with_recording_network_egress(network_egress);
     Ok(profile)
 }
@@ -2240,10 +2217,6 @@ fn telegram_channel_extension_binding() -> ironclaw_composition::ChannelExtensio
         first_party_initializer: None,
         registration_document_path: None,
     }
-}
-
-pub(crate) async fn extension_delivery_tools() -> HarnessResult<HostRuntimeCapabilityHarness> {
-    extension_delivery_tools_profile()?.build().await
 }
 
 /// Push-service endpoint token the web-app delivery journeys script a

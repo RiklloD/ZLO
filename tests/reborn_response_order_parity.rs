@@ -16,7 +16,6 @@ async fn reborn_response_order_parity() {
         RebornBinaryE2EHarness::reply_only("room-response-order", "ordered final reply")
             .await
             .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-response-order", "check ordering")

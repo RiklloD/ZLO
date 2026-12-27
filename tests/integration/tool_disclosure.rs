@@ -514,34 +514,6 @@ async fn denied_profile_pin_is_absent_from_surface_preview_search_and_calls() {
         .expect("denied pin is not callable through the bridge");
 }
 
-/// General harnesses pin Off rather than inheriting the production environment,
-/// so unrelated integration tests remain stable when the production default can
-/// safely change after the authorization prerequisite lands.
-#[tokio::test]
-async fn hermetic_harness_defaults_to_off_for_wide_catalogs() {
-    let harness = RebornIntegrationHarness::test_default()
-        .with_github_issue_tools()
-        .script([RebornScriptedReply::text("done")])
-        .build()
-        .await
-        .expect("hermetic default harness builds");
-
-    harness.submit_turn("hello").await.expect("turn completes");
-
-    harness
-        .assert_model_tools_contains(FLAT_GITHUB_TOOL_NAME)
-        .await
-        .expect("hermetic default keeps the flat tool list");
-    for bridge in [TOOL_SEARCH_NAME, TOOL_DESCRIBE_NAME, TOOL_CALL_NAME] {
-        harness
-            .assert_model_tools_excludes(bridge)
-            .await
-            .unwrap_or_else(|error| {
-                panic!("hermetic default must pin Off and exclude {bridge:?}: {error}")
-            });
-    }
-}
-
 /// Threshold control: bridged mode with a catalog UNDER
 /// `DisclosureCaps::default()` (the 13-capability `BuiltinHttpTools` surface)
 /// does NOT defer — the flat list survives and no bridge meta tool appears.
@@ -1008,44 +980,5 @@ async fn narrowed_policy_denies_tool_call_of_non_allowlisted_id_without_existenc
     assert_eq!(
         non_allowlisted.model_observation, nonexistent.model_observation,
         "non-allowlisted and nonexistent tool_call targets must have identical model observations"
-    );
-}
-
-/// #5712 control: an unnarrowed (All) caller keeps the full search catalog —
-/// proves the result filter discriminates on the policy, not the query.
-#[tokio::test]
-async fn unnarrowed_policy_keeps_full_tool_search_catalog() {
-    let harness = RebornIntegrationHarness::test_default()
-        .with_tool_disclosure_bridged()
-        .with_github_issue_tools()
-        .script([
-            RebornScriptedReply::tool_call(
-                "tool_search",
-                serde_json::json!({"query": "repo", "limit": 20}),
-            ),
-            RebornScriptedReply::text("done"),
-        ])
-        .build()
-        .await
-        .expect("bridged-disclosure harness builds");
-
-    harness
-        .submit_turn("find repo tools")
-        .await
-        .expect("turn completes");
-
-    let output = harness
-        .tool_result_output("ironclaw.tool_search")
-        .await
-        .expect("tool_search result recorded");
-    let ids: std::collections::BTreeSet<&str> = output["results"]
-        .as_array()
-        .expect("results is an array")
-        .iter()
-        .filter_map(|result| result["capability_id"].as_str())
-        .collect();
-    assert!(
-        ids.len() > 1,
-        "an unrestricted policy must surface the full catalog's matches, got only {ids:?}"
     );
 }

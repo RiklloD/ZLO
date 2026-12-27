@@ -46,7 +46,6 @@ pub enum RebornProductSurfaceHarnessError {
 pub struct RebornProductSurfaceHarness {
     pub scope: ResourceScope,
     filesystem: Arc<ScopedFilesystem<DiskFilesystem>>,
-    backend: Arc<DiskFilesystem>,
     root: Arc<tempfile::TempDir>,
     idempotency_lock: Arc<Mutex<()>>,
 }
@@ -64,44 +63,13 @@ impl RebornProductSurfaceHarness {
         root: Arc<tempfile::TempDir>,
     ) -> Result<Self, RebornProductSurfaceHarnessError> {
         let idempotency_lock = idempotency_lock_for_workflow_root(&root, &scope);
-        Self::filesystem_shared_backend_with_lock(scope, backend, root, idempotency_lock)
-    }
-
-    fn filesystem_shared_backend_with_lock(
-        scope: ResourceScope,
-        backend: Arc<DiskFilesystem>,
-        root: Arc<tempfile::TempDir>,
-        idempotency_lock: Arc<Mutex<()>>,
-    ) -> Result<Self, RebornProductSurfaceHarnessError> {
-        let filesystem = scoped_product_surface_fs_at(Arc::clone(&backend), &scope)?;
+        let filesystem = scoped_product_surface_fs_at(backend, &scope)?;
         Ok(Self {
             scope,
             filesystem,
-            backend,
             root,
             idempotency_lock,
         })
-    }
-
-    pub fn reopened(&self) -> Result<Self, RebornProductSurfaceHarnessError> {
-        Self::filesystem_shared_backend_with_lock(
-            self.scope.clone(),
-            Arc::clone(&self.backend),
-            Arc::clone(&self.root),
-            Arc::clone(&self.idempotency_lock),
-        )
-    }
-
-    pub fn with_scope(
-        &self,
-        scope: ResourceScope,
-    ) -> Result<Self, RebornProductSurfaceHarnessError> {
-        Self::filesystem_shared_backend_with_lock(
-            scope,
-            Arc::clone(&self.backend),
-            Arc::clone(&self.root),
-            Arc::clone(&self.idempotency_lock),
-        )
     }
 
     pub fn binding_service(
@@ -130,30 +98,6 @@ impl RebornProductSurfaceHarness {
             Duration::from_secs(60),
             Arc::clone(&self.idempotency_lock),
         )
-    }
-
-    pub fn idempotency_ledger_with_ttl(
-        &self,
-        lease_ttl: Duration,
-    ) -> FilesystemIdempotencyLedger<DiskFilesystem> {
-        FilesystemIdempotencyLedger::new_with_lock(
-            Arc::clone(&self.filesystem),
-            self.scope.clone(),
-            lease_ttl,
-            Arc::clone(&self.idempotency_lock),
-        )
-    }
-
-    pub async fn corrupt_binding_record_for_test(
-        &self,
-        request: &ResolveBindingRequest,
-        bytes: Vec<u8>,
-    ) -> Result<(), ProductOperationFailure> {
-        let path = binding_path(&self.scope, request)?;
-        self.filesystem
-            .write_bytes(&self.scope, &path, bytes)
-            .await
-            .map_err(|error| fs_error("write malformed product surface record", error))
     }
 }
 
@@ -252,25 +196,8 @@ where
             agent_id: Some(self.agent_id.clone()),
             project_id: self.project_id.clone(),
             source_binding_ref,
-            reply_target_binding_ref: reply_target_binding_ref.clone(),
+            reply_target_binding_ref,
         };
-        let reply_target = StoredHarnessReplyTarget {
-            tenant_id: binding.tenant_id.clone(),
-            actor_user_id: binding.actor_user_id.clone(),
-            thread_id: binding.thread_id.clone(),
-            adapter_id: request.adapter_id.clone(),
-            installation_id: request.installation_id.clone(),
-            external_conversation_ref: request.external_conversation_ref.clone(),
-            route_kind: request.route_kind,
-        };
-        let reply_target_path = reply_target_path(&self.scope, &reply_target_binding_ref)?;
-        write_json(
-            &self.filesystem,
-            &self.scope,
-            &reply_target_path,
-            &reply_target,
-        )
-        .await?;
         let stored = StoredConversationBinding {
             binding: binding.clone(),
         };
@@ -314,16 +241,6 @@ impl<F> FilesystemIdempotencyLedger<F>
 where
     F: RootFilesystem,
 {
-    #[allow(dead_code)] // Convenience constructor for standalone test-support ledgers.
-    pub fn new(
-        filesystem: Arc<ScopedFilesystem<F>>,
-        scope: ResourceScope,
-        lease_ttl: Duration,
-    ) -> Self {
-        let lock = idempotency_lock_for_filesystem(&filesystem);
-        Self::new_with_lock(filesystem, scope, lease_ttl, lock)
-    }
-
     pub fn new_with_lock(
         filesystem: Arc<ScopedFilesystem<F>>,
         scope: ResourceScope,
@@ -435,10 +352,6 @@ fn idempotency_lock_for_workflow_root(
     ))
 }
 
-fn idempotency_lock_for_filesystem<F>(filesystem: &Arc<ScopedFilesystem<F>>) -> Arc<Mutex<()>> {
-    idempotency_lock_for_key(format!("scoped-filesystem:{:p}", Arc::as_ptr(filesystem)))
-}
-
 fn idempotency_lock_for_key(key: String) -> Arc<Mutex<()>> {
     static IDEMPOTENCY_LOCKS: OnceLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> =
         OnceLock::new();
@@ -468,17 +381,6 @@ struct StoredSharedBornMarker {}
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 struct StoredConversationBinding {
     binding: ResolvedBinding,
-}
-
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
-struct StoredHarnessReplyTarget {
-    tenant_id: TenantId,
-    actor_user_id: UserId,
-    thread_id: ThreadId,
-    adapter_id: ironclaw_host_api::product_adapter::ProductAdapterId,
-    installation_id: ironclaw_host_api::product_adapter::AdapterInstallationId,
-    external_conversation_ref: ironclaw_extension_contracts::external::ExternalConversationRef,
-    route_kind: ProductConversationRouteKind,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -627,18 +529,6 @@ fn binding_key(
         request.external_actor_ref.id(),
         &request.external_conversation_ref.conversation_fingerprint(),
     ]))
-}
-
-fn reply_target_path(
-    scope: &ResourceScope,
-    reply_target: &ironclaw_turns::ReplyTargetBindingRef,
-) -> Result<ScopedPath, ProductOperationFailure> {
-    let agent_id = scope.agent_id.as_ref().map_or("", AgentId::as_str);
-    let project_id = scope.project_id.as_ref().map_or("", ProjectId::as_str);
-    hashed_scoped_path(
-        "/workflow/reply-targets",
-        &[agent_id, project_id, reply_target.as_str()],
-    )
 }
 
 fn ledger_path(

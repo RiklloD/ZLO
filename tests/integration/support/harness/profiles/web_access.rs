@@ -14,7 +14,6 @@ use ironclaw_host_api::{
     capability::EffectKind,
     ids::{CapabilityId, ExtensionId, UserId},
     mount::MountPermissions,
-    runtime::RuntimeKind,
 };
 
 /// Real capability ids `web_access_tools` registers on the built harness —
@@ -63,7 +62,6 @@ pub(crate) async fn web_access_tools() -> HarnessResult<HostRuntimeCapabilityHar
         mounts,
         capability_mount_overrides: Vec::new(),
         capability_ids: web_access_tools_capability_ids()?,
-        runtime_kind: RuntimeKind::FirstParty,
         effect_kinds: vec![EffectKind::DispatchCapability, EffectKind::Network],
         network_policy: harness_web_access::exa_mcp_test_network_policy(),
         secrets: Vec::new(),

@@ -1,12 +1,6 @@
 //! Routines carry no stored delivery route any more: a fire delivers
 //! externally only by CALLING `builtin.outbound_deliver` from its own prompt.
 //!
-//! Supersedes `scenario_delivery_target_fail_closed` (which pinned the
-//! fail-closed arm of the retired `delivery_target_id` input) and
-//! `scenario_external_source_trigger_captures_delivery` (which required
-//! `trigger_create` to seal the source conversation's reply route onto the
-//! record — the behavior this train removes).
-//!
 //! Two halves, both at the real tool surface over the group's shared trigger
 //! repository:
 //!

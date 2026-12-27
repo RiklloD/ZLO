@@ -139,18 +139,6 @@ pub enum DbWriteMeasurementError {
     Cleanup(#[source] DbProbeError),
 }
 
-impl DbWriteMeasurementError {
-    pub fn cleanup_error(&self) -> Option<&DbProbeError> {
-        match self {
-            Self::BeginAndCleanup { cleanup, .. }
-            | Self::WorkloadAndCleanup { cleanup, .. }
-            | Self::CaptureAndCleanup { cleanup, .. } => Some(cleanup.as_ref()),
-            Self::Cleanup(error) => Some(error),
-            Self::Begin(_) | Self::Workload(_) | Self::Capture(_) => None,
-        }
-    }
-}
-
 pub async fn measure_db_writes<T, Workload, WorkloadFuture>(
     config: &DbProbeConfig,
     metadata: CanonicalDbWriteMeasurement,

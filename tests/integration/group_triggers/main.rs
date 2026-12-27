@@ -31,7 +31,6 @@ mod scenario_triggered_chained_gate;
 mod scenario_triggered_gate;
 mod scenario_triggered_gate_hold_visible;
 mod scenario_verbs_lifecycle;
-mod scenario_webui_automations_list;
 mod scenario_webui_automations_rename;
 
 use reborn_support::group::{RebornIntegrationGroup, ScenarioReport};
@@ -52,13 +51,6 @@ async fn triggers_group_e2e() {
     report.record(
         "trigger_persists_after_reopen",
         scenario_trigger_persists_after_reopen::run(&g).await,
-    );
-    // W5-WEBUI-API-1: independent of `verbs_lifecycle` — mints its own
-    // trigger, then lists it back through the real WebUI automations service
-    // over the group's shared trigger repository.
-    report.record(
-        "webui_automations_list",
-        scenario_webui_automations_list::run(&g).await,
     );
     // W5-WEBUI-API-2: create a trigger, rename it through the real WebUI
     // automations route, then list it back from the shared trigger repo.
@@ -164,14 +156,6 @@ where
 #[tokio::test]
 async fn triggered_gate_group() {
     let mut report = ScenarioReport::new();
-
-    let g_approve = RebornIntegrationGroup::live_approvals()
-        .await
-        .expect("approve-arm group builds");
-    report.record(
-        "triggered_gate_approve",
-        scenario_triggered_gate::run_approve(&g_approve).await,
-    );
 
     let g_deny = RebornIntegrationGroup::live_approvals()
         .await

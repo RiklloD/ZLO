@@ -26,7 +26,6 @@ async fn reborn_thread_binding_isolation_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let alpha = harness
         .submit_text_for(

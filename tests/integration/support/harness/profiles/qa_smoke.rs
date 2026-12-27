@@ -10,7 +10,6 @@ use ironclaw_host_api::{
     capability::EffectKind,
     ids::{CapabilityId, ExtensionId, UserId},
     mount::MountPermissions,
-    runtime::RuntimeKind,
 };
 use ironclaw_host_runtime::{
     APPLY_PATCH_CAPABILITY_ID, BUILTIN_FIRST_PARTY_PROVIDER, ECHO_CAPABILITY_ID,
@@ -116,7 +115,6 @@ pub(crate) async fn qa_smoke_tools() -> HarnessResult<HostRuntimeCapabilityHarne
             .map(|capability_id| (capability_id, memory_mounts.clone()))
             .collect(),
         capability_ids: qa_smoke_tools_capability_ids()?,
-        runtime_kind: RuntimeKind::FirstParty,
         effect_kinds,
         network_policy: http_test_policy(),
         secrets: Vec::new(),

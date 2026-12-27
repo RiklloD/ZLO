@@ -65,7 +65,6 @@ async fn run_connect_flow(case: ConnectFlowCase) {
         )
         .await
         .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(case.event_id, case.user_request)

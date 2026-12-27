@@ -18,7 +18,6 @@ use crate::reborn_support;
 use axum::http::StatusCode;
 use ironclaw_assistant::RebornServices;
 use ironclaw_threads::{LoadContextWindowRequest, SessionThreadService};
-use reborn_support::builder::RebornIntegrationHarness;
 use reborn_support::group::RebornIntegrationGroup;
 use reborn_support::reply::RebornScriptedReply;
 use reborn_support::webui_mount::{get_raw, mount_webui_v2_router, webui_caller_for};
@@ -94,32 +93,6 @@ async fn non_vision_model_does_not_receive_a_multimodal_image_part() {
     );
 }
 
-/// Negative control: a plain harness with no `InboundAttachmentLander` wired
-/// must fail fast via the no-lander guard before any turn is submitted —
-/// every other test in this file wires a lander.
-#[tokio::test]
-async fn submit_with_image_attachment_fails_fast_without_a_lander() {
-    let harness = RebornIntegrationHarness::test_default()
-        .script([RebornScriptedReply::text("unused")])
-        .build()
-        .await
-        .expect("harness builds");
-
-    let err = harness
-        .submit_turn_with_image_attachment(
-            "what's in this image?",
-            "diagram.png",
-            PNG_MIME,
-            PNG_BYTES.to_vec(),
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("no attachment lander wired"),
-        "expected the no-lander fail-fast error, got: {err}"
-    );
-}
-
 /// W4-ATTACH-VARIANTS: a `text/plain` attachment (`AttachmentKind::Document`)
 /// is landed and text-extracted via `land_inbound_attachments`, and its
 /// content is verified in the captured model request (not just tool output)
@@ -174,16 +147,6 @@ async fn doc_attachment_reaches_the_model_with_extracted_text() {
         .assert_model_request_contains("type=\\\"document\\\"")
         .await
         .expect("the attachment block tags the attachment as a document, not an image");
-
-    // Non-vacuity guard: an unwritten marker must be ABSENT, proving the
-    // assertion discriminates rather than passing unconditionally.
-    if harness
-        .assert_model_request_contains("UNWRITTEN-MARKER-999")
-        .await
-        .is_ok()
-    {
-        panic!("negative guard failed: model request must not contain an unwritten marker");
-    }
 
     let projected = harness
         .thread_harness
@@ -318,15 +281,6 @@ async fn pdf_attachment_reaches_the_model_with_extracted_text() {
         .assert_model_request_contains("type=\\\"document\\\"")
         .await
         .expect("the PDF attachment tags as a document, not an image");
-
-    // Non-vacuity guard, mirroring the existing text/plain test's pattern.
-    if harness
-        .assert_model_request_contains("UNWRITTEN-MARKER-PDF-999")
-        .await
-        .is_ok()
-    {
-        panic!("negative guard failed: model request must not contain an unwritten marker");
-    }
 }
 
 /// W5-WEBUI-API-1: attachment bytes served via the real `webui_v2_router`

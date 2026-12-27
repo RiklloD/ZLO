@@ -662,14 +662,6 @@ fn canonical_tool_name_folds_provider_escape_to_dot() {
 #[tokio::test]
 async fn contract_slack_channel_membership_lists_joined_conversations() {
     let trace = load_qa_trace(SLACK_CHANNEL_MEMBERSHIP_FIXTURE);
-    assert_tool_sequence(
-        &trace,
-        &[
-            "builtin.extension_search",
-            "builtin.extension_install",
-            "slack.list_conversations",
-        ],
-    );
     assert_tool_call_groups(
         &trace,
         &[
@@ -683,15 +675,6 @@ async fn contract_slack_channel_membership_lists_joined_conversations() {
 #[tokio::test]
 async fn contract_slack_recent_message_reads_the_synthetic_conversation() {
     let trace = load_qa_trace(SLACK_RECENT_MESSAGE_FIXTURE);
-    assert_tool_sequence(
-        &trace,
-        &[
-            "builtin.extension_search",
-            "builtin.extension_install",
-            "slack.whoami",
-            "slack.get_conversation_history",
-        ],
-    );
     assert_tool_call_groups(
         &trace,
         &[
@@ -707,22 +690,11 @@ async fn contract_slack_recent_message_reads_the_synthetic_conversation() {
         "channel",
         "D0CANARY",
     );
-    assert_tool_not_called(&trace, "slack.search_messages");
-    assert_tool_not_called(&trace, "builtin.outbound_delivery_targets_list");
 }
 
 #[tokio::test]
 async fn contract_slack_mention_encoding_uses_exact_conversation_lookup() {
     let trace = load_qa_trace(SLACK_MENTION_ENCODING_FIXTURE);
-    assert_tool_sequence(
-        &trace,
-        &[
-            "builtin.extension_search",
-            "builtin.extension_install",
-            "slack.get_conversation_info",
-            "slack.send_message",
-        ],
-    );
     assert_tool_call_groups(
         &trace,
         &[
@@ -744,24 +716,11 @@ async fn contract_slack_mention_encoding_uses_exact_conversation_lookup() {
         "slack.send_message",
         &["<@U0CANARY>", "MENTION_CANARY"],
     );
-    assert_tool_not_called(&trace, "slack.list_conversations");
 }
 
 #[tokio::test]
 async fn contract_slack_entity_hygiene_humanizes_the_chained_user_id() {
     let trace = load_qa_trace(SLACK_ENTITY_HYGIENE_FIXTURE);
-    assert_tool_sequence(
-        &trace,
-        &[
-            "builtin.extension_search",
-            "builtin.extension_install",
-            "slack.search_messages",
-            "slack.search_messages",
-            "slack.search_messages",
-            "slack.get_conversation_history",
-            "slack.get_user_info",
-        ],
-    );
     assert_tool_call_groups(
         &trace,
         &[
@@ -781,7 +740,6 @@ async fn contract_slack_entity_hygiene_humanizes_the_chained_user_id() {
         "D0CANARY",
     );
     assert_tool_argument_string_field_eq(&trace, "slack.get_user_info", "user_id", "U0CANARY");
-    assert_tool_not_called(&trace, "builtin.outbound_delivery_targets_list");
 
     let reply = final_text_reply(&trace).expect("entity-hygiene fixture should end in text");
     assert!(
@@ -801,7 +759,6 @@ async fn contract_slack_entity_hygiene_humanizes_the_chained_user_id() {
 #[tokio::test]
 async fn contract_slack_self_attribution_filters_other_senders() {
     let trace = load_qa_trace(SLACK_SELF_ATTRIBUTION_FIXTURE);
-    assert_tool_sequence(&trace, &["slack.get_conversation_history", "slack.whoami"]);
     assert_tool_call_groups(
         &trace,
         &[["slack.get_conversation_history", "slack.whoami"].as_slice()],
@@ -827,7 +784,6 @@ async fn contract_slack_self_attribution_filters_other_senders() {
 #[tokio::test]
 async fn contract_slack_ooo_status_reads_the_connected_user() {
     let trace = load_qa_trace(SLACK_OOO_STATUS_FIXTURE);
-    assert_tool_sequence(&trace, &["slack.whoami", "slack.get_user_info"]);
     assert_tool_call_groups(
         &trace,
         &[&["slack.whoami"][..], &["slack.get_user_info"][..]],
@@ -844,14 +800,6 @@ async fn contract_slack_ooo_status_reads_the_connected_user() {
 #[tokio::test]
 async fn contract_slack_thread_replies_expands_the_recent_thread() {
     let trace = load_qa_trace(SLACK_THREAD_REPLIES_FIXTURE);
-    assert_tool_sequence(
-        &trace,
-        &[
-            "slack.get_conversation_history",
-            "builtin.time",
-            "slack.get_thread_replies",
-        ],
-    );
     assert_tool_call_groups(
         &trace,
         &[

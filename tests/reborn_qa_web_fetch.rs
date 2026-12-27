@@ -72,7 +72,6 @@ async fn reborn_qa_endpoint_status_check_reports_http_200() {
         )
         .await
         .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -136,7 +135,6 @@ async fn reborn_qa_latest_release_summary_from_github_api() {
         )
         .await
         .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -209,7 +207,6 @@ async fn reborn_qa_hacker_news_keyword_search_reports_matches() {
         )
         .await
         .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(

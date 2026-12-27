@@ -178,7 +178,7 @@ async fn normalized_user_memberships_survive_runtime_restart_and_soft_removal() 
     runtime.shutdown().await.expect("runtime shuts down");
 
     let rebuilt =
-        LifecycleIsolationFixture::reopen(root, storage_root, tenant_id, agent_id, operator_id)
+        LifecycleIsolationFixture::build(root, storage_root, tenant_id, agent_id, operator_id)
             .await;
     rebuilt.assert_user_absent(rebuilt.alice()).await;
     rebuilt.assert_user_phase(rebuilt.bob(), "active").await;
@@ -300,7 +300,7 @@ async fn legacy_tenant_owned_installation_migrates_to_operator_private_state() {
     drop(store);
 
     let rebuilt =
-        LifecycleIsolationFixture::reopen(root, storage_root, tenant_id, agent_id, operator_id)
+        LifecycleIsolationFixture::build(root, storage_root, tenant_id, agent_id, operator_id)
             .await;
 
     // The narrowed row now belongs to the operator, whose own consent the
@@ -457,7 +457,7 @@ async fn persisted_package_root_that_disagrees_with_manifest_id_fails_loudly_ins
     drop(store);
 
     let rebuilt =
-        LifecycleIsolationFixture::reopen(root, storage_root, tenant_id, agent_id, operator_id)
+        LifecycleIsolationFixture::build(root, storage_root, tenant_id, agent_id, operator_id)
             .await;
 
     // The loader used the planted (illegal) root instead of silently
@@ -571,7 +571,7 @@ async fn extension_loader_fabricates_root_for_legacy_row_with_no_persisted_root(
     drop(store);
 
     let rebuilt =
-        LifecycleIsolationFixture::reopen(root, storage_root, tenant_id, agent_id, operator_id)
+        LifecycleIsolationFixture::build(root, storage_root, tenant_id, agent_id, operator_id)
             .await;
 
     rebuilt
@@ -600,16 +600,6 @@ impl LifecycleIsolationFixture {
         let tenant_id = TenantId::new(format!("lifecycle-{name}-tenant")).expect("tenant id");
         let agent_id = AgentId::new(format!("lifecycle-{name}-agent")).expect("agent id");
         let operator_id = UserId::new(format!("lifecycle-{name}-operator")).expect("operator id");
-        Self::build(root, storage_root, tenant_id, agent_id, operator_id).await
-    }
-
-    async fn reopen(
-        root: TempDir,
-        storage_root: std::path::PathBuf,
-        tenant_id: TenantId,
-        agent_id: AgentId,
-        operator_id: UserId,
-    ) -> Self {
         Self::build(root, storage_root, tenant_id, agent_id, operator_id).await
     }
 
