@@ -651,6 +651,7 @@ impl ServeCommand {
             } = crate::commands::webui_auth::build_webui_auth_surface(
                 sso_startup,
                 identity_resolver,
+                runtime.session_accounts(),
                 tenant_id.clone(),
                 session_signing_secret,
                 env_authenticator,

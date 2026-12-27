@@ -11,11 +11,13 @@
 use std::sync::Arc;
 
 use crate::{
-    WebuiAuthentication, WebuiAuthenticator, signed_session_login::SignedTokenSessionStore,
+    WebuiAuthUnavailable, WebuiAuthentication, WebuiAuthenticator,
+    signed_session_login::SignedTokenSessionStore,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ironclaw_host_api::ids::{TenantId, UserId};
+use ironclaw_product_contracts::admin_users::SessionAccountDirectory;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -89,15 +91,26 @@ pub enum SessionStoreError {
 }
 
 /// `WebuiAuthenticator` impl that resolves the bearer token to a
-/// stored session, checking expiry against the wall clock.
+/// stored session, checking expiry against the wall clock and, for every
+/// session but the operator's, that its user still exists and is active.
+///
+/// The token is stateless, so that read is what ends the sessions and API
+/// tokens of a deleted or suspended user. It happens on every request and is
+/// not cached: a cache would keep a removed user in for its lifetime. An
+/// operator session belongs to the host credential it was minted from and has
+/// no user record, so it is not looked up.
 #[derive(Clone)]
 pub struct SessionAuthenticator {
     store: Arc<SignedTokenSessionStore>,
+    accounts: Arc<dyn SessionAccountDirectory>,
 }
 
 impl SessionAuthenticator {
-    pub fn new(store: Arc<SignedTokenSessionStore>) -> Self {
-        Self { store }
+    pub fn new(
+        store: Arc<SignedTokenSessionStore>,
+        accounts: Arc<dyn SessionAccountDirectory>,
+    ) -> Self {
+        Self { store, accounts }
     }
 }
 
@@ -110,8 +123,15 @@ impl std::fmt::Debug for SessionAuthenticator {
 #[async_trait]
 impl WebuiAuthenticator for SessionAuthenticator {
     async fn authenticate(&self, token: &str) -> Option<WebuiAuthentication> {
-        // The `WebuiAuthenticator` contract is `Option<WebuiAuthentication>` —
-        // every failure must collapse to `None` so the gateway
+        // silent-ok: `try_authenticate` logged the cause; an outage fails closed.
+        self.try_authenticate(token).await.unwrap_or(None)
+    }
+
+    async fn try_authenticate(
+        &self,
+        token: &str,
+    ) -> Result<Option<WebuiAuthentication>, WebuiAuthUnavailable> {
+        // A token that does not resolve collapses to `None` so the gateway
         // emits a generic 401 and never leaks the reason to the
         // client. But "session not found" (auth miss) and
         // "backend errored" (infra outage) are not the same event
@@ -121,7 +141,7 @@ impl WebuiAuthenticator for SessionAuthenticator {
         // and auth misses stay quiet.
         let record = match self.store.lookup(token).await {
             Ok(Some(record)) => record,
-            Ok(None) => return None,
+            Ok(None) => return Ok(None),
             Err(error) => {
                 tracing::warn!(
                     target: "ironclaw::reborn::webui_ingress::session",
@@ -130,7 +150,7 @@ impl WebuiAuthenticator for SessionAuthenticator {
                      Operators: this is a backend/infra fault, not an auth miss — \
                      investigate the signed session store.",
                 );
-                return None;
+                return Ok(None);
             }
         };
         if record.is_expired(Utc::now()) {
@@ -140,15 +160,53 @@ impl WebuiAuthenticator for SessionAuthenticator {
                 session_id = %record.session_id,
                 "rejecting expired session",
             );
-            return None;
+            return Ok(None);
         }
         // Never re-derive operator-ness from the bearer; only stamp what
         // was recorded at mint time (see SessionRecord::operator doc).
         if record.operator {
-            Some(WebuiAuthentication::operator(record.user_id))
-        } else {
-            Some(WebuiAuthentication::user(record.user_id))
+            return Ok(Some(WebuiAuthentication::operator(record.user_id)));
         }
+        match self
+            .accounts
+            .is_active(&record.tenant_id, &record.user_id)
+            .await
+        {
+            Ok(true) => Ok(Some(WebuiAuthentication::user(record.user_id))),
+            Ok(false) => {
+                tracing::debug!(
+                    target: "ironclaw::reborn::webui_ingress::session",
+                    user = %record.user_id,
+                    session_id = %record.session_id,
+                    "rejecting the session of a deleted or suspended user",
+                );
+                Ok(None)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "ironclaw::reborn::webui_ingress::session",
+                    error = %error,
+                    "could not check the user behind a session; refusing the request as retryable",
+                );
+                Err(WebuiAuthUnavailable)
+            }
+        }
+    }
+}
+
+/// Unit-test account directory in which every user is active.
+#[cfg(test)]
+pub(crate) struct EveryAccountActive;
+
+#[cfg(test)]
+#[async_trait]
+impl SessionAccountDirectory for EveryAccountActive {
+    async fn is_active(
+        &self,
+        _tenant: &TenantId,
+        _user_id: &UserId,
+    ) -> Result<bool, ironclaw_product_contracts::admin_users::SessionAccountsUnavailable> {
+        Ok(true)
     }
 }
 
@@ -171,7 +229,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_token_is_rejected() {
-        let auth = SessionAuthenticator::new(store());
+        let auth = SessionAuthenticator::new(store(), Arc::new(EveryAccountActive));
         assert!(auth.authenticate("nonexistent-token").await.is_none());
     }
 
@@ -188,7 +246,7 @@ mod tests {
             .create_session(tenant(), user(), ChronoDuration::hours(1), false)
             .await
             .expect("create");
-        let auth = SessionAuthenticator::new(store);
+        let auth = SessionAuthenticator::new(store, Arc::new(EveryAccountActive));
         let resolved = auth
             .authenticate(token.expose_secret())
             .await
@@ -210,7 +268,7 @@ mod tests {
             .create_session(tenant(), user(), ChronoDuration::hours(1), true)
             .await
             .expect("create");
-        let auth = SessionAuthenticator::new(store);
+        let auth = SessionAuthenticator::new(store, Arc::new(EveryAccountActive));
         let resolved = auth
             .authenticate(token.expose_secret())
             .await
@@ -220,6 +278,31 @@ mod tests {
             resolved.capabilities.operator_webui_config,
             "a session minted with operator = true must authenticate with \
              operator capabilities",
+        );
+    }
+
+    // Escalation-guard tripwire (USER-DECIDED LAW: SSO/multi-user sessions
+    // stay non-operator): a session minted with `operator = false` — the
+    // shape every OAuth/SSO callback and admin-provisioned-user mint uses —
+    // must NEVER resolve to operator capabilities, regardless of how the
+    // `SessionRecord` is otherwise constructed. This is the permanent
+    // regression pin for the escalation guard the crate docs describe.
+    #[tokio::test]
+    async fn session_minted_as_non_operator_never_escalates() {
+        let store = store();
+        let token = store
+            .create_session(tenant(), user(), ChronoDuration::hours(1), false)
+            .await
+            .expect("create");
+        let auth = SessionAuthenticator::new(store, Arc::new(EveryAccountActive));
+        let resolved = auth
+            .authenticate(token.expose_secret())
+            .await
+            .expect("authenticated");
+        assert!(
+            !resolved.capabilities.operator_webui_config,
+            "a session minted with operator = false must never authenticate \
+             with operator capabilities",
         );
     }
 

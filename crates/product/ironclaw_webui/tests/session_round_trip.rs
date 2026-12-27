@@ -198,7 +198,10 @@ fn build_app() -> (
         &SecretString::from("operator-secret".to_string()),
         &TenantId::new(TENANT).expect("tenant"),
     );
-    let bearer_authenticator = Arc::new(SessionAuthenticator::new(session_store.clone()));
+    let bearer_authenticator = Arc::new(SessionAuthenticator::new(
+        session_store.clone(),
+        crate::harness::StubAccounts::active(),
+    ));
 
     let oauth_mount = webui_v2_auth_router(
         OAuthRouterConfig::new(

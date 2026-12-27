@@ -54,7 +54,7 @@ use secrecy::SecretString;
 use tower::ServiceExt;
 
 use crate::harness;
-use harness::{AGENT, PROJECT, StubServices, TENANT, with_peer, with_peer_addr};
+use harness::{AGENT, PROJECT, StubAccounts, StubServices, TENANT, with_peer, with_peer_addr};
 
 const PROVIDER: &str = "google";
 
@@ -107,7 +107,10 @@ fn build_app(allowed_origins: Vec<HeaderValue>) -> axum::Router {
         &SecretString::from("operator-secret".to_string()),
         &TenantId::new(TENANT).expect("tenant"),
     );
-    let authenticator = Arc::new(SessionAuthenticator::new(session_store.clone()));
+    let authenticator = Arc::new(SessionAuthenticator::new(
+        session_store.clone(),
+        StubAccounts::active(),
+    ));
 
     let oauth_mount = webui_v2_auth_router(OAuthRouterConfig::new(
         TenantId::new(TENANT).expect("tenant"),

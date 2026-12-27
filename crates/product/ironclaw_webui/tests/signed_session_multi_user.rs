@@ -199,6 +199,7 @@ fn build_app(profiles: Vec<OAuthUserProfile>) -> (axum::Router, Arc<RecordingSer
     let wiring = build_signed_session_login(SignedSessionLoginConfig {
         tenant_id: TenantId::new(TENANT).expect("tenant"),
         user_directory: Arc::new(DistinctUserDirectory),
+        session_accounts: crate::harness::StubAccounts::active(),
         operator_secret: SecretString::from("operator-secret".to_string()),
         base_url: "https://gateway.example".to_string(),
         providers: vec![QueueProvider::new(profiles) as Arc<dyn OAuthProvider>],

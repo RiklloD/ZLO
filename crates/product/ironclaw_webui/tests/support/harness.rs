@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -17,6 +17,9 @@ use axum::extract::ConnectInfo;
 use axum::http::Request;
 use ironclaw_assistant::RebornCreateThreadResponse;
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, ThreadId, UserId};
+use ironclaw_product_contracts::admin_users::{
+    SessionAccountDirectory, SessionAccountsUnavailable,
+};
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError,
 };
@@ -28,6 +31,46 @@ pub const TENANT: &str = "tenant-a";
 pub const AGENT: &str = "agent-default";
 /// Default project stamped onto every authenticated caller.
 pub const PROJECT: &str = "project-default";
+
+/// What [`StubAccounts`] answers for every user.
+#[derive(Clone, Copy)]
+pub enum AccountState {
+    Active,
+    /// Deleted or suspended.
+    Inactive,
+    /// The directory cannot be read.
+    Unreadable,
+}
+
+/// The user directory behind a session authenticator, in one settable state.
+pub struct StubAccounts(Mutex<AccountState>);
+
+impl StubAccounts {
+    pub fn active() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(AccountState::Active)))
+    }
+
+    pub fn set(&self, state: AccountState) {
+        *self.0.lock().expect("lock") = state;
+    }
+}
+
+#[async_trait]
+impl SessionAccountDirectory for StubAccounts {
+    async fn is_active(
+        &self,
+        _tenant: &TenantId,
+        _user_id: &UserId,
+    ) -> Result<bool, SessionAccountsUnavailable> {
+        match *self.0.lock().expect("lock") {
+            AccountState::Active => Ok(true),
+            AccountState::Inactive => Ok(false),
+            AccountState::Unreadable => Err(SessionAccountsUnavailable {
+                reason: "secret-storage-path".to_string(),
+            }),
+        }
+    }
+}
 
 /// `ProductSurface` stub for the audit suite. `create_thread` and
 /// `stream_events` record their callers so a test can assert the service

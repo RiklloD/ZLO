@@ -29,13 +29,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::{WebuiAuthentication, WebuiAuthenticator};
+use crate::{WebuiAuthUnavailable, WebuiAuthentication, WebuiAuthenticator};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use ironclaw_host_api::ids::{TenantId, UserId};
+use ironclaw_product_contracts::admin_users::SessionAccountDirectory;
 use parking_lot::RwLock;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,9 @@ pub struct SignedSessionLoginConfig {
     /// directory (distinct user per identity); a single-operator host
     /// can inject one that always resolves to the operator.
     pub user_directory: Arc<dyn UserDirectory>,
+    /// Asked on every request whether the user behind a session is still
+    /// active. Must read the records `user_directory` logs users in against.
+    pub session_accounts: Arc<dyn SessionAccountDirectory>,
     /// Operator secret the session-token HMAC key is derived from. The
     /// same value typically backs the env-bearer authenticator.
     pub operator_secret: SecretString,
@@ -93,8 +97,10 @@ pub fn build_signed_session_login(
 
     let session_store =
         SignedTokenSessionStore::from_operator_secret(&config.operator_secret, &config.tenant_id);
-    let session_authenticator: Arc<dyn WebuiAuthenticator> =
-        Arc::new(SessionAuthenticator::new(session_store.clone()));
+    let session_authenticator: Arc<dyn WebuiAuthenticator> = Arc::new(SessionAuthenticator::new(
+        session_store.clone(),
+        config.session_accounts,
+    ));
 
     let router_config = OAuthRouterConfig::new(
         config.tenant_id,
@@ -369,6 +375,16 @@ impl WebuiAuthenticator for CompositeAuthenticator {
             return Some(auth);
         }
         self.session.authenticate(token).await
+    }
+
+    async fn try_authenticate(
+        &self,
+        token: &str,
+    ) -> Result<Option<WebuiAuthentication>, WebuiAuthUnavailable> {
+        if let Some(auth) = self.env_token.try_authenticate(token).await? {
+            return Ok(Some(auth));
+        }
+        self.session.try_authenticate(token).await
     }
 
     fn mounts_operator_webui_config_routes(&self) -> bool {
@@ -857,6 +873,7 @@ mod tests {
         SignedSessionLoginConfig {
             tenant_id: tenant(),
             user_directory: Arc::new(StubUserDirectory),
+            session_accounts: Arc::new(crate::session::EveryAccountActive),
             operator_secret: SecretString::from("operator-secret".to_string()),
             base_url: "https://app.example".to_string(),
             providers,

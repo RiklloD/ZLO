@@ -286,14 +286,27 @@ impl RebornRuntime {
         Arc<dyn ironclaw_identity::RebornIdentityResolver>,
         ironclaw_identity::RebornIdentityError,
     > {
-        let store = filesystem_reborn_identity_store(
+        Ok(self.identity_store())
+    }
+
+    /// Whether the user behind a WebUI or API session may still act, read from
+    /// the records SSO login and admin user management write.
+    pub fn session_accounts(
+        &self,
+    ) -> Arc<dyn ironclaw_product_contracts::admin_users::SessionAccountDirectory> {
+        self.identity_store()
+    }
+
+    fn identity_store(
+        &self,
+    ) -> Arc<ironclaw_identity::RebornIdentityStore<CompositeRootFilesystem>> {
+        filesystem_reborn_identity_store(
             Arc::clone(&self.scoped_filesystem),
             self.thread_scope.tenant_id.clone(),
             self.actor_user_id.clone(),
             self.thread_scope.agent_id.clone(),
             self.thread_scope.project_id.clone(),
-        );
-        Ok(store)
+        )
     }
 
     /// Open the remote-access records (environment id, pairing codes, device
@@ -334,13 +347,7 @@ impl RebornRuntime {
     /// (the legacy fold seeds identity/index records, not `StoredUser` rows the
     /// directory reads), so `runtime.product_surface` can call it directly.
     pub(crate) fn reborn_user_directory(&self) -> Arc<dyn ironclaw_identity::RebornUserDirectory> {
-        filesystem_reborn_identity_store(
-            Arc::clone(&self.scoped_filesystem),
-            self.thread_scope.tenant_id.clone(),
-            self.actor_user_id.clone(),
-            self.thread_scope.agent_id.clone(),
-            self.thread_scope.project_id.clone(),
-        )
+        self.identity_store()
     }
 
     /// Admin per-user secret provisioner over the host-owned secret substrate,

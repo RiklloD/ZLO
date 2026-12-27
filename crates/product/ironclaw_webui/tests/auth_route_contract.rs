@@ -34,8 +34,8 @@ use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use chrono::Duration as ChronoDuration;
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
 use ironclaw_webui::{
-    EnvBearerAuthenticator, OidcAuthenticator, OidcAuthenticatorConfig, SessionAuthenticator,
-    SignedTokenSessionStore, signed_session_store,
+    CompositeAuthenticator, EnvBearerAuthenticator, OidcAuthenticator, OidcAuthenticatorConfig,
+    SessionAuthenticator, SignedTokenSessionStore, signed_session_store,
 };
 use ironclaw_webui::{WebuiAuthenticator, WebuiServeConfig, webui_v2_app};
 use secrecy::{ExposeSecret, SecretString};
@@ -52,7 +52,7 @@ use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde_json::json;
 
 use crate::harness;
-use harness::{AGENT, PROJECT, StubServices, TENANT, with_peer};
+use harness::{AGENT, AccountState, PROJECT, StubAccounts, StubServices, TENANT, with_peer};
 
 const ENV_TOKEN: &str = "operator-secret-token";
 const ENV_USER: &str = "operator-user";
@@ -101,7 +101,10 @@ fn session_app() -> (
     Arc<SignedTokenSessionStore>,
 ) {
     let store = signed_store_for(&TenantId::new(TENANT).expect("tenant"));
-    let authenticator = Arc::new(SessionAuthenticator::new(store.clone()));
+    let authenticator = Arc::new(SessionAuthenticator::new(
+        store.clone(),
+        StubAccounts::active(),
+    ));
     let (app, services) = compose(authenticator);
     (app, services, store)
 }
@@ -343,6 +346,75 @@ async fn expired_session_bearer_rejected_on_route() {
     );
 }
 
+#[tokio::test]
+async fn session_follows_the_state_of_its_user_on_every_request() {
+    // Through the wrapper `serve` puts around the session authenticator, which
+    // must pass an outage on as an outage.
+    let accounts = StubAccounts::active();
+    let store = signed_store_for(&TenantId::new(TENANT).expect("tenant"));
+    let (app, services) = compose(Arc::new(CompositeAuthenticator::new(
+        Arc::new(SessionAuthenticator::new(store.clone(), accounts.clone())),
+        Arc::new(
+            EnvBearerAuthenticator::new(
+                SecretString::from(ENV_TOKEN.to_string()),
+                UserId::new(ENV_USER).expect("user"),
+            )
+            .expect("env bearer authenticator"),
+        ),
+    )));
+    let bearer = store
+        .create_session(
+            TenantId::new(TENANT).expect("tenant"),
+            UserId::new("session-user").expect("user"),
+            ChronoDuration::hours(1),
+            false,
+        )
+        .await
+        .expect("create_session")
+        .expose_secret()
+        .to_string();
+
+    // One bearer through the states its user goes through. An unreadable
+    // directory refuses too, but as an outage: a 401 would sign the user out.
+    for (state, expected, reached) in [
+        (AccountState::Active, StatusCode::OK, 1),
+        (AccountState::Inactive, StatusCode::UNAUTHORIZED, 1),
+        (AccountState::Unreadable, StatusCode::SERVICE_UNAVAILABLE, 1),
+        (AccountState::Active, StatusCode::OK, 2),
+    ] {
+        accounts.set(state);
+        let response = app
+            .clone()
+            .oneshot(create_thread_request(Some(&format!("Bearer {bearer}"))))
+            .await
+            .expect("oneshot");
+        assert_eq!(response.status(), expected);
+        assert_eq!(callers_len(&services), reached, "service calls so far");
+        if expected == StatusCode::SERVICE_UNAVAILABLE {
+            assert!(response.headers().contains_key(header::RETRY_AFTER));
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .expect("body");
+            assert_eq!(&body[..], b"Authentication is temporarily unavailable");
+        }
+    }
+
+    // The stream route takes the same bearer from its query string.
+    accounts.set(AccountState::Inactive);
+    let response = app
+        .oneshot(sse_events_request(Some(&bearer)))
+        .await
+        .expect("oneshot");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        services
+            .stream_events_callers
+            .lock()
+            .expect("lock")
+            .is_empty()
+    );
+}
+
 fn callers_len(services: &Arc<StubServices>) -> usize {
     services.create_thread_callers.lock().expect("lock").len()
 }
@@ -371,7 +443,10 @@ async fn session_minted_for_one_tenant_does_not_authenticate_another_deployment(
 
     // A distinct deployment: tenant-b, its own empty store.
     let tenant_b_store = signed_store_for(&TenantId::new("tenant-b").expect("tenant"));
-    let authenticator = Arc::new(SessionAuthenticator::new(tenant_b_store.clone()));
+    let authenticator = Arc::new(SessionAuthenticator::new(
+        tenant_b_store.clone(),
+        StubAccounts::active(),
+    ));
     let services = Arc::new(StubServices::default());
     let config = WebuiServeConfig::new(
         TenantId::new("tenant-b").expect("tenant"),

@@ -78,8 +78,8 @@ pub use self_update::{SelfUpdateError, SelfUpdateService, self_update_route_moun
 pub use triage::{TriageError, TriageService, triage_route_mount};
 pub use webui_rate_limit::RateLimitConfigError;
 pub use webui_serve::{
-    WebuiAuthentication, WebuiAuthenticator, WebuiServeConfig, WebuiServeConfigError,
-    WebuiServeError, WebuiV2App, webui_v2_app, webui_v2_app_with_lifecycle,
+    WebuiAuthUnavailable, WebuiAuthentication, WebuiAuthenticator, WebuiServeConfig,
+    WebuiServeConfigError, WebuiServeError, WebuiV2App, webui_v2_app, webui_v2_app_with_lifecycle,
 };
 
 #[cfg(any(test, feature = "test-support"))]

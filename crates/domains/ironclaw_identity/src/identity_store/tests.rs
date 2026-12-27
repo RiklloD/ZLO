@@ -15,6 +15,7 @@ use ironclaw_host_api::{
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
 };
+use ironclaw_product_contracts::admin_users::SessionAccountDirectory;
 
 fn store_on(root: Arc<InMemoryBackend>) -> RebornIdentityStore<InMemoryBackend> {
     let scoped = Arc::new(ScopedFilesystem::with_fixed_view(
@@ -473,6 +474,9 @@ async fn adopt_migrated_identity_preserves_user_and_links_verified_email() {
         .await
         .expect("resolve");
     assert_eq!(returning.as_str(), "legacy-user");
+    // The fold seeds no user record, and a session needs one: the login wrote
+    // it, or this user would be signed out on their next request.
+    assert!(store.is_active(&t, &returning).await.expect("account"));
 
     // A LATER login through a different provider with the same verified email
     // links to the migrated user via the seeded canonical index.
@@ -854,6 +858,86 @@ async fn update_missing_user_surfaces_user_not_found() {
         matches!(result, Err(RebornIdentityError::UserNotFound(_))),
         "updating an absent user must surface UserNotFound, got {result:?}"
     );
+}
+
+#[tokio::test]
+async fn session_accounts_follow_status_tenant_and_store_faults() {
+    let store = store();
+    let t = tenant("acme");
+    let by = UserId::new("root-admin").unwrap();
+    let user = store
+        .create_user(&t, None, None, RebornUserRole::Member, &by)
+        .await
+        .expect("create")
+        .user_id;
+    assert!(store.is_active(&t, &user).await.expect("active"));
+    assert!(
+        !store
+            .is_active(&tenant("other"), &user)
+            .await
+            .expect("tenant"),
+        "a session of another tenant must not act as this user"
+    );
+
+    store
+        .update_status(&user, RebornUserStatus::Suspended)
+        .await
+        .expect("suspend");
+    assert!(!store.is_active(&t, &user).await.expect("suspended"));
+    store
+        .update_status(&user, RebornUserStatus::Active)
+        .await
+        .expect("reactivate");
+    assert!(store.is_active(&t, &user).await.expect("reactivated"));
+
+    // An unreadable record is a fault to retry, not a deleted user.
+    let path = user_path(user.as_str()).expect("path");
+    store
+        .filesystem
+        .put(
+            &store.scope,
+            &path,
+            Entry::bytes(b"{not json".to_vec()).with_content_type(ContentType::json()),
+            CasExpectation::Any,
+        )
+        .await
+        .expect("corrupt the record");
+    store
+        .is_active(&t, &user)
+        .await
+        .expect_err("a corrupt record must surface as unavailable");
+
+    store
+        .filesystem
+        .delete(&store.scope, &path)
+        .await
+        .expect("remove the record");
+    assert!(!store.is_active(&t, &user).await.expect("deleted"));
+}
+
+#[tokio::test]
+async fn a_user_deleted_during_their_login_is_not_restored() {
+    // A login read its identity record, then a delete ran to the end. The
+    // missing user record must not be written back, or the deleted user's old
+    // tokens would work again.
+    let store = store();
+    let t = tenant("acme");
+    let identity = || oauth(&t, "google", "g-1", Some("gone@x.com"), true);
+    let user = store
+        .resolve_or_create(identity())
+        .await
+        .expect("first login");
+    let binding = identity_path("acme", SurfaceKind::Oauth, "google", "", "g-1").expect("path");
+    store.delete_user(&t, &user).await.expect("delete");
+
+    let result = store
+        .gate_resolved_user(user.clone(), &identity(), &binding)
+        .await;
+    assert!(
+        matches!(result, Err(RebornIdentityError::Backend(_))),
+        "a login racing a delete must be retryable, got {result:?}"
+    );
+    assert!(!store.is_active(&t, &user).await.expect("account"));
 }
 
 #[tokio::test]
