@@ -1067,14 +1067,6 @@ pub(super) async fn build_backend_production(
     .map_err(|error| RebornBuildError::InvalidConfig {
         reason: format!("extension lifecycle state could not be restored: {error}"),
     })?;
-    let removal_cleanup_adapters: Vec<Arc<dyn ExtensionRemovalCleanupAdapter>> = Vec::new();
-    let removal_cleanup = Arc::new(
-        ExtensionRemovalCleanupRegistry::try_from_adapters(removal_cleanup_adapters).map_err(
-            |error| RebornBuildError::InvalidConfig {
-                reason: format!("extension removal cleanup registry could not be built: {error}"),
-            },
-        )?,
-    );
     let account_setups = ExtensionAccountSetupRegistry::default();
     let channel_disconnect_slot: Arc<
         std::sync::OnceLock<Arc<dyn ironclaw_auth::ChannelConnectionService>>,
@@ -1104,7 +1096,6 @@ pub(super) async fn build_backend_production(
             },
         )
         .with_account_setup_registry(Arc::new(account_setups.clone()))
-        .with_removal_cleanup_registry(removal_cleanup)
         .with_settings_cleanup(Arc::clone(&extension_settings))
         .with_provider_instance_readiness_port(Arc::clone(&provider_instance_readiness))
         .with_channel_disconnect_slot(Arc::clone(&channel_disconnect_slot)),

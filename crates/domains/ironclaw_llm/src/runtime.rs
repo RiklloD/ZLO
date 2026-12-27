@@ -17,11 +17,6 @@
 //!   the trait requires it; we intern each distinct name through a global
 //!   `Mutex<HashMap>` so leakage is bounded by the set of distinct model
 //!   names a process ever sees (typically a handful).
-//! - **`set_model()` is volatile.** Runtime model switches are forwarded to
-//!   the current inner provider only. The next successful
-//!   [`LlmReloadHandle::reload`] rebuilds the chain from config and drops
-//!   the override. Callers that rely on a model override must persist it
-//!   through the normal settings path.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -36,8 +31,8 @@ use crate::provider::{
 };
 
 /// Maximum number of distinct model names interned over a process lifetime.
-/// Bounded to prevent unbounded `Box::leak` growth if `set_model` is ever
-/// called with adversarial or malformed input (e.g. LLM tool-call output).
+/// Bounded to prevent unbounded `Box::leak` growth if
+/// reloads ever bring in malformed names without end.
 const INTERN_MAX_ENTRIES: usize = 1024;
 
 /// Maximum length (in bytes) of a single interned model name. Anything
@@ -56,8 +51,7 @@ const INTERN_OVERFLOW_SENTINEL: &str = "<model-name-overflow>";
 /// Leakage is bounded two ways: per-entry via [`INTERN_MAX_LEN`] and
 /// total via [`INTERN_MAX_ENTRIES`]. Hitting either cap logs at `warn!`
 /// and returns a static sentinel, so the process can't be coerced into
-/// unbounded memory growth by repeated `set_model` calls with novel
-/// strings.
+/// unbounded memory growth by repeated reloads with novel names.
 fn intern_model_name(name: &str) -> &'static str {
     static INTERNER: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
     let map = INTERNER.get_or_init(|| Mutex::new(HashMap::new()));
@@ -261,19 +255,6 @@ impl LlmProvider for SwappableLlmProvider {
         read(&self.state).active_model_name.to_string()
     }
 
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        // Hold the write lock across both the delegate call and the snapshot
-        // refresh so a concurrent `swap()` cannot overwrite the just-updated
-        // inner provider with a snapshot captured from an older one. Inner
-        // `set_model` impls are synchronous (no `.await`), so holding a
-        // std::sync lock across the call is safe.
-        let mut guard = write(&self.state);
-        guard.inner.set_model(model)?;
-        let refreshed = ProviderSnapshot::capture(Arc::clone(&guard.inner));
-        *guard = refreshed;
-        Ok(())
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         read(&self.state).cache_write_multiplier
     }
@@ -359,15 +340,13 @@ mod tests {
     use crate::provider::{
         ChatMessage, CompletionRequest, FinishReason, ToolCompletionRequest, ToolDefinition,
     };
-    use std::sync::RwLock as StdRwLock;
     use tokio::sync::mpsc;
 
-    /// Simple stub that supports `set_model()` so we can exercise the
-    /// snapshot-refresh path and the "override is lost on swap" behaviour.
+    /// Simple stub whose active model can differ from its configured one.
     #[derive(Debug)]
     struct TestProvider {
         configured: &'static str,
-        active: StdRwLock<String>,
+        active: String,
         cost: (Decimal, Decimal),
         cache_write: Decimal,
         cache_read: Decimal,
@@ -377,7 +356,7 @@ mod tests {
         fn new(configured: &'static str, active: &str, cost: (Decimal, Decimal)) -> Self {
             Self {
                 configured,
-                active: StdRwLock::new(active.to_string()),
+                active: active.to_string(),
                 cost,
                 cache_write: Decimal::ONE,
                 cache_read: Decimal::ONE,
@@ -416,12 +395,7 @@ mod tests {
         }
 
         fn active_model_name(&self) -> String {
-            self.active.read().expect("test lock").clone()
-        }
-
-        fn set_model(&self, model: &str) -> Result<(), LlmError> {
-            *self.active.write().expect("test lock") = model.to_string();
-            Ok(())
+            self.active.clone()
         }
 
         fn cache_write_multiplier(&self) -> Decimal {
@@ -604,46 +578,6 @@ mod tests {
     }
 
     #[test]
-    fn set_model_forwards_and_refreshes_snapshot() {
-        let inner = Arc::new(TestProvider::new(
-            "cfg",
-            "cfg",
-            (Decimal::ZERO, Decimal::ZERO),
-        ));
-        let wrapper = SwappableLlmProvider::new(inner);
-
-        wrapper
-            .set_model("cfg-override")
-            .expect("test provider supports set_model");
-
-        assert_eq!(wrapper.active_model_name(), "cfg-override");
-    }
-
-    #[test]
-    fn set_model_override_is_dropped_on_swap() {
-        let initial = Arc::new(TestProvider::new(
-            "cfg-a",
-            "cfg-a",
-            (Decimal::ZERO, Decimal::ZERO),
-        ));
-        let wrapper = SwappableLlmProvider::new(initial);
-
-        wrapper
-            .set_model("cfg-a-override")
-            .expect("set_model supported");
-        assert_eq!(wrapper.active_model_name(), "cfg-a-override");
-
-        let replacement = Arc::new(TestProvider::new(
-            "cfg-b",
-            "cfg-b",
-            (Decimal::ZERO, Decimal::ZERO),
-        ));
-        wrapper.swap(replacement);
-
-        assert_eq!(wrapper.active_model_name(), "cfg-b");
-    }
-
-    #[test]
     fn model_name_interner_reuses_leaked_strings() {
         let a = intern_model_name("gpt-5");
         let b = intern_model_name("gpt-5");
@@ -686,69 +620,5 @@ mod tests {
         // And an already-interned name still resolves from the map.
         let reused = intern_into(&mut map, "name-0", cap, INTERN_MAX_LEN);
         assert_ne!(reused, INTERN_OVERFLOW_SENTINEL);
-    }
-
-    /// Concurrent `swap` and `set_model` against the same wrapper must
-    /// never crash or deadlock, and the final snapshot must be readable.
-    /// Before the fix, `set_model` released the state read lock between
-    /// mutating the inner and writing the snapshot — a parallel `swap`
-    /// could overwrite the snapshot with one from an older provider,
-    /// leaving `model_name()` referring to a replacement's `&'static`
-    /// literal while `cost_per_token()` was captured from a different
-    /// inner. The write-lock-spanning fix keeps the swap and the set-model
-    /// snapshot mutually exclusive.
-    ///
-    /// This is a stress test — it won't catch every possible race window,
-    /// but it reliably triggers the pre-fix bug and passes cleanly post-fix.
-    #[test]
-    fn set_model_and_swap_are_mutually_atomic() {
-        use std::sync::Arc as StdArc;
-        use std::thread;
-
-        let initial = StdArc::new(TestProvider::new(
-            "p-a",
-            "p-a",
-            (Decimal::ZERO, Decimal::ZERO),
-        ));
-        let wrapper = StdArc::new(SwappableLlmProvider::new(initial));
-
-        const ITERS: usize = 200;
-
-        let w1 = StdArc::clone(&wrapper);
-        let swapper = thread::spawn(move || {
-            for i in 0..ITERS {
-                let replacement = StdArc::new(TestProvider::new(
-                    if i % 2 == 0 { "p-even" } else { "p-odd" },
-                    if i % 2 == 0 { "p-even" } else { "p-odd" },
-                    (Decimal::ZERO, Decimal::ZERO),
-                ));
-                w1.swap(replacement);
-            }
-        });
-
-        let w2 = StdArc::clone(&wrapper);
-        let setter = thread::spawn(move || {
-            for i in 0..ITERS {
-                w2.set_model(&format!("override-{i}"))
-                    .expect("the test provider accepts every model name");
-            }
-        });
-
-        swapper.join().expect("swapper thread");
-        setter.join().expect("setter thread");
-
-        // Final invariant: the wrapper is still readable and its reported
-        // `model_name` is one of the literals the swapper inserted (the
-        // set_model path only ever updates `active_model_name`, not the
-        // configured `model_name`). A torn snapshot wouldn't necessarily
-        // corrupt the pointer, but a panic or deadlock under the old code
-        // would.
-        let configured = wrapper.model_name();
-        assert!(
-            matches!(configured, "p-a" | "p-even" | "p-odd"),
-            "configured model_name must come from a real swap: {configured}",
-        );
-        let _ = wrapper.active_model_name();
-        let _ = wrapper.cost_per_token();
     }
 }

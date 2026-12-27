@@ -5,31 +5,6 @@
 use super::*;
 use ironclaw_product_contracts::product_wire::RebornAutomationScreenReadsRequest;
 
-pub const AUTOMATION_PAUSE_CAPABILITY_ID: &str = "builtin.automation_pause";
-
-pub const AUTOMATION_PAUSE_CAPABILITY: ProductCapabilityDescriptor =
-    ProductCapabilityDescriptor::api_only(AUTOMATION_PAUSE_CAPABILITY_ID);
-
-pub const AUTOMATION_RUN_CAPABILITY_ID: &str = "builtin.automation_run";
-
-pub const AUTOMATION_RUN_CAPABILITY: ProductCapabilityDescriptor =
-    ProductCapabilityDescriptor::api_only(AUTOMATION_RUN_CAPABILITY_ID);
-
-pub const AUTOMATION_RESUME_CAPABILITY_ID: &str = "builtin.automation_resume";
-
-pub const AUTOMATION_RESUME_CAPABILITY: ProductCapabilityDescriptor =
-    ProductCapabilityDescriptor::api_only(AUTOMATION_RESUME_CAPABILITY_ID);
-
-pub const AUTOMATION_RENAME_CAPABILITY_ID: &str = "builtin.automation_rename";
-
-pub const AUTOMATION_RENAME_CAPABILITY: ProductCapabilityDescriptor =
-    ProductCapabilityDescriptor::api_only(AUTOMATION_RENAME_CAPABILITY_ID);
-
-pub const AUTOMATION_DELETE_CAPABILITY_ID: &str = "builtin.automation_delete";
-
-pub const AUTOMATION_DELETE_CAPABILITY: ProductCapabilityDescriptor =
-    ProductCapabilityDescriptor::api_only(AUTOMATION_DELETE_CAPABILITY_ID);
-
 pub const AUTOMATION_PAUSE_COMMAND_ID: &str = "automation.pause";
 
 pub const AUTOMATION_PAUSE_COMMAND: ProductSurfaceCommandDescriptor<

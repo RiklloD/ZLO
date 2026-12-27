@@ -405,16 +405,6 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
         decided_in: "WS6",
     },
     SameLayerEdge {
-        // The web-app subscription store rides the scoped-filesystem plane
-        // (per database.md), the same edge every persisting domain crate
-        // carries; both sit at the substrates layer by family rule.
-        crate_name: "ironclaw_web_app",
-        dependency_name: "ironclaw_filesystem",
-        layer: "substrates",
-        owner: "domains/",
-        decided_in: "web-app channel (2026-08-08)",
-    },
-    SameLayerEdge {
         crate_name: "ironclaw_attachments",
         dependency_name: "ironclaw_threads",
         layer: "substrates",
@@ -466,13 +456,6 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
     SameLayerEdge {
         crate_name: "ironclaw_event_streams",
         dependency_name: "ironclaw_event_projections",
-        layer: "substrates",
-        owner: "events/",
-        decided_in: "WS6",
-    },
-    SameLayerEdge {
-        crate_name: "ironclaw_event_streams",
-        dependency_name: "ironclaw_outbound",
         layer: "substrates",
         owner: "events/",
         decided_in: "WS6",
@@ -768,7 +751,7 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
 /// The target is fewer, and every wave that deletes one must lower this number
 /// in the same PR — the equality below refuses both growth *and* slack, so a
 /// forgotten decrement is red rather than banked as headroom.
-const SAME_LAYER_EDGE_BASELINE: usize = 83;
+const SAME_LAYER_EDGE_BASELINE: usize = 81;
 
 /// Sanity floors for the metadata walk. A gate that scans nothing must never
 /// read as success; these are deliberately far below the live values (✎ **65**

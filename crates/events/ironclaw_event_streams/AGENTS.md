@@ -17,8 +17,8 @@ and the one-way pipeline rule: [`../AGENTS.md`](../AGENTS.md).
 
 Keep this crate:
 
-- **above `ironclaw_event_projections` and `ironclaw_outbound`** — it consumes
-  projection DTOs and one outbound vocabulary type; it implements neither;
+- **above `ironclaw_event_projections`**: it consumes
+  projection DTOs and does not implement them;
 - **transport-neutral:** no Axum, WebSocket, SSE, Telegram, Slack,
   OpenAI/Responses, or channel framing — concrete transports adapt stream
   items elsewhere (`ironclaw_assistant` and the product tier);
@@ -44,9 +44,8 @@ host execution.
 
 ## Dependency boundary
 
-Internal deps (normal): `ironclaw_event_projections`, `ironclaw_host_api`
-(including turn vocabulary), `ironclaw_outbound` (the `ProjectionUpdateRef`
-type only). The `ironclaw_event_streams` `BoundaryRule` in
+Internal deps (normal): `ironclaw_event_projections` and `ironclaw_host_api`
+(including turn vocabulary). The `ironclaw_event_streams` `BoundaryRule` in
 `crates/app/ironclaw_architecture_tests/tests/reborn_dependency_boundaries.rs`
 forbids `ironclaw_event_log`, `ironclaw_event_store`, `ironclaw_filesystem`,
 and every transport/product/kernel crate — evidence is reachable only through

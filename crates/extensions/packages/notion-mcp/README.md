@@ -9,7 +9,7 @@ activation a discovered tool is an ordinary tool surface.
 - **Surfaces:** `[mcp]` hosted server (no static `[[tools]]`) + `[auth.notion]`
 - **Vendor (credential authority):** `notion`
 - **Runtime:** MCP loader (discovery owned by `ironclaw_extension_host`)
-- **Contents:** `manifest.toml`, `prompts/`, `schemas/`; embedded by `ironclaw_extension_support::packages::notion`
+- **Contents:** `manifest.toml`; embedded by `ironclaw_extension_support::packages::notion`
 - **Tests:** manifest projection — `cargo test -p ironclaw_extension_registry`; host-side discovery/registration — `cargo test -p ironclaw_extension_host`
 
 Family model and the package rules: `crates/extensions/AGENTS.md`.

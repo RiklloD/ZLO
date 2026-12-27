@@ -314,7 +314,7 @@ fn validate_handle_root(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SkillBundleContextSource, SkillBundleSource, build_skill_run_snapshot};
+    use crate::{SkillBundleSource, build_skill_run_snapshot};
     use ironclaw_filesystem::{CasExpectation, Entry, InMemoryBackend, RootFilesystem};
     use ironclaw_host_api::{
         ids::{AgentId, ProjectId, TenantId, UserId},
@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn extension_exposes_discoverable_context_from_only_configured_skill_roots() {
+    async fn extension_lists_bundles_from_only_configured_skill_roots() {
         let root = Arc::new(InMemoryBackend::default());
         write_file(
             &root,
@@ -459,32 +459,16 @@ mod tests {
         )
         .unwrap();
 
-        let context_source = SkillBundleContextSource::new(extension.bundle_source());
-        let candidates = context_source
-            .load_skill_context_candidates(&run_context().await)
+        let names = extension
+            .bundle_source()
+            .list_skill_bundles(&run_context().await)
             .await
-            .unwrap();
-        let snapshot = build_skill_run_snapshot(candidates).unwrap();
-        let entries = &snapshot.entries;
+            .unwrap()
+            .iter()
+            .map(|bundle| bundle.id().name().to_string())
+            .collect::<Vec<_>>();
 
-        assert_eq!(entries.len(), 2);
-        assert!(entries.iter().any(|entry| {
-            entry.name == "system-helper"
-                && entry.trust == SkillTrustLevel::Trusted
-                && entry.visibility == SkillVisibility::Visible
-                && entry.activation_state == SkillActivationState::Discoverable
-                && entry.prompt_content.is_none()
-                && entry.safe_description == "system helper description"
-        }));
-        assert!(entries.iter().any(|entry| {
-            entry.name == "user-helper"
-                && entry.trust == SkillTrustLevel::Trusted
-                && entry.visibility == SkillVisibility::Visible
-                && entry.activation_state == SkillActivationState::Discoverable
-                && entry.prompt_content.is_none()
-                && entry.safe_description == "user helper description"
-        }));
-        assert!(!entries.iter().any(|entry| entry.name == "workspace-helper"));
+        assert_eq!(names, ["system-helper", "user-helper"]);
     }
 
     #[tokio::test]

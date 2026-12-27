@@ -1,9 +1,8 @@
 //! Lightweight in-process change notifications keyed by [`ProcessId`].
 //!
-//! Waiters (`ProcessHost::await_result`, `ProcessHost::await_process`, and
-//! `ProcessSubscription::next`) hold an `Arc<Notify>` for the process they are
-//! watching while the registry holds only a `Weak<Notify>`, so idle memory
-//! stays at zero when nobody is waiting.
+//! Waiters (`ProcessHost::await_result`) hold an `Arc<Notify>` for the process
+//! they are watching while the registry holds only a `Weak<Notify>`, so idle
+//! memory stays at zero when nobody is waiting.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, Weak};

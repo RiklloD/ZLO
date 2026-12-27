@@ -14,10 +14,7 @@
 //!
 //! There is deliberately **no `unbound` field** on this context. A hook must
 //! not be able to opt back into observing background runs by inspecting a
-//! flag: observing background runs is what
-//! [`crate::registry::HookPointSpec::EventTriggered`] plus the
-//! `LoopCompleted` runtime event kind are for. That path is observer-only, so
-//! a background observation cannot start more background work.
+//! flag.
 //!
 //! Because unbound runs never reach here, [`AfterTurnHookContext::user_id`]
 //! is non-optional: an actorless run has no `AfterTurn` dispatch at all.

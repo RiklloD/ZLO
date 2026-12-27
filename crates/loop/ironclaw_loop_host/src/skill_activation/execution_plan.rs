@@ -8,7 +8,7 @@
 
 use ironclaw_loop_contracts::LoopRunContext;
 
-use crate::{SkillBundleId, SkillBundleSource, SkillSourceKind};
+use crate::{SkillBundleId, SkillSourceKind};
 
 use super::{
     SkillActivationMode as FirstPartySkillActivationMode, SkillActivationPlan,
@@ -19,8 +19,6 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebornSkillExecutionPlan {
     activations: Vec<RebornSkillActivation>,
-    rewritten_message: String,
-    feedback: Vec<String>,
     active_bundles: Vec<RebornSkillBundle>,
     first_party_plan: SkillActivationPlan,
     run_context: LoopRunContext,
@@ -29,14 +27,6 @@ pub struct RebornSkillExecutionPlan {
 impl RebornSkillExecutionPlan {
     pub fn activations(&self) -> &[RebornSkillActivation] {
         &self.activations
-    }
-
-    pub fn rewritten_message(&self) -> &str {
-        &self.rewritten_message
-    }
-
-    pub fn feedback(&self) -> &[String] {
-        &self.feedback
     }
 
     pub fn active_bundles(&self) -> &[RebornSkillBundle] {
@@ -154,10 +144,7 @@ impl RebornSkillAsset {
 }
 
 impl RebornSkillExecutionPlan {
-    pub fn from_first_party<S>(value: SkillExecutionPlan<S>) -> Self
-    where
-        S: SkillBundleSource + ?Sized,
-    {
+    pub fn from_first_party(value: SkillExecutionPlan) -> Self {
         let first_party_plan = value.activation_plan().clone();
         let active_bundles = first_party_plan
             .activated_bundles()
@@ -172,8 +159,6 @@ impl RebornSkillExecutionPlan {
                 .cloned()
                 .map(RebornSkillActivation::from)
                 .collect(),
-            rewritten_message: first_party_plan.selection.rewritten_message.clone(),
-            feedback: first_party_plan.selection.feedback.clone(),
             active_bundles,
             first_party_plan,
             run_context: value.run_context().clone(),

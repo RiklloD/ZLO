@@ -692,11 +692,6 @@ test("optimistic message opacity does not fade attached image previews", () => {
 
   assert.match(
     messageBubbleSource,
-    /images && images\.length > 0 && \([\s\S]*<img key=\{i\} src=\{src\} className="max-h-48 rounded-lg border border-iron-700 object-cover"/,
-    "inline image previews should render outside the optimistic text opacity wrapper",
-  );
-  assert.match(
-    messageBubbleSource,
     /attachments && attachments\.length > 0 && \([\s\S]*<AttachmentChip/,
     "attachment chips and thumbnails should render outside the optimistic text opacity wrapper",
   );

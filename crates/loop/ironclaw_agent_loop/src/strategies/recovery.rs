@@ -61,8 +61,7 @@ pub(crate) trait RecoveryStrategy: Send + Sync {
 }
 
 /// Sanitized, strategy-visible error summary text.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SanitizedStrategySummary(String);
 
 impl SanitizedStrategySummary {
@@ -89,28 +88,18 @@ impl SanitizedStrategySummary {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for SanitizedStrategySummary {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let summary = <String as serde::Deserialize>::deserialize(deserializer)?;
-        Self::new(summary).map_err(serde::de::Error::custom)
-    }
-}
-
 /// Sanitized capability error — the unified [`FailureKind`] plus a safe
 /// summary string. Strategies never see raw
 /// provider errors, host paths, or secrets; sanitization happens at the host
 /// port boundary before recovery strategy code runs.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CapabilityErrorSummary {
     pub(crate) kind: FailureKind,
     pub(crate) safe_summary: SanitizedStrategySummary,
 }
 
 /// Sanitized model error — class + safe summary.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelErrorSummary {
     pub(crate) class: ModelErrorClass,
     pub(crate) safe_summary: SanitizedStrategySummary,
@@ -118,10 +107,9 @@ pub(crate) struct ModelErrorSummary {
     pub(crate) next_fallback_index: Option<u32>,
 }
 
-/// Wire-stable model error classification.
+/// Model error classification.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModelErrorClass {
     /// Retryable model/provider failure such as timeout or temporary outage.
     Transient,
@@ -165,8 +153,7 @@ pub(crate) enum ModelErrorClass {
 ///   category drives a host-authored user explanation.
 /// - `Abort` — return `LoopExit::Failed { reason_kind: failure_kind }`.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case", tag = "outcome")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RecoveryOutcome {
     Retry {
         recovery: RecoveryStrategyState,
@@ -203,8 +190,7 @@ pub(crate) enum RecoveryOutcome {
 
 /// Where the executor should apply a retry outcome.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RetryScope {
     /// Retry only the capability call or model call that produced the error.
     Call,
@@ -745,8 +731,7 @@ fn availability_backoff_for(attempt: u32) -> BackoffDelayMs {
 
 /// Strategy hint about WHAT to alter on retry.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case", tag = "alteration")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RetryAlteration {
     /// Shrink context for the next attempt (e.g. on context-overflow).
     ShrinkContext,
@@ -767,17 +752,6 @@ pub(crate) struct BackoffDelayMs(u64);
 impl BackoffDelayMs {
     pub(crate) const MAX_DELAY_MS: u64 = 60_000;
 
-    pub(crate) fn new(delay_ms: u64) -> Result<Self, String> {
-        if delay_ms <= Self::MAX_DELAY_MS {
-            Ok(Self(delay_ms))
-        } else {
-            Err(format!(
-                "backoff delay {delay_ms}ms exceeds max {}ms",
-                Self::MAX_DELAY_MS
-            ))
-        }
-    }
-
     pub(crate) fn as_u64(self) -> u64 {
         self.0
     }
@@ -787,42 +761,9 @@ impl BackoffDelayMs {
     }
 }
 
-impl serde::Serialize for BackoffDelayMs {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_u64(self.0)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for BackoffDelayMs {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let delay_ms = <u64 as serde::Deserialize>::deserialize(deserializer)?;
-        Self::new(delay_ms).map_err(serde::de::Error::custom)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample_recovery() -> RecoveryStrategyState {
-        RecoveryStrategyState::with_attempts_for(RecoveryAttemptClass::ModelTransient, 2)
-    }
-
-    #[test]
-    fn sanitized_strategy_summary_serializes_as_string() {
-        let summary = SanitizedStrategySummary::new("provider unavailable").expect("valid");
-        let value = serde_json::to_value(&summary).expect("serialize");
-        assert_eq!(value, serde_json::json!("provider unavailable"));
-        let restored: SanitizedStrategySummary =
-            serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored.as_str(), "provider unavailable");
-    }
 
     #[test]
     fn sanitized_strategy_summary_rejects_unsafe_dynamic_values() {
@@ -830,241 +771,6 @@ mod tests {
         assert!(SanitizedStrategySummary::new("/Users/alice/.ssh/id_rsa").is_err());
         assert!(SanitizedStrategySummary::new("provider returned sk-live-secret").is_err());
         assert!(SanitizedStrategySummary::new("a".repeat(513)).is_err());
-    }
-
-    #[test]
-    fn sanitized_strategy_summary_validates_during_deserialization() {
-        for unsafe_summary in [
-            "",
-            "/Users/alice/.ssh/id_rsa",
-            "provider returned sk-live-secret",
-        ] {
-            let result = serde_json::from_value::<SanitizedStrategySummary>(serde_json::json!(
-                unsafe_summary
-            ));
-            assert!(result.is_err(), "accepted unsafe summary: {unsafe_summary}");
-        }
-
-        let oversized = "a".repeat(513);
-        let result =
-            serde_json::from_value::<SanitizedStrategySummary>(serde_json::json!(oversized));
-        assert!(result.is_err(), "accepted oversized summary");
-    }
-
-    #[test]
-    fn model_error_class_round_trips_snake_case() {
-        for (variant, wire) in [
-            (ModelErrorClass::Transient, "transient"),
-            (ModelErrorClass::ContextOverflow, "context_overflow"),
-            (ModelErrorClass::ContentFiltered, "content_filtered"),
-            (ModelErrorClass::InvalidOutput, "invalid_output"),
-            (ModelErrorClass::OutputTruncated, "output_truncated"),
-            (ModelErrorClass::Unavailable, "unavailable"),
-            (ModelErrorClass::Internal, "internal"),
-            (ModelErrorClass::StaleRequest, "stale_request"),
-            (ModelErrorClass::Unauthorized, "unauthorized"),
-            (ModelErrorClass::CheckpointRejected, "checkpoint_rejected"),
-            (
-                ModelErrorClass::TranscriptWriteFailed,
-                "transcript_write_failed",
-            ),
-        ] {
-            let value = serde_json::to_value(variant).expect("serialize");
-            assert_eq!(value, serde_json::json!(wire));
-            let restored: ModelErrorClass = serde_json::from_value(value).expect("deserialize");
-            assert_eq!(restored, variant);
-        }
-    }
-
-    #[test]
-    fn capability_error_summary_round_trips() {
-        let summary = CapabilityErrorSummary {
-            kind: FailureKind::Transient,
-            safe_summary: SanitizedStrategySummary::new("upstream timed out").expect("valid"),
-        };
-        let value = serde_json::to_value(&summary).expect("serialize");
-        assert_eq!(
-            value["safe_summary"],
-            serde_json::json!("upstream timed out")
-        );
-        let restored: CapabilityErrorSummary = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, summary);
-        assert_eq!(restored.safe_summary.as_str(), "upstream timed out");
-    }
-
-    #[test]
-    fn model_error_summary_round_trips() {
-        let summary = ModelErrorSummary {
-            class: ModelErrorClass::ContextOverflow,
-            safe_summary: SanitizedStrategySummary::new("context window exceeded").expect("valid"),
-            retry_after_ms: None,
-            next_fallback_index: None,
-        };
-        let value = serde_json::to_value(&summary).expect("serialize");
-        assert_eq!(
-            value["safe_summary"],
-            serde_json::json!("context window exceeded")
-        );
-        let restored: ModelErrorSummary = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, summary);
-        assert_eq!(restored.safe_summary.as_str(), "context window exceeded");
-    }
-
-    #[test]
-    fn retry_scope_round_trips_snake_case() {
-        for (variant, wire) in [
-            (RetryScope::Call, "call"),
-            (RetryScope::Iteration, "iteration"),
-        ] {
-            let value = serde_json::to_value(variant).expect("serialize");
-            assert_eq!(value, serde_json::json!(wire));
-            let restored: RetryScope = serde_json::from_value(value).expect("deserialize");
-            assert_eq!(restored, variant);
-        }
-    }
-
-    #[test]
-    fn backoff_delay_ms_accepts_bounded_values_and_serializes_as_number() {
-        let delay = BackoffDelayMs::new(250).expect("valid");
-        assert_eq!(delay.as_u64(), 250);
-        let value = serde_json::to_value(delay).expect("serialize");
-        assert_eq!(value, serde_json::json!(250));
-        let restored: BackoffDelayMs = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, delay);
-    }
-
-    #[test]
-    fn backoff_delay_ms_rejects_values_above_max() {
-        let too_large = BackoffDelayMs::MAX_DELAY_MS + 1;
-        assert!(BackoffDelayMs::new(too_large).is_err());
-        let result = serde_json::from_value::<BackoffDelayMs>(serde_json::json!(too_large));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn retry_alteration_shrink_context_round_trips() {
-        let alteration = RetryAlteration::ShrinkContext;
-        let value = serde_json::to_value(&alteration).expect("serialize");
-        let restored: RetryAlteration = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, alteration);
-    }
-
-    #[test]
-    fn retry_alteration_backoff_round_trips() {
-        let alteration = RetryAlteration::Backoff {
-            delay_ms: BackoffDelayMs::new(250).expect("valid"),
-        };
-        let value = serde_json::to_value(&alteration).expect("serialize");
-        assert_eq!(value["delay_ms"], serde_json::json!(250));
-        let restored: RetryAlteration = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, alteration);
-        match restored {
-            RetryAlteration::Backoff { delay_ms } => {
-                assert_eq!(delay_ms.as_u64(), 250)
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn retry_alteration_advance_fallback_round_trips() {
-        let alteration = RetryAlteration::AdvanceFallback { fallback_index: 2 };
-        let value = serde_json::to_value(&alteration).expect("serialize");
-        assert_eq!(value["fallback_index"], serde_json::json!(2));
-        let restored: RetryAlteration = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, alteration);
-    }
-
-    #[test]
-    fn retry_alteration_repair_invalid_model_output_round_trips() {
-        let alteration = RetryAlteration::RepairInvalidModelOutput;
-        let value = serde_json::to_value(&alteration).expect("serialize");
-        assert_eq!(
-            value,
-            serde_json::json!({"alteration": "repair_invalid_model_output"})
-        );
-        let restored: RetryAlteration = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, alteration);
-    }
-
-    #[test]
-    fn recovery_outcome_retry_carries_recovery_slot_and_optional_alteration() {
-        let outcome = RecoveryOutcome::Retry {
-            recovery: sample_recovery(),
-            scope: RetryScope::Call,
-            alter: Some(RetryAlteration::ShrinkContext),
-        };
-        let value = serde_json::to_value(&outcome).expect("serialize");
-        let restored: RecoveryOutcome = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, outcome);
-        match restored {
-            RecoveryOutcome::Retry {
-                recovery,
-                scope,
-                alter,
-            } => {
-                assert_eq!(recovery, sample_recovery());
-                assert_eq!(scope, RetryScope::Call);
-                assert_eq!(alter, Some(RetryAlteration::ShrinkContext));
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn recovery_outcome_tool_error_result_carries_recovery_slot() {
-        let outcome = RecoveryOutcome::ToolErrorResult {
-            recovery: sample_recovery(),
-        };
-        let value = serde_json::to_value(&outcome).expect("serialize");
-        let restored: RecoveryOutcome = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, outcome);
-        match restored {
-            RecoveryOutcome::ToolErrorResult { recovery } => {
-                assert_eq!(recovery, sample_recovery())
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn recovery_outcome_abort_carries_recovery_slot_and_failure_kind() {
-        let outcome = RecoveryOutcome::Abort {
-            recovery: sample_recovery(),
-            failure_kind: LoopFailureKind::NoProgressDetected,
-        };
-        let value = serde_json::to_value(&outcome).expect("serialize");
-        let restored: RecoveryOutcome = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, outcome);
-        match restored {
-            RecoveryOutcome::Abort {
-                recovery,
-                failure_kind,
-            } => {
-                assert_eq!(recovery, sample_recovery());
-                assert_eq!(failure_kind, LoopFailureKind::NoProgressDetected);
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn recovery_outcome_user_visible_terminal_round_trips_distinctly() {
-        let outcome = RecoveryOutcome::UserVisibleTerminal {
-            recovery: sample_recovery(),
-            failure_kind: LoopFailureKind::TranscriptWriteFailed,
-        };
-        let value = serde_json::to_value(&outcome).expect("serialize");
-        let restored: RecoveryOutcome = serde_json::from_value(value).expect("deserialize");
-
-        assert_eq!(restored, outcome);
-        assert!(matches!(
-            restored,
-            RecoveryOutcome::UserVisibleTerminal {
-                failure_kind: LoopFailureKind::TranscriptWriteFailed,
-                ..
-            }
-        ));
     }
 
     mod default_recovery_strategy {

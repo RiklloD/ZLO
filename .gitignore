@@ -33,6 +33,7 @@ target/
 # Python
 __pycache__/
 *.pyc
+*.egg-info/
 /tests/e2e/.venv/
 
 # Benchmark results (local runs, not committed)

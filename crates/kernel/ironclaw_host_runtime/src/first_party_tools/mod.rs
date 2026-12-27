@@ -80,10 +80,7 @@ pub use memory::{
 pub use outbound_deliver::OUTBOUND_DELIVER_CAPABILITY_ID;
 pub use plan_update::PLAN_UPDATE_CAPABILITY_ID;
 pub use reply_attachment::ATTACH_WORKSPACE_FILE_TO_REPLY_CAPABILITY_ID;
-pub use shell::{
-    ApprovalReason as ShellApprovalReason, SHELL_CAPABILITY_ID, ShellCommandClass,
-    classify_read_only_shell_command,
-};
+pub use shell::SHELL_CAPABILITY_ID;
 pub use skill_management::{
     SKILL_AUTO_ACTIVATE_SET_CAPABILITY_ID, SKILL_INSTALL_CAPABILITY_ID, SKILL_LIST_CAPABILITY_ID,
     SKILL_REMOVE_CAPABILITY_ID, SKILL_UPDATE_CAPABILITY_ID,

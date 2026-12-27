@@ -87,13 +87,6 @@ pub struct RigAdapter<M: CompletionModel> {
     model_name: String,
     input_cost: Decimal,
     output_cost: Decimal,
-    /// Prompt cache retention policy (Anthropic only).
-    /// When not `CacheRetention::None`, emits explicit `cache_control`
-    /// breakpoints (last tool via `additional_params.tools`, plus rig's
-    /// system/last-message markers under `Short`) and the top-level
-    /// automatic-caching marker — see `build_rig_request` and issue #6984.
-    /// Also controls the cost multiplier for cache-creation tokens.
-    cache_retention: CacheRetention,
     /// Parameter names that this provider does not support (e.g., `"temperature"`).
     /// These are stripped from requests before sending to avoid 400 errors.
     unsupported_params: HashSet<String>,
@@ -163,7 +156,6 @@ impl<M: CompletionModel> RigAdapter<M> {
             model_name: name,
             input_cost,
             output_cost,
-            cache_retention: CacheRetention::None,
             unsupported_params: HashSet::new(),
             default_additional_params: None,
             default_max_tokens: None,
@@ -246,15 +238,6 @@ impl<M: CompletionModel> RigAdapter<M> {
         }
         self.automatic_cache_retention = retention;
         self
-    }
-
-    /// The retention that prices cache writes/reads for this adapter.
-    fn priced_cache_retention(&self) -> CacheRetention {
-        if self.cache_retention != CacheRetention::None {
-            self.cache_retention
-        } else {
-            self.automatic_cache_retention
-        }
     }
 
     /// Select how tool parameter schemas are shaped for this protocol. See
@@ -344,27 +327,6 @@ impl<M: CompletionModel> RigAdapter<M> {
     /// provider's catalog.
     pub(crate) fn with_model_listing(mut self, endpoint: ModelsEndpoint) -> Self {
         self.models_endpoint = Some(endpoint);
-        self
-    }
-
-    /// Set Anthropic prompt cache retention policy.
-    ///
-    /// Controls both cache injection and cost tracking:
-    /// - `None` — no caching, no surcharge (1.0×).
-    /// - `Short` — 5-minute TTL via `{"type": "ephemeral"}`, 1.25× write surcharge.
-    /// - `Long` — 1-hour TTL via `{"type": "ephemeral", "ttl": "1h"}`, 2.0× write surcharge.
-    ///
-    /// Cache injection combines explicit breakpoints with Anthropic's
-    /// automatic caching: `build_rig_request` marks the last tool definition
-    /// (via `additional_params.tools`) and injects the top-level
-    /// `cache_control` field, while `Short` retention additionally enables
-    /// rig's typed system/last-message breakpoints at provider construction
-    /// (`create_anthropic_from_registry`). See issue #6984.
-    ///
-    /// If the configured model does not support caching (e.g. claude-2),
-    /// a warning is logged once at construction and caching is disabled.
-    pub fn with_cache_retention(mut self, retention: CacheRetention) -> Self {
-        self.cache_retention = effective_cache_retention(retention, &self.model_name);
         self
     }
 

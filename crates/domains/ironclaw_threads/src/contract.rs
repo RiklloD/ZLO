@@ -758,14 +758,6 @@ pub struct UpdateToolResultRecordRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateAssistantDraftRequest {
-    pub scope: ThreadScope,
-    pub thread_id: ThreadId,
-    pub message_id: ThreadMessageId,
-    pub content: MessageContent,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedactMessageRequest {
     pub scope: ThreadScope,
     pub thread_id: ThreadId,

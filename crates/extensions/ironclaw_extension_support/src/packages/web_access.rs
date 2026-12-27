@@ -1,5 +1,5 @@
 //! Web Access package — web search and page-content retrieval tools, no
-//! credentials. Assets: per-tool input/output JSON schemas and prompt docs (no
+//! credentials. Assets: per-tool input JSON schemas and prompt docs (no
 //! bundled WASM; dispatched via the web-access first-party executor).
 
 use std::borrow::Cow;
@@ -26,21 +26,9 @@ pub(super) fn bundle() -> PackageBundle {
                 ),
             ),
             bytes_asset(
-                "schemas/web-access/search.output.v1.json",
-                include_bytes!(
-                    "../../../packages/web-access/schemas/web-access/search.output.v1.json"
-                ),
-            ),
-            bytes_asset(
                 "schemas/web-access/get_content.input.v1.json",
                 include_bytes!(
                     "../../../packages/web-access/schemas/web-access/get_content.input.v1.json"
-                ),
-            ),
-            bytes_asset(
-                "schemas/web-access/get_content.output.v1.json",
-                include_bytes!(
-                    "../../../packages/web-access/schemas/web-access/get_content.output.v1.json"
                 ),
             ),
             bytes_asset(

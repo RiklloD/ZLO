@@ -28,7 +28,6 @@ use ironclaw_product_contracts::package_lifecycle::{
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 use toml::Value;
 
-use crate::ExtensionRemovalCleanupRequirement;
 use crate::product_extension_host_api_contract_registry;
 use crate::{
     NearAiMcpBootstrapConfig, NearAiMcpEndpoint, durable_product_auth_storage_enabled,
@@ -101,9 +100,6 @@ pub struct AvailableExtensionPackage {
     /// first-party/system trust and runtime claims.
     pub source: ManifestSource,
     pub package: ExtensionPackage,
-    /// Trusted host-catalog declarations for mandatory external cleanup before
-    /// local removal. Never inferred from manifest presentation metadata.
-    pub cleanup_requirements: Vec<ExtensionRemovalCleanupRequirement>,
     /// Surface kinds projected once from the manifest record at construction and
     /// cached here. Deliberately not re-derived in `summary()`: the projection
     /// (`product_adapter_sections`) needs the full `ExtensionManifestRecord`, and
@@ -888,7 +884,6 @@ fn bundled_extension_package(
         resolved_manifest: Arc::new(record.resolved().clone()),
         source: ManifestSource::HostBundled,
         package,
-        cleanup_requirements: Vec::new(),
         surface_kinds,
         channel_directions,
         channel_presentation,
@@ -1227,7 +1222,6 @@ where
         // upload -> restart trust laundering and registry provenance loss.
         source: stamp,
         package,
-        cleanup_requirements: Vec::new(),
         surface_kinds,
         channel_directions,
         channel_presentation,
@@ -2785,10 +2779,6 @@ credential_handle = "channel_ext_token"
             vec![CapabilitySurfaceKind::Channel],
             "filesystem-loaded external_channel manifest must project ExternalChannel surface kind"
         );
-        assert!(
-            package.cleanup_requirements.is_empty(),
-            "ExternalChannel presentation metadata must not infer host-owned cleanup"
-        );
     }
 
     #[derive(Default)]
@@ -2967,7 +2957,6 @@ output_schema_ref = "schemas/write.output.json"
             resolved_manifest,
             source: ManifestSource::HostBundled,
             package,
-            cleanup_requirements: Vec::new(),
             surface_kinds: Vec::new(),
             channel_directions: None,
             channel_presentation: None,

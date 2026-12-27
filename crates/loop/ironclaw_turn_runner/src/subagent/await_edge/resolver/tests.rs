@@ -172,10 +172,6 @@ impl ironclaw_loop_host::LoopCapabilityResultWriter for RecordingUpdateWriter {
 
 #[async_trait::async_trait]
 impl TurnCoordinator for RecordingResumeCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Ok(TurnRunId::new())
-    }
-
     async fn submit_turn(
         &self,
         _request: ironclaw_turns::SubmitTurnRequest,

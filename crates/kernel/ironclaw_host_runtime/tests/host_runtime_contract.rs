@@ -53,8 +53,8 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_runtime::{
     CancelReason, CancelRuntimeWorkRequest, CapabilitySurfaceVersion, DefaultHostRuntime,
-    HostRuntime, HostRuntimeError, IdempotencyKey, RuntimeBackendHealth, RuntimeStatusRequest,
-    RuntimeWorkId, SurfaceKind, VisibleCapabilityRequest,
+    HostRuntime, HostRuntimeError, IdempotencyKey, RuntimeBackendHealth, RuntimeWorkId,
+    SurfaceKind, VisibleCapabilityRequest,
 };
 use ironclaw_processes::{
     ProcessCancellationRegistry, ProcessInvocationError, ProcessInvocationRecord,
@@ -1568,34 +1568,7 @@ async fn default_runtime_repeated_invocations_are_not_deduped_by_host_runtime_re
 }
 
 #[tokio::test]
-async fn default_runtime_status_returns_default_when_no_run_state_attached() {
-    // Pins the no-run-state branch: callers must get an empty status rather
-    // than a panic or an Unavailable error.
-    let registry = Arc::new(ExtensionRegistry::new());
-    let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
-    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
-    let runtime = DefaultHostRuntime::new(
-        registry,
-        dispatcher,
-        authorizer,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-        local_test_runtime_policy(),
-    );
-
-    let context = execution_context_with_dispatch_grant();
-    let status = runtime
-        .runtime_status(RuntimeStatusRequest::new(
-            context.resource_scope,
-            context.correlation_id,
-        ))
-        .await
-        .unwrap();
-
-    assert!(status.active_work.is_empty());
-}
-
-#[tokio::test]
-async fn default_runtime_status_propagates_unavailable_on_invocation_state_error() {
+async fn default_runtime_cancel_propagates_unavailable_on_invocation_state_error() {
     // Parallel to the approval-lookup path: a records_for_scope outage must
     // surface as HostRuntimeError::Unavailable with a redacted reason, not
     // leak the underlying filesystem string.
@@ -1616,9 +1589,10 @@ async fn default_runtime_status_propagates_unavailable_on_invocation_state_error
 
     let context = execution_context_with_dispatch_grant();
     let error = runtime
-        .runtime_status(RuntimeStatusRequest::new(
+        .cancel_work(CancelRuntimeWorkRequest::new(
             context.resource_scope,
             context.correlation_id,
+            CancelReason::TurnCancelled,
         ))
         .await
         .expect_err("records_for_scope outage must surface as host runtime error");
@@ -1636,7 +1610,7 @@ async fn default_runtime_status_propagates_unavailable_on_invocation_state_error
 }
 
 #[tokio::test]
-async fn default_runtime_status_redacts_process_filesystem_errors() {
+async fn default_runtime_cancel_redacts_process_filesystem_errors() {
     let registry = Arc::new(ExtensionRegistry::new());
     let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
     let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
@@ -1673,9 +1647,10 @@ async fn default_runtime_status_redacts_process_filesystem_errors() {
 
     let context = execution_context_with_dispatch_grant();
     let error = runtime
-        .runtime_status(RuntimeStatusRequest::new(
+        .cancel_work(CancelRuntimeWorkRequest::new(
             context.resource_scope,
             context.correlation_id,
+            CancelReason::TurnCancelled,
         ))
         .await
         .expect_err("process records_for_scope outage must surface as host runtime error");
@@ -1693,10 +1668,7 @@ async fn default_runtime_status_redacts_process_filesystem_errors() {
 }
 
 #[tokio::test]
-async fn default_runtime_status_filters_to_running_records_only() {
-    // Pins the filter: completed/failed/blocked records must not appear in
-    // active_work. Surfacing terminal records as "active" would mislead
-    // upper services about which work to wait on.
+async fn default_runtime_cancel_skips_finished_invocations() {
     let registry = Arc::new(registry_with_echo_capability());
     let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
     let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
@@ -1739,19 +1711,16 @@ async fn default_runtime_status_filters_to_running_records_only() {
         .await
         .unwrap();
 
-    let status = runtime
-        .runtime_status(RuntimeStatusRequest::new(
+    let outcome = runtime
+        .cancel_work(CancelRuntimeWorkRequest::new(
             context.resource_scope.clone(),
             context.correlation_id,
+            CancelReason::TurnCancelled,
         ))
         .await
         .unwrap();
 
-    assert_eq!(status.active_work.len(), 1);
-    assert_eq!(
-        status.active_work[0].work_id,
-        RuntimeWorkId::Invocation(running_id)
-    );
+    assert_eq!(outcome.unsupported, [RuntimeWorkId::Invocation(running_id)]);
 }
 
 #[tokio::test]
@@ -1861,59 +1830,6 @@ async fn default_runtime_visible_surface_tracks_shared_registry_mutations() {
 }
 
 #[tokio::test]
-async fn default_runtime_status_reports_running_invocations_only() {
-    let registry = Arc::new(registry_with_echo_capability());
-    let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
-    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
-    let process_services = ProcessServices::in_memory();
-    let process_runtime = process_services.process_runtime();
-    let run_state = Arc::new(ProcessInvocationStore::new(Arc::clone(&process_runtime)));
-
-    let runtime = DefaultHostRuntime::new(
-        registry,
-        dispatcher,
-        authorizer,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-        local_test_runtime_policy(),
-    )
-    .with_invocation_state(run_state.clone());
-
-    let context = execution_context_with_dispatch_grant();
-    run_state
-        .start(process_invocation_start(
-            context.invocation_id,
-            context.resource_scope.clone(),
-        ))
-        .await
-        .unwrap();
-
-    let status = runtime
-        .runtime_status(RuntimeStatusRequest::new(
-            context.resource_scope.clone(),
-            context.correlation_id,
-        ))
-        .await
-        .unwrap();
-
-    assert_eq!(status.active_work.len(), 1);
-    assert_eq!(
-        status.active_work[0].work_id,
-        RuntimeWorkId::Invocation(context.invocation_id)
-    );
-    assert_eq!(status.active_work[0].capability_id, Some(capability_id()));
-    assert_eq!(status.active_work[0].runtime, Some(RuntimeKind::Wasm));
-    let second_worker = ProcessInvocationStore::new(process_runtime);
-    assert!(
-        second_worker
-            .records_for_scope(&context.resource_scope)
-            .await
-            .unwrap()
-            .is_empty(),
-        "fresh inline invocation state is local until its first durable edge"
-    );
-}
-
-#[tokio::test]
 async fn default_runtime_cancel_reports_running_invocations_as_unsupported() {
     let registry = Arc::new(registry_with_echo_capability());
     let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
@@ -2004,48 +1920,6 @@ async fn default_runtime_cancel_kills_running_processes_and_cancels_tokens() {
 }
 
 #[tokio::test]
-async fn default_runtime_status_includes_running_processes_from_process_store() {
-    let registry = Arc::new(registry_with_echo_capability());
-    let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
-    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
-    let process_store = Arc::new(ironclaw_processes::in_memory_backed_process_store());
-    let process_services = ProcessServices::new(
-        process_store.clone(),
-        Arc::new(ironclaw_processes::in_memory_backed_process_result_store()),
-    );
-    let runtime = DefaultHostRuntime::new(
-        registry,
-        dispatcher,
-        authorizer,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-        local_test_runtime_policy(),
-    )
-    .with_process_services(process_services);
-
-    let context = execution_context_with_dispatch_grant();
-    let process_id = ProcessId::new();
-    submit_capability_process(process_store.as_ref(), process_start(&context, process_id))
-        .await
-        .unwrap();
-
-    let status = runtime
-        .runtime_status(RuntimeStatusRequest::new(
-            context.resource_scope,
-            context.correlation_id,
-        ))
-        .await
-        .unwrap();
-
-    assert_eq!(status.active_work.len(), 1);
-    assert_eq!(
-        status.active_work[0].work_id,
-        RuntimeWorkId::Process(process_id)
-    );
-    assert_eq!(status.active_work[0].capability_id, Some(capability_id()));
-    assert_eq!(status.active_work[0].runtime, Some(RuntimeKind::Wasm));
-}
-
-#[tokio::test]
 async fn default_runtime_cancel_writes_killed_process_result_record() {
     let registry = Arc::new(registry_with_echo_capability());
     let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
@@ -2097,7 +1971,7 @@ async fn default_runtime_cancel_writes_killed_process_result_record() {
 }
 
 #[tokio::test]
-async fn default_runtime_status_does_not_duplicate_process_backed_invocations() {
+async fn default_runtime_cancel_does_not_duplicate_process_backed_invocations() {
     let registry = Arc::new(registry_with_echo_capability());
     let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
     let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
@@ -2130,19 +2004,17 @@ async fn default_runtime_status_does_not_duplicate_process_backed_invocations() 
         .await
         .unwrap();
 
-    let status = runtime
-        .runtime_status(RuntimeStatusRequest::new(
+    let outcome = runtime
+        .cancel_work(CancelRuntimeWorkRequest::new(
             context.resource_scope,
             context.correlation_id,
+            CancelReason::TurnCancelled,
         ))
         .await
         .unwrap();
 
-    assert_eq!(status.active_work.len(), 1);
-    assert_eq!(
-        status.active_work[0].work_id,
-        RuntimeWorkId::Process(process_id)
-    );
+    assert_eq!(outcome.cancelled, [RuntimeWorkId::Process(process_id)]);
+    assert!(outcome.unsupported.is_empty());
 }
 
 #[tokio::test]

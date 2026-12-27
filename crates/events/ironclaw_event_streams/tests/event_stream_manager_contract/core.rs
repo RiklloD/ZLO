@@ -108,47 +108,7 @@ async fn valid_cursor_emits_only_replayed_updates() {
 }
 
 #[tokio::test]
-async fn fetch_snapshot_returns_authorized_product_snapshot() {
-    let scope = projection_scope("thread-a");
-    let manager = manager(scope.clone());
-
-    let response = manager
-        .fetch_snapshot(fetch_request(scope))
-        .await
-        .expect("authorized fetch");
-
-    match response.snapshot {
-        ProductProjectionEnvelope::ThreadSnapshot(snapshot) => {
-            assert_eq!(snapshot.next_cursor, response.cursor);
-            assert_eq!(snapshot.timeline.entries.len(), 1);
-        }
-        other => panic!("expected thread snapshot, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn fetch_snapshot_uses_earliest_cursor_as_initial_rebase_baseline() {
-    let scope = projection_scope("thread-a");
-    let projection = Arc::new(InitialSnapshotRebaseProjectionService::new(scope.clone()));
-    let manager = EventStreamManager::new(
-        Arc::clone(&projection),
-        Arc::new(AllowAllProjectionAccessPolicy),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(NoExposureProjectionRedactionValidator),
-    );
-
-    let response = manager
-        .fetch_snapshot(fetch_request(scope))
-        .await
-        .expect("initial rebase falls forward to earliest snapshot");
-
-    assert_eq!(response.cursor.runtime, EventCursor::new(10));
-    assert_eq!(projection.calls(), vec![None, Some(EventCursor::new(4))]);
-}
-
-#[tokio::test]
-async fn fetch_snapshot_rejects_initial_rebase_cursor_scope_mismatch() {
+async fn initial_snapshot_rejects_initial_rebase_cursor_scope_mismatch() {
     let requested = projection_scope("thread-a");
     let foreign = projection_scope("thread-b");
     let projection = Arc::new(InitialSnapshotRebaseProjectionService::with_earliest_scope(
@@ -163,7 +123,7 @@ async fn fetch_snapshot_rejects_initial_rebase_cursor_scope_mismatch() {
     );
 
     let error = manager
-        .fetch_snapshot(fetch_request(requested))
+        .subscribe(subscribe_request(requested, None))
         .await
         .expect_err("foreign initial rebase cursor rejected");
 
@@ -177,81 +137,7 @@ async fn fetch_snapshot_rejects_initial_rebase_cursor_scope_mismatch() {
 }
 
 #[tokio::test]
-async fn fetch_snapshot_denied_before_projection_call() {
-    let scope = projection_scope("thread-a");
-    let projection = Arc::new(FakeProjectionService::new(scope.clone()));
-    let access = Arc::new(DenyingAccessPolicy::default());
-    let manager = EventStreamManager::new(
-        Arc::clone(&projection),
-        Arc::clone(&access),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(NoExposureProjectionRedactionValidator),
-    );
-
-    let error = manager
-        .fetch_snapshot(fetch_request(scope))
-        .await
-        .expect_err("access denial");
-
-    assert!(matches!(error, ProjectionStreamError::AccessDenied));
-    assert_eq!(access.calls(), 1);
-    assert_eq!(projection.calls(), Vec::<&'static str>::new());
-}
-
-#[tokio::test]
-async fn fetch_snapshot_rejects_actor_stream_user_mismatch_before_projection_call() {
-    let scope = projection_scope_for("tenant-a", "user-b", "thread-a");
-    let projection = Arc::new(FakeProjectionService::new(scope.clone()));
-    let manager = EventStreamManager::new(
-        Arc::clone(&projection),
-        Arc::new(AllowAllProjectionAccessPolicy),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(NoExposureProjectionRedactionValidator),
-    );
-
-    let error = manager
-        .fetch_snapshot(fetch_request(scope))
-        .await
-        .expect_err("actor cannot read another user's stream");
-
-    assert!(matches!(error, ProjectionStreamError::AccessDenied));
-    assert_eq!(projection.calls(), Vec::<&'static str>::new());
-}
-
-#[tokio::test]
-async fn fetch_snapshot_rejects_unsupported_view_target_before_projection_call() {
-    let scope = projection_scope("thread-a");
-    let projection = Arc::new(FakeProjectionService::new(scope.clone()));
-    let manager = EventStreamManager::new(
-        Arc::clone(&projection),
-        Arc::new(AllowAllProjectionAccessPolicy),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(NoExposureProjectionRedactionValidator),
-    );
-
-    let error = manager
-        .fetch_snapshot(ProjectionFetchRequest {
-            view: ProjectionViewClass::ProductMission,
-            target: ProjectionTarget::Mission {
-                mission_id: MissionId::new("mission-a").unwrap(),
-            },
-            ..fetch_request(scope)
-        })
-        .await
-        .expect_err("unsupported fetch target rejected before projection");
-
-    assert!(matches!(
-        error,
-        ProjectionStreamError::InvalidRequest { .. }
-    ));
-    assert_eq!(projection.calls(), Vec::<&'static str>::new());
-}
-
-#[tokio::test]
-async fn fetch_snapshot_rejects_projection_scope_mismatch() {
+async fn initial_snapshot_rejects_projection_scope_mismatch() {
     let requested = projection_scope("thread-a");
     let returned = projection_scope("thread-b");
     let manager = EventStreamManager::new(
@@ -263,7 +149,7 @@ async fn fetch_snapshot_rejects_projection_scope_mismatch() {
     );
 
     let error = manager
-        .fetch_snapshot(fetch_request(requested))
+        .subscribe(subscribe_request(requested, None))
         .await
         .expect_err("scope mismatch");
 
@@ -271,7 +157,7 @@ async fn fetch_snapshot_rejects_projection_scope_mismatch() {
 }
 
 #[tokio::test]
-async fn fetch_snapshot_rejects_projection_payload_thread_mismatch() {
+async fn initial_snapshot_rejects_projection_payload_thread_mismatch() {
     let requested = projection_scope("thread-a");
     let manager = EventStreamManager::new(
         Arc::new(PayloadThreadMismatchProjectionService),
@@ -282,7 +168,7 @@ async fn fetch_snapshot_rejects_projection_payload_thread_mismatch() {
     );
 
     let error = manager
-        .fetch_snapshot(fetch_request(requested))
+        .subscribe(subscribe_request(requested, None))
         .await
         .expect_err("foreign thread payload rejected");
 
@@ -290,7 +176,7 @@ async fn fetch_snapshot_rejects_projection_payload_thread_mismatch() {
 }
 
 #[tokio::test]
-async fn fetch_snapshot_rejects_capability_activity_thread_mismatch() {
+async fn initial_snapshot_rejects_capability_activity_thread_mismatch() {
     let requested = projection_scope("thread-a");
     let manager = EventStreamManager::new(
         Arc::new(ActivityThreadMismatchProjectionService),
@@ -301,80 +187,11 @@ async fn fetch_snapshot_rejects_capability_activity_thread_mismatch() {
     );
 
     let error = manager
-        .fetch_snapshot(fetch_request(requested))
+        .subscribe(subscribe_request(requested, None))
         .await
         .expect_err("foreign activity thread payload rejected");
 
     assert!(matches!(error, ProjectionStreamError::AccessDenied));
-}
-
-#[tokio::test]
-async fn fetch_snapshot_rejects_redaction_failure() {
-    let scope = projection_scope("thread-a");
-    let manager = EventStreamManager::new(
-        Arc::new(FakeProjectionService::new(scope.clone())),
-        Arc::new(AllowAllProjectionAccessPolicy),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(RejectSnapshotRedactionValidator),
-    );
-
-    let error = manager
-        .fetch_snapshot(fetch_request(scope))
-        .await
-        .expect_err("unsafe fetch snapshot rejected");
-
-    assert!(matches!(error, ProjectionStreamError::Redaction));
-}
-
-#[tokio::test]
-async fn fetch_snapshot_maps_projection_snapshot_errors() {
-    let scope = projection_scope("thread-a");
-    let rebase_requested = ProjectionCursor::for_scope(scope.clone(), EventCursor::new(99));
-    let rebase_earliest = ProjectionCursor::origin_for_scope(scope.clone());
-
-    for (projection_error, expected) in [
-        (
-            ProjectionError::InvalidRequest {
-                reason: "bad snapshot request",
-            },
-            ProjectionStreamError::InvalidRequest {
-                reason: "bad snapshot request",
-            },
-        ),
-        (
-            ProjectionError::Source {
-                operation: "projection snapshot failed",
-            },
-            ProjectionStreamError::Source,
-        ),
-        (
-            ProjectionError::RebaseRequired {
-                requested: Box::new(rebase_requested),
-                earliest: Box::new(rebase_earliest),
-            },
-            ProjectionStreamError::InvalidRequest {
-                reason: "projection rebase required outside subscribe flow",
-            },
-        ),
-    ] {
-        let manager = EventStreamManager::new(
-            Arc::new(FailingSnapshotProjectionService {
-                error: projection_error,
-            }),
-            Arc::new(AllowAllProjectionAccessPolicy),
-            Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-            Arc::new(InMemoryProjectionUpdateSource::new(8)),
-            Arc::new(NoExposureProjectionRedactionValidator),
-        );
-
-        let actual = manager
-            .fetch_snapshot(fetch_request(scope.clone()))
-            .await
-            .expect_err("snapshot error is mapped");
-
-        assert_same_error_kind(actual, expected);
-    }
 }
 
 /// The in-memory replay tails are a reconnect cache: they stay bounded by

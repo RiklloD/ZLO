@@ -193,7 +193,6 @@ them** (`trace_commons/src/contribution/mod.rs`, `capabilities/src/host/mod.rs`)
 | `critical_mutation_gate.py` (merge-queue) | **KEEP** | Result set must equal the mutant allowlist exactly; zero mutants for a named fn is an error |
 | `check-wasm-artifact-freshness.py`, `check-include-str-paths.sh`, `check-hermetic-env.sh`, hermetic runner family, `ws12_workflow_contracts.py`, `ws12_suite_shards.py`, `classify-test-scope.sh`, `package-feature-flags.sh` | **KEEP** | Each self-tested in CI; `ws12_workflow_contracts` is the meta-gate against silently-disconnected lanes |
 | `check-test-suite-boundaries.sh`, `check-version-bumps.sh` | **KEEP-FIX** | Gate in CI with **no self-test** (the only gate scripts in that state) |
-| `delta_lint.sh` | **DEMOTE** (status quo) | Opt-in, documented fail-open on base detection |
 | `quality_gate.sh` | **KEEP** | The local CI-parity gate; notably uses `--no-fail-fast` — the exact flag CI lacks |
 | `quality_gate_strict.sh` | **DELETE (done 2026-12-26)** | Zero references anywhere; superseded by `quality_gate.sh` |
 | `check-e2e-matrix-files.sh` | **DELETE — done in this PR** | Zero references; default target `.github/workflows/e2e.yml` was deleted with the v1 monolith (`b6da0272a8`) |

@@ -11,9 +11,9 @@
 //! runner").
 //!
 //! **Classification is not data and did not move.** The functions that decide
-//! *which* category a failure gets (`host_stage_unavailable_category`,
-//! `failure_lane`, the retry disposition) stay with the producer: they are typed
-//! on loop/agent-loop vocabulary that this crate must never depend on.
+//! *which* category a failure gets (`host_stage_unavailable_category`)
+//! stay with the producer: they are typed on loop/agent-loop vocabulary that
+//! this crate must never depend on.
 //!
 //! Adding a constant here obliges a matching arm in [`super::summary`];
 //! `tests/failure_category_summary_parity.rs` in this crate scans this file and
@@ -51,13 +51,10 @@ pub const CHECKPOINT_REJECTED_CATEGORY: &str = "checkpoint_rejected";
 /// Model-stage failures that are PERMANENT for an identical retry.
 ///
 /// These four kinds previously returned no category and fell through to
-/// `host_stage_unavailable_model`, which `is_auto_retriable_category` treats as
-/// a transient outage that re-drives cleanly. None of them can succeed on an
-/// identical retry — policy does not change between attempts and a malformed
-/// request stays malformed — so the run burned retries on a call that could not
+/// `host_stage_unavailable_model`, which reads as a transient outage. None of
+/// them can succeed on an identical retry (policy does not change between attempts and a malformed
+/// request stays malformed), so the run burned retries on a call that could not
 /// work and reported a generic host outage instead of the real cause.
-///
-/// Deliberately NOT in `is_auto_retriable_category`.
 pub const MODEL_STAGE_REQUEST_INVALID_CATEGORY: &str = "model_stage_request_invalid";
 /// Model-stage call refused by policy. Permanent; see
 /// [`MODEL_STAGE_REQUEST_INVALID_CATEGORY`].

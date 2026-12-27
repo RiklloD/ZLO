@@ -45,14 +45,10 @@ pub use period::{
 pub use resource_store::{BudgetGateStore, ResourceGovernorStore};
 pub use runtime_budget::GovernorRuntimeBudget;
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, Utc};
-use fs2::FileExt;
 
 use ironclaw_host_api::resource::ReservationStatus;
 pub use ironclaw_host_api::resource::{ResourceReceipt, ResourceReservation};
@@ -977,7 +973,7 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// Transactional storage primitive for [`PersistentResourceGovernor`].
+/// Transactional storage primitive for the governor snapshot.
 ///
 /// Implementations must keep the account-wide snapshot durably consistent
 /// under concurrent writers — typically via optimistic compare-and-swap
@@ -1002,616 +998,6 @@ pub trait ResourceGovernorStorePort: Send + Sync + 'static {
     where
         T: Send + 'static,
         F: FnOnce(&ResourceGovernorSnapshot) -> Result<T, ResourceError> + Send + 'static;
-}
-
-/// File-backed resource-governor store using a stable sidecar lock file around
-/// each load/update/atomic-rename transaction.
-#[derive(Debug, Clone)]
-pub struct JsonFileResourceGovernorStore {
-    path: PathBuf,
-}
-
-impl JsonFileResourceGovernorStore {
-    pub fn new(path: impl AsRef<Path>) -> Self {
-        Self {
-            path: path.as_ref().to_path_buf(),
-        }
-    }
-}
-
-impl ResourceGovernorStorePort for JsonFileResourceGovernorStore {
-    fn update<T, F>(&self, update: F) -> Result<T, ResourceError>
-    where
-        T: Send + 'static,
-        F: FnMut(&mut ResourceGovernorSnapshot) -> Result<T, ResourceError> + Send + 'static,
-    {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(storage_error)?;
-        }
-
-        let lock_path = lock_path_for(&self.path);
-        let lock_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
-            .map_err(storage_error)?;
-        lock_file.lock_exclusive().map_err(storage_error)?;
-
-        let result = update_file_snapshot(&self.path, update);
-        let unlock_result = lock_file.unlock().map_err(storage_error);
-        match (result, unlock_result) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-        }
-    }
-
-    fn inspect<T, F>(&self, inspect: F) -> Result<T, ResourceError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&ResourceGovernorSnapshot) -> Result<T, ResourceError> + Send + 'static,
-    {
-        let lock_path = lock_path_for(&self.path);
-        if let Some(parent) = lock_path.parent() {
-            std::fs::create_dir_all(parent).map_err(storage_error)?;
-        }
-        let lock_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
-            .map_err(storage_error)?;
-        lock_file.lock_shared().map_err(storage_error)?;
-
-        let result = read_file_snapshot(&self.path).and_then(|snapshot| inspect(&snapshot));
-        let unlock_result = lock_file.unlock().map_err(storage_error);
-        match (result, unlock_result) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-        }
-    }
-}
-
-fn lock_path_for(path: &Path) -> PathBuf {
-    let mut lock_path = path.as_os_str().to_owned();
-    lock_path.push(".lock");
-    PathBuf::from(lock_path)
-}
-
-fn temp_path_for(path: &Path) -> PathBuf {
-    let mut temp_path = path.as_os_str().to_owned();
-    temp_path.push(format!(".{}.tmp", ResourceReservationId::new()));
-    PathBuf::from(temp_path)
-}
-
-fn update_file_snapshot<T, F>(path: &Path, update: F) -> Result<T, ResourceError>
-where
-    F: FnOnce(&mut ResourceGovernorSnapshot) -> Result<T, ResourceError>,
-{
-    let mut snapshot = read_file_snapshot(path)?;
-    let value = update(&mut snapshot)?;
-    write_file_snapshot_atomically(path, &snapshot)?;
-    Ok(value)
-}
-
-fn read_file_snapshot(path: &Path) -> Result<ResourceGovernorSnapshot, ResourceError> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Ok(ResourceGovernorSnapshot::default());
-        }
-        Err(error) => return Err(storage_error(error)),
-    };
-    let mut contents = String::new();
-    file.read_to_string(&mut contents).map_err(storage_error)?;
-    if contents.trim().is_empty() {
-        Ok(ResourceGovernorSnapshot::default())
-    } else {
-        serde_json::from_str(&contents).map_err(snapshot_decode_error)
-    }
-}
-
-fn write_file_snapshot_atomically(
-    path: &Path,
-    snapshot: &ResourceGovernorSnapshot,
-) -> Result<(), ResourceError> {
-    let temp_path = temp_path_for(path);
-    let encoded = serde_json::to_vec_pretty(snapshot).map_err(storage_error)?;
-    let write_result = write_temp_snapshot(&temp_path, &encoded)
-        .and_then(|()| replace_file_atomically(&temp_path, path))
-        .and_then(|()| sync_parent_dir(path));
-    if write_result.is_err() {
-        // Temp-file cleanup; the write error is returned either way.
-        if let Err(cleanup_error) = std::fs::remove_file(&temp_path) {
-            tracing::debug!(
-                error = %cleanup_error,
-                "resource snapshot temp-file cleanup failed after a failed write"
-            );
-        }
-    }
-    write_result
-}
-
-fn write_temp_snapshot(temp_path: &Path, encoded: &[u8]) -> Result<(), ResourceError> {
-    let mut temp_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temp_path)
-        .map_err(storage_error)?;
-    temp_file.write_all(encoded).map_err(storage_error)?;
-    temp_file.write_all(b"\n").map_err(storage_error)?;
-    temp_file.sync_all().map_err(storage_error)
-}
-
-#[cfg(not(windows))]
-fn replace_file_atomically(temp_path: &Path, path: &Path) -> Result<(), ResourceError> {
-    std::fs::rename(temp_path, path).map_err(storage_error)
-}
-
-#[cfg(windows)]
-fn replace_file_atomically(temp_path: &Path, path: &Path) -> Result<(), ResourceError> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    };
-
-    let temp_path = path_to_nul_terminated_wide(temp_path)?;
-    let target_path = path_to_nul_terminated_wide(path)?;
-    // SAFETY: Both arguments are valid NUL-terminated UTF-16 buffers that live
-    // for the duration of the call. The temp file lives beside the target, so
-    // MoveFileExW performs an atomic same-volume replacement when the target
-    // already exists instead of failing like std::fs::rename on Windows.
-    let moved = unsafe {
-        MoveFileExW(
-            temp_path.as_ptr(),
-            target_path.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if moved == 0 {
-        Err(storage_error(std::io::Error::last_os_error()))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-fn path_to_nul_terminated_wide(path: &Path) -> Result<Vec<u16>, ResourceError> {
-    use std::os::windows::ffi::OsStrExt;
-
-    let absolute = std::path::absolute(path).map_err(storage_error)?;
-    let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
-    if wide.contains(&0) {
-        return Err(ResourceError::Storage {
-            reason: "path contains an interior NUL byte".to_string(),
-        });
-    }
-
-    normalize_windows_path_separators(&mut wide);
-    if !has_windows_namespace_prefix(&wide) {
-        wide = verbatim_windows_path(wide);
-    }
-    wide.push(0);
-    Ok(wide)
-}
-
-#[cfg(windows)]
-fn has_windows_namespace_prefix(wide: &[u16]) -> bool {
-    wide.len() >= 4
-        && is_windows_path_separator(wide[0])
-        && is_windows_path_separator(wide[1])
-        && (wide[2] == b'?' as u16 || wide[2] == b'.' as u16)
-        && is_windows_path_separator(wide[3])
-}
-
-#[cfg(windows)]
-fn normalize_windows_path_separators(wide: &mut [u16]) {
-    for code_unit in wide {
-        if *code_unit == b'/' as u16 {
-            *code_unit = b'\\' as u16;
-        }
-    }
-}
-
-#[cfg(windows)]
-fn verbatim_windows_path(wide: Vec<u16>) -> Vec<u16> {
-    if wide.len() >= 2 && is_windows_path_separator(wide[0]) && is_windows_path_separator(wide[1]) {
-        let mut prefixed = wide_literal(r"\\?\UNC\");
-        prefixed.extend_from_slice(&wide[2..]);
-        prefixed
-    } else if wide.len() >= 3 && wide[1] == b':' as u16 && is_windows_path_separator(wide[2]) {
-        let mut prefixed = wide_literal(r"\\?\");
-        prefixed.extend_from_slice(&wide);
-        prefixed
-    } else {
-        wide
-    }
-}
-
-#[cfg(windows)]
-fn wide_literal(value: &str) -> Vec<u16> {
-    value.encode_utf16().collect()
-}
-
-#[cfg(windows)]
-fn is_windows_path_separator(code_unit: u16) -> bool {
-    code_unit == b'\\' as u16 || code_unit == b'/' as u16
-}
-
-fn sync_parent_dir(path: &Path) -> Result<(), ResourceError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    normalize_parent_dir_sync_result(File::open(parent).and_then(|dir| dir.sync_all()))
-}
-
-fn normalize_parent_dir_sync_result(result: std::io::Result<()>) -> Result<(), ResourceError> {
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) if is_unsupported_parent_dir_sync_error(&error) => Ok(()),
-        Err(error) => Err(storage_error(error)),
-    }
-}
-
-#[cfg(windows)]
-fn is_unsupported_parent_dir_sync_error(error: &std::io::Error) -> bool {
-    const ERROR_INVALID_FUNCTION: i32 = 1;
-    const ERROR_ACCESS_DENIED: i32 = 5;
-    matches!(
-        error.kind(),
-        ErrorKind::Unsupported | ErrorKind::PermissionDenied
-    ) || matches!(
-        error.raw_os_error(),
-        Some(ERROR_INVALID_FUNCTION) | Some(ERROR_ACCESS_DENIED)
-    )
-}
-
-#[cfg(not(windows))]
-fn is_unsupported_parent_dir_sync_error(error: &std::io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::Unsupported)
-}
-
-pub(crate) fn storage_error(error: impl std::fmt::Display) -> ResourceError {
-    ResourceError::Storage {
-        reason: error.to_string(),
-    }
-}
-
-pub(crate) fn snapshot_decode_error(error: impl std::fmt::Display) -> ResourceError {
-    ResourceError::Storage {
-        reason: format!("malformed resource governor snapshot: {error}"),
-    }
-}
-
-/// Durable resource governor backed by a transactional [`ResourceGovernorStorePort`].
-#[derive(Debug)]
-pub struct PersistentResourceGovernor<S>
-where
-    S: ResourceGovernorStorePort,
-{
-    store: S,
-    clock: Arc<dyn Clock>,
-    unlimited_fast_path: bool,
-    unlimited_state: Mutex<UnlimitedFastPathState>,
-    /// Optional sink that receives `BudgetEvent`s as reservations,
-    /// reconciliations, warnings, and denials happen. Wired by
-    /// composition; defaults to [`NoOpBudgetEventSink`] so the
-    /// governor stays usable without observability (parity with
-    /// [`InMemoryResourceGovernor::with_event_sink`]).
-    event_sink: Arc<dyn BudgetEventSink>,
-}
-
-impl<S> PersistentResourceGovernor<S>
-where
-    S: ResourceGovernorStorePort,
-{
-    pub fn new(store: S) -> Self {
-        Self {
-            store,
-            clock: Arc::new(SystemClock),
-            unlimited_fast_path: false,
-            unlimited_state: Mutex::new(UnlimitedFastPathState::default()),
-            event_sink: Arc::new(NoOpBudgetEventSink),
-        }
-    }
-
-    /// Construct with a custom clock. The clock is only consulted on
-    /// mutating operations; if you replace it after construction, in-flight
-    /// reservations keep their original anchors.
-    pub fn with_clock(store: S, clock: Arc<dyn Clock>) -> Self {
-        Self {
-            store,
-            clock,
-            unlimited_fast_path: false,
-            unlimited_state: Mutex::new(UnlimitedFastPathState::default()),
-            event_sink: Arc::new(NoOpBudgetEventSink),
-        }
-    }
-
-    /// Keep unlimited/no-quota reservation bookkeeping process-local.
-    ///
-    /// When no finite resource limits are configured, the persistent governor
-    /// does not need durable snapshot writes to enforce limits. This opt-in
-    /// path preserves same-process reservation lifecycle checks while avoiding
-    /// synchronous writes on reserve/reconcile/release. As soon as any finite
-    /// limit is present in the durable snapshot, new reservations use the
-    /// durable path again.
-    ///
-    /// # Security warning
-    ///
-    /// This is an **explicit single-process opt-in**. When enabled,
-    /// reservation bookkeeping is kept in a process-local mutex and is NOT
-    /// written durably on every mutation. Two `PersistentResourceGovernor`
-    /// instances sharing the same store can therefore double-reserve against
-    /// each other: each tracks its own local view and neither sees the other's
-    /// active reservations. Callers that require cross-instance reservation
-    /// safety must NOT enable this path — the default (`false`) always
-    /// persists through the store. Only enable this when exactly one governor
-    /// instance will ever touch the store.
-    pub fn with_unlimited_fast_path(mut self) -> Self {
-        self.unlimited_fast_path = true;
-        self
-    }
-
-    /// Plug in an audit/SSE sink. Every `reserve`, `reconcile`,
-    /// `release`, warning, and approval/denial emits a [`BudgetEvent`]
-    /// to this sink (parity with
-    /// [`InMemoryResourceGovernor::with_event_sink`]). Calls are
-    /// best-effort and synchronous; sinks must be cheap (forward to a
-    /// `broadcast` channel for SSE).
-    pub fn with_event_sink(mut self, sink: Arc<dyn BudgetEventSink>) -> Self {
-        self.event_sink = sink;
-        self
-    }
-
-    pub fn try_set_limit(
-        &self,
-        account: ResourceAccount,
-        limits: ResourceLimits,
-    ) -> Result<(), ResourceError> {
-        let now = self.clock.now();
-        // Clone per invocation: the store may re-run this closure on a CAS
-        // retry, so it must not move `account`/`limits`/`local_state` out of
-        // its capture.
-        if self.unlimited_fast_path {
-            let mut local = self.lock_unlimited_state()?;
-            let local_state = local.state.clone();
-            let local_initialized = local.initialized;
-            let setting_finite_limit = !limits.is_unlimited();
-            let local_account = account.clone();
-            let local_limits = limits.clone();
-            let updated_state = self.store.update(move |snapshot| {
-                if local_initialized
-                    && setting_finite_limit
-                    && !resource_state_has_finite_limits(&snapshot.state)
-                {
-                    merge_unlimited_fast_path_state(&mut snapshot.state, &local_state);
-                }
-                set_limit_in_state(&mut snapshot.state, account.clone(), limits.clone(), now);
-                Ok(snapshot.state.clone())
-            })?;
-            if resource_state_has_finite_limits(&updated_state) {
-                local.state = updated_state;
-            } else if local_initialized {
-                set_limit_in_state(&mut local.state, local_account, local_limits, now);
-            } else {
-                local.state = sanitized_unlimited_fast_path_state(updated_state);
-            };
-            local.initialized = true;
-            return Ok(());
-        }
-        self.store.update(move |snapshot| {
-            set_limit_in_state(&mut snapshot.state, account.clone(), limits.clone(), now);
-            Ok(())
-        })
-    }
-
-    pub fn reserved_for(&self, account: &ResourceAccount) -> Result<ResourceTally, ResourceError> {
-        let account = account.clone();
-        let now = self.clock.now();
-        self.update_active_state(move |state| {
-            advance_period_if_rolled_over(state, &account, now);
-            Ok(state
-                .reserved_by_account
-                .get(&account)
-                .cloned()
-                .unwrap_or_default())
-        })
-    }
-
-    pub fn usage_for(&self, account: &ResourceAccount) -> Result<ResourceTally, ResourceError> {
-        let account = account.clone();
-        let now = self.clock.now();
-        self.update_active_state(move |state| {
-            advance_period_if_rolled_over(state, &account, now);
-            Ok(state
-                .usage_by_account
-                .get(&account)
-                .cloned()
-                .unwrap_or_default())
-        })
-    }
-
-    fn unlimited_fast_path_seed(&self) -> Result<Option<ResourceState>, ResourceError> {
-        if !self.unlimited_fast_path {
-            return Ok(None);
-        }
-        self.store.inspect(|snapshot| {
-            if resource_state_has_finite_limits(&snapshot.state) {
-                Ok(None)
-            } else {
-                Ok(Some(sanitized_unlimited_fast_path_state(
-                    snapshot.state.clone(),
-                )))
-            }
-        })
-    }
-
-    /// `update` is `FnMut`, not `FnOnce`: when the fast path is inactive this
-    /// forwards straight into `ResourceGovernorStorePort::update`, which may
-    /// re-run the closure on a CAS retry. Callers must clone captures rather
-    /// than move them out (see `ResourceGovernorStorePort::update` docs).
-    fn update_active_state<T, F>(&self, mut update: F) -> Result<T, ResourceError>
-    where
-        T: Send + 'static,
-        F: FnMut(&mut ResourceState) -> Result<T, ResourceError> + Send + 'static,
-    {
-        if let Some(seed) = self.unlimited_fast_path_seed()? {
-            let mut local = self.lock_unlimited_state()?;
-            if !local.initialized {
-                local.state = seed;
-                local.initialized = true;
-            }
-            return update(&mut local.state);
-        }
-        self.store
-            .update(move |snapshot| update(&mut snapshot.state))
-    }
-
-    /// `durable_close` is `FnMut` for the same CAS-retry reason as
-    /// `update_active_state`; `local_close` runs at most once against the
-    /// process-local fast-path state so it stays `FnOnce`.
-    fn close_fast_path_or_durable<T, L, D>(
-        &self,
-        local_close: L,
-        durable_close: D,
-    ) -> Result<T, ResourceError>
-    where
-        T: Send + 'static,
-        L: FnOnce(&mut ResourceState) -> Result<T, ResourceError>,
-        D: FnMut(&mut ResourceGovernorSnapshot) -> Result<T, ResourceError> + Send + 'static,
-    {
-        if let Some(seed) = self.unlimited_fast_path_seed()? {
-            let mut local = self.lock_unlimited_state()?;
-            if !local.initialized {
-                local.state = seed;
-                local.initialized = true;
-            }
-            match local_close(&mut local.state) {
-                Ok(value) => return Ok(value),
-                Err(ResourceError::UnknownReservation { .. }) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        self.store.update(durable_close)
-    }
-
-    fn lock_unlimited_state(
-        &self,
-    ) -> Result<MutexGuard<'_, UnlimitedFastPathState>, ResourceError> {
-        self.unlimited_state
-            .lock()
-            .map_err(|_| ResourceError::Storage {
-                reason: "resource governor unlimited fast-path state lock poisoned".to_string(),
-            })
-    }
-}
-
-impl<S> ResourceGovernor for PersistentResourceGovernor<S>
-where
-    S: ResourceGovernorStorePort,
-{
-    fn set_limit(
-        &self,
-        account: ResourceAccount,
-        limits: ResourceLimits,
-    ) -> Result<(), ResourceError> {
-        let now = self.clock.now();
-        let outcome = self.try_set_limit(account.clone(), limits);
-        if outcome.is_ok() {
-            self.event_sink
-                .emit(BudgetEvent::LimitChanged { account, at: now });
-        }
-        outcome
-    }
-
-    fn reserve_with_outcome(
-        &self,
-        scope: ResourceScope,
-        estimate: ResourceEstimate,
-    ) -> Result<ReservationOutcome, ResourceError> {
-        self.reserve_with_id_and_outcome(scope, estimate, ResourceReservationId::new())
-    }
-
-    fn reserve_with_id_and_outcome(
-        &self,
-        scope: ResourceScope,
-        estimate: ResourceEstimate,
-        reservation_id: ResourceReservationId,
-    ) -> Result<ReservationOutcome, ResourceError> {
-        let now = self.clock.now();
-        // Clone per invocation: this closure may be re-run on a CAS retry.
-        let result = self.update_active_state(move |state| {
-            reserve_with_outcome_in_state(
-                state,
-                scope.clone(),
-                estimate.clone(),
-                reservation_id,
-                now,
-            )
-        });
-        emit_reserve_events(self.event_sink.as_ref(), &result, now);
-        result
-    }
-
-    fn reconcile(
-        &self,
-        reservation_id: ResourceReservationId,
-        actual: ResourceUsage,
-    ) -> Result<ResourceReceipt, ResourceError> {
-        let now = self.clock.now();
-        // Clone per invocation: the durable closure may be re-run on a CAS
-        // retry, so it must not move `actual` out of its capture.
-        let local_actual = actual.clone();
-        let result = self.close_fast_path_or_durable(
-            move |state| reconcile_in_state(state, reservation_id, local_actual, now),
-            move |snapshot| {
-                reconcile_in_state(&mut snapshot.state, reservation_id, actual.clone(), now)
-            },
-        );
-        if let Ok(receipt) = &result {
-            self.event_sink.emit(BudgetEvent::Reconciled {
-                account: most_specific_account(&receipt.scope),
-                receipt: receipt.clone(),
-                at: now,
-            });
-        }
-        result
-    }
-
-    fn validate_reservation(&self, reservation: &ResourceReservation) -> Result<(), ResourceError> {
-        let reservation = reservation.clone();
-        self.update_active_state(move |state| validate_reservation_in_state(state, &reservation))
-    }
-
-    fn release(
-        &self,
-        reservation_id: ResourceReservationId,
-    ) -> Result<ResourceReceipt, ResourceError> {
-        let now = self.clock.now();
-        let result = self.close_fast_path_or_durable(
-            move |state| release_in_state(state, reservation_id, now),
-            move |snapshot| release_in_state(&mut snapshot.state, reservation_id, now),
-        );
-        if let Ok(receipt) = &result {
-            self.event_sink.emit(BudgetEvent::Released {
-                account: most_specific_account(&receipt.scope),
-                receipt: receipt.clone(),
-                at: now,
-            });
-        }
-        result
-    }
-
-    fn account_snapshot(
-        &self,
-        account: &ResourceAccount,
-    ) -> Result<Option<AccountSnapshot>, ResourceError> {
-        let account = account.clone();
-        let now = self.clock.now();
-        self.update_active_state(move |state| Ok(account_snapshot_in_state(state, &account, now)))
-    }
 }
 
 /// In-memory governor used by early Reborn contract tests.
@@ -1650,46 +1036,6 @@ pub(crate) struct ResourceState {
     /// `ResourceLimits::period` on each mutation; v1 snapshots that lack
     /// this field migrate transparently.
     pub(crate) period_anchors: HashMap<ResourceAccount, DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-struct UnlimitedFastPathState {
-    state: ResourceState,
-    initialized: bool,
-}
-
-pub(crate) fn resource_state_has_finite_limits(state: &ResourceState) -> bool {
-    state.limits.values().any(|limits| !limits.is_unlimited())
-}
-
-fn sanitized_unlimited_fast_path_state(mut state: ResourceState) -> ResourceState {
-    state.reserved_by_account.clear();
-    state.usage_by_account.clear();
-    state.reservations.clear();
-    state
-}
-
-fn merge_unlimited_fast_path_state(target: &mut ResourceState, local: &ResourceState) {
-    for (account, tally) in &local.reserved_by_account {
-        target
-            .reserved_by_account
-            .entry(account.clone())
-            .or_default()
-            .add_assign(tally);
-    }
-    for (account, tally) in &local.usage_by_account {
-        target
-            .usage_by_account
-            .entry(account.clone())
-            .or_default()
-            .add_assign(tally);
-    }
-    for (id, record) in &local.reservations {
-        target.reservations.insert(*id, record.clone());
-    }
-    for (account, anchor) in &local.period_anchors {
-        target.period_anchors.insert(account.clone(), *anchor);
-    }
 }
 
 /// Snapshot of accumulated period-scoped spend + reserved.
@@ -2914,6 +2260,86 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_loads_every_accepted_schema_as_the_current_one() {
+        let state = serde_json::json!({
+            "limits": [],
+            "reserved_by_account": [],
+            "usage_by_account": [],
+            "reservations": []
+        });
+        for (case, snapshot) in [
+            ("unversioned", serde_json::json!({ "state": state })),
+            (
+                "v1",
+                serde_json::json!({ "schema_version": 1, "state": state }),
+            ),
+        ] {
+            let loaded: ResourceGovernorSnapshot = serde_json::from_value(snapshot).expect(case);
+            assert_eq!(
+                serde_json::to_value(&loaded).expect(case)["schema_version"],
+                serde_json::json!(3),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_rejects_shapes_it_does_not_know() {
+        let scope = ResourceScope {
+            tenant_id: TenantId::new("tenant1").expect("tenant"),
+            user_id: UserId::new("user1").expect("user"),
+            ..ResourceScope::system()
+        };
+        let account = ResourceAccount::tenant(scope.tenant_id.clone());
+        let id = ResourceReservationId::new();
+        let now = Utc::now();
+        let mut snapshot = ResourceGovernorSnapshot::default();
+        set_limit_in_state(&mut snapshot.state, account, ResourceLimits::default(), now);
+        reserve_with_outcome_in_state(
+            &mut snapshot.state,
+            scope,
+            ResourceEstimate::default(),
+            id,
+            now,
+        )
+        .expect("reserve");
+        reconcile_in_state(&mut snapshot.state, id, ResourceUsage::default(), now)
+            .expect("reconcile");
+        let valid = serde_json::to_value(&snapshot).expect("serialize");
+        serde_json::from_value::<ResourceGovernorSnapshot>(valid.clone()).expect("valid");
+
+        for parent in [
+            "",
+            "/state/limits/0/1",
+            "/state/reservations/0/1/reservation/scope",
+            "/state/reservations/0/1/reservation/estimate",
+            "/state/reservations/0/1/actual",
+        ] {
+            let mut broken = valid.clone();
+            broken.pointer_mut(parent).expect(parent)["unexpected"] = serde_json::json!(true);
+            let error = serde_json::from_value::<ResourceGovernorSnapshot>(broken)
+                .expect_err(parent)
+                .to_string();
+            assert!(error.contains("unknown field"), "{parent}: {error}");
+        }
+
+        let mut newer = valid;
+        newer["schema_version"] = serde_json::json!(999);
+        for (snapshot, expected) in [
+            (serde_json::json!({ "schema_version": 1 }), "missing field"),
+            (
+                newer,
+                "unsupported resource governor snapshot schema version 999",
+            ),
+        ] {
+            let error = serde_json::from_value::<ResourceGovernorSnapshot>(snapshot)
+                .expect_err(expected)
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
     fn resource_value_decimal_uses_stable_string_json() {
         let value = ResourceValue::Decimal(Decimal::new(125, 2));
         let encoded = serde_json::to_value(&value).unwrap();
@@ -3002,26 +2428,5 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(limits_without_usd.max_usd, None);
-    }
-
-    #[test]
-    fn atomic_snapshot_replace_overwrites_existing_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("resources.json");
-        let temp_path = temp_path_for(&path);
-        std::fs::write(&path, b"old").unwrap();
-        write_temp_snapshot(&temp_path, b"new").unwrap();
-
-        replace_file_atomically(&temp_path, &path).unwrap();
-
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
-        assert!(!temp_path.exists());
-    }
-
-    #[test]
-    fn unsupported_parent_directory_sync_is_best_effort() {
-        let error = std::io::Error::new(ErrorKind::Unsupported, "directory sync unsupported");
-
-        assert!(normalize_parent_dir_sync_result(Err(error)).is_ok());
     }
 }

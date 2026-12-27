@@ -252,7 +252,7 @@ impl Authorized {
     }
 
     /// Whether the witness has outlived its facts. `dispatch()` after this must
-    /// fail closed with `HostFailure::Permanent` (§5.3.2).
+    /// fail closed (§5.3.2).
     pub fn is_expired(&self, now: Timestamp) -> bool {
         now > self.deadline
     }

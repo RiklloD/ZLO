@@ -84,13 +84,6 @@ class ChangedCoverageWorkflowTests(unittest.TestCase):
             gate_step,
             "thresholds come from the reviewed manifest, not a workflow override",
         )
-        self.assertRegex(
-            workflow,
-            re.compile(
-                r"- name: Post sticky coverage comment\n"
-                r"\s+if: .*always\(\).*github\.event_name == 'pull_request'",
-            ),
-        )
 
     def test_workflow_wires_the_base_coverage_lookup_it_needs(self):
         """The subtraction is inert unless CI can actually reach the artifact.

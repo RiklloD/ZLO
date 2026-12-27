@@ -1,27 +1,6 @@
 use super::*;
 
 #[tokio::test]
-async fn unsupported_view_target_returns_invalid_request() {
-    let scope = projection_scope("thread-a");
-    let manager = manager(scope.clone());
-    let error = manager
-        .subscribe(ProjectionSubscribeRequest {
-            view: ProjectionViewClass::ProductMission,
-            target: ProjectionTarget::Mission {
-                mission_id: MissionId::new("mission-a").unwrap(),
-            },
-            ..subscribe_request(scope, None)
-        })
-        .await
-        .expect_err("unsupported first-slice view");
-
-    assert!(matches!(
-        error,
-        ProjectionStreamError::InvalidRequest { .. }
-    ));
-}
-
-#[tokio::test]
 async fn zero_subscription_buffer_capacity_is_clamped_to_one() {
     let scope = projection_scope("thread-a");
     let manager = manager(scope.clone());

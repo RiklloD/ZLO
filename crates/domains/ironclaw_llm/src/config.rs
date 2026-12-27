@@ -313,16 +313,6 @@ pub const POOL_IDLE_TIMEOUT_SECS: u64 = 90;
 /// request/response round-trips, so they use a tighter budget than a model call.
 pub const AUXILIARY_REQUEST_TIMEOUT_SECS: u64 = 30;
 
-/// Request timeout for audio transcription calls. Transcription has a longer
-/// budget than the short auxiliary calls because large audio uploads need more
-/// time to complete.
-pub const TRANSCRIPTION_REQUEST_TIMEOUT_SECS: u64 = 120;
-
-/// Request timeout for text-to-speech calls (`speech/`). A reply-length
-/// utterance comes back in a few seconds; the budget covers a slow provider
-/// without letting a stuck call hold a voice session open.
-pub const SPEECH_REQUEST_TIMEOUT_SECS: u64 = 60;
-
 /// Wall-clock bound on one buffered (non-streaming) model completion when the
 /// request timeout was left at [`DEFAULT_REQUEST_TIMEOUT_SECS`]. A buffered
 /// answer arrives whole, so its bound has to cover the full generation; the
@@ -625,7 +615,6 @@ mod tests {
         const {
             assert!(CONNECT_TIMEOUT_SECS < DEFAULT_REQUEST_TIMEOUT_SECS);
             assert!(CONNECT_TIMEOUT_SECS < AUXILIARY_REQUEST_TIMEOUT_SECS);
-            assert!(CONNECT_TIMEOUT_SECS < TRANSCRIPTION_REQUEST_TIMEOUT_SECS);
             assert!(TCP_KEEPALIVE_SECS < POOL_IDLE_TIMEOUT_SECS);
         }
     }

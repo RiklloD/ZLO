@@ -367,9 +367,7 @@ impl HookRegistrar {
                     }
                     HookManifestKind::EventTriggered => {
                         return Err(HookError::RegistryConstruction(
-                            "WASM-bodied event-triggered hooks are not yet supported by the \
-                             registrar; register a host-side event-triggered hook via the \
-                             dispatcher builder instead"
+                            "event-triggered hooks have no dispatcher and cannot be registered"
                                 .to_string(),
                         ));
                     }
@@ -605,7 +603,6 @@ mod tests {
                     "unexpected message: {msg}"
                 );
             }
-            other => panic!("expected RegistryConstruction, got {other:?}"),
         }
     }
 
@@ -776,7 +773,6 @@ mod tests {
                     "msg must cite the threat-model finding: {msg}"
                 );
             }
-            other => panic!("expected RegistryConstruction, got {other:?}"),
         }
     }
 
@@ -807,7 +803,6 @@ mod tests {
                     "msg must cite the threat-model finding: {msg}"
                 );
             }
-            other => panic!("expected RegistryConstruction, got {other:?}"),
         }
     }
 
@@ -848,7 +843,6 @@ mod tests {
                     "msg should cite cumulative state, got: {msg}"
                 );
             }
-            other => panic!("expected RegistryConstruction, got {other:?}"),
         }
     }
 
@@ -942,7 +936,6 @@ mod tests {
                     "error must cite the manifest field; got: {msg}"
                 );
             }
-            other => panic!("expected RegistryConstruction, got {other:?}"),
         }
     }
 

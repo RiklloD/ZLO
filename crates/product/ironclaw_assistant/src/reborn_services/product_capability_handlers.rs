@@ -454,17 +454,11 @@ pub(super) enum ProductCapabilityHandler {
     ProjectMemberRemove,
     ThreadDelete,
     SkillListingPinSet,
-    AutomationPause,
-    AutomationRun,
-    AutomationResume,
-    AutomationRename,
-    AutomationDelete,
     AdminUserUpdate,
     AdminUserSetStatus,
     AdminUserSetRole,
     AdminUserDelete,
     AdminUserPutSecret,
-    AdminUserDeleteSecret,
 }
 
 impl ProductCapabilityHandler {
@@ -486,17 +480,11 @@ impl ProductCapabilityHandler {
             PROJECT_MEMBER_REMOVE_CAPABILITY_ID => Some(Self::ProjectMemberRemove),
             THREAD_DELETE_CAPABILITY_ID => Some(Self::ThreadDelete),
             SKILL_LISTING_PIN_SET_CAPABILITY_ID => Some(Self::SkillListingPinSet),
-            AUTOMATION_PAUSE_CAPABILITY_ID => Some(Self::AutomationPause),
-            AUTOMATION_RUN_CAPABILITY_ID => Some(Self::AutomationRun),
-            AUTOMATION_RESUME_CAPABILITY_ID => Some(Self::AutomationResume),
-            AUTOMATION_RENAME_CAPABILITY_ID => Some(Self::AutomationRename),
-            AUTOMATION_DELETE_CAPABILITY_ID => Some(Self::AutomationDelete),
             ADMIN_USER_UPDATE_CAPABILITY_ID => Some(Self::AdminUserUpdate),
             ADMIN_USER_SET_STATUS_CAPABILITY_ID => Some(Self::AdminUserSetStatus),
             ADMIN_USER_SET_ROLE_CAPABILITY_ID => Some(Self::AdminUserSetRole),
             ADMIN_USER_DELETE_CAPABILITY_ID => Some(Self::AdminUserDelete),
             ADMIN_USER_PUT_SECRET_CAPABILITY_ID => Some(Self::AdminUserPutSecret),
-            ADMIN_USER_DELETE_SECRET_CAPABILITY_ID => Some(Self::AdminUserDeleteSecret),
             _ => None,
         }
     }
@@ -519,17 +507,11 @@ impl ProductCapabilityHandler {
             Self::ProjectMemberRemove => "project member removed",
             Self::ThreadDelete => "thread deleted",
             Self::SkillListingPinSet => "skill listing updated",
-            Self::AutomationPause => "automation paused",
-            Self::AutomationRun => "automation started",
-            Self::AutomationResume => "automation resumed",
-            Self::AutomationRename => "automation renamed",
-            Self::AutomationDelete => "automation deleted",
             Self::AdminUserUpdate => "admin user updated",
             Self::AdminUserSetStatus => "admin user status updated",
             Self::AdminUserSetRole => "admin user role updated",
             Self::AdminUserDelete => "admin user deleted",
             Self::AdminUserPutSecret => "admin user protected value updated",
-            Self::AdminUserDeleteSecret => "admin user protected value deleted",
         }
     }
 
@@ -538,12 +520,11 @@ impl ProductCapabilityHandler {
         services: &RebornServices<I, V>,
         caller: ProductSurfaceCaller,
         input: serde_json::Value,
-    ) -> Result<Option<RebornAutomationRunMutationResult>, ProductSurfaceError>
+    ) -> Result<(), ProductSurfaceError>
     where
         I: ProductCapabilityInvoker + Clone + 'static,
         V: RebornViewProvider + Clone + 'static,
     {
-        let mut automation_run_result = None;
         match self {
             Self::OperatorSetupRun => services.invoke_operator_setup_run(caller, input).await,
             Self::LlmProviderUpsert => {
@@ -645,49 +626,6 @@ impl ProductCapabilityHandler {
                     .await?;
                 Ok(())
             }
-            Self::AutomationPause => {
-                let request: RebornAutomationRequest = product_command_input(input)?;
-                services
-                    .pause_automation(caller, request.automation_id)
-                    .await?;
-                Ok(())
-            }
-            Self::AutomationRun => {
-                let request: RebornAutomationRequest = product_command_input(input)?;
-                let response = services
-                    .run_automation(caller, request.automation_id)
-                    .await?;
-                if !response.updated {
-                    return Err(ProductSurfaceError::not_found());
-                }
-                automation_run_result = response.run_result;
-                Ok(())
-            }
-            Self::AutomationResume => {
-                let request: RebornAutomationRequest = product_command_input(input)?;
-                services
-                    .resume_automation(caller, request.automation_id)
-                    .await?;
-                Ok(())
-            }
-            Self::AutomationRename => {
-                let request: RebornRenameAutomationProductRequest = product_command_input(input)?;
-                services
-                    .rename_automation(
-                        caller,
-                        request.automation_id,
-                        ProductRenameAutomationRequest { name: request.name },
-                    )
-                    .await?;
-                Ok(())
-            }
-            Self::AutomationDelete => {
-                let request: RebornAutomationRequest = product_command_input(input)?;
-                services
-                    .delete_automation(caller, request.automation_id)
-                    .await?;
-                Ok(())
-            }
             Self::AdminUserUpdate => {
                 let request: RebornAdminUpdateUserProductRequest = product_command_input(input)?;
                 services
@@ -746,16 +684,7 @@ impl ProductCapabilityHandler {
                     .await?;
                 Ok(())
             }
-            Self::AdminUserDeleteSecret => {
-                let request: RebornAdminDeleteSecretProductRequest = product_command_input(input)?;
-                let handle = product_secret_handle(request.handle)?;
-                services
-                    .delete_admin_user_secret(caller, request.user_id, handle)
-                    .await?;
-                Ok(())
-            }
-        }?;
-        Ok(automation_run_result)
+        }
     }
 }
 
@@ -842,17 +771,11 @@ mod tests {
             PROJECT_MEMBER_REMOVE_CAPABILITY_ID,
             THREAD_DELETE_CAPABILITY_ID,
             SKILL_LISTING_PIN_SET_CAPABILITY_ID,
-            AUTOMATION_PAUSE_CAPABILITY_ID,
-            AUTOMATION_RUN_CAPABILITY_ID,
-            AUTOMATION_RESUME_CAPABILITY_ID,
-            AUTOMATION_RENAME_CAPABILITY_ID,
-            AUTOMATION_DELETE_CAPABILITY_ID,
             ADMIN_USER_UPDATE_CAPABILITY_ID,
             ADMIN_USER_SET_STATUS_CAPABILITY_ID,
             ADMIN_USER_SET_ROLE_CAPABILITY_ID,
             ADMIN_USER_DELETE_CAPABILITY_ID,
             ADMIN_USER_PUT_SECRET_CAPABILITY_ID,
-            ADMIN_USER_DELETE_SECRET_CAPABILITY_ID,
         ] {
             let capability = CapabilityId::new(id).expect("valid capability id");
             assert!(

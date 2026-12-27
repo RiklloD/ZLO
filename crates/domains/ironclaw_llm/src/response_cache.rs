@@ -71,7 +71,7 @@ struct CacheEntry {
 pub struct CachedProvider {
     inner: Arc<dyn LlmProvider>,
     /// `std::sync::Mutex` (not tokio) — never held across an `.await` point,
-    /// so blocking acquisition is safe and keeps `set_model()` synchronous.
+    /// so blocking acquisition is safe.
     cache: Mutex<HashMap<String, CacheEntry>>,
     config: ResponseCacheConfig,
     /// Total `complete()` calls (hits + misses) for periodic stats logging.
@@ -369,14 +369,6 @@ impl LlmProvider for CachedProvider {
     fn active_model_name(&self) -> String {
         self.inner.active_model_name()
     }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        // Cache keys embed the active model name via `effective_model_name()`, so
-        // requests to the new model automatically land in a separate cache slot.
-        // Entries for the old model remain valid: if we switch back, they will be
-        // hit again rather than wasted. Natural TTL / LRU eviction cleans them up.
-        self.inner.set_model(model)
-    }
 }
 
 #[cfg(test)]
@@ -394,7 +386,7 @@ mod tests {
     use crate::response_cache::*;
     use crate::testing::StubLlm;
 
-    /// Minimal provider stub that supports `set_model()` — used to test
+    /// Minimal provider stub with a switchable active model, used to test
     /// per-model cache key isolation.
     struct SwitchableStub {
         call_count: AtomicU32,
@@ -407,6 +399,10 @@ mod tests {
                 call_count: AtomicU32::new(0),
                 active_model: std::sync::RwLock::new("stub-model".to_string()),
             }
+        }
+
+        fn switch_to(&self, model: &str) {
+            *self.active_model.write().unwrap() = model.to_string();
         }
     }
 
@@ -422,11 +418,6 @@ mod tests {
 
         fn cost_per_token(&self) -> (Decimal, Decimal) {
             (Decimal::ZERO, Decimal::ZERO)
-        }
-
-        fn set_model(&self, model: &str) -> Result<(), LlmError> {
-            *self.active_model.write().unwrap() = model.to_string();
-            Ok(())
         }
 
         async fn complete(
@@ -884,7 +875,7 @@ mod tests {
     /// Switching models preserves existing cached entries and routes subsequent
     /// requests to a separate cache slot. Switching back replays the old slot.
     #[tokio::test]
-    async fn set_model_isolates_per_model_via_key() {
+    async fn active_model_change_uses_a_separate_cache_slot() {
         let stub = Arc::new(SwitchableStub::new());
         let cached = CachedProvider::new(stub.clone(), ResponseCacheConfig::default());
 
@@ -894,7 +885,7 @@ mod tests {
         assert_eq!(cached.len(), 1, "one entry cached for stub-model");
 
         // Switch to a different model — old entries must survive.
-        cached.set_model("model-b").unwrap();
+        stub.switch_to("model-b");
         assert_eq!(cached.len(), 1, "old entries preserved after model switch");
 
         // Same request under model-b is a cache miss (different key).
@@ -907,28 +898,13 @@ mod tests {
         assert_eq!(cached.len(), 2, "separate slots for stub-model and model-b");
 
         // Switch back — original slot is still valid (cache hit, no extra call).
-        cached.set_model("stub-model").unwrap();
+        stub.switch_to("stub-model");
         cached.complete(simple_request()).await.unwrap();
         assert_eq!(
             stub.call_count.load(Ordering::Relaxed),
             2,
             "cache hit when switching back to stub-model"
         );
-    }
-
-    /// When `set_model()` fails the error is propagated and the cache is unaffected.
-    #[tokio::test]
-    async fn set_model_error_leaves_cache_intact() {
-        // StubLlm does not override set_model() — returns an error by default.
-        let stub = Arc::new(StubLlm::default());
-        let cached = CachedProvider::new(stub, ResponseCacheConfig::default());
-
-        cached.complete(simple_request()).await.unwrap();
-        assert_eq!(cached.len(), 1);
-
-        let result = cached.set_model("new-model");
-        assert!(result.is_err());
-        assert_eq!(cached.len(), 1, "cache unaffected by failed set_model");
     }
 
     /// `hit_rate_pct` stays accurate even after entries are evicted.

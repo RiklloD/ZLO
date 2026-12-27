@@ -396,7 +396,6 @@ fn extension_package_from_files(
         resolved_manifest: Arc::new(record.resolved().clone()),
         source,
         package,
-        cleanup_requirements: Vec::new(),
         surface_kinds,
         channel_directions: None,
         channel_presentation: None,

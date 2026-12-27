@@ -14,11 +14,6 @@
 #   reborn-coverage-summary.sh <lcov-path> <exemptions-toml-path>
 #     Writes a GitHub-flavored Markdown report to stdout. The caller redirects
 #     it into "$GITHUB_STEP_SUMMARY" (or anywhere else).
-#   reborn-coverage-summary.sh --zero-crates <lcov-path> <exemptions-toml-path>
-#     Writes, one per line, the Reborn crates that have instrumented lines but
-#     zero of them covered (the "breadth" holes). Same crate aggregation as
-#     the report — this script is the single owner of that computation so
-#     reborn-coverage-comment.sh never has to recompute it.
 #
 # Exemptions (tests/integration/coverage-exemptions.toml, schema documented
 # there): each [[exemption]] is a per-file `module` path or whole-crate
@@ -26,14 +21,8 @@
 
 set -euo pipefail
 
-mode="report"
-if [ "${1:-}" = "--zero-crates" ]; then
-  mode="zero-crates"
-  shift
-fi
-
-lcov_path="${1:?usage: reborn-coverage-summary.sh [--zero-crates] <lcov-path> <exemptions-toml-path>}"
-exemptions_path="${2:?usage: reborn-coverage-summary.sh [--zero-crates] <lcov-path> <exemptions-toml-path>}"
+lcov_path="${1:?usage: reborn-coverage-summary.sh <lcov-path> <exemptions-toml-path>}"
+exemptions_path="${2:?usage: reborn-coverage-summary.sh <lcov-path> <exemptions-toml-path>}"
 
 if [ ! -f "${lcov_path}" ]; then
   echo "coverage lcov file not found: ${lcov_path}" >&2
@@ -47,12 +36,12 @@ fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-PYTHONPATH="${script_dir}/lib${PYTHONPATH:+:${PYTHONPATH}}" python3 - "${mode}" "${lcov_path}" "${exemptions_path}" <<'PY'
+PYTHONPATH="${script_dir}/lib${PYTHONPATH:+:${PYTHONPATH}}" python3 - "${lcov_path}" "${exemptions_path}" <<'PY'
 import sys
 
 import reborn_coverage_lcov as cov
 
-mode, lcov_path, exemptions_path = sys.argv[1], sys.argv[2], sys.argv[3]
+lcov_path, exemptions_path = sys.argv[1], sys.argv[2]
 
 
 def round2(value: float) -> str:
@@ -79,14 +68,6 @@ for crate, counts in by_crate.items():
     rows.append({"crate": crate, "covered": covered, "count": count, "pct": crate_pct})
 rows.sort(key=lambda r: r["pct"])
 
-if mode == "zero-crates":
-    for row in rows:
-        if row["count"] > 0 and row["covered"] == 0:
-            print(row["crate"])
-    sys.exit(0)
-
-# --------------------------- report mode -----------------------------------
-
 lines = ["## Reborn integration-tier coverage", ""]
 
 if total > 0:
@@ -107,7 +88,7 @@ if total > 0:
     lines.append("")
     lines.append(
         "_This table itself is informational and never gates the PR on its own — not the "
-        "percentage, not the per-crate holes, not the 0-coverage callout. A separate coverage "
+        "percentage, not the per-crate holes. A separate coverage "
         "ratchet (dry-run until enforce=true; see tests/integration/coverage-floor.toml) can "
         "fail the build on specific configured floors._"
     )

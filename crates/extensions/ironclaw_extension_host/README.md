@@ -17,7 +17,7 @@ Grouped by responsibility (all modules are `pub`; see `src/lib.rs`):
 
 - **Lifecycle authority** — `ExtensionLifecycleManager` (`product_lifecycle.rs`;
   the sole writer of installation-state transitions: operation lock, activation
-  transactions, `install_policy`, `removal_cleanup`), `lifecycle_restore` (boot
+  transactions, `install_policy`), `lifecycle_restore` (boot
   restoration), `ExtensionHost`/`SnapshotWatch` (`lifecycle.rs`) and the
   `ActiveSnapshot`/`Generation` active-installation view (`active.rs`).
 - **Loading & binding** — `ExtensionEntrypoint`/`ExtensionBindings`
@@ -41,7 +41,7 @@ Grouped by responsibility (all modules are `pub`; see `src/lib.rs`):
   lives here and not in the manager.
 - **Hosted-MCP registration pipeline** — `hosted_mcp_admission.rs`,
   `hosted_mcp_manifest.rs`, `hosted_mcp_preparation.rs`,
-  `hosted_mcp_discovery_authority.rs`, `mcp_catalog_safety.rs`: endpoint
+  `mcp_catalog_safety.rs`: endpoint
   admission, manifest synthesis for user-registered servers, the
   preparation/discovery lifecycle, and remote-catalog safety screening.
   Deliberately separate from the shared install→activate→remove path.

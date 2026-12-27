@@ -226,6 +226,9 @@ channel-specific only inside the adapter.
   `notify_user(user, content)` fans out to the user's configured notification
   channels (the picker set + `resolve_notification_target`, gated on the
   `notifications` capability); `notify(target, content)` targets one channel.
+  (The two convenience wrappers were removed because nothing called them; the
+  routine driver uses `resolve_user_notification_targets` and
+  `notify_with_outcome`, which a second caller can use the same way.)
 - Mediated, evidence-returning like every outbound: returns the provider ref /
   `DeliveredUnconfirmed`, never a fabricated "sent"
   (`.claude/rules/tool-evidence.md`).

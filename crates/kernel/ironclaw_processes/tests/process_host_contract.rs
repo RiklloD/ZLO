@@ -1,7 +1,6 @@
 #![deny(clippy::let_underscore_must_use)]
 use std::{sync::Arc, time::Duration};
 
-use async_trait::async_trait;
 use ironclaw_filesystem::{
     Fault, FaultInjecting, FilesystemError, FilesystemOperation, InMemoryBackend, RootFilesystem,
     ScopedFilesystem,
@@ -19,7 +18,6 @@ use ironclaw_host_api::{
 };
 use ironclaw_processes::*;
 use serde_json::json;
-use tokio::time::timeout;
 
 #[tokio::test]
 async fn process_host_status_reads_scoped_process_record() {
@@ -78,30 +76,6 @@ async fn process_host_kill_transitions_running_process() {
             .status,
         ProcessStatus::Killed
     );
-}
-
-#[tokio::test]
-async fn process_host_await_process_returns_terminal_exit_after_background_completion() {
-    let process_services = in_memory_process_services();
-    let manager =
-        BackgroundProcessManager::new(process_services.clone(), Arc::new(DelayedSuccessExecutor));
-    let host = process_services
-        .host()
-        .with_poll_interval(Duration::from_millis(5));
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-
-    manager
-        .spawn(process_start(process_id, invocation_id, scope.clone()))
-        .await
-        .unwrap();
-
-    let exit = host.await_process(&scope, process_id).await.unwrap();
-
-    assert_eq!(exit.process_id, process_id);
-    assert_eq!(exit.status, ProcessStatus::Completed);
-    assert_eq!(exit.error_kind, None);
 }
 
 #[tokio::test]
@@ -166,222 +140,56 @@ async fn process_host_kill_retries_result_side_effect_for_already_killed_process
 }
 
 #[tokio::test]
-async fn process_host_await_process_returns_terminal_exit_for_already_killed_process() {
-    let (process_services, store) = process_services_and_runtime();
-    let host = process_services.host();
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-
-    submit_capability_process(
-        store.as_ref(),
-        process_start(process_id, invocation_id, scope.clone()),
-    )
-    .await
-    .unwrap();
-    host.kill(&scope, process_id).await.unwrap();
-
-    let exit = host.await_process(&scope, process_id).await.unwrap();
-
-    assert_eq!(exit.status, ProcessStatus::Killed);
-}
-
-#[tokio::test]
-async fn process_host_await_process_fails_closed_for_unknown_or_other_scope_process() {
-    let (process_services, store) = process_services_and_runtime();
-    let host = process_services.host();
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-    // A different project is path-isolated on a single mount; cross-tenant
-    // isolation is mount-structural (arch-simplification §4.3), covered by
-    // `filesystem_process_store_isolates_two_tenants_with_same_user_project_ids`.
-    let mut other_scope = sample_scope(invocation_id, "tenant1", "user1");
-    other_scope.project_id = Some(ProjectId::new("project2").unwrap());
-
-    let missing = host.await_process(&scope, process_id).await.unwrap_err();
-    assert!(matches!(missing, ProcessError::UnknownProcess { process_id: id } if id == process_id));
-
-    submit_capability_process(
-        store.as_ref(),
-        process_start(process_id, invocation_id, scope.clone()),
-    )
-    .await
-    .unwrap();
-
-    let hidden = host
-        .await_process(&other_scope, process_id)
-        .await
-        .unwrap_err();
-    assert!(matches!(hidden, ProcessError::UnknownProcess { process_id: id } if id == process_id));
-}
-
-#[tokio::test]
-async fn process_host_subscribe_emits_initial_and_terminal_records() {
-    let (process_services, store) = process_services_and_runtime();
-    let host = process_services
-        .host()
-        .with_poll_interval(Duration::from_millis(5));
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-
-    submit_capability_process(
-        store.as_ref(),
-        process_start(process_id, invocation_id, scope.clone()),
-    )
-    .await
-    .unwrap();
-
-    let mut subscription = host.subscribe(&scope, process_id).await.unwrap();
-    let initial = subscription.next().await.unwrap().unwrap();
-    assert_eq!(initial.status, ProcessStatus::Running);
-
-    complete_capability_process(store.as_ref(), &scope, process_id)
-        .await
-        .unwrap();
-
-    let terminal = subscription.next().await.unwrap().unwrap();
-    assert_eq!(terminal.status, ProcessStatus::Completed);
-    assert_eq!(subscription.next().await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn process_host_subscribe_tracks_background_completion() {
-    let process_services = in_memory_process_services();
-    let manager =
-        BackgroundProcessManager::new(process_services.clone(), Arc::new(DelayedSuccessExecutor));
-    let host = process_services
-        .host()
-        .with_poll_interval(Duration::from_millis(5));
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-
-    manager
-        .spawn(process_start(process_id, invocation_id, scope.clone()))
-        .await
-        .unwrap();
-
-    let mut subscription = host.subscribe(&scope, process_id).await.unwrap();
-    assert_eq!(
-        subscription.next().await.unwrap().unwrap().status,
-        ProcessStatus::Running
-    );
-
-    let terminal = timeout(Duration::from_millis(200), subscription.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(terminal.status, ProcessStatus::Completed);
-}
-
-#[tokio::test]
-async fn process_host_subscribe_closes_after_initial_terminal_record() {
-    let (process_services, store) = process_services_and_runtime();
-    let host = process_services
-        .host()
-        .with_poll_interval(Duration::from_millis(5));
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-
-    submit_capability_process(
-        store.as_ref(),
-        process_start(process_id, invocation_id, scope.clone()),
-    )
-    .await
-    .unwrap();
-    host.kill(&scope, process_id).await.unwrap();
-
-    let mut subscription = host.subscribe(&scope, process_id).await.unwrap();
-
-    assert_eq!(
-        subscription.next().await.unwrap().unwrap().status,
-        ProcessStatus::Killed
-    );
-    assert_eq!(subscription.next().await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn process_host_subscribe_fails_closed_for_unknown_or_other_scope_process() {
-    let (process_services, store) = process_services_and_runtime();
-    let host = process_services.host();
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-    // A different project is path-isolated on a single mount; cross-tenant
-    // isolation is mount-structural (arch-simplification §4.3), covered by
-    // `filesystem_process_store_isolates_two_tenants_with_same_user_project_ids`.
-    let mut other_scope = sample_scope(invocation_id, "tenant1", "user1");
-    other_scope.project_id = Some(ProjectId::new("project2").unwrap());
-
-    let missing = host.subscribe(&scope, process_id).await.unwrap_err();
-    assert!(matches!(missing, ProcessError::UnknownProcess { process_id: id } if id == process_id));
-
-    submit_capability_process(
-        store.as_ref(),
-        process_start(process_id, invocation_id, scope.clone()),
-    )
-    .await
-    .unwrap();
-
-    let hidden = host.subscribe(&other_scope, process_id).await.unwrap_err();
-    assert!(matches!(hidden, ProcessError::UnknownProcess { process_id: id } if id == process_id));
-}
-
-#[tokio::test]
 async fn process_host_wakes_via_notify_without_waiting_for_poll_interval() {
-    let (process_services, store) = process_services_and_runtime();
-    // Set an intentionally huge fallback poll interval so any reliance on polling would time out.
-    let host = process_services
-        .host()
-        .with_poll_interval(Duration::from_secs(30));
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
+    // Without a stored result, only the journal commit can wake the waiter.
+    for result_is_stored in [true, false] {
+        let (process_services, store) = process_services_and_runtime();
+        // Set an intentionally huge fallback poll interval so any reliance on polling would time out.
+        let host = process_services
+            .host()
+            .with_poll_interval(Duration::from_secs(30));
+        let invocation_id = InvocationId::new();
+        let process_id = ProcessId::new();
+        let scope = sample_scope(invocation_id, "tenant1", "user1");
 
-    submit_capability_process(
-        store.as_ref(),
-        process_start(process_id, invocation_id, scope.clone()),
-    )
-    .await
-    .unwrap();
-
-    let mut subscription = host.subscribe(&scope, process_id).await.unwrap();
-    assert_eq!(
-        subscription.next().await.unwrap().unwrap().status,
-        ProcessStatus::Running
-    );
-
-    let store_for_task = Arc::clone(&store);
-    let results_for_task = process_services.result_store();
-    let scope_for_task = scope.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(15)).await;
-        results_for_task
-            .complete(&scope_for_task, process_id, json!({"ok": true}))
-            .await
-            .unwrap();
-        complete_capability_process(store_for_task.as_ref(), &scope_for_task, process_id)
-            .await
-            .unwrap();
-    });
-
-    let (result, exit, sub_next) = tokio::time::timeout(Duration::from_secs(2), async {
-        tokio::join!(
-            host.await_result(&scope, process_id),
-            host.await_process(&scope, process_id),
-            subscription.next(),
+        submit_capability_process(
+            store.as_ref(),
+            process_start(process_id, invocation_id, scope.clone()),
         )
-    })
-    .await
-    .expect("ProcessHost must wake immediately via Notify rather than waiting 30s");
+        .await
+        .unwrap();
 
-    assert_eq!(result.unwrap().status, ProcessStatus::Completed);
-    assert_eq!(exit.unwrap().status, ProcessStatus::Completed);
-    assert_eq!(sub_next.unwrap().unwrap().status, ProcessStatus::Completed);
+        let results = process_services.result_store();
+        let scope_for_task = scope.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            if result_is_stored {
+                results
+                    .complete(&scope_for_task, process_id, json!({"ok": true}))
+                    .await
+                    .unwrap();
+            }
+            complete_capability_process(store.as_ref(), &scope_for_task, process_id)
+                .await
+                .unwrap();
+        });
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            host.await_result(&scope, process_id),
+        )
+        .await
+        .expect("ProcessHost must wake immediately via Notify rather than waiting 30s");
+
+        if result_is_stored {
+            assert_eq!(result.unwrap().status, ProcessStatus::Completed);
+        } else {
+            assert!(matches!(
+                result,
+                Err(ProcessError::ProcessResultUnavailable { .. })
+            ));
+        }
+    }
 }
 
 fn process_services_and_runtime() -> (ProcessServices, Arc<dyn ProcessRuntimePort>) {
@@ -412,21 +220,6 @@ fn result_store_failing_first_kill_write() -> (
     );
     let store = Arc::new(ProcessResultStore::new(processes_fs_over(backend.clone())));
     (store, backend)
-}
-
-struct DelayedSuccessExecutor;
-
-#[async_trait]
-impl ProcessExecutor for DelayedSuccessExecutor {
-    async fn execute(
-        &self,
-        _request: ProcessExecutionRequest,
-    ) -> Result<ProcessExecutionResult, ProcessExecutionError> {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        Ok(ProcessExecutionResult {
-            output: json!({"ok": true}),
-        })
-    }
 }
 
 fn process_start(

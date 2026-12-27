@@ -99,8 +99,6 @@ function toPageThread(thread) {
   return {
     ...thread,
     id: threadId,
-    state: thread.state || null,
-    turn_count: thread.turn_count || 0,
     updated_at: thread.updated_at || null,
   };
 }

@@ -55,7 +55,7 @@ pub use contract::{
     ThreadHistory, ThreadHistoryPage, ThreadHistoryPageRequest, ThreadHistoryRequest,
     ThreadMessageRange, ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope,
     ToolResultRecordChunk, ToolResultRecordRead, ToolResultRecordSelection,
-    UpdateAssistantDraftRequest, UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
+    UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
     effective_tool_result_read_max_bytes,
 };
 pub use error::SessionThreadError;

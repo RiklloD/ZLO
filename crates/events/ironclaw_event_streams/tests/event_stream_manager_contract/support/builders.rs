@@ -56,18 +56,6 @@ fn subscribe_request_for_stream_user(
     }
 }
 
-fn fetch_request(scope: ProjectionScope) -> ProjectionFetchRequest {
-    ProjectionFetchRequest {
-        actor: actor("user-a"),
-        target: ProjectionTarget::Thread {
-            thread_id: scope.read_scope.thread_id.clone().unwrap(),
-        },
-        scope,
-        view: ProjectionViewClass::ProductThread,
-        limit: 16,
-    }
-}
-
 fn snapshot(scope: &ProjectionScope, cursor: u64) -> ProjectionSnapshot {
     ProjectionSnapshot {
         timeline: ThreadTimeline {

@@ -16,40 +16,12 @@ pub enum WebAppError {
     /// never material.
     #[error("web push crypto failure: {reason}")]
     Crypto { reason: String },
-    /// The subscription store rejected or failed the operation. Carries a
-    /// fixed sanitized category only — backend diagnostics never enter the
-    /// message. The originating cause is logged server-side at the store
-    /// boundary (see [`WebAppError::store`]) before it is dropped.
-    #[error("web push subscription store failure")]
-    Store,
-    /// The per-user subscription cap would be exceeded.
-    #[error("subscription limit of {limit} browsers reached")]
-    SubscriptionLimitReached { limit: usize },
     /// A caller-supplied scope or identity failed validation.
     #[error("web push scope is invalid: {reason}")]
     InvalidScope { reason: String },
-    /// The runtime slot has not been installed yet (boot ordering).
-    #[error("web push runtime is not available yet")]
-    RuntimeUnavailable,
-    /// The runtime slot was installed twice.
-    #[error("web push runtime is already installed")]
-    RuntimeAlreadyInstalled,
 }
 
 impl WebAppError {
-    /// Map a store/backend cause to the sanitized [`WebAppError::Store`]
-    /// category, logging the bound source server-side first so the diagnostic
-    /// is retained without ever entering the error's `Display` (the
-    /// redaction contract this module's header states).
-    pub fn store(source: impl std::fmt::Display) -> Self {
-        tracing::debug!(
-            target: "ironclaw::web_app",
-            error = %source,
-            "web push subscription store operation failed"
-        );
-        Self::Store
-    }
-
     pub fn crypto(reason: impl Into<String>) -> Self {
         Self::Crypto {
             reason: reason.into(),

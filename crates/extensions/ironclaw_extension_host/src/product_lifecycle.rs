@@ -78,7 +78,6 @@ use crate::{
     ExtensionActivationCredentialGate, ExtensionActivationCredentialReadiness,
     UnavailableExtensionActivationCredentialGate,
 };
-use crate::{ExtensionRemovalCleanupContext, ExtensionRemovalCleanupRegistry};
 use crate::{
     channel_connect_strategy, channel_connection_requirement,
     manifest_runtime_credential_auth_requirements, package_activation_credential_auth_requirements,
@@ -178,7 +177,6 @@ pub struct ExtensionLifecycleManager {
     /// role-derived resolver instead of an identity comparison; callers do
     /// not re-derive admin-ness.
     tenant_operator_user_id: UserId,
-    removal_cleanup: Arc<ExtensionRemovalCleanupRegistry>,
     /// Clears the removing user's stored package settings on removal.
     settings_cleanup:
         Option<Arc<dyn ironclaw_extension_registry::settings::ExtensionSettingsCleaner>>,
@@ -381,7 +379,6 @@ impl ExtensionLifecycleManager {
             import_decode_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IMPORT_DECODES)),
             registry_install_operations: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             tenant_operator_user_id,
-            removal_cleanup: Arc::new(ExtensionRemovalCleanupRegistry::empty()),
             settings_cleanup: None,
             account_setups: None,
             channel_disconnect_slot: Arc::new(std::sync::OnceLock::new()),
@@ -601,14 +598,6 @@ impl ExtensionLifecycleManager {
         provider_instance_readiness: Arc<dyn ProviderInstanceReadinessPort>,
     ) -> Self {
         self.provider_instance_readiness = Some(provider_instance_readiness);
-        self
-    }
-
-    pub fn with_removal_cleanup_registry(
-        mut self,
-        removal_cleanup: Arc<ExtensionRemovalCleanupRegistry>,
-    ) -> Self {
-        self.removal_cleanup = removal_cleanup;
         self
     }
 
@@ -1937,7 +1926,19 @@ impl ExtensionLifecycleManager {
                 == ironclaw_extension_registry::PackageDefinitionRetention::RetainInCatalog;
             let removed_providers =
                 Self::removed_extension_providers_from_manifest(&removal_manifest)?;
-            let cleanup_requirements = removal_manifest.removal_cleanup_requirements().to_vec();
+            // No build declares extra cleanup steps today, but an installation
+            // stored by an older one can. Nothing here can carry them out, so
+            // removal fails instead of dropping them silently.
+            let unavailable_cleanup =
+                removal_manifest
+                    .removal_cleanup_requirements()
+                    .first()
+                    .map(|requirement| ProductOperationFailure::Transient {
+                        reason: format!(
+                            "required extension removal cleanup adapter is unavailable: {}",
+                            requirement.adapter_id.as_str()
+                        ),
+                    });
             // §6.4: every channel surface can hold per-caller connection state.
             // OAuth channels own vendor credentials/identity bindings, while
             // proof-code channels own pairing records, identity bindings, DM
@@ -1952,7 +1953,7 @@ impl ExtensionLifecycleManager {
             // authorization and manifest/provider preflight. Hoisting this
             // check above the operation guard would change private-install
             // masking and concurrent error precedence.
-            if (!cleanup_requirements.is_empty() || removes_connectable_channel)
+            if (unavailable_cleanup.is_some() || removes_connectable_channel)
                 && authenticated_actor_user_id.is_none()
             {
                 return Err(ProductOperationFailure::InvalidBindingRequest {
@@ -1974,13 +1975,8 @@ impl ExtensionLifecycleManager {
                     .await
                     .map_err(map_extension_installation_error)?;
             }
-            let cleanup_context = authenticated_actor_user_id.map(|actor_user_id| {
-                ExtensionRemovalCleanupContext::new(removal_scope.clone(), actor_user_id.clone())
-            });
-            if let Some(cleanup_context) = cleanup_context.as_ref() {
-                self.removal_cleanup
-                    .cleanup_requirements(&cleanup_requirements, cleanup_context)
-                    .await?;
+            if let Some(failure) = unavailable_cleanup {
+                return Err(failure);
             }
             // Per-caller channel disconnect (§6.4, issue #6091 shape): run the
             // REAL disconnect — revoke the caller's personal vendor credential
@@ -4329,6 +4325,65 @@ mod tests {
                 .is_some()
         );
 
+        // A stored definition that asks for a cleanup step this build cannot
+        // run keeps the extension installed.
+        let stored_manifest = installation_store
+            .get_manifest(&extension_id)
+            .await
+            .expect("read manifest")
+            .expect("manifest stored");
+        let scope =
+            ResourceScope::local_default(owner.clone(), InvocationId::new()).expect("valid scope");
+        let store_with_cleanup = |requirements| {
+            let store = Arc::clone(&installation_store);
+            let manifest = stored_manifest
+                .clone()
+                .with_removal_cleanup_requirements(requirements);
+            async move {
+                let installation = store
+                    .list_installations()
+                    .await
+                    .expect("list installations")
+                    .remove(0);
+                store
+                    .upsert_manifest_and_installation(manifest, installation)
+                    .await
+                    .expect("store manifest");
+            }
+        };
+        store_with_cleanup(vec![
+            ironclaw_extension_registry::ExtensionRemovalCleanupRequirement::channel_connection(
+                ironclaw_extension_registry::ExtensionRemovalCleanupAdapterId::new(
+                    "fixture.personal",
+                )
+                .expect("adapter id"),
+                ironclaw_extension_registry::ExtensionRemovalChannelId::new("fixture")
+                    .expect("channel id"),
+            ),
+        ])
+        .await;
+        let error = manager
+            .remove(package_ref.clone(), &scope, Some(&owner))
+            .await
+            .expect_err("cleanup step cannot be run");
+        assert!(
+            matches!(
+                &error,
+                ProductOperationFailure::Transient { reason }
+                    if reason.contains("fixture.personal")
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            installation_store
+                .list_installations()
+                .await
+                .expect("list installations")
+                .len(),
+            1
+        );
+        store_with_cleanup(Vec::new()).await;
+
         manager
             .remove(
                 package_ref,
@@ -5049,7 +5104,6 @@ output_schema_ref = "schemas/search.output.json"
             resolved_manifest,
             source: ManifestSource::HostBundled,
             package,
-            cleanup_requirements: Vec::new(),
             surface_kinds: Vec::new(),
             channel_directions: None,
             channel_presentation: None,
@@ -5148,7 +5202,6 @@ runtime_credentials = [
             resolved_manifest,
             source: ManifestSource::HostBundled,
             package,
-            cleanup_requirements: Vec::new(),
             surface_kinds: Vec::new(),
             channel_directions: None,
             channel_presentation: None,
@@ -5239,7 +5292,6 @@ input_schema_ref = "schemas/fixture_host_internal/dynamic/mcp_server.input.v1.js
             resolved_manifest,
             source: ManifestSource::HostBundled,
             package,
-            cleanup_requirements: Vec::new(),
             surface_kinds: Vec::new(),
             channel_directions: None,
             channel_presentation: None,

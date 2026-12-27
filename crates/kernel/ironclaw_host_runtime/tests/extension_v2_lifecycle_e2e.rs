@@ -1,6 +1,7 @@
 #![deny(clippy::let_underscore_must_use)]
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -16,7 +17,7 @@ use ironclaw_extension_registry::{
     ExtensionPackage, ExtensionRegistry, ManifestSource, ManifestV2Error,
     default_host_api_contract_registry,
 };
-use ironclaw_filesystem::DiskFilesystem;
+use ironclaw_filesystem::{DiskFilesystem, RootFilesystem as _};
 use ironclaw_host_api::{
     Timestamp,
     action::{NetworkScheme, NetworkTargetPattern},
@@ -35,9 +36,7 @@ use ironclaw_host_api::{
     resource::{ReservationStatus, ResourceEstimate, ResourceScope, ResourceUsage},
     runtime::RuntimeKind,
 };
-use ironclaw_host_runtime::{
-    discover_extensions_with_default_host_api_contracts, publish_hot_capability_catalog,
-};
+use ironclaw_host_runtime::discover_extensions_with_default_host_api_contracts;
 use ironclaw_resources::{
     InMemoryResourceGovernor, ResourceAccount, ResourceGovernor, ResourceLimits, ResourceTally,
 };
@@ -67,22 +66,6 @@ async fn extension_v2_lifecycle_discovers_installs_publishes_and_dispatches_host
     assert!(!lifecycle.is_enabled(&extension_id));
     lifecycle.enable(&extension_id).await.unwrap();
     assert!(lifecycle.is_enabled(&extension_id));
-
-    let hot_catalog = publish_hot_capability_catalog(&fs, lifecycle.registry())
-        .await
-        .unwrap();
-    let hot_record = hot_catalog
-        .get(&CapabilityId::new("script.echo").unwrap())
-        .unwrap();
-    assert_eq!(
-        hot_record.descriptor.parameters_schema,
-        json!({"type":"object","properties":{"message":{"type":"string"}},"required":["message"]})
-    );
-    assert_eq!(hot_record.output_schema, json!({"type":"object"}));
-    assert_eq!(
-        hot_record.prompt_doc.as_deref(),
-        Some("Echo user-provided text through the script runtime.")
-    );
 
     let governor = Arc::new(InMemoryResourceGovernor::new());
     let scope = sample_scope();
@@ -363,86 +346,39 @@ async fn github_v2_package_discovers_and_publishes_issue_hot_catalog() {
         }
     }
 
-    let hot_catalog = publish_hot_capability_catalog(&fs, &registry)
-        .await
+    let mut schemas = HashMap::new();
+    for capability in &package.manifest.capabilities {
+        let path = VirtualPath::new(format!(
+            "/system/extensions/github/{}",
+            capability.input_schema_ref.as_str()
+        ))
         .unwrap();
+        let schema: Value = serde_json::from_slice(&fs.read_file(&path).await.unwrap()).unwrap();
+        jsonschema::validator_for(&schema)
+            .unwrap_or_else(|error| panic!("{} input schema: {error}", capability.id));
+        schemas.insert(capability.id.as_str(), schema);
+    }
     assert_eq!(
-        hot_catalog
-            .capabilities
-            .iter()
-            .map(|capability| capability.descriptor.id.as_str())
-            .collect::<Vec<_>>()
-            .as_slice(),
-        expected_github_capability_ids
-    );
-
-    let search = hot_catalog
-        .get(&CapabilityId::new("github.search_issues").unwrap())
-        .unwrap();
-    assert_eq!(search.descriptor.provider, extension_id);
-    assert_eq!(search.descriptor.runtime, RuntimeKind::Wasm);
-    assert_eq!(
-        search.descriptor.parameters_schema["properties"]["query"]["type"],
+        schemas["github.search_issues"]["properties"]["query"]["type"],
         json!("string")
     );
-    // Manifest v3 declares no output schema; the hot catalog treats the
-    // output as unconstrained.
-    assert_eq!(search.output_schema, json!({}));
-    assert!(
-        search
-            .prompt_doc
-            .as_deref()
-            .is_some_and(|doc| doc.contains("github.search_issues")
-                && doc.contains("GitHub product-auth account"))
-    );
-
-    let get_issue = hot_catalog
-        .get(&CapabilityId::new("github.get_issue").unwrap())
-        .unwrap();
+    let get_issue = &schemas["github.get_issue"];
     assert_eq!(
-        get_issue.descriptor.parameters_schema["required"],
+        get_issue["required"],
         json!(["owner", "repo", "issue_number"])
     );
     assert_eq!(
-        get_issue.descriptor.parameters_schema["properties"]["owner"]["pattern"],
+        get_issue["properties"]["owner"]["pattern"],
         json!("^[^\\s/?#]+$")
     );
     assert_eq!(
-        get_issue.descriptor.parameters_schema["properties"]["owner"]["not"]["pattern"],
+        get_issue["properties"]["owner"]["not"]["pattern"],
         json!("\\.\\.")
     );
-    assert_eq!(get_issue.output_schema, json!({}));
-    assert!(
-        get_issue
-            .prompt_doc
-            .as_deref()
-            .is_some_and(|doc| doc.contains("github.get_issue")
-                && doc.contains("reads from the GitHub API")
-                && doc.contains("configured GitHub product-auth account"))
-    );
-
-    let comment_issue = hot_catalog
-        .get(&CapabilityId::new("github.comment_issue").unwrap())
-        .unwrap();
     assert_eq!(
-        comment_issue.descriptor.parameters_schema["required"],
+        schemas["github.comment_issue"]["required"],
         json!(["owner", "repo", "issue_number", "body"])
     );
-    assert_eq!(
-        comment_issue.descriptor.effects,
-        vec![
-            EffectKind::DispatchCapability,
-            EffectKind::Network,
-            EffectKind::UseSecret,
-            EffectKind::ExternalWrite,
-        ]
-    );
-    assert_eq!(comment_issue.output_schema, json!({}));
-    assert!(comment_issue.prompt_doc.as_deref().is_some_and(|doc| {
-        doc.contains("github.comment_issue")
-            && doc.contains("external write")
-            && doc.contains("GitHub product-auth account")
-    }));
 }
 
 #[tokio::test]

@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn reborn_failure_summary_maps_loop_failure_categories_specifically() {
+    fn reborn_failure_summary_maps_every_failure_category_specifically() {
         let generic = reborn_failure_summary_for_category(None);
         for category in [
             "capability_protocol_error",
@@ -469,6 +469,52 @@ mod tests {
             "wall_clock_limit",
             "model_call_limit",
             "capability_invocation_limit",
+            "iteration_limit",
+            "interrupted_unexpectedly",
+            "no_progress_detected",
+            "driver_not_found",
+            "driver_unavailable",
+            "driver_failed",
+            "driver_invalid_request",
+            "scheduler_executor_panic",
+            "scheduler_heartbeat_failed",
+            "crash_retry_exhausted",
+            "host_creation_failed",
+            "route_snapshot_persistence_failed",
+            "exit_application_failed",
+            "lease_expired",
+            "model_stage_request_invalid",
+            "model_stage_policy_denied",
+            "model_stage_scope_mismatch",
+            "model_transient",
+            "model_context_overflow",
+            "model_content_filtered",
+            "model_unavailable",
+            "model_internal",
+            "model_invalid_output",
+            "model_output_truncated",
+            "model_stale_request",
+            "capability_transient",
+            "capability_permanent",
+            "capability_input_invalid",
+            "capability_operation_failed",
+            "capability_policy_denied",
+            "capability_unavailable",
+            "capability_internal",
+            "compaction_invalid_cut_point",
+            "compaction_unsupported_mode",
+            "compaction_input_too_large",
+            "compaction_security_rejected",
+            "compaction_inference_failed",
+            "compaction_cancelled",
+            "compaction_persistence_failed",
+            "host_stage_unavailable_prompt",
+            "host_stage_unavailable_model",
+            "host_stage_unavailable_capability",
+            "host_stage_unavailable_transcript",
+            "host_stage_unavailable_checkpoint",
+            "host_stage_unavailable_input",
+            "host_stage_unavailable_unknown",
         ] {
             let summary = reborn_failure_summary_for_category(Some(category));
             assert_ne!(

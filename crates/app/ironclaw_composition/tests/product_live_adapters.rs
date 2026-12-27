@@ -57,7 +57,7 @@ use ironclaw_turn_runner::{
     planned_driver_factory::default_planned_run_profile_resolver,
     runtime::{
         DefaultPlannedRuntimeConfig, DefaultPlannedRuntimeParts, ProcessRuntimeSystem,
-        build_product_live_planned_runtime,
+        build_default_planned_runtime,
     },
     subagent::{
         await_edge::{
@@ -1372,7 +1372,7 @@ async fn adapter_bundle_satisfies_product_live_runtime_readiness_gate() {
         Arc::clone(&await_edge_resolver),
         Arc::clone(&await_edge_store),
     ));
-    let composition = build_product_live_planned_runtime(DefaultPlannedRuntimeParts {
+    let composition = build_default_planned_runtime(DefaultPlannedRuntimeParts {
         attachment_read_port: None,
         tool_image_port: None,
         prompt_diagnostic_sink: None,
@@ -1398,14 +1398,19 @@ async fn adapter_bundle_satisfies_product_live_runtime_readiness_gate() {
             adapters.capability_input_resolver,
         )),
         subagent_spawn_limits: ironclaw_loop_host::SubagentSpawnLimits::default(),
-        loop_exit_evidence: Arc::new(ThreadCheckpointLoopExitEvidencePort::new_with_thread_scope(
-            thread_service,
-            turn_state_for_evidence,
-            loop_checkpoint_for_evidence,
-            await_edge_store
-                as Arc<dyn ironclaw_turn_runner::loop_exit_applier::AwaitDependentRunEvidenceStore>,
-            thread_scope,
-        )),
+        loop_exit_evidence: Arc::new(
+            ThreadCheckpointLoopExitEvidencePort::new_with_thread_scope(
+                thread_service,
+                turn_state_for_evidence,
+                loop_checkpoint_for_evidence,
+                await_edge_store
+                    as Arc<
+                        dyn ironclaw_turn_runner::loop_exit_applier::AwaitDependentRunEvidenceStore,
+                    >,
+                thread_scope,
+            )
+            .with_cancellation_factory(Arc::clone(&adapters.cancellation_factory)),
+        ),
         config: DefaultPlannedRuntimeConfig::default(),
         model_route_resolver: Some(adapters.model_route_resolver),
         cancellation_factory: Some(adapters.cancellation_factory),
@@ -1426,7 +1431,7 @@ async fn adapter_bundle_satisfies_product_live_runtime_readiness_gate() {
         communication_context_provider: None,
         scheduler_wake_wiring: None,
     })
-    .expect("adapter bundle should satisfy the product-live readiness gate");
+    .expect("adapter bundle builds the planned runtime");
 
     let profile = composition
         .run_profile_resolver

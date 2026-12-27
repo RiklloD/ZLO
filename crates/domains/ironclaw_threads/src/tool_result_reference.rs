@@ -2375,7 +2375,7 @@ mod tests {
             ),
             // An oversized-but-content-clean `received` passes the content scan but
             // still fails the retry's length check, so it must also count as
-            // needing repair — otherwise the whole observation still drops.
+            // needing repair; otherwise the whole observation still drops.
             ("oversized", "result:oversized-received", "a".repeat(600)),
         ] {
             let envelope = ToolResultReferenceEnvelope::new_best_effort_model_observation(input, ToolResultSafeSummary::new("tool failed").expect("summary"), Some(invalid_input_observation_with_issue(serde_json::json!({"path": "result_ref", "code": "invalid_value", "expected": "valid result reference format", "received": received, "schema_path": "properties/result_ref"}))))

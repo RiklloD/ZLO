@@ -1,5 +1,5 @@
-pub mod shared;
 pub(crate) mod production_readiness;
+pub mod shared;
 
 /// `GET uri` against a clone of `router`.
 pub async fn send_get(router: &axum::Router, uri: impl AsRef<str>) -> axum::response::Response {

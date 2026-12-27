@@ -20,7 +20,6 @@ use rust_decimal::prelude::MathematicalOps;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 
-use self::nearai_tool_message_flattening::flatten_tool_messages;
 use crate::config::NearAiConfig;
 use crate::error::LlmError;
 use crate::models::{DiscoveredModel, ModelModality};
@@ -31,8 +30,6 @@ use crate::provider::{
 };
 use crate::tool_args::parse_tool_call_args_allow_trailing_lossy;
 
-#[path = "nearai_tool_message_flattening.rs"]
-mod nearai_tool_message_flattening;
 use crate::session::SessionManager;
 use crate::tool_schema::{ToolSchemaPolicy, shape_tool_schema};
 use ironclaw_common::llm_costs as costs;
@@ -245,8 +242,7 @@ pub struct NearAiChatProvider {
     config: NearAiConfig,
     /// Session manager for session token auth (used when no API key is set).
     session: Arc<SessionManager>,
-    active_model: std::sync::RwLock<String>,
-    flatten_tool_messages: bool,
+    active_model: String,
     /// Per-model pricing fetched from the NEAR AI `/v1/model/list` endpoint.
     /// Maps model ID → (input_cost_per_token, output_cost_per_token).
     pricing: Arc<std::sync::RwLock<HashMap<String, (Decimal, Decimal)>>>,
@@ -259,34 +255,16 @@ impl NearAiChatProvider {
     /// - If set, uses Bearer API key auth
     /// - If not set, uses session token auth via `SessionManager`
     ///
-    /// By default this sends the standard Chat Completions tool protocol,
-    /// including `role: "tool"` messages. Older NEAR AI deployments that
-    /// rejected those messages can still be exercised in tests via
-    /// `new_with_options(..., true, ...)`.
+    /// Tool history goes out in the standard Chat Completions shape,
+    /// including `role: "tool"` messages.
     pub fn new(config: NearAiConfig, session: Arc<SessionManager>) -> Result<Self, LlmError> {
-        Self::new_with_options(
-            config,
-            session,
-            false,
-            crate::config::DEFAULT_REQUEST_TIMEOUT_SECS,
-        )
+        Self::new_with_timeout(config, session, crate::config::DEFAULT_REQUEST_TIMEOUT_SECS)
     }
 
     /// Create a new provider with a custom request timeout.
     pub fn new_with_timeout(
         config: NearAiConfig,
         session: Arc<SessionManager>,
-        request_timeout_secs: u64,
-    ) -> Result<Self, LlmError> {
-        Self::new_with_options(config, session, false, request_timeout_secs)
-    }
-
-    /// Create a chat completions provider with configurable tool-message flattening
-    /// and request timeout.
-    pub fn new_with_options(
-        config: NearAiConfig,
-        session: Arc<SessionManager>,
-        flatten_tool_messages: bool,
         request_timeout_secs: u64,
     ) -> Result<Self, LlmError> {
         let client = crate::url_check::build_http_client(
@@ -300,7 +278,7 @@ impl NearAiChatProvider {
             crate::config::hardened_streaming_client_builder(),
         )?;
 
-        let active_model = std::sync::RwLock::new(config.model.clone());
+        let active_model = config.model.clone();
         let pricing = Arc::new(std::sync::RwLock::new(HashMap::new()));
 
         let provider = Self {
@@ -310,7 +288,6 @@ impl NearAiChatProvider {
             config,
             session,
             active_model,
-            flatten_tool_messages,
             pricing,
         };
 
@@ -853,16 +830,8 @@ impl LlmProvider for NearAiChatProvider {
             .unwrap_or_else(|| self.active_model_name());
         let mut raw_messages = req.messages;
         crate::provider::sanitize_tool_messages(&mut raw_messages);
-        let raw: Vec<ChatCompletionMessage> = raw_messages.into_iter().map(|m| m.into()).collect();
-
-        // Keep the compatibility rewrite opt-in. Current NEAR AI cloud-api
-        // supports standard `role:"tool"` messages, and flattening them into
-        // user text prevents models from reliably observing completed calls.
-        let messages = if self.flatten_tool_messages {
-            flatten_tool_messages(raw)
-        } else {
-            raw
-        };
+        let messages: Vec<ChatCompletionMessage> =
+            raw_messages.into_iter().map(|m| m.into()).collect();
 
         let request = ChatCompletionRequest {
             model,
@@ -938,13 +907,8 @@ impl LlmProvider for NearAiChatProvider {
             .unwrap_or_else(|| self.active_model_name());
         let mut raw_messages = req.messages;
         crate::provider::sanitize_tool_messages(&mut raw_messages);
-        let raw: Vec<ChatCompletionMessage> = raw_messages.into_iter().map(|m| m.into()).collect();
-        let messages = if self.flatten_tool_messages {
-            flatten_tool_messages(raw)
-        } else {
-            raw
-        };
-
+        let messages: Vec<ChatCompletionMessage> =
+            raw_messages.into_iter().map(|m| m.into()).collect();
         let request = ChatCompletionRequest {
             model,
             messages,
@@ -1000,15 +964,6 @@ impl LlmProvider for NearAiChatProvider {
         crate::provider::sanitize_tool_messages(&mut raw_messages);
         let messages: Vec<ChatCompletionMessage> =
             raw_messages.into_iter().map(|m| m.into()).collect();
-
-        // Keep the compatibility rewrite opt-in. Current NEAR AI cloud-api
-        // supports standard `role:"tool"` messages, and flattening them into
-        // user text prevents models from reliably observing completed calls.
-        let messages = if self.flatten_tool_messages {
-            flatten_tool_messages(messages)
-        } else {
-            messages
-        };
 
         let mut request = build_chat_completion_request(
             model,
@@ -1121,12 +1076,6 @@ impl LlmProvider for NearAiChatProvider {
         crate::provider::sanitize_tool_messages(&mut raw_messages);
         let messages: Vec<ChatCompletionMessage> =
             raw_messages.into_iter().map(|m| m.into()).collect();
-        let messages = if self.flatten_tool_messages {
-            flatten_tool_messages(messages)
-        } else {
-            messages
-        };
-
         let mut request = build_chat_completion_request(
             model,
             messages,
@@ -1214,26 +1163,7 @@ impl LlmProvider for NearAiChatProvider {
     }
 
     fn active_model_name(&self) -> String {
-        match self.active_model.read() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => {
-                tracing::warn!("active_model lock poisoned while reading; continuing");
-                poisoned.into_inner().clone()
-            }
-        }
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), crate::error::LlmError> {
-        match self.active_model.write() {
-            Ok(mut guard) => {
-                *guard = model.to_string();
-            }
-            Err(poisoned) => {
-                tracing::warn!("active_model lock poisoned while writing; continuing");
-                *poisoned.into_inner() = model.to_string();
-            }
-        }
-        Ok(())
+        self.active_model.clone()
     }
 }
 
@@ -1297,6 +1227,7 @@ impl Serialize for MessageContent {
     }
 }
 
+#[cfg(test)]
 impl MessageContent {
     fn as_text(&self) -> Option<&str> {
         match self {
@@ -4249,13 +4180,9 @@ data: [DONE]
             }
         });
 
-        let provider = NearAiChatProvider::new_with_options(
-            test_nearai_config(&base_url),
-            test_session(),
-            false,
-            5,
-        )
-        .expect("provider");
+        let provider =
+            NearAiChatProvider::new_with_timeout(test_nearai_config(&base_url), test_session(), 5)
+                .expect("provider");
         let response = provider
             .complete_with_tools(ToolCompletionRequest::new(
                 vec![ChatMessage::user("Search for test")],

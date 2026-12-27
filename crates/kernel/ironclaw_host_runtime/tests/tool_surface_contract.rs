@@ -19,8 +19,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_authorization::{GrantAuthorizer, TrustAwareCapabilityDispatchAuthorizer};
 use ironclaw_extension_registry::{
-    CapabilityVisibility, ExtensionManifest, ExtensionManifestRecord, ExtensionPackage,
-    ExtensionRegistry, ManifestSource,
+    ExtensionManifest, ExtensionPackage, ExtensionRegistry, ManifestSource,
 };
 use ironclaw_filesystem::{
     DirEntry, DiskFilesystem, FileStat, FileType, FilesystemError, FilesystemOperation,
@@ -59,9 +58,8 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_runtime::{
     CapabilitySurfaceVersion, DefaultHostRuntime, HTTP_CAPABILITY_ID, HostRuntime,
-    MAX_HOT_PROMPT_BYTES, MAX_HOT_SCHEMA_BYTES, RuntimeCapabilityOutcome, SurfaceKind,
-    VisibleCapabilityAccess, VisibleCapabilityRequest, VisibleCapabilitySurface,
-    builtin_first_party_package, publish_hot_capability_catalog,
+    MAX_HOT_SCHEMA_BYTES, RuntimeCapabilityOutcome, SurfaceKind, VisibleCapabilityAccess,
+    VisibleCapabilityRequest, VisibleCapabilitySurface, builtin_first_party_package,
 };
 use ironclaw_trust::{
     AdminConfig, AdminEntry, AuthorityCeiling, EffectiveTrustClass, HostTrustAssignment,
@@ -70,330 +68,7 @@ use ironclaw_trust::{
 use serde_json::json;
 use tempfile::tempdir;
 
-#[tokio::test]
-async fn hot_capability_catalog_resolves_schema_and_prompt_refs() {
-    let (_storage, fs, registry) = hot_catalog_fixture(
-        Some(r#"{"type":"object","properties":{"message":{"type":"string"}}}"#),
-        r#"{"type":"object","properties":{"ok":{"type":"boolean"}}}"#,
-        "Use this tool to echo user text.",
-    );
-
-    let catalog = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap();
-
-    let record = catalog.get(&capability_id("echo.say")).unwrap();
-    assert_eq!(record.descriptor.id, capability_id("echo.say"));
-    assert_eq!(
-        record.descriptor.parameters_schema,
-        json!({"type":"object","properties":{"message":{"type":"string"}}})
-    );
-    assert_eq!(
-        record.output_schema,
-        json!({"type":"object","properties":{"ok":{"type":"boolean"}}})
-    );
-    assert_eq!(
-        record.prompt_doc.as_deref(),
-        Some("Use this tool to echo user text.")
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_missing_schema_file() {
-    let (_storage, fs, registry) =
-        hot_catalog_fixture(None, r#"{"type":"object"}"#, "Prompt docs exist.");
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("missing input_schema_ref")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_invalid_json_schema_file() {
-    let (_storage, fs, registry) = hot_catalog_fixture(
-        Some("not-json"),
-        r#"{"type":"object"}"#,
-        "Prompt docs exist.",
-    );
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("input_schema_ref") && reason.contains("valid JSON schema")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_invalid_json_schema_semantics() {
-    let (_storage, fs, registry) = hot_catalog_fixture(
-        Some(r#"{"type":"not-a-json-schema-type"}"#),
-        r#"{"type":"object"}"#,
-        "Prompt docs exist.",
-    );
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("input_schema_ref") && reason.contains("valid JSON schema")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_invalid_output_schema_file() {
-    let (_storage, fs, registry) = hot_catalog_fixture(
-        Some(r#"{"type":"object"}"#),
-        "not-json",
-        "Prompt docs exist.",
-    );
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("output_schema_ref") && reason.contains("valid JSON schema")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_missing_output_schema_file() {
-    let (storage, fs, registry) = hot_catalog_fixture(
-        Some(r#"{"type":"object"}"#),
-        r#"{"type":"object"}"#,
-        "Prompt docs exist.",
-    );
-    std::fs::remove_file(storage.path().join("echo/schemas/echo/say.output.v1.json")).unwrap();
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("missing output_schema_ref")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_invalid_output_schema_semantics() {
-    let (_storage, fs, registry) = hot_catalog_fixture(
-        Some(r#"{"type":"object"}"#),
-        r#"{"type":"not-a-json-schema-type"}"#,
-        "Prompt docs exist.",
-    );
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("output_schema_ref") && reason.contains("valid JSON schema")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_missing_prompt_doc_file() {
-    let (storage, fs, registry) = hot_catalog_fixture(
-        Some(r#"{"type":"object"}"#),
-        r#"{"type":"object"}"#,
-        "Prompt docs exist.",
-    );
-    std::fs::remove_file(storage.path().join("echo/prompts/echo/say.md")).unwrap();
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("missing prompt_doc_ref")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_allows_model_visible_capability_without_prompt_doc_ref() {
-    let (_storage, fs, registry) = hot_catalog_fixture_with_manifest(
-        Some(r#"{"type":"object"}"#),
-        r#"{"type":"object"}"#,
-        b"Prompt docs exist.",
-        manifest_without_prompt_doc_ref(),
-    );
-
-    let catalog = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap();
-
-    let record = catalog.get(&capability_id("echo.say")).unwrap();
-    assert!(record.prompt_doc.is_none());
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_invalid_utf8_prompt_doc() {
-    let (_storage, fs, registry) = hot_catalog_fixture_with_prompt_bytes(
-        Some(r#"{"type":"object"}"#),
-        r#"{"type":"object"}"#,
-        &[0xff, 0xfe, 0xfd],
-    );
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("prompt_doc_ref") && reason.contains("valid UTF-8")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_oversized_schema_file() {
-    let oversized_schema = " ".repeat(MAX_HOT_SCHEMA_BYTES + 1);
-    let (_storage, fs, registry) = hot_catalog_fixture(
-        Some(&oversized_schema),
-        r#"{"type":"object"}"#,
-        "Prompt docs exist.",
-    );
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("input_schema_ref") && reason.contains("exceeds")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_for_oversized_prompt_doc() {
-    let oversized_prompt = vec![b'a'; MAX_HOT_PROMPT_BYTES + 1];
-    let (_storage, fs, registry) = hot_catalog_fixture_with_prompt_bytes(
-        Some(r#"{"type":"object"}"#),
-        r#"{"type":"object"}"#,
-        &oversized_prompt,
-    );
-
-    let err = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("prompt_doc_ref") && reason.contains("exceeds")),
-        "unexpected error: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_skips_non_model_capabilities() {
-    let (_storage, fs, registry) = hot_catalog_fixture_with_manifest(
-        Some(r#"{"type":"object"}"#),
-        r#"{"type":"object"}"#,
-        b"Prompt docs exist.",
-        manifest_with_visibility(CapabilityVisibility::Api),
-    );
-
-    let catalog = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap();
-
-    assert!(catalog.capabilities.is_empty());
-    assert!(catalog.get(&capability_id("echo.say")).is_none());
-}
-
-#[tokio::test]
-async fn hot_capability_catalog_fails_closed_when_bounded_backend_returns_too_many_bytes() {
-    let (_storage, _fs, registry) = hot_catalog_fixture(
-        Some(r#"{"type":"object"}"#),
-        r#"{"type":"object"}"#,
-        "Prompt docs exist.",
-    );
-
-    let err = publish_hot_capability_catalog(&OversizedReadFilesystem, &registry)
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(err, ironclaw_host_runtime::HostRuntimeError::InvalidRequest { ref reason }
-            if reason.contains("input_schema_ref") && reason.contains("exceeds")),
-        "unexpected error: {err:?}"
-    );
-}
-
-/// `standard_op` binding (standardized messaging framework, task 4): a v3
-/// manifest tool bound to `send_message` carries host-synthesized
-/// `standard:messaging/send_message.input.v1` + `.output.v2` refs (task 2/3;
-/// the output graduated to `.v2` for the `sent_unverified` evidence branch) —
-/// `publish_hot_capability_catalog` must resolve both from the compiled-in
-/// registry and never touch the filesystem/package root.
-#[tokio::test]
-async fn hot_capability_catalog_resolves_standard_messaging_schema_ref_without_filesystem() {
-    let manifest_record = ExtensionManifestRecord::from_toml(
-        SLACK_STANDARD_OP_MANIFEST,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        None,
-        &capability_provider_contracts(),
-        None,
-    )
-    .unwrap();
-    let manifest: ExtensionManifest = manifest_record.manifest().clone().try_into().unwrap();
-    let package = ExtensionPackage::from_manifest(
-        manifest,
-        VirtualPath::new("/system/extensions/slack").unwrap(),
-    )
-    .unwrap()
-    .with_unverified_contents_for_test();
-    let mut registry = ExtensionRegistry::new();
-    registry.insert(package).unwrap();
-    // Deliberately unmounted: any attempt to read a package asset from disk
-    // fails immediately, proving standard-ref resolution never reaches it.
-    let fs = DiskFilesystem::new();
-
-    let catalog = publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .unwrap();
-
-    let record = catalog.get(&capability_id("slack.send_message")).unwrap();
-    let input_properties = record
-        .descriptor
-        .parameters_schema
-        .get("properties")
-        .and_then(serde_json::Value::as_object)
-        .expect("resolved standard input schema has properties");
-    assert!(input_properties.contains_key("conversation"));
-    assert!(input_properties.contains_key("text"));
-    let output_properties = record
-        .output_schema
-        .get("properties")
-        .and_then(serde_json::Value::as_object)
-        .expect("resolved standard output schema has properties");
-    assert!(output_properties.contains_key("message_ref"));
-}
-
-/// Unknown standard schema identities are rejected before a hot catalog can
+/// Unknown standard schema identities are rejected before the surface can
 /// ever observe them. Generic string construction and resolved-record
 /// deserialization are both fail-closed; only the typed standard-op
 /// constructors can mint the reserved namespace.
@@ -409,8 +84,8 @@ fn unknown_standard_schema_ref_is_unconstructible() {
 }
 
 #[test]
-fn hot_capability_manifest_rejects_traversal_schema_ref_at_parse_boundary() {
-    let manifest = HOT_CAPABILITY_MANIFEST.replace(
+fn manifest_rejects_traversal_schema_ref_at_parse_boundary() {
+    let manifest = PACKAGE_SCHEMA_MANIFEST.replace(
         r#"input_schema_ref = "schemas/echo/say.input.v1.json""#,
         r#"input_schema_ref = "../secrets/schema.json""#,
     );
@@ -964,14 +639,51 @@ async fn visible_surface_resolves_builtin_first_party_input_schema_refs() {
 }
 
 #[tokio::test]
-async fn visible_surface_resolves_extension_package_input_schema_refs() {
-    let (_storage, fs, registry) = hot_catalog_fixture(
-        Some(
-            r#"{"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false}"#,
+async fn visible_surface_omits_a_capability_whose_input_schema_is_unusable() {
+    let oversized = " ".repeat(MAX_HOT_SCHEMA_BYTES + 1);
+    for (case, input_schema) in [
+        ("missing file", None),
+        ("not JSON", Some("not-json")),
+        (
+            "not a JSON schema",
+            Some(r#"{"type":"not-a-json-schema-type"}"#),
         ),
-        r#"{"type":"object"}"#,
-        "Prompt docs exist.",
-    );
+        ("too large", Some(oversized.as_str())),
+    ] {
+        let (_storage, fs, registry) = package_schema_fixture(input_schema);
+        assert_echo_say_is_omitted(registry, Arc::new(fs), case).await;
+    }
+
+    let (_storage, _fs, registry) = package_schema_fixture(None);
+    assert_echo_say_is_omitted(
+        registry,
+        Arc::new(OversizedReadFilesystem),
+        "backend ignores the read limit",
+    )
+    .await;
+}
+
+async fn assert_echo_say_is_omitted(
+    registry: ExtensionRegistry,
+    fs: Arc<dyn RootFilesystem>,
+    case: &str,
+) {
+    let runtime = runtime_with(registry, Arc::new(GrantAuthorizer)).with_surface_filesystem(fs);
+    let surface = runtime
+        .visible_capabilities(visible_request(context_with_grants([(
+            capability_id("echo.say"),
+            vec![EffectKind::DispatchCapability],
+        )])))
+        .await
+        .unwrap();
+    assert!(surface.capabilities.is_empty(), "{case}");
+}
+
+#[tokio::test]
+async fn visible_surface_resolves_extension_package_input_schema_refs() {
+    let (_storage, fs, registry) = package_schema_fixture(Some(
+        r#"{"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false}"#,
+    ));
     let runtime =
         runtime_with(registry, Arc::new(GrantAuthorizer)).with_surface_filesystem(Arc::new(fs));
 
@@ -2038,60 +1750,28 @@ fn secret_denied_runtime_policy() -> EffectiveRuntimePolicy {
     }
 }
 
-fn hot_catalog_fixture(
+fn package_schema_fixture(
     input_schema: Option<&str>,
-    output_schema: &str,
-    prompt_doc: &str,
-) -> (tempfile::TempDir, DiskFilesystem, ExtensionRegistry) {
-    hot_catalog_fixture_with_prompt_bytes(input_schema, output_schema, prompt_doc.as_bytes())
-}
-
-fn hot_catalog_fixture_with_prompt_bytes(
-    input_schema: Option<&str>,
-    output_schema: &str,
-    prompt_doc: &[u8],
-) -> (tempfile::TempDir, DiskFilesystem, ExtensionRegistry) {
-    let manifest = ExtensionManifest::parse(
-        HOT_CAPABILITY_MANIFEST,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap();
-    hot_catalog_fixture_with_manifest(input_schema, output_schema, prompt_doc, manifest)
-}
-
-fn hot_catalog_fixture_with_manifest(
-    input_schema: Option<&str>,
-    output_schema: &str,
-    prompt_doc: &[u8],
-    manifest: ExtensionManifest,
 ) -> (tempfile::TempDir, DiskFilesystem, ExtensionRegistry) {
     let storage = tempdir().unwrap();
-    let extension_root = storage.path().join("echo");
-    std::fs::create_dir_all(extension_root.join("schemas/echo")).unwrap();
-    std::fs::create_dir_all(extension_root.join("prompts/echo")).unwrap();
+    let schemas = storage.path().join("echo/schemas/echo");
+    std::fs::create_dir_all(&schemas).unwrap();
     if let Some(input_schema) = input_schema {
-        std::fs::write(
-            extension_root.join("schemas/echo/say.input.v1.json"),
-            input_schema,
-        )
-        .unwrap();
+        std::fs::write(schemas.join("say.input.v1.json"), input_schema).unwrap();
     }
-    std::fs::write(
-        extension_root.join("schemas/echo/say.output.v1.json"),
-        output_schema,
-    )
-    .unwrap();
-    std::fs::write(extension_root.join("prompts/echo/say.md"), prompt_doc).unwrap();
-
     let mut fs = DiskFilesystem::new();
     fs.mount_local(
         VirtualPath::new("/system/extensions").unwrap(),
         HostPath::from_path_buf(storage.path().to_path_buf()),
     )
     .unwrap();
-
+    let manifest = ExtensionManifest::parse(
+        PACKAGE_SCHEMA_MANIFEST,
+        ManifestSource::InstalledLocal,
+        &HostPortCatalog::empty(),
+        &capability_provider_contracts(),
+    )
+    .unwrap();
     let package = ExtensionPackage::from_manifest(
         manifest,
         VirtualPath::new("/system/extensions/echo").unwrap(),
@@ -2100,33 +1780,7 @@ fn hot_catalog_fixture_with_manifest(
     .with_unverified_contents_for_test();
     let mut registry = ExtensionRegistry::new();
     registry.insert(package).unwrap();
-
     (storage, fs, registry)
-}
-
-fn manifest_without_prompt_doc_ref() -> ExtensionManifest {
-    let mut manifest = ExtensionManifest::parse(
-        HOT_CAPABILITY_MANIFEST,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap();
-    manifest.capabilities[0].prompt_doc_ref = None;
-    manifest
-}
-
-fn manifest_with_visibility(visibility: CapabilityVisibility) -> ExtensionManifest {
-    let mut manifest = ExtensionManifest::parse(
-        HOT_CAPABILITY_MANIFEST,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap();
-    manifest.capabilities[0].visibility = visibility;
-    manifest.capabilities[0].prompt_doc_ref = None;
-    manifest
 }
 
 struct OversizedReadFilesystem;
@@ -2436,7 +2090,7 @@ impl TrustAwareCapabilityDispatchAuthorizer for PanicAuthorizer {
     }
 }
 
-const HOT_CAPABILITY_MANIFEST: &str = r#"schema_version = "reborn.extension_manifest.v2"
+const PACKAGE_SCHEMA_MANIFEST: &str = r#"schema_version = "reborn.extension_manifest.v2"
 id = "echo"
 name = "Echo"
 version = "0.1.0"
@@ -2462,32 +2116,6 @@ visibility = "model"
 input_schema_ref = "schemas/echo/say.input.v1.json"
 output_schema_ref = "schemas/echo/say.output.v1.json"
 prompt_doc_ref = "prompts/echo/say.md"
-"#;
-
-/// v3 manifest with one `[[tools]]` entry bound to the `send_message`
-/// standard op: no declared schema refs (the host synthesizes
-/// `standard:messaging/send_message.input.v1` and `.output.v2`), matching the
-/// canonical `<extension>.<op_name>` id shape and the `external_write` effect
-/// the write-op rule requires.
-const SLACK_STANDARD_OP_MANIFEST: &str = r#"
-schema_version = "reborn.extension_manifest.v3"
-id = "slack"
-name = "Slack"
-version = "0.1.0"
-description = "Slack standard-op fixture"
-trust = "third_party"
-
-[runtime]
-kind = "wasm"
-module = "wasm/slack.wasm"
-
-[[tools]]
-standard_op = "send_message"
-id = "slack.send_message"
-description = "Send a message to a conversation."
-effects = ["external_write"]
-default_permission = "ask"
-visibility = "model"
 "#;
 
 const ECHO_NETWORK_MANIFEST: &str = r#"

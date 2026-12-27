@@ -538,13 +538,6 @@ impl LlmProvider for FailoverProvider {
         self.providers[self.last_used.load(Ordering::Relaxed)].active_model_name()
     }
 
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        for provider in &self.providers {
-            provider.set_model(model)?;
-        }
-        Ok(())
-    }
-
     async fn list_models(&self) -> Result<Vec<String>, LlmError> {
         Ok(self
             .list_model_catalog()
@@ -1003,11 +996,6 @@ mod tests {
 
         fn active_model_name(&self) -> String {
             self.active_model.read().unwrap().clone()
-        }
-
-        fn set_model(&self, model: &str) -> Result<(), LlmError> {
-            *self.active_model.write().unwrap() = model.to_string();
-            Ok(())
         }
     }
 
@@ -1573,31 +1561,6 @@ mod tests {
         cd.activate_cooldown(0);
         assert!(cd.is_in_cooldown(0, 1000));
         assert_eq!(cd.cooldown_activated_nanos.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn set_model_propagates_to_all_providers() {
-        let p1: Arc<MockProvider> = Arc::new(MockProvider::succeeding("model-a", "ok"));
-        let p2: Arc<MockProvider> = Arc::new(MockProvider::succeeding("model-b", "ok"));
-
-        let failover = FailoverProvider::new(vec![
-            Arc::clone(&p1) as Arc<dyn LlmProvider>,
-            Arc::clone(&p2) as Arc<dyn LlmProvider>,
-        ])
-        .unwrap();
-
-        // Before: active_model_name delegates to last_used (index 0 = p1).
-        assert_eq!(failover.active_model_name(), "model-a");
-
-        // Switch model.
-        failover.set_model("new-model").unwrap();
-
-        // Both inner providers should reflect the change.
-        assert_eq!(p1.active_model_name(), "new-model");
-        assert_eq!(p2.active_model_name(), "new-model");
-
-        // FailoverProvider itself should report the new model.
-        assert_eq!(failover.active_model_name(), "new-model");
     }
 
     #[tokio::test]

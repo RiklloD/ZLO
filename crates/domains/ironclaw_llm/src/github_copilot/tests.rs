@@ -205,7 +205,7 @@ fn wire_test_provider_with_unsupported_params(
         client,
         model: "gpt-4o".to_string(),
         base_url,
-        active_model: std::sync::RwLock::new("gpt-4o".to_string()),
+        active_model: "gpt-4o".to_string(),
         extra_headers: Vec::new(),
         unsupported_params,
     }

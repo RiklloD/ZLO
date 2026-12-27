@@ -17,7 +17,6 @@
 extern crate self as ironclaw_extension_host;
 
 mod activation_credentials;
-pub mod activation_transaction;
 pub mod active;
 mod active_publication;
 mod admin_configuration_service;
@@ -60,7 +59,6 @@ pub mod first_party_package;
 pub mod generic_host;
 pub mod host_api_contracts;
 mod hosted_mcp_admission;
-mod hosted_mcp_discovery_authority;
 mod hosted_mcp_manifest;
 mod hosted_mcp_preparation;
 pub mod inbound_batches;
@@ -80,7 +78,6 @@ pub mod product_lifecycle;
 pub mod provider_identity;
 pub mod provider_instance_readiness;
 pub mod recipes;
-pub mod removal_cleanup;
 pub mod reply_contexts;
 pub mod resolver;
 pub mod run_delivery_ports;
@@ -252,11 +249,6 @@ pub use product_lifecycle::{
 pub use provider_instance_readiness::{ProviderInstanceReadiness, ProviderInstanceReadinessPort};
 pub use recipes::{
     InstalledManifestAuthRecipeResolver, VendorRecipeConflict, unified_vendor_recipes,
-};
-pub use removal_cleanup::{
-    ExtensionRemovalChannelId, ExtensionRemovalCleanupAdapter, ExtensionRemovalCleanupAdapterId,
-    ExtensionRemovalCleanupBinding, ExtensionRemovalCleanupContext,
-    ExtensionRemovalCleanupRegistry, ExtensionRemovalCleanupRequirement,
 };
 pub use reply_contexts::FilesystemReplyContextStore;
 pub use resolver::SnapshotToolResolver;

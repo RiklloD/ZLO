@@ -74,10 +74,7 @@ pub use user_profile_source::MemoryBackedUserProfileSource;
 
 pub use memory_native_extension::native_memory_first_party_package;
 
-pub use capability_catalog::{
-    HotCapabilityCatalog, HotCapabilityRecord, MAX_HOT_PROMPT_BYTES, MAX_HOT_SCHEMA_BYTES,
-    publish_hot_capability_catalog,
-};
+pub use capability_catalog::MAX_HOT_SCHEMA_BYTES;
 pub use egress::{
     HostHttpEgressService, HostRuntimeCredentialMaterial, HostRuntimeHttpEgressPort,
     HostRuntimeHttpEgressRequest, RuntimeSecretMaterialStager, RuntimeSecretStageError,
@@ -101,7 +98,7 @@ pub use first_party_tools::{
     PLAN_UPDATE_CAPABILITY_ID, PROFILE_SET_CAPABILITY_ID, READ_FILE_CAPABILITY_ID,
     SHELL_CAPABILITY_ID, SKILL_AUTO_ACTIVATE_SET_CAPABILITY_ID, SKILL_INSTALL_CAPABILITY_ID,
     SKILL_LIST_CAPABILITY_ID, SKILL_REMOVE_CAPABILITY_ID, SKILL_UPDATE_CAPABILITY_ID,
-    SPAWN_SUBAGENT_CAPABILITY_ID, ShellApprovalReason, ShellCommandClass, TIME_CAPABILITY_ID,
+    SPAWN_SUBAGENT_CAPABILITY_ID, TIME_CAPABILITY_ID,
     TRACE_COMMONS_ACCOUNT_LOGIN_LINK_CAPABILITY_ID, TRACE_COMMONS_CREDITS_CAPABILITY_ID,
     TRACE_COMMONS_ONBOARD_CAPABILITY_ID, TRACE_COMMONS_PROFILE_SET_CAPABILITY_ID,
     TRACE_COMMONS_PROFILE_TOKEN_CAPABILITY_ID, TRACE_COMMONS_STATUS_CAPABILITY_ID,
@@ -115,8 +112,7 @@ pub use first_party_tools::{
     builtin_first_party_handlers_with_trigger_services_and_facts,
     builtin_first_party_handlers_with_trigger_services_and_facts_for_process_backend,
     builtin_first_party_package, builtin_first_party_package_for_process_backend,
-    classify_read_only_shell_command, ensure_memory_mount,
-    extend_builtin_package_with_image_generation, finish_memory_tool_result,
+    ensure_memory_mount, extend_builtin_package_with_image_generation, finish_memory_tool_result,
     map_memory_service_error, memory_invocation_for_request, memory_tool_profiles,
     projected_trigger_capability_call_facts_source, register_image_generation_first_party_handler,
     register_memory_tool_handler, register_native_memory_tools,
@@ -822,13 +818,12 @@ pub fn capability_failure_disposition(
     }
 }
 
-/// Work ids tracked by the host runtime for status/cancellation.
+/// Work ids tracked by the host runtime for cancellation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RuntimeWorkId {
     Invocation(ironclaw_host_api::ids::InvocationId),
     Process(ProcessId),
-    Gate(RuntimeGateId),
 }
 
 /// Cancellation reason supplied by upper turn/loop services.
@@ -866,37 +861,6 @@ pub struct CancelRuntimeWorkOutcome {
     pub cancelled: Vec<RuntimeWorkId>,
     pub already_terminal: Vec<RuntimeWorkId>,
     pub unsupported: Vec<RuntimeWorkId>,
-}
-
-/// Request to inspect active work for a scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct RuntimeStatusRequest {
-    pub scope: ResourceScope,
-    pub correlation_id: CorrelationId,
-}
-
-impl RuntimeStatusRequest {
-    pub fn new(scope: ResourceScope, correlation_id: CorrelationId) -> Self {
-        Self {
-            scope,
-            correlation_id,
-        }
-    }
-}
-
-/// Redacted summary for active host runtime work.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeWorkSummary {
-    pub work_id: RuntimeWorkId,
-    pub capability_id: Option<CapabilityId>,
-    pub runtime: Option<RuntimeKind>,
-}
-
-/// Redacted host runtime status.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HostRuntimeStatus {
-    pub active_work: Vec<RuntimeWorkSummary>,
 }
 
 /// Host runtime readiness information.
@@ -1042,11 +1006,6 @@ pub trait HostRuntime: Send + Sync {
         request: CancelRuntimeWorkRequest,
     ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError>;
 
-    async fn runtime_status(
-        &self,
-        request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError>;
-
     async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError>;
 }
 
@@ -1070,10 +1029,6 @@ ironclaw_host_api::test_double! {
             &self,
             request: CancelRuntimeWorkRequest
         ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError>;
-        async fn runtime_status(
-            &self,
-            request: RuntimeStatusRequest
-        ) -> Result<HostRuntimeStatus, HostRuntimeError>;
         async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError>;
         defaults {
             async fn spawn_capability(

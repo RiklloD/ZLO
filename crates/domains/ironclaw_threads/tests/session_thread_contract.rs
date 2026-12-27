@@ -17,8 +17,8 @@ use ironclaw_threads::{
     SummaryContextMode, SummaryKind, SummaryModelContextPolicy, TOOL_RESULT_RECORD_READ_MAX_BYTES,
     ThreadHistoryRequest, ThreadMessageId, ThreadMessageRangeRequest, ThreadScope,
     ToolResultRecordRead, ToolResultRecordReadError, ToolResultRecordSelection,
-    ToolResultReferenceEnvelope, ToolResultSafeSummary, UpdateAssistantDraftRequest,
-    UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
+    ToolResultReferenceEnvelope, ToolResultSafeSummary, UpdateToolResultRecordRequest,
+    UpdateToolResultReferenceRequest,
 };
 #[path = "support/shared.rs"]
 mod shared;
@@ -1767,15 +1767,6 @@ async fn assistant_streaming_updates_one_draft_and_finalizes_one_canonical_messa
             thread_id: thread.thread_id.clone(),
             turn_run_id: "run-1".into(),
             content: MessageContent::text("partial"),
-        })
-        .await
-        .unwrap();
-    service
-        .update_assistant_draft(UpdateAssistantDraftRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            message_id: draft.message_id,
-            content: MessageContent::text("partial plus more"),
         })
         .await
         .unwrap();

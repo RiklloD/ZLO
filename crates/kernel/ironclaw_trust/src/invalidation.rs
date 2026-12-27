@@ -13,10 +13,9 @@
 //! caller of `publish` must observe a failure rather than continue believing
 //! invalidation succeeded.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
-use ironclaw_host_api::{Timestamp, ids::CapabilityId, trust::PackageIdentity};
+use ironclaw_host_api::{Timestamp, trust::PackageIdentity};
 
 use crate::decision::{AuthorityCeiling, EffectiveTrustClass, TrustDecision};
 
@@ -184,58 +183,4 @@ impl Default for InvalidationBus {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Returns true when two package identities differ in any field that should
-/// invalidate retained grants: the rule a grant store applies to decide
-/// whether an existing grant survives a re-evaluation.
-#[allow(dead_code)] // no production caller: nothing subscribes to the bus or retains grants across re-evaluation
-pub(crate) fn identity_changed(prev: &PackageIdentity, curr: &PackageIdentity) -> bool {
-    prev.package_id != curr.package_id
-        || prev.source != curr.source
-        || prev.digest != curr.digest
-        || prev.signer != curr.signer
-}
-
-/// Returns true when the requested-authority set differs between two
-/// re-evaluations of the same package.
-///
-/// The check fires on any content difference — additions, removals, or
-/// reorderings into a different set. This is deliberately stricter than
-/// a literal reading of AC #5 ("Expanded authority requires renewed
-/// approval"): over-firing on removal is safe (a smaller authority set
-/// going through reissue is at worst a redundant approval), while
-/// *under*-firing on additions would silently retain a grant whose
-/// authority surface changed. We choose the safer side.
-///
-/// Authority is typed as `BTreeSet<CapabilityId>` because it is
-/// conceptually a set, not a multiset. Earlier slice-based shapes had
-/// to length-guard against `[a, a, b]` vs `[a, b]` to avoid false
-/// matches, but that meant two callers with the *same effective
-/// authority* but different list-canonicalization fired this check
-/// unnecessarily. Set typing closes that gap at the type level — the
-/// duplicates literally cannot exist.
-#[allow(dead_code)] // no production caller: nothing subscribes to the bus or retains grants across re-evaluation
-pub(crate) fn authority_changed(
-    prev: &BTreeSet<CapabilityId>,
-    curr: &BTreeSet<CapabilityId>,
-) -> bool {
-    prev != curr
-}
-
-/// Returns true when an existing grant may be retained across a
-/// re-evaluation: identity stable, effective trust unchanged, and requested
-/// authority unchanged. Any drift forces grant reissue per AC #7.
-#[allow(dead_code)] // no production caller: nothing subscribes to the bus or retains grants across re-evaluation
-pub(crate) fn grant_retention_eligible(
-    prev_identity: &PackageIdentity,
-    curr_identity: &PackageIdentity,
-    prev_trust: EffectiveTrustClass,
-    curr_trust: EffectiveTrustClass,
-    prev_authority: &BTreeSet<CapabilityId>,
-    curr_authority: &BTreeSet<CapabilityId>,
-) -> bool {
-    !identity_changed(prev_identity, curr_identity)
-        && prev_trust == curr_trust
-        && !authority_changed(prev_authority, curr_authority)
 }

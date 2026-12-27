@@ -767,7 +767,7 @@ mod tests {
     }
 
     /// Resolves a `RebornCliContext` from the currently-set `$HOME` (set by
-    /// [`EnvGuard`]) — used by `install_with_runner` call sites
+    /// [`EnvGuard`]), used by `install_with_runner` call sites
     /// below, which now need `context` to derive the unit's
     /// WorkingDirectory.
     fn sample_context() -> RebornCliContext {

@@ -240,10 +240,6 @@ impl LlmProvider for MetricsLlmProvider {
         self.inner.active_model_name()
     }
 
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         self.inner.cache_write_multiplier()
     }

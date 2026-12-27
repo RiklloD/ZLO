@@ -2,13 +2,10 @@
 //!
 //! The [`DeliveryCoordinator`](crate::delivery_coordinator::DeliveryCoordinator)
 //! is the single send path for every channel output; this module names the
-//! any-caller notification entry points over it:
-//!
-//! - [`notify`] delivers one out-of-band notification to **one explicit
-//!   channel target** (a catalog-resolved `(target, extension_id)` pair).
-//! - [`notify_user`] resolves the user's configured notification channels
-//!   (the picker set, gated on the `notifications` capability) with
-//!   [`resolve_user_notification_targets`] and fans the notification out.
+//! notification entry points over it: [`resolve_user_notification_targets`]
+//! resolves the user's configured notification channels (the picker set, gated
+//! on the `notifications` capability) and [`notify_with_outcome`] delivers one
+//! out-of-band notification to one of them.
 //!
 //! Callers own WHEN and WHAT; the coordinator and the channel's
 //! [`ChannelDelivery::deliver`](ironclaw_extension_contracts::channel_adapter::ChannelDelivery::deliver)
@@ -113,24 +110,8 @@ pub struct ResolvedUserNotificationTargets {
     pub lookup_failed: bool,
 }
 
-/// `notify(target, content)`: deliver one notification to one explicit
-/// channel target through the coordinator (the single send path). The
-/// adapter receives it through `ChannelDelivery::deliver`.
-pub async fn notify(
-    services: &RunDeliveryServices,
-    context: &ChannelNotificationContext<'_>,
-    notification: &ChannelNotification,
-    target: &NotificationChannelTarget,
-) -> Result<Vec<DeliveredChannelMessage>, NotificationDeliveryFailure> {
-    match notify_with_outcome(services, context, notification, target).await? {
-        NotificationDeliveryOutcome::Delivered(messages)
-        | NotificationDeliveryOutcome::Unconfirmed(messages) => Ok(messages),
-        NotificationDeliveryOutcome::NoDelivery | NotificationDeliveryOutcome::Rejected => {
-            Ok(Vec::new())
-        }
-    }
-}
-
+/// Deliver one notification to one explicit channel target through the
+/// coordinator (the single send path).
 pub(super) async fn notify_with_outcome(
     services: &RunDeliveryServices,
     context: &ChannelNotificationContext<'_>,
@@ -196,40 +177,6 @@ pub(super) async fn notify_with_outcome(
             NotificationDeliveryOutcome::Unconfirmed(delivered_messages_from_outcome(&outcome)),
         ),
     }
-}
-
-/// `notify_user(user, content)`: resolve the user's configured notification
-/// channels and deliver the notification to each. Returns per-target results
-/// in resolution order; resolution failure surfaces before anything sends.
-pub async fn notify_user(
-    services: &RunDeliveryServices,
-    target_codecs: &[std::sync::Arc<dyn PreferenceTargetCodec>],
-    context: &ChannelNotificationContext<'_>,
-    notification: &ChannelNotification,
-    tenant_id: &TenantId,
-    user_id: &UserId,
-    notification_ref: &str,
-) -> Result<
-    Vec<(
-        NotificationChannelTarget,
-        Result<Vec<DeliveredChannelMessage>, NotificationDeliveryFailure>,
-    )>,
-    OutboundError,
-> {
-    let resolved = resolve_user_notification_targets(
-        services,
-        target_codecs,
-        tenant_id,
-        user_id,
-        notification_ref,
-    )
-    .await?;
-    let mut outcomes = Vec::with_capacity(resolved.targets.len());
-    for target in resolved.targets {
-        let outcome = notify(services, context, notification, &target).await;
-        outcomes.push((target, outcome));
-    }
-    Ok(outcomes)
 }
 
 /// Resolve one user's stored notification channels through the shared

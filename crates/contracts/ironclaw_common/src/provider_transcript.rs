@@ -1,21 +1,13 @@
 //! Shared grammar for provider transcript artifacts.
 //!
-//! Some providers cannot preserve native tool-result roles and need a textual
-//! compatibility representation. Keep that representation centralized so
-//! producers, response cleanup, and final-reply admission cannot drift.
+//! Older transcripts carry tool results as plain text lines, and a model that
+//! read one can echo such a line. Response cleanup and final-reply admission
+//! recognize them here.
 
-pub const LEGACY_TOOL_EVENT_PREFIX: &str = "Previous tool event: ";
-pub const LEGACY_TOOL_EVENT_SUFFIX: &str = " was invoked.";
-pub const LEGACY_TOOL_RESULT_PREFIX: &str = "Previous tool result from ";
-pub const TOOL_RESULT_OBSERVATION_PREFIX: &str = "Tool result from ";
-
-pub fn format_tool_result_observation(tool_name: &str, result: &str) -> String {
-    if result.is_empty() {
-        format!("{TOOL_RESULT_OBSERVATION_PREFIX}{tool_name}:")
-    } else {
-        format!("{TOOL_RESULT_OBSERVATION_PREFIX}{tool_name}: {result}")
-    }
-}
+const LEGACY_TOOL_EVENT_PREFIX: &str = "Previous tool event: ";
+const LEGACY_TOOL_EVENT_SUFFIX: &str = " was invoked.";
+const LEGACY_TOOL_RESULT_PREFIX: &str = "Previous tool result from ";
+const TOOL_RESULT_OBSERVATION_PREFIX: &str = "Tool result from ";
 
 pub fn is_provider_transcript_artifact_line(line: &str) -> bool {
     let line = line.trim();
@@ -82,10 +74,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_and_classifies_tool_result_observations() {
-        let observation = format_tool_result_observation("demo__echo", "hi");
-        assert_eq!(observation, "Tool result from demo__echo: hi");
-        assert!(is_provider_transcript_artifact_line(&observation));
+    fn classifies_tool_result_observations() {
+        assert!(is_provider_transcript_artifact_line(
+            "Tool result from demo__echo: hi"
+        ));
     }
 
     #[test]

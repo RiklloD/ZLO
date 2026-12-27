@@ -1,5 +1,5 @@
 //! Gmail extension package — message/draft tools over the gsuite executor,
-//! Google OAuth credential, host-mediated egress. Assets: per-tool input/output
+//! Google OAuth credential, host-mediated egress. Assets: per-tool input
 //! JSON schemas and prompt docs (no bundled WASM; dispatched by the gsuite
 //! first-party executor).
 
@@ -62,18 +62,12 @@ fn assets() -> Vec<super::PackageAsset> {
     vec![
         bytes_asset("manifest.toml", MANIFEST.as_bytes()),
         gmail_schema_asset!("list_messages.input.v1.json"),
-        gmail_schema_asset!("list_messages.output.v1.json"),
         gmail_schema_asset!("get_message.input.v1.json"),
-        gmail_schema_asset!("get_message.output.v1.json"),
         gmail_schema_asset!("get_message.output.v2.json"),
         gmail_schema_asset!("send_message.input.v1.json"),
-        gmail_schema_asset!("send_message.output.v1.json"),
         gmail_schema_asset!("create_draft.input.v1.json"),
-        gmail_schema_asset!("create_draft.output.v1.json"),
         gmail_schema_asset!("reply_to_message.input.v1.json"),
-        gmail_schema_asset!("reply_to_message.output.v1.json"),
         gmail_schema_asset!("trash_message.input.v1.json"),
-        gmail_schema_asset!("trash_message.output.v1.json"),
         gmail_prompt_asset!("list_messages.md"),
         gmail_prompt_asset!("get_message.md"),
         gmail_prompt_asset!("send_message.md"),

@@ -381,18 +381,16 @@ fn prune_terminal_gates(snapshot: &mut BudgetGateSnapshot, cutoff: DateTime<Utc>
 mod tests {
     use ironclaw_filesystem::InMemoryBackend;
     use ironclaw_host_api::{
-        ids::{InvocationId, ProjectId, TenantId, UserId},
+        ids::{InvocationId, TenantId, UserId},
         mount::{MountGrant, MountPermissions, MountView},
         path::{MountAlias, VirtualPath},
-        resource::ResourceEstimate,
     };
     use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
 
     use super::*;
     use crate::{
-        PersistentResourceGovernor, ResourceAccount, ResourceApprovalNeeded, ResourceDimension,
-        ResourceGovernor, ResourceLimits, ResourceValue,
+        ResourceAccount, ResourceApprovalNeeded, ResourceDimension, ResourceLimits, ResourceValue,
     };
 
     fn scoped_resources_fs(
@@ -410,141 +408,9 @@ mod tests {
         Arc::new(ScopedFilesystem::with_fixed_view(backend, mounts))
     }
 
-    fn sample_scope(tenant: &str, user: &str, project: Option<&str>) -> ResourceScope {
-        ResourceScope {
-            tenant_id: TenantId::new(tenant).unwrap(),
-            user_id: UserId::new(user).unwrap(),
-            agent_id: None,
-            project_id: project.map(|value| ProjectId::new(value).unwrap()),
-            mission_id: None,
-            thread_id: None,
-            invocation_id: InvocationId::new(),
-        }
-    }
-
     // -----------------------------------------------------------------
     // ResourceGovernorStore
     // -----------------------------------------------------------------
-
-    #[test]
-    fn snapshot_persists_and_reloads_through_scoped_filesystem() {
-        let backend = Arc::new(InMemoryBackend::new());
-        let scoped = scoped_resources_fs(Arc::clone(&backend), "tenant-a", "alice");
-
-        let store = ResourceGovernorStore::new(Arc::clone(&scoped));
-        let scope = sample_scope("tenant-a", "alice", Some("p1"));
-        let account = ResourceAccount::tenant(scope.tenant_id.clone());
-
-        let governor = PersistentResourceGovernor::new(store);
-        governor
-            .try_set_limit(
-                account.clone(),
-                ResourceLimits::default()
-                    .set_max_usd(dec!(1.00))
-                    .set_max_concurrency_slots(1),
-            )
-            .unwrap();
-        let reservation = governor
-            .reserve(
-                scope.clone(),
-                ResourceEstimate::default().set_concurrency_slots(1),
-            )
-            .unwrap();
-
-        // Reload from the same on-disk snapshot.
-        let reloaded =
-            PersistentResourceGovernor::new(ResourceGovernorStore::new(Arc::clone(&scoped)));
-        assert_eq!(
-            reloaded.reserved_for(&account).unwrap().concurrency_slots,
-            1
-        );
-
-        // Concurrency-slot budget is exhausted; a second reservation
-        // must be denied even though it goes through a fresh store
-        // handle.
-        let denied = reloaded
-            .reserve(scope, ResourceEstimate::default().set_concurrency_slots(1))
-            .unwrap_err();
-        assert!(matches!(denied, ResourceError::LimitExceeded { .. }));
-
-        reloaded.release(reservation.id).unwrap();
-    }
-
-    /// Cross-tenant isolation regression — two `ScopedFilesystem`s
-    /// over the same `RootFilesystem` with disjoint `MountView`
-    /// targets must produce fully disjoint snapshots. Writing on
-    /// tenant A must not be visible from tenant B, even when both
-    /// scopes carry the same `user_id` and `project_id`.
-    #[test]
-    fn isolates_two_tenants_with_same_user_project_ids() {
-        let backend = Arc::new(InMemoryBackend::new());
-        let scoped_a = scoped_resources_fs(Arc::clone(&backend), "tenant-a", "alice");
-        let scoped_b = scoped_resources_fs(Arc::clone(&backend), "tenant-b", "alice");
-
-        let governor_a = PersistentResourceGovernor::new(ResourceGovernorStore::new(scoped_a));
-        let governor_b = PersistentResourceGovernor::new(ResourceGovernorStore::new(scoped_b));
-
-        let scope_a = sample_scope("tenant-a", "alice", Some("p1"));
-        let scope_b = sample_scope("tenant-b", "alice", Some("p1"));
-        let account_a = ResourceAccount::tenant(scope_a.tenant_id.clone());
-        let account_b = ResourceAccount::tenant(scope_b.tenant_id.clone());
-
-        governor_a
-            .try_set_limit(
-                account_a.clone(),
-                ResourceLimits::default().set_max_concurrency_slots(1),
-            )
-            .unwrap();
-        governor_a
-            .reserve(
-                scope_a,
-                ResourceEstimate::default().set_concurrency_slots(1),
-            )
-            .unwrap();
-        assert_eq!(
-            governor_a
-                .reserved_for(&account_a)
-                .unwrap()
-                .concurrency_slots,
-            1
-        );
-
-        assert_eq!(
-            governor_b
-                .reserved_for(&account_b)
-                .unwrap()
-                .concurrency_slots,
-            0
-        );
-        governor_b
-            .try_set_limit(
-                account_b.clone(),
-                ResourceLimits::default().set_max_concurrency_slots(1),
-            )
-            .unwrap();
-        let reservation = governor_b
-            .reserve(
-                scope_b,
-                ResourceEstimate::default().set_concurrency_slots(1),
-            )
-            .unwrap();
-        assert_eq!(
-            governor_b
-                .reserved_for(&account_b)
-                .unwrap()
-                .concurrency_slots,
-            1
-        );
-        assert_eq!(
-            governor_a
-                .reserved_for(&account_a)
-                .unwrap()
-                .concurrency_slots,
-            1
-        );
-
-        governor_b.release(reservation.id).unwrap();
-    }
 
     // -----------------------------------------------------------------
     // BudgetGateStore

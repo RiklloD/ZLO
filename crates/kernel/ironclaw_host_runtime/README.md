@@ -40,7 +40,7 @@ that fold across boundaries without adding isolation.
 - The closed lane executor: `RuntimeLaneExecutor` is `pub(super)`
   (`src/services/runtime_adapters.rs:253`) — deliberately not public; lanes
   are reached only through the witness-bound dispatch it drives.
-- Capability surface policy (`src/surface.rs`), hot catalog
+- Capability surface policy (`src/surface.rs`), package schema reads
   (`src/capability_catalog.rs`), first-party registry + builtin tool host
   halves (`src/first_party*`), and the process boundary
   (`src/process_port.rs`). A manifest may expose an already-authorized
@@ -110,8 +110,8 @@ that fold across boundaries without adding isolation.
   #6170 rule).
 - Accounting: `network_egress_bytes` counts outbound request bytes only.
 - Production egress is constructed with staged `NetworkObligationPolicyStore`
-  and `RuntimeSecretInjectionStore` handoffs; request-carried policy and
-  direct lease sources are legacy/test compatibility paths.
+  and `RuntimeSecretInjectionStore` handoffs; request-carried policy is
+  a legacy/test compatibility path and direct lease sources are refused.
 
 ## Native shell jobs
 

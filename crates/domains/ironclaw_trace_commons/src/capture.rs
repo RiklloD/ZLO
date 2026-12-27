@@ -14,11 +14,9 @@
 //! point here is infallible from the caller's perspective and logs at
 //! `debug!` only (`info!`/`warn!` corrupt the REPL).
 //!
-//! Credit-notice delivery (v1 broadcasts via `ChannelManager`) is
-//! intentionally not wired here yet: there is no outbound notification
-//! surface at this tier. The notice outbox still accumulates on disk and is
-//! delivered when the same scope runs under the v1 binary; a Reborn-native
-//! delivery path is a follow-up.
+//! Credit notices are not delivered from here: there is no outbound
+//! notification surface at this tier. The CLI prints the summary when it
+//! flushes the queue.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};

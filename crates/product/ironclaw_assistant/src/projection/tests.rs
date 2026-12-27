@@ -451,10 +451,6 @@ struct FakeTurnCoordinator {
 
 #[async_trait]
 impl ironclaw_turns::TurnCoordinatorDouble for FakeTurnCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Ok(TurnRunId::new())
-    }
-
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
         if request.scope == self.state.scope && request.run_id == self.state.run_id {
             Ok(self.state.clone())

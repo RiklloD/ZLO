@@ -2,7 +2,7 @@
 //! WASM) plus Docs / Drive / Sheets / Slides (WASM tools). Grouped in one
 //! module because they share the `google_wasm_assets!` asset macro and the
 //! gsuite OAuth effect grant; each still contributes a distinct package to the
-//! inventory. Assets: per-operation input/output JSON schemas, prompt docs, and
+//! inventory. Assets: per-operation input JSON schemas, prompt docs, and
 //! (for the four WASM tools) the tool WASM module.
 
 use std::borrow::Cow;
@@ -44,16 +44,6 @@ macro_rules! google_wasm_assets {
     ($id:literal, $manifest:expr, $wasm_file:literal, $wasm_module:expr, [$($operation:literal),+ $(,)?]) => {{
         vec![
             bytes_asset("manifest.toml", $manifest.as_bytes()),
-            bytes_asset(
-                concat!("schemas/", $id, "/raw_output.v1.json"),
-                include_bytes!(concat!(
-                    "../../../packages/",
-                    $id,
-                    "/schemas/",
-                    $id,
-                    "/raw_output.v1.json"
-                )),
-            ),
             $(
                 bytes_asset(
                     concat!("schemas/", $id, "/", $operation, ".input.v1.json"),
@@ -85,14 +75,13 @@ macro_rules! google_wasm_assets {
     }};
 }
 
-/// Calendar has no WASM module, and every operation has its own output schema.
+/// Calendar has no WASM module.
 macro_rules! google_calendar_assets {
     ($($operation:literal),+ $(,)?) => {
         vec![
             bytes_asset("manifest.toml", CALENDAR_MANIFEST.as_bytes()),
             $(
                 google_calendar_assets!(@file "schemas", $operation, ".input.v1.json"),
-                google_calendar_assets!(@file "schemas", $operation, ".output.v1.json"),
             )+
             $(google_calendar_assets!(@file "prompts", $operation, ".md"),)+
         ]

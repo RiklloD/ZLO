@@ -502,10 +502,6 @@ impl LlmProvider for RetryProvider {
     fn active_model_name(&self) -> String {
         self.inner.active_model_name()
     }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
 }
 
 #[cfg(test)]

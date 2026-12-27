@@ -1162,7 +1162,6 @@ fn operation_attribution_groups_user_turn_stage_durations() {
             finalize_assistant: Some(Duration::from_micros(13)),
             append_tool_result: Some(Duration::from_micros(14)),
             append_tool_preview: Some(Duration::from_micros(15)),
-            update_assistant_draft: Some(Duration::from_micros(16)),
             ..UserTurnStageDurations::default()
         }),
     }];
@@ -1171,7 +1170,7 @@ fn operation_attribution_groups_user_turn_stage_durations() {
         summary::summarize_user_turn_operation_attribution(&samples).expect("attribution summary");
 
     assert_eq!(attribution.thread_store_writes.count, 1);
-    assert_eq!(attribution.thread_store_writes.latency.p95_us, 73);
+    assert_eq!(attribution.thread_store_writes.latency.p95_us, 57);
     assert_eq!(attribution.turn_store.latency.p95_us, 66);
     assert_eq!(attribution.context_reads.latency.p95_us, 6);
     assert_eq!(attribution.resource_governor.latency.p95_us, 24);
@@ -1991,7 +1990,6 @@ fn run_summary_with_bottlenecks() -> RunSummary {
             tool_wait: stage(1, 4_000),
             append_tool_result: stage(1, 5_000),
             append_tool_preview: stage(1, 6_000),
-            update_assistant_draft: stage(1, 7_000),
             resource_reconcile: empty_stage(),
             resource_release: empty_stage(),
         }),

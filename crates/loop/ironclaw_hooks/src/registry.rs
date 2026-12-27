@@ -152,8 +152,8 @@ fn point_has_capability_context(point: HookPointSpec) -> bool {
 /// may bind to it. The tier-split installers
 /// (`HookDispatcher::install_builtin_after_turn` /
 /// `install_trusted_after_turn`) already encode this, but raw bindings reach
-/// the registry through [`HookRegistry::from_bindings`] and the public
-/// builder's `insert_binding`, which bypass those installers. Enforcing here
+/// the registry through [`HookRegistry::from_bindings`], which
+/// bypasses those installers. Enforcing here
 /// makes the restriction a construction-time rejection at every entry point
 /// instead of a malformed-binding report at dispatch.
 fn point_permits_trust(point: HookPointSpec, trust_class: HookTrustClass) -> bool {
@@ -201,11 +201,6 @@ pub enum HookPointSpec {
 pub struct HookRegistry {
     by_point: HashMap<HookPointSpec, Vec<HookBinding>>,
     hook_index: HashMap<HookId, (HookPointSpec, usize)>,
-    /// Index from event kind to the hook ids of event-triggered bindings
-    /// declaring that kind in their `event_kind_filter`. Populated at insert
-    /// time so the event dispatch path is O(matches) rather than O(all
-    /// event-triggered bindings) per event (PR #3640 finding C4).
-    event_kind_index: HashMap<RuntimeEventKind, Vec<HookId>>,
 }
 
 impl HookRegistry {
@@ -239,7 +234,7 @@ impl HookRegistry {
         // act-capable, so an `Installed` or `SelfAuthored` binding there
         // would carry run authority it was never granted. The tier-split
         // installers refuse it already; this catches the raw-binding paths
-        // (`from_bindings`, the builder's `insert_binding`) so the refusal
+        // (`from_bindings`) so the refusal
         // happens at construction rather than surfacing as a malformed
         // binding mid-dispatch.
         if !point_permits_trust(binding.point, binding.trust_class) {
@@ -305,14 +300,6 @@ impl HookRegistry {
                 binding.hook_id
             )));
         }
-        if let (HookPointSpec::EventTriggered, Some(kind)) =
-            (binding.point, binding.event_kind_filter)
-        {
-            self.event_kind_index
-                .entry(kind)
-                .or_default()
-                .push(binding.hook_id);
-        }
         let hook_id = binding.hook_id;
         let point = binding.point;
         let bindings = self.by_point.entry(point).or_default();
@@ -353,27 +340,6 @@ impl HookRegistry {
             .into_iter()
             .flat_map(|v| v.iter())
             .filter(|b| !b.poisoned)
-    }
-
-    /// Active (non-poisoned) event-triggered bindings whose
-    /// `event_kind_filter` matches `kind`. Uses the per-kind index built at
-    /// install time, so dispatch is `O(matches)` rather than scanning every
-    /// event-triggered binding for every event (PR #3640 finding C4).
-    pub fn active_for_event_kind(
-        &self,
-        kind: RuntimeEventKind,
-    ) -> impl Iterator<Item = &HookBinding> {
-        let hook_ids = self.event_kind_index.get(&kind);
-        let bindings = self.by_point.get(&HookPointSpec::EventTriggered);
-        hook_ids
-            .into_iter()
-            .flat_map(move |ids| ids.iter())
-            .filter_map(move |hook_id| {
-                bindings
-                    .into_iter()
-                    .flat_map(|v| v.iter())
-                    .find(|b| b.hook_id == *hook_id && !b.poisoned)
-            })
     }
 
     /// Count of bindings whose `owning_extension` matches `extension`,
@@ -458,7 +424,7 @@ impl HookRegistry {
     /// Owning extension for the binding registered under a serialized hook id.
     ///
     /// Hook telemetry events carry the stable [`HookId::to_hex`] wire string,
-    /// so event-triggered scope filtering uses this index to recover the
+    /// so failure telemetry uses this index to recover the
     /// provider for `Hook*` runtime events whose `provider` field is empty.
     pub fn owning_extension_for_hook_hex(&self, hook_id: &str) -> Option<&ExtensionId> {
         let (point, slot) = self
@@ -534,7 +500,7 @@ mod tests {
     fn rejects_installed_raw_binding_at_after_turn() {
         // `AfterTurn` is act-capable, so only Builtin/Trusted may bind to it.
         // The tier-split installers enforce that, but raw bindings reach the
-        // registry through `from_bindings` / the builder's `insert_binding`;
+        // registry through `from_bindings`;
         // the refusal must happen there too, at construction time.
         let result = HookRegistry::from_bindings([binding_with_trust(
             "alpha",
@@ -750,44 +716,5 @@ mod tests {
             }
             other => panic!("expected rejection, got {other:?}"),
         }
-    }
-
-    /// PR #3640 finding C4: per-kind index returns only bindings whose
-    /// declared filter matches.
-    #[test]
-    fn event_kind_index_partitions_bindings_by_filter() {
-        let mut registry = HookRegistry::new();
-        let mut a = installed_binding("alpha", HookPhase::Telemetry, HookPointSpec::EventTriggered);
-        a.event_kind_filter = Some(RuntimeEventKind::HookFailed);
-        registry.insert(a).expect("alpha insert");
-        let mut b = installed_binding("beta", HookPhase::Telemetry, HookPointSpec::EventTriggered);
-        b.event_kind_filter = Some(RuntimeEventKind::DispatchSucceeded);
-        registry.insert(b).expect("beta insert");
-
-        let failed: Vec<_> = registry
-            .active_for_event_kind(RuntimeEventKind::HookFailed)
-            .collect();
-        assert_eq!(failed.len(), 1);
-        assert_eq!(
-            failed[0].event_kind_filter,
-            Some(RuntimeEventKind::HookFailed)
-        );
-
-        let succeeded: Vec<_> = registry
-            .active_for_event_kind(RuntimeEventKind::DispatchSucceeded)
-            .collect();
-        assert_eq!(succeeded.len(), 1);
-        assert_eq!(
-            succeeded[0].event_kind_filter,
-            Some(RuntimeEventKind::DispatchSucceeded)
-        );
-
-        // A kind no binding declared returns empty.
-        assert_eq!(
-            registry
-                .active_for_event_kind(RuntimeEventKind::ModelStarted)
-                .count(),
-            0
-        );
     }
 }

@@ -18,9 +18,8 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_runtime::{
     CancelRuntimeWorkOutcome, CancelRuntimeWorkRequest, CapabilitySurfaceVersion, HostRuntimeError,
-    HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalResume, RuntimeCapabilityCompleted,
-    RuntimeCapabilityFailure, RuntimeInvocation, RuntimeStatusRequest, VisibleCapabilityRequest,
-    VisibleCapabilitySurface,
+    HostRuntimeHealth, RuntimeApprovalResume, RuntimeCapabilityCompleted, RuntimeCapabilityFailure,
+    RuntimeInvocation, VisibleCapabilityRequest, VisibleCapabilitySurface,
 };
 use ironclaw_orchestrator::model::ThreadScope;
 use serde_json::json;
@@ -161,13 +160,6 @@ impl HostRuntime for RecordingRuntime {
         _request: CancelRuntimeWorkRequest,
     ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
         Ok(CancelRuntimeWorkOutcome::default())
-    }
-
-    async fn runtime_status(
-        &self,
-        _request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        Ok(HostRuntimeStatus::default())
     }
 
     async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {

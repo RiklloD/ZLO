@@ -623,14 +623,6 @@ where
             .remove(&(scope.clone(), run_id)))
     }
 
-    pub async fn select_activation_plan(
-        &self,
-        run_context: &LoopRunContext,
-        message: &str,
-    ) -> Result<SkillActivationPlan, SkillActivationSelectionError> {
-        self.resolve_activation_plan(run_context, message).await
-    }
-
     pub async fn activate_skills_for_run(
         &self,
         run_context: &LoopRunContext,
@@ -975,16 +967,6 @@ where
             candidates.push(listing);
         }
         Ok(candidates)
-    }
-
-    async fn resolve_activation_plan(
-        &self,
-        run_context: &LoopRunContext,
-        message: &str,
-    ) -> Result<SkillActivationPlan, SkillActivationSelectionError> {
-        self.resolve_activation_plan_with_candidates(run_context, message)
-            .await
-            .map(|(plan, _)| plan)
     }
 
     async fn resolve_activation_plan_with_candidates(

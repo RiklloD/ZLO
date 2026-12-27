@@ -2,7 +2,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use ironclaw_safety::{LeakDetector, Sanitizer, Validator};
+use ironclaw_safety::{LeakDetector, Sanitizer};
 
 fn bench_sanitizer(c: &mut Criterion) {
     let mut group = c.benchmark_group("sanitizer");
@@ -25,43 +25,6 @@ fn bench_sanitizer(c: &mut Criterion) {
 
     group.bench_function("detect_only", |b| {
         b.iter(|| sanitizer.detect(black_box(adversarial_input)))
-    });
-
-    group.finish();
-}
-
-fn bench_validator(c: &mut Criterion) {
-    let mut group = c.benchmark_group("validator");
-    let validator = Validator::new();
-
-    let normal_input = "Hello, please help me with a coding task.";
-    let long_input = "a".repeat(50_000);
-    let whitespace_heavy = format!("start{}end", " ".repeat(500));
-
-    group.bench_function("normal_input", |b| {
-        b.iter(|| validator.validate(black_box(normal_input)))
-    });
-
-    group.bench_function("long_input", |b| {
-        b.iter(|| validator.validate(black_box(&long_input)))
-    });
-
-    group.bench_function("whitespace_heavy", |b| {
-        b.iter(|| validator.validate(black_box(&whitespace_heavy)))
-    });
-
-    // Benchmark tool params validation
-    let params: serde_json::Value = serde_json::json!({
-        "command": "ls -la /tmp",
-        "args": ["--color", "--all"],
-        "options": {
-            "timeout": 30,
-            "working_dir": "/home/user/project"
-        }
-    });
-
-    group.bench_function("tool_params", |b| {
-        b.iter(|| validator.validate_tool_params(black_box(&params)))
     });
 
     group.finish();
@@ -100,10 +63,5 @@ fn bench_leak_detector(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    bench_sanitizer,
-    bench_validator,
-    bench_leak_detector
-);
+criterion_group!(benches, bench_sanitizer, bench_leak_detector);
 criterion_main!(benches);

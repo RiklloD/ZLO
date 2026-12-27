@@ -32,9 +32,7 @@ use ironclaw_event_projections::{
     ReplayAuditProjectionService, ReplayEventProjectionService, RunProjectionStatus,
     TimelineEntryKind,
 };
-use ironclaw_event_store::{
-    RebornEventStoreConfig, RebornEventStoreError, RebornProfile, build_reborn_event_stores,
-};
+use ironclaw_event_store::{RebornEventStoreConfig, RebornProfile, build_reborn_event_stores};
 use ironclaw_extension_registry::ExtensionRegistry;
 use ironclaw_filesystem::LibSqlRootFilesystem;
 use ironclaw_filesystem::{DiskFilesystem, FilesystemOperation, RootFilesystem};
@@ -59,8 +57,8 @@ use ironclaw_host_api::{
 use ironclaw_host_runtime::{
     BuiltinObligationServices, CancelReason, CancelRuntimeWorkRequest, CapabilitySurfaceVersion,
     HostRuntime, HostRuntimeServices, ProductAuthCredentialStageError, ProductionWiringComponent,
-    ProductionWiringConfig, ProductionWiringIssueKind, RuntimeCapabilityOutcome,
-    RuntimeStatusRequest, RuntimeWorkId, UserSandboxProcessPort, builtin_first_party_handlers,
+    ProductionWiringConfig, ProductionWiringIssueKind, RuntimeCapabilityOutcome, RuntimeWorkId,
+    UserSandboxProcessPort, builtin_first_party_handlers,
 };
 use ironclaw_loop_contracts::InMemoryRunProfileResolver;
 use ironclaw_processes::{
@@ -70,8 +68,8 @@ use ironclaw_processes::{
     ProcessStatus, capability_process_record, submit_capability_process,
 };
 use ironclaw_resources::{
-    InMemoryResourceGovernor, JsonFileResourceGovernorStore, PersistentResourceGovernor,
-    ResourceAccount, ResourceError, ResourceGovernor, ResourceLimits, ResourceTally,
+    InMemoryResourceGovernor, ResourceAccount, ResourceError, ResourceGovernor, ResourceLimits,
+    ResourceTally,
 };
 use ironclaw_sandbox::{ScriptRuntime, ScriptRuntimeConfig};
 use ironclaw_secrets::{InMemoryCredentialBroker, SecretMaterial, SecretStore, SecretStorePort};
@@ -341,34 +339,6 @@ async fn production_wiring_validation_accepts_production_safe_runtime_policy_sha
             ProductionWiringIssueKind::LocalOnlyImplementation
         ),
         "hosted runtime policy should satisfy runtime-policy guardrail: {report:?}"
-    );
-}
-
-#[tokio::test]
-async fn production_wiring_validation_accepts_persistent_resource_governor_component() {
-    let dir = tempfile::tempdir().unwrap();
-    let governor = Arc::new(PersistentResourceGovernor::new(
-        JsonFileResourceGovernorStore::new(dir.path().join("resource-governor.json")),
-    ));
-    let services = HostRuntimeServices::new(
-        Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
-        Arc::new(DiskFilesystem::new()),
-        governor,
-        Arc::new(GrantAuthorizer::new()),
-        ironclaw_processes::in_memory_backed_process_services(),
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    );
-
-    let report = services
-        .validate_production_wiring(&ProductionWiringConfig::new([]))
-        .expect_err("other local/test defaults still prevent production validation");
-
-    assert!(
-        !report.contains(
-            ProductionWiringComponent::ResourceGovernor,
-            ProductionWiringIssueKind::LocalOnlyImplementation,
-        ),
-        "persistent resource governor should satisfy resource guardrail: {report:?}"
     );
 }
 
@@ -799,130 +769,6 @@ async fn production_wiring_validation_accepts_configured_turn_wake_notifier() {
             ProductionWiringIssueKind::LocalOnlyImplementation
         ),
         "configured turn wake notifier must not be classified local-only: {report:?}"
-    );
-}
-
-#[tokio::test]
-async fn production_event_store_config_rejects_jsonl_without_single_node_acceptance() {
-    let temp = tempfile::tempdir().unwrap();
-    let services = HostRuntimeServices::new(
-        Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
-        Arc::new(DiskFilesystem::new()),
-        Arc::new(InMemoryResourceGovernor::new()),
-        Arc::new(GrantAuthorizer::new()),
-        ironclaw_processes::in_memory_backed_process_services(),
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    );
-
-    let result = services
-        .with_reborn_event_store_config(
-            RebornProfile::Production,
-            RebornEventStoreConfig::Jsonl {
-                root: temp.path().join("reborn-event-store"),
-                accept_single_node_durable: false,
-            },
-        )
-        .await;
-
-    assert!(matches!(
-        result,
-        Err(RebornEventStoreError::ProductionJsonlRequiresAcceptance)
-    ));
-}
-
-#[tokio::test]
-async fn local_reborn_event_store_config_does_not_satisfy_production_wiring() {
-    let temp = tempfile::tempdir().unwrap();
-    let services = HostRuntimeServices::new(
-        Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
-        Arc::new(DiskFilesystem::new()),
-        Arc::new(InMemoryResourceGovernor::new()),
-        Arc::new(GrantAuthorizer::new()),
-        ironclaw_processes::in_memory_backed_process_services(),
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    )
-    .with_reborn_event_store_config(
-        RebornProfile::Standalone,
-        RebornEventStoreConfig::Jsonl {
-            root: temp.path().join("local-reborn-event-store"),
-            accept_single_node_durable: false,
-        },
-    )
-    .await
-    .unwrap();
-
-    let report = services
-        .validate_production_wiring(&ProductionWiringConfig::new([]))
-        .expect_err("Standalone stores are not production-verified event/audit sinks");
-
-    assert!(
-        report.contains(
-            ProductionWiringComponent::EventSink,
-            ProductionWiringIssueKind::UnverifiedProductionImplementation
-        ),
-        "Standalone Reborn event store must not satisfy production event sink guardrail: {report:?}"
-    );
-    assert!(
-        report.contains(
-            ProductionWiringComponent::AuditSink,
-            ProductionWiringIssueKind::UnverifiedProductionImplementation
-        ),
-        "Standalone Reborn audit store must not satisfy production audit sink guardrail: {report:?}"
-    );
-}
-
-#[tokio::test]
-async fn production_event_store_config_installs_verified_event_and_audit_sinks() {
-    let temp = tempfile::tempdir().unwrap();
-    let services = HostRuntimeServices::new(
-        Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
-        Arc::new(DiskFilesystem::new()),
-        Arc::new(InMemoryResourceGovernor::new()),
-        Arc::new(GrantAuthorizer::new()),
-        ironclaw_processes::in_memory_backed_process_services(),
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    )
-    .with_reborn_event_store_config(
-        RebornProfile::Production,
-        RebornEventStoreConfig::Jsonl {
-            root: temp.path().join("accepted-reborn-event-store"),
-            accept_single_node_durable: true,
-        },
-    )
-    .await
-    .unwrap();
-
-    let report = services
-        .validate_production_wiring(&ProductionWiringConfig::new([]))
-        .expect_err("other local test services are still not production-ready");
-
-    assert!(
-        !report.contains(
-            ProductionWiringComponent::EventSink,
-            ProductionWiringIssueKind::Missing
-        ),
-        "event sink must be installed from Reborn event store config: {report:?}"
-    );
-    assert!(
-        !report.contains(
-            ProductionWiringComponent::AuditSink,
-            ProductionWiringIssueKind::Missing
-        ),
-        "audit sink must be installed from Reborn event store config: {report:?}"
-    );
-    assert!(
-        !report.contains(
-            ProductionWiringComponent::EventSink,
-            ProductionWiringIssueKind::UnverifiedProductionImplementation
-        ),
-        "Reborn durable event store adapter must not be treated as erased unverified sink: {report:?}"
-    );
-    assert!(
-        !report.contains(
-            ProductionWiringComponent::AuditSink,
-            ProductionWiringIssueKind::UnverifiedProductionImplementation
-        ),
-        "Reborn durable audit store adapter must not be treated as erased unverified sink: {report:?}"
     );
 }
 
@@ -5592,19 +5438,6 @@ async fn host_runtime_services_cancel_and_status_share_process_result_and_cancel
     )
     .await
     .unwrap();
-
-    let status = runtime
-        .runtime_status(RuntimeStatusRequest::new(
-            scope.clone(),
-            CorrelationId::new(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(status.active_work.len(), 1);
-    assert_eq!(
-        status.active_work[0].work_id,
-        RuntimeWorkId::Process(process_id)
-    );
 
     let outcome = runtime
         .cancel_work(CancelRuntimeWorkRequest::new(

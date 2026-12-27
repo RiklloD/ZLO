@@ -46,7 +46,7 @@ domain-owned dependency store, recovery roster, or parallel run-state table.
   owning the work (`ironclaw_turn_runner` → agent-turn,
   `ironclaw_host_runtime` → capability invocation).
 - `ProcessExecutor` trait + `ProcessExecutionRequest`/`Result`, lifecycle
-  types `ProcessRecord`/`ProcessStatus`/`ProcessStart`/`ProcessExit`
+  types `ProcessRecord`/`ProcessStatus`/`ProcessStart`
   (`src/types.rs`).
 - `ProcessHost` (`src/host.rs:19`) + `ProcessSubscription`;
   `ProcessInvocationRecord`/`ProcessInvocationStatus`/

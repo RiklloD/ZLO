@@ -61,10 +61,6 @@ const SANCTIONED_PATHS: &[(&str, &[&str])] = &[
         "crates/domains/ironclaw_web_app/src/grammar.rs",
         &["web-push", "web_push"],
     ),
-    (
-        "crates/domains/ironclaw_web_app/src/store.rs",
-        &["web-push"],
-    ),
     // RFC 8291's key-derivation info string is the protocol-fixed literal
     // `WebPush: info` — not a channel name; changing it breaks decryption.
     (

@@ -39,12 +39,11 @@ pub(crate) trait StopConditionStrategy: Send + Sync {
 ///
 /// This carries refs only. Strategies that need content must read it through
 /// host ports so host-side redaction and scope policy remain authoritative.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TurnSummary {
     pub kind: TurnEndKind,
     pub assistant_message_ref: Option<LoopMessageRef>,
     pub batch_result_refs: Vec<LoopResultRef>,
-    #[serde(default)]
     pub capability_batch: CapabilityBatchTurnSummary,
 }
 
@@ -89,14 +88,13 @@ impl TurnSummary {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CapabilityBatchTurnSummary {
     /// Number of capability invocations in the executed batch.
     pub invocation_count: u32,
     /// Count of completed results in the batch that requested natural termination.
     pub terminate_hint_count: u32,
     /// Completed-call signatures observed in this batch.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observed_signatures: Vec<CapabilityCallSignature>,
 }
 
@@ -130,9 +128,8 @@ fn push_unique_signature(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum TurnEndKind {
     /// The model returned a reply and no capability batch executed this turn.
     ReplyOnly,
@@ -150,17 +147,15 @@ pub(crate) enum TurnEndKind {
 
 /// Strategy decision after completed-turn observation has already updated
 /// `stop_state`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum StopOutcome {
     Continue {},
     Stop { kind: StopKind },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum StopKind {
     /// Strategy is satisfied; the executor maps this to graceful completion.
     GracefulStop,

@@ -8,7 +8,7 @@
 //! (§1.2). The target model replaces that with **five distinct channels** — one
 //! per real outcome kind:
 //!
-//! - [`crate::failure::HostFailure`] — infrastructure failure (the `Err` arm; already landed).
+//! - infrastructure failure: the `Err` arm, a host error and never a `Resolution`.
 //! - `Outcome` — tool success or recoverable failure (a later slice).
 //! - a terminal `Denied` — model-visible policy denial, **not** re-entrant.
 //! - [`Blocked`] — re-entrant gates (this module).
@@ -186,7 +186,7 @@ impl DependentRunResult {
 /// Per §5.3.1, `authorize()` can raise any of these pre-flight; `dispatch()` may
 /// raise **only** [`Blocked::Auth`] (a lane discovers a credential demand only by
 /// calling the thing — an MCP 401, a WASM credential fault). A lane-originated
-/// Approval or Resource gate is a `HostFailure::Permanent`, never a gate,
+/// Approval or Resource gate is a permanent host failure, never a gate,
 /// enforced by conformance test (§11.7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -332,7 +332,7 @@ pub enum ToolVerdict {
     /// The capability ran and succeeded.
     Success,
     /// The capability ran and failed in a model-visible, correctable way — NOT a
-    /// `HostFailure` (that is infrastructure, §1.2). The model may retry or adapt.
+    /// host failure (that is infrastructure, §1.2). The model may retry or adapt.
     /// Carries the [`FailureKind`] recovery classification, and — additively — the
     /// redacted, model-visible [`ModelFailureDiagnostic`] the model corrects from
     /// (the structured `InvalidInput` issues or a redacted free-text cause), so a
@@ -592,7 +592,7 @@ impl Denial {
 
 /// The composed answer of one capability invocation — the single value
 /// `AgentLoopHost::invoke` returns in its `Ok` arm (§3, §5.4); the `Err` arm is
-/// [`crate::failure::HostFailure`]. This is the **five-channel** replacement for today's
+/// an infrastructure failure. This is the **five-channel** replacement for today's
 /// overloaded ten-variant `CapabilityOutcome` (§1.2): each channel is a distinct
 /// type, so a recoverable result, a terminal denial, a re-entrant gate, and
 /// parked work can never be confused for one another.

@@ -145,11 +145,9 @@ struct ProjectionValidationLiveCacheKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ProjectionEnvelopeKind {
-    ThreadSnapshot,
-    ThreadUpdates,
-    ThreadLiveUpdate,
-    DeliveryStatus,
-    Debug,
+    Snapshot,
+    Updates,
+    LiveUpdate,
 }
 
 impl ProjectionValidationCache {
@@ -250,11 +248,9 @@ fn validation_live_cache_key(
 
 fn envelope_kind(envelope: &ProductProjectionEnvelope) -> ProjectionEnvelopeKind {
     match envelope {
-        ProductProjectionEnvelope::ThreadSnapshot(_) => ProjectionEnvelopeKind::ThreadSnapshot,
-        ProductProjectionEnvelope::ThreadUpdates(_) => ProjectionEnvelopeKind::ThreadUpdates,
-        ProductProjectionEnvelope::ThreadLiveUpdate(_) => ProjectionEnvelopeKind::ThreadLiveUpdate,
-        ProductProjectionEnvelope::DeliveryStatus(_) => ProjectionEnvelopeKind::DeliveryStatus,
-        ProductProjectionEnvelope::Debug(_) => ProjectionEnvelopeKind::Debug,
+        ProductProjectionEnvelope::ThreadSnapshot(_) => ProjectionEnvelopeKind::Snapshot,
+        ProductProjectionEnvelope::ThreadUpdates(_) => ProjectionEnvelopeKind::Updates,
+        ProductProjectionEnvelope::ThreadLiveUpdate(_) => ProjectionEnvelopeKind::LiveUpdate,
     }
 }
 
@@ -316,11 +312,13 @@ mod tests {
             &ironclaw_host_api::resource::ResourceScope::system(),
         );
         let cursor = ironclaw_event_projections::ProjectionCursor::origin_for_scope(scope);
-        let envelope =
-            crate::types::ProductProjectionEnvelope::Debug(crate::types::DebugProjectionPayload {
+        let envelope = crate::types::ProductProjectionEnvelope::ThreadLiveUpdate(
+            crate::types::ThreadLiveProjectionUpdate {
                 cursor,
-                redacted_summary: "ok".to_string(),
-            });
+                thread_id: ironclaw_host_api::ids::ThreadId::new("thread-a").unwrap(),
+                items: Vec::new(),
+            },
+        );
 
         let spy = SerializedOnlySpy {
             validate_calls: AtomicUsize::new(0),

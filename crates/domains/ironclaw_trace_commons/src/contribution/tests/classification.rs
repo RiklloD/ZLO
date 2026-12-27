@@ -74,7 +74,7 @@ fn durable_identifier_segments_are_frozen_against_variant_renames() {
         ],
         "credit-notice fingerprints are persisted in submissions.json with \
          no schema version and no migration; changing a spelling resurfaces \
-         every acknowledged notice and duplicates its outbox item"
+         every acknowledged notice"
     );
 
     // The serde wire tags are the *other* durable form and must also stay

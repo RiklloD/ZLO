@@ -46,10 +46,9 @@ use ironclaw_loop_host::{
     HostManagedToolResultContent, HostSkillContextBuildError, HostSkillContextCandidate,
     HostSkillContextSource, IdentityApplicability, IdentityBudget, IdentityFileName,
     LoopAttachmentReadError, LoopAttachmentReadPort, PromptContextTokenBudget, ProviderModelId,
-    SkillBundleContextSource, SkillBundleDescriptor, SkillBundleId, SkillBundleSource,
-    SkillBundleSourceError, SkillFilePath, SkillSourceKind, ThreadBackedLoopContextPort,
-    ThreadBackedLoopModelPort, ThreadBackedLoopTranscriptPort, ThreadContextWindowCache,
-    build_skill_run_snapshot, identity_message_ref, load_canonical_system_inference_context,
+    ThreadBackedLoopContextPort, ThreadBackedLoopModelPort, ThreadBackedLoopTranscriptPort,
+    ThreadContextWindowCache, build_skill_run_snapshot, identity_message_ref,
+    load_canonical_system_inference_context,
 };
 use ironclaw_outbound::{
     OutboundError, OutboundStateStore, ReplyAttachmentHandle, ReplyAttachmentIntent,
@@ -1038,112 +1037,6 @@ async fn thread_context_port_builds_skill_instruction_snippets_from_real_skill_m
     assert!(snippet.model_content.contains("Use alpha prompt content."));
     assert!(!snippet.safe_summary.contains("/tmp"));
     assert!(!snippet.model_content.contains("/tmp"));
-}
-
-#[tokio::test]
-async fn thread_context_port_builds_skill_instruction_snippets_from_skill_bundle_context_source() {
-    let fixture = ThreadFixture::new().await;
-    let bundle_source = Arc::new(StaticSkillBundleSource::new(vec![
-        skill_bundle_descriptor(
-            SkillSourceKind::System,
-            "alpha",
-            Some(SkillTrust::Trusted),
-            Some(SkillVisibility::Visible),
-        )
-        .with_description("safe alpha description"),
-        skill_bundle_descriptor(
-            SkillSourceKind::User,
-            "bravo",
-            Some(SkillTrust::Installed),
-            Some(SkillVisibility::Visible),
-        )
-        .with_description("safe bravo description"),
-    ]));
-    let source = Arc::new(SkillBundleContextSource::new(Arc::clone(&bundle_source)));
-    let adapter = ThreadBackedLoopContextPort::new(
-        Arc::clone(&fixture.thread_service),
-        fixture.thread_scope.clone(),
-        fixture.run_context.clone(),
-        16,
-    )
-    .with_skill_context_source(source);
-
-    let bundle = adapter
-        .load_loop_context(text_context_request())
-        .await
-        .unwrap();
-
-    assert_eq!(
-        bundle
-            .instruction_snippets
-            .iter()
-            .map(|snippet| snippet.snippet_ref.as_str())
-            .collect::<Vec<_>>(),
-        vec!["skill:alpha", "skill:bravo"]
-    );
-    assert!(
-        bundle.instruction_snippets[0]
-            .safe_summary
-            .contains("safe alpha description")
-    );
-    assert!(
-        !bundle.instruction_snippets[0]
-            .safe_summary
-            .contains("Use trusted alpha prompt content.")
-    );
-    assert!(
-        bundle.instruction_snippets[0]
-            .model_content
-            .contains("safe alpha description")
-    );
-    assert!(
-        !bundle.instruction_snippets[0]
-            .model_content
-            .contains("Use trusted alpha prompt content.")
-    );
-    assert!(
-        bundle.instruction_snippets[1]
-            .safe_summary
-            .contains("safe bravo description")
-    );
-    assert!(
-        !bundle.instruction_snippets[1]
-            .safe_summary
-            .contains("RAW_INSTALLED_PROMPT_SENTINEL")
-    );
-    assert!(
-        !bundle.instruction_snippets[1]
-            .model_content
-            .contains("RAW_INSTALLED_PROMPT_SENTINEL")
-    );
-    assert!(bundle_source.reads().is_empty());
-}
-
-#[tokio::test]
-async fn thread_context_port_skill_bundle_source_fails_closed_when_visibility_missing() {
-    let fixture = ThreadFixture::new().await;
-    let bundle_source = Arc::new(StaticSkillBundleSource::new(vec![skill_bundle_descriptor(
-        SkillSourceKind::User,
-        "alpha",
-        Some(SkillTrust::Trusted),
-        None,
-    )]));
-    let source = Arc::new(SkillBundleContextSource::new(Arc::clone(&bundle_source)));
-    let adapter = ThreadBackedLoopContextPort::new(
-        Arc::clone(&fixture.thread_service),
-        fixture.thread_scope.clone(),
-        fixture.run_context.clone(),
-        16,
-    )
-    .with_skill_context_source(source);
-
-    let error = adapter
-        .load_loop_context(text_context_request())
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::PolicyDenied);
-    assert!(bundle_source.reads().is_empty());
 }
 
 #[tokio::test]
@@ -4983,45 +4876,6 @@ impl HostSkillContextSource for DelayedFailingSkillContextSource {
     }
 }
 
-struct StaticSkillBundleSource {
-    descriptors: Vec<SkillBundleDescriptor>,
-    reads: Mutex<Vec<String>>,
-}
-
-impl StaticSkillBundleSource {
-    fn new(descriptors: Vec<SkillBundleDescriptor>) -> Self {
-        Self {
-            descriptors,
-            reads: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn reads(&self) -> Vec<String> {
-        self.reads.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl SkillBundleSource for StaticSkillBundleSource {
-    async fn list_skill_bundles(
-        &self,
-        _run_context: &LoopRunContext,
-    ) -> Result<Vec<SkillBundleDescriptor>, SkillBundleSourceError> {
-        Ok(self.descriptors.clone())
-    }
-
-    async fn read_skill_bundle_file(
-        &self,
-        _run_context: &LoopRunContext,
-        bundle_id: &SkillBundleId,
-        path: &SkillFilePath,
-    ) -> Result<Vec<u8>, SkillBundleSourceError> {
-        let key = format!("{bundle_id}:{path}");
-        self.reads.lock().unwrap().push(key);
-        Err(SkillBundleSourceError::FileNotFound)
-    }
-}
-
 #[derive(Clone)]
 struct StaticIdentityContextSource {
     candidates: Vec<HostIdentityContextCandidate>,
@@ -5160,20 +5014,6 @@ fn personal_identity(name: &str, content: &str) -> (HostIdentityContextCandidate
         name,
         content,
         IdentityApplicability::OnPersonalContextAllowed,
-    )
-}
-
-fn skill_bundle_descriptor(
-    source_kind: SkillSourceKind,
-    name: &str,
-    trust: Option<SkillTrust>,
-    visibility: Option<SkillVisibility>,
-) -> SkillBundleDescriptor {
-    SkillBundleDescriptor::new(
-        SkillBundleId::new(source_kind, name).unwrap(),
-        trust,
-        visibility,
-        format!("{name} description"),
     )
 }
 

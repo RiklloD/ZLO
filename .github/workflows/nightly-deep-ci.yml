@@ -59,8 +59,7 @@ jobs:
     # (65 of 74 retained runs are startup_failures) because of stacked
     # violations of exactly these rules:
     # 1. The called workflow's coverage-report job declares job-level
-    #    `pull-requests: write` and `actions: read`; the caller must grant
-    #    both. The `actions: read` scope arrived with #7018's changed-line
+    #    `actions: read`; the caller must grant it. That scope arrived with #7018's changed-line
     #    coverage gate (it fetches the base commit's merged-lcov artifact) and
     #    is the exact omission that turned every nightly run from 2026-08-03
     #    onward into a zero-job startup_failure.
@@ -68,7 +67,6 @@ jobs:
     #    secrets (`secrets: inherit`).
     permissions:
       contents: read
-      pull-requests: write
       actions: read
     secrets: inherit
     with:

@@ -18,10 +18,9 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_runtime::{
     CancelRuntimeWorkOutcome, CancelRuntimeWorkRequest, CapabilitySurfaceVersion, HostRuntime,
-    HostRuntimeError, HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalResume,
-    RuntimeCapabilityCompleted, RuntimeCapabilityOutcome, RuntimeInvocation, RuntimeStatusRequest,
-    SurfaceKind, VisibleCapability, VisibleCapabilityAccess,
-    VisibleCapabilityRequest as HostVisibleCapabilityRequest,
+    HostRuntimeError, HostRuntimeHealth, RuntimeApprovalResume, RuntimeCapabilityCompleted,
+    RuntimeCapabilityOutcome, RuntimeInvocation, SurfaceKind, VisibleCapability,
+    VisibleCapabilityAccess, VisibleCapabilityRequest as HostVisibleCapabilityRequest,
     VisibleCapabilitySurface as HostVisibleCapabilitySurface,
 };
 use ironclaw_loop_contracts::{
@@ -315,13 +314,6 @@ impl HostRuntime for EmptyHostRuntime {
         Ok(CancelRuntimeWorkOutcome::default())
     }
 
-    async fn runtime_status(
-        &self,
-        _request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        Ok(HostRuntimeStatus::default())
-    }
-
     async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {
         Ok(HostRuntimeHealth::default())
     }
@@ -405,13 +397,6 @@ impl HostRuntime for SingleToolHostRuntime {
         _request: CancelRuntimeWorkRequest,
     ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
         Ok(CancelRuntimeWorkOutcome::default())
-    }
-
-    async fn runtime_status(
-        &self,
-        _request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        Ok(HostRuntimeStatus::default())
     }
 
     async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {

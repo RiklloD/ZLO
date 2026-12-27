@@ -34,8 +34,7 @@ use crate::{
     SessionThreadRecord, SessionThreadService, StructuredFinalizationRecord, SummaryArtifact,
     ThreadHistory, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange,
     ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope, ToolResultRecordRead,
-    ToolResultReferenceEnvelope, UpdateAssistantDraftRequest, UpdateToolResultRecordRequest,
-    UpdateToolResultReferenceRequest,
+    ToolResultReferenceEnvelope, UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -1259,44 +1258,6 @@ impl SessionThreadService for InMemorySessionThreadService {
         };
         *existing = request.content;
         Ok(())
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        let now = Utc::now();
-        let mut state = self.state.lock().await;
-        let thread = get_thread_mut(&mut state, &request.scope, &request.thread_id)?;
-        let updated = {
-            let message = thread
-                .messages
-                .iter_mut()
-                .find(|message| message.message_id == request.message_id)
-                .ok_or(SessionThreadError::UnknownMessage {
-                    message_id: request.message_id,
-                })?;
-            ensure_draft(message)?;
-            let before_created_at = message.created_at;
-            let before_updated_at = message.updated_at;
-            message.content = Some(request.content.into_text());
-            // Keep content and attachments in lockstep (as redaction does): an
-            // assistant draft carries no attachments, so a content update must not
-            // leave stale refs behind if a future draft path ever sets them.
-            message.attachments = Vec::new();
-            message.updated_at = Some(now);
-            crate::contract::validate_message_timestamp_fields_not_cleared(
-                message.message_id,
-                before_created_at,
-                before_updated_at,
-                message.created_at,
-                message.updated_at,
-                "update_assistant_draft",
-            )?;
-            message.clone()
-        };
-        thread.record.updated_at = Some(now);
-        Ok(updated)
     }
 
     async fn finalize_assistant_message(

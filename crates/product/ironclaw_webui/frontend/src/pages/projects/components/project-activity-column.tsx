@@ -1,12 +1,9 @@
 import { useT } from "../../../lib/i18n";
-import { Panel, StatusPill } from "../../../design-system/primitives";
+import { Panel } from "../../../design-system/primitives";
 import { Button } from "../../../design-system/button";
 import {
-  formatThreadState,
   formatProjectRelativeTime,
-  projectCount,
   threadPresentation,
-  threadTone,
 } from "../lib/projects-presenters";
 
 export function ProjectActivityColumn({
@@ -53,20 +50,10 @@ export function ProjectActivityColumn({
                       : "border-white/10 bg-white/[0.025] hover:border-signal/25 hover:bg-white/[0.045]",
                   ].join(" ")}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="truncate text-base font-semibold text-white">{presentation.title}</div>
-                      <div className="mt-1 text-xs uppercase tracking-[0.16em] text-iron-400">{presentation.subtitle}</div>
-                      {presentation.brief
-                        ? (<p className="mt-3 line-clamp-2 text-sm leading-6 text-iron-300">{presentation.brief}</p>)
-                        : null}
-                    </div>
-                    <StatusPill tone={threadTone(thread.state)} label={formatThreadState(thread.state, t)} />
-                  </div>
-                  <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 font-mono text-[11px] uppercase tracking-[0.14em] text-iron-400">
-                    <span>{projectCount(t, "steps", thread.step_count || 0)}</span>
-                    <span>{projectCount(t, "tokens", thread.total_tokens || 0)}</span>
-                    <span>{formatProjectRelativeTime(thread.updated_at || thread.created_at, t)}</span>
+                  <div className="truncate text-base font-semibold text-white">{presentation.title}</div>
+                  <div className="mt-1 text-xs uppercase tracking-[0.16em] text-iron-400">{presentation.subtitle}</div>
+                  <div className="mt-4 font-mono text-[11px] uppercase tracking-[0.14em] text-iron-400">
+                    {formatProjectRelativeTime(thread.updated_at || thread.created_at, t)}
                   </div>
                 </button>
               );

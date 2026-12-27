@@ -49,7 +49,6 @@ mod prompt_context_budget;
 mod result_preview;
 mod result_read;
 mod skill_activation;
-mod skill_bundle_context_source;
 mod skill_bundle_source;
 mod skill_context;
 mod steer_handoff;
@@ -128,9 +127,8 @@ pub use input_queue::{
 };
 pub use ironclaw_loop_contracts::PromptContextTokenBudget;
 pub use model_gateway::{
-    LlmModelProfilePolicy, LlmProviderModelGateway, ModelRouteProviderPool,
-    REBORN_COLLAPSE_REPEATED_FAILURES_ENV, RoutedLlmProviderModelGateway,
-    StaticModelRouteProviderPool, ThreadBackedLoopModelGateway, WarmPrefixCache,
+    LlmModelProfilePolicy, LlmProviderModelGateway, REBORN_COLLAPSE_REPEATED_FAILURES_ENV,
+    ThreadBackedLoopModelGateway, WarmPrefixCache,
 };
 pub use model_routes::{
     ActiveModelRouteSettings, ModelRoute, ModelRouteError, ModelRouteErrorKind, ModelRoutePolicy,
@@ -153,8 +151,8 @@ pub use skill_activation::{
     SkillActivationRequest, SkillActivationSelection, SkillActivationSelectionError,
     SkillActivationSelectionMode, SkillActivationSelectorConfig, SkillBundleAsset,
     SkillBundleAssetReadError, SkillBundleAssetReader, SkillBundleStager, SkillExecutionAdapter,
-    SkillExecutionAdapterError, SkillExecutionPlan, SkillInjectionMode, StagedBundleFile,
-    WorkspaceSkillBundleStager, skill_activation_capability,
+    SkillExecutionPlan, SkillInjectionMode, StagedBundleFile, WorkspaceSkillBundleStager,
+    skill_activation_capability,
 };
 pub use skill_activation::{
     FilesystemSkillContext, FilesystemSkillContextInput, RebornSkillActivation,
@@ -162,7 +160,6 @@ pub use skill_activation::{
     RebornSkillExecutionPlan, SkillSelectorEnvError, filesystem_skill_context,
     skill_activation_selector_config, skill_selector_env,
 };
-pub use skill_bundle_context_source::SkillBundleContextSource;
 pub use skill_bundle_source::{
     HiddenSkills, SkillBundleDescriptor, SkillBundleId, SkillBundleProvenance, SkillBundleSource,
     SkillBundleSourceError, SkillFilePath, SkillRunFilter, SkillSourceKind,

@@ -1096,14 +1096,6 @@ const UNRESOLVED_MODULE_EDGES: &[(&str, &str)] = &[
         r#"`include_bytes!(concat!( "../../../packages/nearai-mcp/schemas/nearai/", $path ))` is not a literal path"#,
     ),
     (
-        "crates/ironclaw_extension_support/src/packages/notion.rs",
-        r#"`include_bytes!(concat!( "../../../packages/notion-mcp/prompts/notion/", $path ))` is not a literal path"#,
-    ),
-    (
-        "crates/ironclaw_extension_support/src/packages/notion.rs",
-        r#"`include_bytes!(concat!( "../../../packages/notion-mcp/schemas/notion/", $path ))` is not a literal path"#,
-    ),
-    (
         "crates/ironclaw_webui/src/webui_v2/static_assets/assets.rs",
         r#"`include!(concat!(env!("OUT_DIR"), "/assets_generated.rs"))` is not a literal path"#,
     ),
@@ -3787,11 +3779,11 @@ fn hosted_mcp_discovery_is_never_driven_by_ambient_startup_composition() {
         "crates/ironclaw_composition/src/factory.rs",
     ))
     .expect("composition factory source must be readable");
-    let owner_transaction = std::fs::read_to_string(crate_path(
+    let owner_preparation = std::fs::read_to_string(crate_path(
         &root,
-        "crates/ironclaw_extension_host/src/activation_transaction.rs",
+        "crates/ironclaw_extension_host/src/hosted_mcp_preparation.rs",
     ))
-    .expect("extension-host activation transaction source must be readable");
+    .expect("extension-host hosted-MCP preparation source must be readable");
 
     for forbidden in [
         "reconcile_hosted_mcp_runtime_readiness",
@@ -3803,7 +3795,7 @@ fn hosted_mcp_discovery_is_never_driven_by_ambient_startup_composition() {
              discovery requires a real caller/run ResourceScope"
         );
         assert!(
-            !owner_transaction.contains(forbidden),
+            !owner_preparation.contains(forbidden),
             "extension-host must not expose ambient hosted-MCP startup probing through \
              `{forbidden}`"
         );

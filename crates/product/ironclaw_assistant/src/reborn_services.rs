@@ -174,8 +174,7 @@ mod wiring;
 use admin_users::map_admin_user_error;
 pub use admin_users::{
     ADMIN_USER_CREATE_COMMAND, ADMIN_USER_CREATE_COMMAND_ID, ADMIN_USER_DELETE_CAPABILITY,
-    ADMIN_USER_DELETE_CAPABILITY_ID, ADMIN_USER_DELETE_SECRET_CAPABILITY,
-    ADMIN_USER_DELETE_SECRET_CAPABILITY_ID, ADMIN_USER_DELETE_SECRET_COMMAND,
+    ADMIN_USER_DELETE_CAPABILITY_ID, ADMIN_USER_DELETE_SECRET_COMMAND,
     ADMIN_USER_DELETE_SECRET_COMMAND_ID, ADMIN_USER_PUT_SECRET_CAPABILITY,
     ADMIN_USER_PUT_SECRET_CAPABILITY_ID, ADMIN_USER_SECRETS_VIEW, ADMIN_USER_SET_ROLE_CAPABILITY,
     ADMIN_USER_SET_ROLE_CAPABILITY_ID, ADMIN_USER_SET_STATUS_CAPABILITY,
@@ -183,16 +182,13 @@ pub use admin_users::{
     ADMIN_USER_UPDATE_CAPABILITY_ID, ADMIN_USER_VIEW, ADMIN_USERS_VIEW,
 };
 pub use automations::{
-    AUTOMATION_DELETE_CAPABILITY, AUTOMATION_DELETE_CAPABILITY_ID, AUTOMATION_DELETE_COMMAND,
-    AUTOMATION_DELETE_COMMAND_ID, AUTOMATION_LIST_DEFAULT_PAGE_SIZE, AUTOMATION_LIST_MAX_PAGE_SIZE,
-    AUTOMATION_PAUSE_CAPABILITY, AUTOMATION_PAUSE_CAPABILITY_ID, AUTOMATION_PAUSE_COMMAND,
-    AUTOMATION_PAUSE_COMMAND_ID, AUTOMATION_RENAME_CAPABILITY, AUTOMATION_RENAME_CAPABILITY_ID,
-    AUTOMATION_RENAME_COMMAND, AUTOMATION_RENAME_COMMAND_ID, AUTOMATION_RESUME_CAPABILITY,
-    AUTOMATION_RESUME_CAPABILITY_ID, AUTOMATION_RESUME_COMMAND, AUTOMATION_RESUME_COMMAND_ID,
-    AUTOMATION_RUN_CAPABILITY, AUTOMATION_RUN_CAPABILITY_ID, AUTOMATION_RUN_COMMAND,
-    AUTOMATION_RUN_COMMAND_ID, AUTOMATION_RUN_HISTORY_DEFAULT_PAGE_SIZE,
-    AUTOMATION_RUN_HISTORY_MAX_PAGE_SIZE, AUTOMATIONS_VIEW, AutomationListRequest,
-    AutomationProductService, TriggerRunThreadScope, UnsupportedAutomationProductService,
+    AUTOMATION_DELETE_COMMAND, AUTOMATION_DELETE_COMMAND_ID, AUTOMATION_LIST_DEFAULT_PAGE_SIZE,
+    AUTOMATION_LIST_MAX_PAGE_SIZE, AUTOMATION_PAUSE_COMMAND, AUTOMATION_PAUSE_COMMAND_ID,
+    AUTOMATION_RENAME_COMMAND, AUTOMATION_RENAME_COMMAND_ID, AUTOMATION_RESUME_COMMAND,
+    AUTOMATION_RESUME_COMMAND_ID, AUTOMATION_RUN_COMMAND, AUTOMATION_RUN_COMMAND_ID,
+    AUTOMATION_RUN_HISTORY_DEFAULT_PAGE_SIZE, AUTOMATION_RUN_HISTORY_MAX_PAGE_SIZE,
+    AUTOMATIONS_VIEW, AutomationListRequest, AutomationProductService, TriggerRunThreadScope,
+    UnsupportedAutomationProductService,
 };
 use automations::{
     LegacyApprovalBackfillKey, NOTIFICATION_APPROVAL_QUERY_TIMEOUT, is_automation_trigger_thread,
@@ -557,19 +553,6 @@ pub trait ProductCapabilityInvoker: Send + Sync {
         input: serde_json::Value,
         activity_id: ActivityId,
     ) -> Result<Resolution, ProductSurfaceError>;
-
-    /// Persist structured output produced by product-owned capability
-    /// handlers through the same durable result boundary as runtime-owned
-    /// capabilities.
-    async fn complete_product_result(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _output: serde_json::Value,
-        _activity_id: ActivityId,
-        _summary: &'static str,
-    ) -> Result<Resolution, ProductSurfaceError> {
-        Err(ProductSurfaceError::service_unavailable(false))
-    }
 }
 
 /// Fail-closed default for compositions that have not attached the product
@@ -799,25 +782,8 @@ where
         if let Some(operation) =
             product_capability_handlers::ProductCapabilityHandler::parse(&capability)
         {
-            let completion_caller = caller.clone();
-            let run_result = operation.invoke(self, caller, input).await?;
-            let summary = match run_result.as_ref().map(|result| result.status) {
-                Some(RebornAutomationRunMutationStatus::Replayed) => {
-                    "automation run was already submitted"
-                }
-                Some(RebornAutomationRunMutationStatus::Submitted) | None => {
-                    operation.success_summary()
-                }
-            };
-            if let Some(run_result) = run_result {
-                let output =
-                    serde_json::to_value(run_result).map_err(ProductSurfaceError::internal_from)?;
-                return self
-                    .product_capability_invoker
-                    .complete_product_result(completion_caller, output, activity_id, summary)
-                    .await;
-            }
-            return self.api_capability_success(activity_id, summary);
+            operation.invoke(self, caller, input).await?;
+            return self.api_capability_success(activity_id, operation.success_summary());
         }
         self.product_capability_invoker
             .invoke(caller, capability, input, activity_id)

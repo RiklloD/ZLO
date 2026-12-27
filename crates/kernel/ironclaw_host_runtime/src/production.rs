@@ -105,11 +105,11 @@ fn trace_capability_latency_error<E: ?Sized>(
 use crate::{
     BuiltinObligationHandler, BuiltinObligationServices, CancelRuntimeWorkOutcome,
     CancelRuntimeWorkRequest, CapabilitySurfaceVersion, HostRuntime, HostRuntimeError,
-    HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalResume, RuntimeAuthGate,
-    RuntimeAuthResume, RuntimeBackendHealth, RuntimeBlockedReason, RuntimeCapabilityFailure,
-    RuntimeCapabilityOutcome, RuntimeCredentialAccountResolver, RuntimeGateId, RuntimeInvocation,
-    RuntimeStatusRequest, RuntimeWorkId, RuntimeWorkSummary, VisibleCapabilityRequest,
-    VisibleCapabilitySurface, obligations::secret_owner_scope, surface::CapabilityCatalog,
+    HostRuntimeHealth, RuntimeApprovalResume, RuntimeAuthGate, RuntimeAuthResume,
+    RuntimeBackendHealth, RuntimeBlockedReason, RuntimeCapabilityFailure, RuntimeCapabilityOutcome,
+    RuntimeCredentialAccountResolver, RuntimeGateId, RuntimeInvocation, RuntimeWorkId,
+    VisibleCapabilityRequest, VisibleCapabilitySurface, obligations::secret_owner_scope,
+    surface::CapabilityCatalog,
 };
 
 /// Default production wiring for [`HostRuntime`].
@@ -804,74 +804,6 @@ impl HostRuntime for DefaultHostRuntime {
         }
 
         Ok(outcome)
-    }
-
-    /// Snapshot of active host runtime work for one scope.
-    ///
-    /// `correlation_id` is carried for tracing/audit only — at this layer we
-    /// surface every running invocation in scope rather than narrowing to the
-    /// caller's correlation. Upper turn/loop services that need per-correlation
-    /// fan-in are expected to filter the returned summaries themselves.
-    async fn runtime_status(
-        &self,
-        request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        let mut active_work = Vec::new();
-        let registry = self.registry.snapshot();
-
-        if let Some(invocation_state) = &self.invocation_state {
-            let records = invocation_state
-                .records_for_scope(&request.scope)
-                .await
-                .map_err(unavailable_from_invocation_state)?;
-
-            active_work.extend(
-                records
-                    .into_iter()
-                    .filter(|record| record.status == ProcessInvocationStatus::Running)
-                    .map(|record| {
-                        let runtime = registry
-                            .get_capability(&record.capability_id)
-                            .map(|descriptor| descriptor.runtime);
-                        RuntimeWorkSummary {
-                            work_id: RuntimeWorkId::Invocation(record.invocation_id),
-                            capability_id: Some(record.capability_id),
-                            runtime,
-                        }
-                    }),
-            );
-        }
-
-        if let Some(process_services) = &self.process_services {
-            let process_runtime = process_services.process_runtime();
-            let records = capability_process_records(process_runtime.as_ref(), &request.scope)
-                .await
-                .map_err(unavailable_from_process_error)?;
-            let mut process_invocations = Vec::new();
-            active_work.extend(
-                records
-                    .into_iter()
-                    .filter(|record| record.status == ProcessStatus::Running)
-                    .map(|record| {
-                        process_invocations.push(record.invocation_id);
-                        RuntimeWorkSummary {
-                            work_id: RuntimeWorkId::Process(record.process_id),
-                            capability_id: Some(record.capability_id),
-                            runtime: Some(record.runtime),
-                        }
-                    }),
-            );
-            if !process_invocations.is_empty() {
-                active_work.retain(|summary| match &summary.work_id {
-                    RuntimeWorkId::Invocation(invocation_id) => {
-                        !process_invocations.contains(invocation_id)
-                    }
-                    RuntimeWorkId::Process(_) | RuntimeWorkId::Gate(_) => true,
-                });
-            }
-        }
-
-        Ok(HostRuntimeStatus { active_work })
     }
 
     /// Returns readiness for runtime backends required by registered capabilities.

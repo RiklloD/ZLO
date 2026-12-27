@@ -1,4 +1,4 @@
-//! The trace-credit notice state machine and its delivery outbox.
+//! The trace-credit notice state machine.
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -72,7 +72,6 @@ pub(crate) fn mark_trace_credit_noticed_if_due_at_unlocked(
     else {
         return Ok(None);
     };
-    upsert_trace_credit_notice_outbox_item_unlocked(scope, &summary, &fingerprint, now)?;
 
     for record in &mut records {
         if trace_record_noticeable(record) {
@@ -112,7 +111,6 @@ pub(crate) fn acknowledge_trace_credit_notice_for_scope_at_unlocked(
             };
         }
     }
-    mark_trace_credit_notice_outbox_acknowledged_unlocked(scope, &fingerprint, now)?;
     write_local_trace_records_for_scope(scope, &records)?;
     Ok(Some(summary))
 }
@@ -141,7 +139,6 @@ pub(crate) fn snooze_trace_credit_notice_for_scope_until_at_unlocked(
             };
         }
     }
-    mark_trace_credit_notice_outbox_snoozed_unlocked(scope, &fingerprint, snoozed_until, now)?;
     write_local_trace_records_for_scope(scope, &records)?;
     Ok(Some(summary))
 }
@@ -225,8 +222,7 @@ pub(crate) fn trace_credit_notice_fingerprint(
                 // persisted in `submissions.json` and compared on every load to
                 // decide whether an acknowledged or snoozed credit notice stays
                 // suppressed — so deriving it from `Debug` meant a variant
-                // rename resurfaced every user's dismissed notice and pushed a
-                // duplicate outbox item (#7144). The record's own `status` two
+                // rename resurfaced every user's dismissed notice (#7144). The record's own `status` two
                 // lines below already used a stable `as_str()`; the event kind
                 // simply had not.
                 format!(
@@ -264,142 +260,6 @@ pub(crate) fn trace_credit_notice_fingerprint(
     Some(format!("sha256:{}", hex::encode(&hasher.finalize()[..16]))) // safety: slicing the fixed-size SHA-256 byte array.
 }
 
-pub(crate) fn upsert_trace_credit_notice_outbox_item_unlocked(
-    scope: Option<&str>,
-    summary: &CreditSummary,
-    fingerprint: &str,
-    now: DateTime<Utc>,
-) -> anyhow::Result<()> {
-    let mut outbox = read_trace_credit_notice_outbox_for_scope_unlocked(scope)?;
-    let message = trace_credit_notice_message(summary);
-    if let Some(item) = outbox
-        .iter_mut()
-        .find(|item| item.fingerprint == fingerprint)
-    {
-        item.summary = summary.clone();
-        item.message = message;
-        item.updated_at = now;
-        if item.status != TraceCreditNoticeOutboxStatus::Acknowledged {
-            item.status = TraceCreditNoticeOutboxStatus::Pending;
-            item.next_attempt_at = None;
-            item.snoozed_until = None;
-        }
-    } else {
-        outbox.push(TraceCreditNoticeOutboxItem {
-            notice_id: trace_credit_notice_outbox_id(fingerprint),
-            fingerprint: fingerprint.to_string(),
-            summary: summary.clone(),
-            message,
-            status: TraceCreditNoticeOutboxStatus::Pending,
-            created_at: now,
-            updated_at: now,
-            last_attempt_at: None,
-            delivered_at: None,
-            next_attempt_at: None,
-            snoozed_until: None,
-            attempt_count: 0,
-            delivery_attempts: Vec::new(),
-        });
-    }
-    write_trace_credit_notice_outbox_for_scope_unlocked(scope, &outbox)
-}
-
-pub(crate) fn mark_trace_credit_notice_outbox_acknowledged_unlocked(
-    scope: Option<&str>,
-    fingerprint: &str,
-    now: DateTime<Utc>,
-) -> anyhow::Result<()> {
-    update_trace_credit_notice_outbox_item_unlocked(scope, fingerprint, |item| {
-        item.status = TraceCreditNoticeOutboxStatus::Acknowledged;
-        item.updated_at = now;
-        item.next_attempt_at = None;
-        item.snoozed_until = None;
-    })
-    .map(|_| ())
-}
-
-pub(crate) fn mark_trace_credit_notice_outbox_snoozed_unlocked(
-    scope: Option<&str>,
-    fingerprint: &str,
-    snoozed_until: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> anyhow::Result<()> {
-    update_trace_credit_notice_outbox_item_unlocked(scope, fingerprint, |item| {
-        item.status = TraceCreditNoticeOutboxStatus::Snoozed;
-        item.updated_at = now;
-        item.next_attempt_at = Some(snoozed_until);
-        item.snoozed_until = Some(snoozed_until);
-    })
-    .map(|_| ())
-}
-
-pub(crate) fn read_trace_credit_notice_outbox_for_scope_unlocked(
-    scope: Option<&str>,
-) -> anyhow::Result<Vec<TraceCreditNoticeOutboxItem>> {
-    let path = trace_credit_notice_outbox_path(scope);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let body = std::fs::read_to_string(&path).map_err(|e| {
-        anyhow::anyhow!(
-            "failed to read trace credit notice outbox {}: {}",
-            path.display(),
-            e
-        )
-    })?;
-    serde_json::from_str(&body).map_err(|e| {
-        anyhow::anyhow!(
-            "failed to parse trace credit notice outbox {}: {}",
-            path.display(),
-            e
-        )
-    })
-}
-
-pub(crate) fn write_trace_credit_notice_outbox_for_scope_unlocked(
-    scope: Option<&str>,
-    outbox: &[TraceCreditNoticeOutboxItem],
-) -> anyhow::Result<()> {
-    write_json_file(
-        &trace_credit_notice_outbox_path(scope),
-        outbox,
-        "trace credit notice outbox",
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn pending_trace_credit_notice_outbox_items_for_scope_at(
-    scope: Option<&str>,
-    now: DateTime<Utc>,
-) -> anyhow::Result<Vec<TraceCreditNoticeOutboxItem>> {
-    let _guard = lock_trace_scope_for_mutation_blocking(scope);
-    pending_trace_credit_notice_outbox_items_for_scope_at_unlocked(scope, now)
-}
-
-pub(crate) fn update_trace_credit_notice_outbox_item_unlocked(
-    scope: Option<&str>,
-    fingerprint: &str,
-    mut update: impl FnMut(&mut TraceCreditNoticeOutboxItem),
-) -> anyhow::Result<Option<TraceCreditNoticeOutboxItem>> {
-    let mut outbox = read_trace_credit_notice_outbox_for_scope_unlocked(scope)?;
-    let mut updated = None;
-    if let Some(item) = outbox
-        .iter_mut()
-        .find(|item| item.fingerprint == fingerprint)
-    {
-        update(item);
-        updated = Some(item.clone());
-    }
-    if updated.is_some() {
-        write_trace_credit_notice_outbox_for_scope_unlocked(scope, &outbox)?;
-    }
-    Ok(updated)
-}
-
-pub(crate) fn trace_credit_notice_outbox_id(fingerprint: &str) -> String {
-    canonical_hash(&format!("trace_credit_notice:{fingerprint}"))
-}
-
 #[cfg(test)]
 pub(crate) fn trace_credit_notice_due_for_scope_at_unlocked(
     scope: Option<&str>,
@@ -415,39 +275,4 @@ pub(crate) fn trace_credit_notice_due_for_scope_at_unlocked(
         trace_credit_notice_due_for_records(&records, interval_hours, now)
             .map(|(summary, _fingerprint)| summary),
     )
-}
-
-#[cfg(test)]
-pub(crate) fn pending_trace_credit_notice_outbox_items_for_scope_at_unlocked(
-    scope: Option<&str>,
-    now: DateTime<Utc>,
-) -> anyhow::Result<Vec<TraceCreditNoticeOutboxItem>> {
-    Ok(read_trace_credit_notice_outbox_for_scope_unlocked(scope)?
-        .into_iter()
-        .filter(|item| trace_credit_notice_outbox_item_due(item, now))
-        .collect())
-}
-
-#[cfg(test)]
-pub(crate) fn trace_credit_notice_outbox_item_due(
-    item: &TraceCreditNoticeOutboxItem,
-    now: DateTime<Utc>,
-) -> bool {
-    match item.status {
-        TraceCreditNoticeOutboxStatus::Pending => item
-            .next_attempt_at
-            .map(|next_attempt_at| next_attempt_at <= now)
-            .unwrap_or(true),
-        TraceCreditNoticeOutboxStatus::Snoozed => item
-            .snoozed_until
-            .map(|snoozed_until| snoozed_until <= now)
-            .unwrap_or_else(|| {
-                item.next_attempt_at
-                    .map(|next_attempt_at| next_attempt_at <= now)
-                    .unwrap_or(true)
-            }),
-        TraceCreditNoticeOutboxStatus::Delivered | TraceCreditNoticeOutboxStatus::Acknowledged => {
-            false
-        }
-    }
 }

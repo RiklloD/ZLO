@@ -149,6 +149,18 @@ async fn subscribe_without_cursor_maps_projection_snapshot_errors_and_releases_a
             },
             ProjectionStreamError::Source,
         ),
+        (
+            ProjectionError::RebaseRequired {
+                requested: Box::new(ProjectionCursor::for_scope(
+                    scope.clone(),
+                    EventCursor::new(99),
+                )),
+                earliest: Box::new(ProjectionCursor::origin_for_scope(scope.clone())),
+            },
+            ProjectionStreamError::InvalidRequest {
+                reason: "projection rebase required outside subscribe flow",
+            },
+        ),
     ] {
         let admission = Arc::new(InMemoryProjectionStreamAdmissionPolicy::new(
             projection_stream_limits(1, 1, 1, 1),

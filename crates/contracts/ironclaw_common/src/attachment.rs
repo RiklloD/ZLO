@@ -1,11 +1,5 @@
-//! Channel-agnostic incoming attachment types.
-//!
-//! `IncomingAttachment` carries a single file/media item attached to a
-//! message received from any channel (Telegram, web, REPL, WASM, …). It is
-//! pure data with no transport-trait coupling; the channel layer wraps it
-//! into an `IncomingMessage`, while `ironclaw_llm::transcription` operates
-//! directly on `&mut [IncomingAttachment]` to fill `extracted_text` for
-//! audio inputs.
+//! Channel-agnostic attachment types shared by the transcript and product
+//! layers: pure data, no bytes and no transport coupling.
 
 /// Normalize a MIME type to its canonical comparison form: drop any
 /// `; parameter` suffix, trim surrounding whitespace, and lowercase.
@@ -61,41 +55,10 @@ impl AttachmentKind {
     }
 }
 
-/// A file or media attachment on an incoming message.
-///
-/// See [`AttachmentRef`] for the durable, byte-free projection persisted on the
-/// transcript once the bytes have been landed in host-side storage.
-#[derive(Debug, Clone)]
-pub struct IncomingAttachment {
-    /// Unique identifier within the channel (e.g., Telegram file_id).
-    pub id: String,
-    /// What kind of content this is.
-    pub kind: AttachmentKind,
-    /// MIME type (e.g., "image/jpeg", "audio/ogg", "application/pdf").
-    pub mime_type: String,
-    /// Original filename, if known.
-    pub filename: Option<String>,
-    /// File size in bytes, if known.
-    pub size_bytes: Option<u64>,
-    /// URL to download the file from the channel's API.
-    pub source_url: Option<String>,
-    /// Opaque key for host-side storage (e.g., after download/caching).
-    pub storage_key: Option<String>,
-    /// Relative path to a project-local copy saved on disk, if persisted.
-    pub local_path: Option<String>,
-    /// Extracted text content (e.g., OCR result, PDF text, audio transcript).
-    pub extracted_text: Option<String>,
-    /// Raw file bytes (for small files downloaded by the channel).
-    pub data: Vec<u8>,
-    /// Duration in seconds (for audio/video).
-    pub duration_secs: Option<u32>,
-}
-
 /// A reference to a single attachment carried alongside a durable transcript
 /// message.
 ///
-/// This is the **durable, byte-free projection** of an [`IncomingAttachment`]:
-/// it is a *reference*, never the bytes. A durable transcript must not hold raw
+/// It is a *reference*, never the bytes. A durable transcript must not hold raw
 /// runtime payloads, host paths, or secrets, so an `AttachmentRef` deliberately
 /// drops `source_url` / `local_path` / `data` and carries only metadata plus an
 /// opaque `storage_key` (a rendered scoped path into host-side storage, not a

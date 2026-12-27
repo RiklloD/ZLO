@@ -224,46 +224,6 @@ pub struct BoundedDiagnosticText {
     truncated: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BoundedDiagnosticTextWire {
-    content: String,
-    original_bytes: u64,
-    truncated: bool,
-}
-
-impl<'de> Deserialize<'de> for BoundedDiagnosticText {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let wire = BoundedDiagnosticTextWire::deserialize(deserializer)?;
-        if wire.content.len() > RECONSTRUCTED_PROMPT_MAX_BYTES {
-            return Err(serde::de::Error::custom(
-                "diagnostic text exceeds the maximum retained byte length",
-            ));
-        }
-        let retained_bytes = u64::try_from(wire.content.len()).map_err(|_| {
-            serde::de::Error::custom("diagnostic text retained byte length is not representable")
-        })?;
-        if wire.original_bytes < retained_bytes {
-            return Err(serde::de::Error::custom(
-                "diagnostic text original byte length is smaller than retained text",
-            ));
-        }
-        if wire.truncated != (wire.original_bytes > retained_bytes) {
-            return Err(serde::de::Error::custom(
-                "diagnostic text truncation metadata is inconsistent",
-            ));
-        }
-        Ok(Self {
-            content: wire.content,
-            original_bytes: wire.original_bytes,
-            truncated: wire.truncated,
-        })
-    }
-}
-
 impl std::fmt::Debug for BoundedDiagnosticText {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -331,13 +291,6 @@ impl BoundedDiagnosticText {
         self.truncated
     }
 
-    fn validate_retained_max(self, max_bytes: usize) -> Result<Self, &'static str> {
-        if self.content.len() > max_bytes {
-            return Err("diagnostic text exceeds its field byte limit");
-        }
-        Ok(self)
-    }
-
     fn rebound(self, max_bytes: usize) -> Self {
         if self.content.len() <= max_bytes {
             return self;
@@ -370,90 +323,7 @@ impl BoundedDiagnosticText {
     }
 }
 
-fn deserialize_bounded_label<'de, D>(deserializer: D) -> Result<BoundedDiagnosticText, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    BoundedDiagnosticText::deserialize(deserializer)?
-        .validate_retained_max(DIAGNOSTIC_LABEL_MAX_BYTES)
-        .map_err(serde::de::Error::custom)
-}
-
-fn deserialize_bounded_prompt_component<'de, D>(
-    deserializer: D,
-) -> Result<BoundedDiagnosticText, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    BoundedDiagnosticText::deserialize(deserializer)?
-        .validate_retained_max(PROMPT_COMPONENT_CONTENT_MAX_BYTES)
-        .map_err(serde::de::Error::custom)
-}
-
-fn deserialize_optional_bounded_tool_arguments<'de, D>(
-    deserializer: D,
-) -> Result<Option<BoundedDiagnosticText>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<BoundedDiagnosticText>::deserialize(deserializer)?
-        .map(|value| value.validate_retained_max(TOOL_ARGUMENTS_MAX_BYTES))
-        .transpose()
-        .map_err(serde::de::Error::custom)
-}
-
-fn deserialize_optional_bounded_tool_result<'de, D>(
-    deserializer: D,
-) -> Result<Option<BoundedDiagnosticText>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<BoundedDiagnosticText>::deserialize(deserializer)?
-        .map(|value| value.validate_retained_max(TOOL_RESULT_MAX_BYTES))
-        .transpose()
-        .map_err(serde::de::Error::custom)
-}
-
-fn deserialize_optional_bounded_label<'de, D>(
-    deserializer: D,
-) -> Result<Option<BoundedDiagnosticText>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<BoundedDiagnosticText>::deserialize(deserializer)?
-        .map(|value| value.validate_retained_max(DIAGNOSTIC_LABEL_MAX_BYTES))
-        .transpose()
-        .map_err(serde::de::Error::custom)
-}
-
-fn deserialize_optional_bounded_summary<'de, D>(
-    deserializer: D,
-) -> Result<Option<BoundedDiagnosticText>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<BoundedDiagnosticText>::deserialize(deserializer)?
-        .map(|value| value.validate_retained_max(DIAGNOSTIC_SUMMARY_MAX_BYTES))
-        .transpose()
-        .map_err(serde::de::Error::custom)
-}
-
-fn deserialize_bounded_model_counts<'de, D>(
-    deserializer: D,
-) -> Result<Vec<DiagnosticModelCount>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let values = Vec::<DiagnosticModelCount>::deserialize(deserializer)?;
-    if values.len() > MAX_MODELS_IN_STATS {
-        return Err(serde::de::Error::custom(
-            "diagnostic model counts exceed the item limit",
-        ));
-    }
-    Ok(values)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptComponentKind {
     System,
@@ -465,12 +335,10 @@ pub enum PromptComponentKind {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PromptComponentDiagnostic {
     pub kind: PromptComponentKind,
-    #[serde(deserialize_with = "deserialize_bounded_label")]
     pub label: BoundedDiagnosticText,
-    #[serde(deserialize_with = "deserialize_bounded_prompt_component")]
     pub content: BoundedDiagnosticText,
     pub estimated_tokens: Option<u64>,
 }
@@ -491,7 +359,7 @@ impl PromptComponentDiagnostic {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PromptDiagnostic {
     pub captured_at: DateTime<Utc>,
     pub components: Vec<PromptComponentDiagnostic>,
@@ -621,7 +489,7 @@ impl PromptDiagnostic {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ModelTokenUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -637,20 +505,17 @@ pub enum InspectorModelCallStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelCallDiagnostic {
     pub call_id: DiagnosticModelCallId,
     pub iteration: u32,
-    #[serde(deserialize_with = "deserialize_bounded_label")]
     pub requested_model: BoundedDiagnosticText,
-    #[serde(default, deserialize_with = "deserialize_optional_bounded_label")]
     pub effective_model: Option<BoundedDiagnosticText>,
     pub started_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
     pub duration_ms: Option<u64>,
     pub status: InspectorModelCallStatus,
     pub usage: Option<ModelTokenUsage>,
-    #[serde(default, deserialize_with = "deserialize_optional_bounded_summary")]
     pub failure_summary: Option<BoundedDiagnosticText>,
 }
 
@@ -703,30 +568,7 @@ pub enum ToolExecutionStatus {
     Failed,
 }
 
-#[derive(Deserialize)]
-struct ToolExecutionDiagnosticWire {
-    activity_id: CapabilityActivityId,
-    model_call_id: Option<DiagnosticModelCallId>,
-    #[serde(deserialize_with = "deserialize_bounded_label")]
-    capability_name: BoundedDiagnosticText,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_bounded_tool_arguments"
-    )]
-    arguments: Option<BoundedDiagnosticText>,
-    #[serde(default, deserialize_with = "deserialize_optional_bounded_tool_result")]
-    result: Option<BoundedDiagnosticText>,
-    status: ToolExecutionStatus,
-    duration_ms: Option<u64>,
-    output_bytes: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_optional_bounded_label")]
-    failure_category: Option<BoundedDiagnosticText>,
-    #[serde(default, deserialize_with = "deserialize_optional_bounded_summary")]
-    failure_summary: Option<BoundedDiagnosticText>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "ToolExecutionDiagnosticWire")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolExecutionDiagnostic {
     pub activity_id: CapabilityActivityId,
     pub model_call_id: Option<DiagnosticModelCallId>,
@@ -738,30 +580,6 @@ pub struct ToolExecutionDiagnostic {
     pub output_bytes: Option<u64>,
     pub failure_category: Option<BoundedDiagnosticText>,
     pub failure_summary: Option<BoundedDiagnosticText>,
-}
-
-impl TryFrom<ToolExecutionDiagnosticWire> for ToolExecutionDiagnostic {
-    type Error = &'static str;
-
-    fn try_from(wire: ToolExecutionDiagnosticWire) -> Result<Self, Self::Error> {
-        if let Some(result) = wire.result.as_ref()
-            && wire.output_bytes != Some(result.original_bytes())
-        {
-            return Err("tool result byte metadata is inconsistent");
-        }
-        Ok(Self {
-            activity_id: wire.activity_id,
-            model_call_id: wire.model_call_id,
-            capability_name: wire.capability_name,
-            arguments: wire.arguments,
-            result: wire.result,
-            status: wire.status,
-            duration_ms: wire.duration_ms,
-            output_bytes: wire.output_bytes,
-            failure_category: wire.failure_category,
-            failure_summary: wire.failure_summary,
-        })
-    }
 }
 
 impl ToolExecutionDiagnostic {
@@ -825,7 +643,7 @@ impl ToolExecutionDiagnostic {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticActivityKind {
     TurnStarted,
@@ -843,14 +661,13 @@ pub enum DiagnosticActivityKind {
     StreamResumed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticActivityEvent {
     pub occurred_at: DateTime<Utc>,
     pub kind: DiagnosticActivityKind,
     pub iteration: Option<u32>,
     pub activity_id: Option<CapabilityActivityId>,
     pub model_call_id: Option<DiagnosticModelCallId>,
-    #[serde(default, deserialize_with = "deserialize_optional_bounded_summary")]
     pub summary: Option<BoundedDiagnosticText>,
 }
 
@@ -881,7 +698,7 @@ impl DiagnosticActivityEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticActivityEntry {
     pub sequence: DiagnosticSequence,
     pub event: DiagnosticActivityEvent,
@@ -893,9 +710,8 @@ pub struct DiagnosticMetricTotal {
     pub unavailable_samples: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticModelCount {
-    #[serde(deserialize_with = "deserialize_bounded_label")]
     pub model: BoundedDiagnosticText,
     pub calls: u64,
 }
@@ -914,10 +730,9 @@ impl DiagnosticModelCount {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct SessionDiagnosticStats {
     pub total_model_calls: u64,
-    #[serde(deserialize_with = "deserialize_bounded_model_counts")]
     pub calls_per_model: Vec<DiagnosticModelCount>,
     pub calls_per_model_truncated: bool,
     pub input_tokens: DiagnosticMetricTotal,
@@ -945,7 +760,7 @@ impl SessionDiagnosticStats {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum DiagnosticUpdateKind {
     PromptUpdated {
@@ -957,7 +772,6 @@ pub enum DiagnosticUpdateKind {
     ToolExecutionUpdated {
         activity_id: CapabilityActivityId,
         model_call_id: Option<DiagnosticModelCallId>,
-        #[serde(deserialize_with = "deserialize_bounded_label")]
         capability_name: BoundedDiagnosticText,
         status: ToolExecutionStatus,
         duration_ms: Option<u64>,
@@ -968,7 +782,7 @@ pub enum DiagnosticUpdateKind {
     Stats(SessionDiagnosticStats),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticUpdateEnvelope {
     pub scope: DiagnosticScope,
     pub stream_id: DiagnosticStreamId,
@@ -983,7 +797,7 @@ impl DiagnosticUpdateEnvelope {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticUpdateBatch {
     pub updates: Vec<DiagnosticUpdateEnvelope>,
     pub retention_floor: Option<DiagnosticCursor>,
@@ -991,7 +805,7 @@ pub struct DiagnosticUpdateBatch {
     pub rebase_required: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticSnapshot {
     pub scope: DiagnosticScope,
     pub stream_id: DiagnosticStreamId,
@@ -1003,45 +817,33 @@ pub struct DiagnosticSnapshot {
     pub latest_sequence: DiagnosticSequence,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticSnapshotResponse {
     pub snapshot: Option<DiagnosticSnapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticPromptResponse {
     pub prompt: Option<PromptDiagnostic>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiagnosticToolResponse {
     pub tool: Option<ToolExecutionDiagnostic>,
 }
 
 #[cfg(test)]
 mod tests {
-    use serde::de::DeserializeOwned;
-
     use super::*;
 
     fn assert_unit_enum_wire<T>(cases: &[(T, &str)])
     where
-        T: std::fmt::Debug + PartialEq + Serialize + DeserializeOwned,
+        T: Serialize,
     {
         for (value, wire_name) in cases {
             let encoded = serde_json::to_value(value).expect("serialize wire enum");
             assert_eq!(encoded, serde_json::Value::String((*wire_name).to_string()));
-            let decoded: T = serde_json::from_value(encoded).expect("deserialize wire enum");
-            assert_eq!(&decoded, value);
         }
-    }
-
-    fn oversized_bounded_text(max_bytes: usize) -> serde_json::Value {
-        serde_json::json!({
-            "content": "x".repeat(max_bytes + 1),
-            "original_bytes": max_bytes + 1,
-            "truncated": false,
-        })
     }
 
     #[test]
@@ -1079,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn unit_wire_enums_round_trip_with_their_snake_case_names() {
+    fn unit_wire_enums_serialize_as_their_snake_case_names() {
         assert_unit_enum_wire(&[
             (PromptComponentKind::System, "system"),
             (PromptComponentKind::Identity, "identity"),
@@ -1129,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_update_variants_round_trip_with_their_tagged_wire_names() {
+    fn diagnostic_update_variants_serialize_with_their_tagged_wire_names() {
         let model_call_id = DiagnosticModelCallId::new();
         let updates = [
             (
@@ -1195,199 +997,7 @@ mod tests {
         for (update, wire_name) in updates {
             let encoded = serde_json::to_value(&update).expect("serialize diagnostic update");
             assert_eq!(encoded["type"], wire_name);
-            let decoded: DiagnosticUpdateKind =
-                serde_json::from_value(encoded).expect("deserialize diagnostic update");
-            assert_eq!(decoded, update);
         }
-    }
-
-    #[test]
-    fn owning_diagnostic_records_round_trip_through_json() {
-        let component = PromptComponentDiagnostic::new(
-            PromptComponentKind::Instruction,
-            "policy",
-            "keep responses concise",
-            Some(4),
-        );
-        let encoded = serde_json::to_value(&component).expect("serialize prompt component");
-        let decoded = serde_json::from_value::<PromptComponentDiagnostic>(encoded)
-            .expect("deserialize prompt component");
-        assert_eq!(decoded, component);
-
-        let tool = ToolExecutionDiagnostic::new(
-            CapabilityActivityId::new(),
-            Some(DiagnosticModelCallId::new()),
-            "filesystem.read",
-            Some("{\"path\":\"notes.txt\"}".to_string()),
-            Some("contents".to_string()),
-            ToolExecutionStatus::Succeeded,
-            Some(2),
-            Some(1),
-            Some("none".to_string()),
-            Some("completed".to_string()),
-        );
-        let encoded = serde_json::to_value(&tool).expect("serialize tool execution");
-        let decoded = serde_json::from_value::<ToolExecutionDiagnostic>(encoded)
-            .expect("deserialize tool execution");
-        assert_eq!(decoded, tool);
-    }
-
-    #[test]
-    fn prompt_component_deserialization_enforces_its_field_limits() {
-        let component = PromptComponentDiagnostic::new(
-            PromptComponentKind::Instruction,
-            "policy",
-            "content",
-            None,
-        );
-        let payload = serde_json::to_value(component).expect("serialize prompt component");
-
-        for (field, max_bytes) in [
-            ("label", DIAGNOSTIC_LABEL_MAX_BYTES),
-            ("content", PROMPT_COMPONENT_CONTENT_MAX_BYTES),
-        ] {
-            let mut oversized = payload.clone();
-            oversized[field] = oversized_bounded_text(max_bytes);
-
-            let error = serde_json::from_value::<PromptComponentDiagnostic>(oversized)
-                .expect_err("oversized prompt component field must be rejected");
-            assert!(error.to_string().contains("field byte limit"));
-        }
-    }
-
-    #[test]
-    fn tool_execution_deserialization_enforces_its_field_limits() {
-        let tool = ToolExecutionDiagnostic::new(
-            CapabilityActivityId::new(),
-            None,
-            "filesystem.read",
-            Some("arguments".to_string()),
-            Some("result".to_string()),
-            ToolExecutionStatus::Failed,
-            None,
-            None,
-            Some("provider".to_string()),
-            Some("failed".to_string()),
-        );
-        let payload = serde_json::to_value(tool).expect("serialize tool execution");
-
-        for (field, max_bytes) in [
-            ("capability_name", DIAGNOSTIC_LABEL_MAX_BYTES),
-            ("arguments", TOOL_ARGUMENTS_MAX_BYTES),
-            ("result", TOOL_RESULT_MAX_BYTES),
-            ("failure_category", DIAGNOSTIC_LABEL_MAX_BYTES),
-            ("failure_summary", DIAGNOSTIC_SUMMARY_MAX_BYTES),
-        ] {
-            let mut oversized = payload.clone();
-            oversized[field] = oversized_bounded_text(max_bytes);
-
-            let error = serde_json::from_value::<ToolExecutionDiagnostic>(oversized)
-                .expect_err("oversized tool execution field must be rejected");
-            assert!(error.to_string().contains("field byte limit"));
-        }
-    }
-
-    #[test]
-    fn tool_execution_deserialization_rejects_inconsistent_result_size() {
-        let tool = ToolExecutionDiagnostic::new(
-            CapabilityActivityId::new(),
-            None,
-            "filesystem.read",
-            None,
-            Some("result".to_string()),
-            ToolExecutionStatus::Succeeded,
-            None,
-            None,
-            None,
-            None,
-        );
-        let mut payload = serde_json::to_value(tool).expect("serialize tool execution");
-        payload["output_bytes"] = serde_json::json!(1);
-
-        let error = serde_json::from_value::<ToolExecutionDiagnostic>(payload)
-            .expect_err("inconsistent tool result byte metadata must be rejected");
-        assert!(error.to_string().contains("byte metadata is inconsistent"));
-    }
-
-    #[test]
-    fn bounded_text_deserialization_rejects_the_global_retained_byte_limit() {
-        let content = "x".repeat(RECONSTRUCTED_PROMPT_MAX_BYTES + 1);
-        let payload = serde_json::json!({
-            "content": content,
-            "original_bytes": RECONSTRUCTED_PROMPT_MAX_BYTES + 1,
-            "truncated": false,
-        });
-
-        let error = serde_json::from_value::<BoundedDiagnosticText>(payload)
-            .expect_err("oversized diagnostic text must be rejected");
-
-        assert!(error.to_string().contains("maximum retained byte length"));
-    }
-
-    #[test]
-    fn bounded_text_deserialization_rejects_inconsistent_metadata() {
-        for payload in [
-            serde_json::json!({
-                "content": "ok",
-                "original_bytes": 1,
-                "truncated": false,
-            }),
-            serde_json::json!({
-                "content": "ok",
-                "original_bytes": 2,
-                "truncated": true,
-            }),
-            serde_json::json!({
-                "content": "ok",
-                "original_bytes": 3,
-                "truncated": false,
-            }),
-        ] {
-            serde_json::from_value::<BoundedDiagnosticText>(payload)
-                .expect_err("inconsistent diagnostic text metadata must be rejected");
-        }
-    }
-
-    #[test]
-    fn diagnostic_update_deserialization_enforces_the_owning_field_limit() {
-        let update = DiagnosticUpdateKind::ToolExecutionUpdated {
-            activity_id: CapabilityActivityId::new(),
-            model_call_id: None,
-            capability_name: BoundedDiagnosticText::label("filesystem.read"),
-            status: ToolExecutionStatus::Succeeded,
-            duration_ms: None,
-            output_bytes: None,
-            result_truncated: false,
-        };
-        let mut payload = serde_json::to_value(update).expect("serialize diagnostic update");
-        let oversized_label = "x".repeat(DIAGNOSTIC_LABEL_MAX_BYTES + 1);
-        payload["data"]["capability_name"] = serde_json::json!({
-            "content": oversized_label,
-            "original_bytes": DIAGNOSTIC_LABEL_MAX_BYTES + 1,
-            "truncated": false,
-        });
-
-        let error = serde_json::from_value::<DiagnosticUpdateKind>(payload)
-            .expect_err("oversized capability name must be rejected");
-
-        assert!(error.to_string().contains("field byte limit"));
-    }
-
-    #[test]
-    fn diagnostic_stats_deserialization_rejects_too_many_model_counts() {
-        let update = DiagnosticUpdateKind::Stats(SessionDiagnosticStats::default());
-        let mut payload = serde_json::to_value(update).expect("serialize diagnostic stats");
-        payload["data"]["calls_per_model"] = serde_json::to_value(
-            (0..=MAX_MODELS_IN_STATS)
-                .map(|index| DiagnosticModelCount::new(format!("model-{index}"), 1))
-                .collect::<Vec<_>>(),
-        )
-        .expect("serialize model counts");
-
-        let error = serde_json::from_value::<DiagnosticUpdateKind>(payload)
-            .expect_err("too many model counts must be rejected");
-
-        assert!(error.to_string().contains("item limit"));
     }
 
     #[test]

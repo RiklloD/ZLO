@@ -12,34 +12,19 @@ use ironclaw_assistant::{
     DefaultInboundTurnService, FakeConversationBindingService, InboundTurnOutcome,
     InboundTurnService, ProductSurfaceFailure,
 };
-use ironclaw_composition::ProductLiveCapabilityIo;
 use ironclaw_extension_contracts::channel_adapter::ProductTriggerReason;
 use ironclaw_extension_contracts::external::{
     ExternalActorRef, ExternalConversationRef, ExternalEventId,
 };
-use ironclaw_host_api::capability_surface::CapabilitySurfacePolicy;
 use ironclaw_host_api::ids::{AgentId, TenantId, ThreadId, UserId};
 use ironclaw_host_api::product_adapter::auth::{AuthRequirement, ProtocolAuthEvidence};
 use ironclaw_host_api::product_adapter::{AdapterInstallationId, ProductAdapterId};
 use ironclaw_loop_contracts::LoopInput;
-use ironclaw_loop_contracts::{
-    AgentLoopHostError, InMemoryLoopHostMilestoneSink, InstructionSafetyContext,
-    LoopCapabilityPort, LoopInputAckToken, LoopInputCursorToken, LoopRunContext,
-    NoOpBudgetAccountant, NoOpPolicyGuard, PromptMode,
-};
+use ironclaw_loop_contracts::LoopInputCursorToken;
 use ironclaw_loop_host::RejectingInputEnqueue;
 use ironclaw_loop_host::{
-    CapabilityResolveError, CapabilityResultWrite, CapabilitySurfaceProfileResolver,
-    CapabilityWriteResult, EmptyLoopCapabilityPort, EmptyUserProfileSource,
-    HostIdentityContextBuildError, HostIdentityContextCandidate, HostIdentityContextSource,
-    HostInputBatch, HostInputEnqueuePort, HostInputEnvelope, HostInputQueue, HostInputQueueError,
-    HostManagedModelError, HostManagedModelGateway, HostManagedModelRequest,
-    HostManagedModelResponse, InMemoryHostInputQueue, JsonSpawnSubagentInputCodec,
-    LoopCapabilityPortFactory, LoopCapabilityResultWriter, RunCancellationFactory,
-    RunCancellationHandle,
-};
-use ironclaw_loop_host::{
-    ModelRoute, ModelRoutePolicy, ModelSelectionMode, ModelSlot, StaticModelRouteResolver,
+    HostInputBatch, HostInputEnqueuePort, HostInputEnvelope, HostInputQueue as _,
+    HostInputQueueError, InMemoryHostInputQueue,
 };
 use ironclaw_product_contracts::inbound::{
     ParsedProductInbound, ProductInboundEnvelope, ProductInboundPayload, TrustedInboundContext,
@@ -56,21 +41,12 @@ use ironclaw_threads::{
     InMemorySessionThreadService, MessageStatus, SessionThreadService, ThreadHistoryRequest,
     ThreadScope,
 };
-use ironclaw_turn_runner::loop_exit_applier::ThreadCheckpointLoopExitEvidencePort;
 use ironclaw_turn_runner::planned_driver_factory::{
     PLANNED_DEFAULT_PROFILE_ID, default_planned_run_profile_resolver,
 };
-use ironclaw_turn_runner::runtime::{
-    DefaultPlannedRuntimeConfig, DefaultPlannedRuntimeParts, ProcessRuntimeSystem,
-    build_product_live_planned_runtime,
-};
-use ironclaw_turn_runner::subagent::await_edge::{
-    boot_recovery::ScopeRecoveryDriver, resolver::AwaitEdgeResolver, store::AwaitEdgeStore,
-};
 use ironclaw_turns::test_support::in_memory_agent_turn_runtime;
 use ironclaw_turns::{
-    AcceptedMessageRef, AgentTurnProcessRuntime, AgentTurnRuntimePort, DefaultTurnCoordinator,
-    EventCursor, GetRunStateRequest, IdempotencyKey, ProcessLoopCheckpointStore,
+    AcceptedMessageRef, DefaultTurnCoordinator, EventCursor, GetRunStateRequest, IdempotencyKey,
     ReplyTargetBindingRef, ResumeTurnResponse, RunProfileId, RunProfileVersion, SourceBindingRef,
     SubmitTurnRequest, SubmitTurnResponse, ThreadBusy, TurnCoordinator, TurnError, TurnId,
     TurnOriginKind, TurnRunId, TurnRunState, TurnScope, TurnStatus,
@@ -93,10 +69,6 @@ struct CapturingTurnCoordinator {
 
 #[async_trait]
 impl ironclaw_turns::TurnCoordinatorDouble for CapturingTurnCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Ok(TurnRunId::new())
-    }
-
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,
@@ -250,10 +222,6 @@ impl ScriptedTurnCoordinator {
 
 #[async_trait]
 impl ironclaw_turns::TurnCoordinatorDouble for ScriptedTurnCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Ok(TurnRunId::new())
-    }
-
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,
@@ -308,167 +276,6 @@ impl ironclaw_turns::TurnCoordinatorDouble for ScriptedTurnCoordinator {
             execution_outcome: None,
         })
     }
-}
-
-struct ReplyModelGateway {
-    reply: String,
-    requests: Arc<Mutex<Vec<HostManagedModelRequest>>>,
-}
-
-#[async_trait]
-impl HostManagedModelGateway for ReplyModelGateway {
-    async fn stream_model(
-        &self,
-        request: HostManagedModelRequest,
-    ) -> Result<HostManagedModelResponse, HostManagedModelError> {
-        self.requests
-            .lock()
-            .expect("reply model gateway requests lock poisoned")
-            .push(request);
-        Ok(HostManagedModelResponse::assistant_reply(
-            self.reply.clone(),
-        ))
-    }
-}
-
-struct EmptyCapabilityFactory;
-
-#[async_trait]
-impl LoopCapabilityPortFactory for EmptyCapabilityFactory {
-    async fn create_capability_port(
-        &self,
-        _run_context: &LoopRunContext,
-    ) -> Result<Arc<dyn LoopCapabilityPort>, AgentLoopHostError> {
-        Ok(Arc::new(EmptyLoopCapabilityPort))
-    }
-}
-
-struct UnusedCapabilityResultWriter;
-
-#[async_trait]
-impl LoopCapabilityResultWriter for UnusedCapabilityResultWriter {
-    async fn write_capability_result(
-        &self,
-        _write: CapabilityResultWrite<'_>,
-    ) -> Result<CapabilityWriteResult, AgentLoopHostError> {
-        Err(AgentLoopHostError::new(
-            ironclaw_loop_contracts::AgentLoopHostErrorKind::InvalidInvocation,
-            "unused capability result writer",
-        ))
-    }
-}
-
-struct AllowAllCapabilitySurfaceResolver;
-
-#[async_trait]
-impl CapabilitySurfaceProfileResolver for AllowAllCapabilitySurfaceResolver {
-    async fn resolve(
-        &self,
-        _run_context: &LoopRunContext,
-    ) -> Result<CapabilitySurfacePolicy, CapabilityResolveError> {
-        Ok(CapabilitySurfacePolicy::allow_all())
-    }
-}
-
-struct EmptyInputQueue;
-
-#[async_trait]
-impl HostInputQueue for EmptyInputQueue {
-    async fn next_after(
-        &self,
-        _run_id: TurnRunId,
-        after: LoopInputCursorToken,
-        _limit: usize,
-    ) -> Result<HostInputBatch, HostInputQueueError> {
-        Ok(HostInputBatch {
-            inputs: Vec::new(),
-            next_cursor: after,
-        })
-    }
-
-    async fn ack_consumed(
-        &self,
-        _run_id: TurnRunId,
-        _tokens: Vec<LoopInputAckToken>,
-    ) -> Result<(), HostInputQueueError> {
-        Ok(())
-    }
-}
-
-struct EmptyIdentityContextSource;
-
-#[async_trait]
-impl HostIdentityContextSource for EmptyIdentityContextSource {
-    async fn load_identity_candidates(
-        &self,
-        _run_context: &LoopRunContext,
-        _mode: PromptMode,
-    ) -> Result<Vec<HostIdentityContextCandidate>, HostIdentityContextBuildError> {
-        Ok(Vec::new())
-    }
-}
-
-struct UnretainedRunCancellationFactory;
-
-#[async_trait]
-impl RunCancellationFactory for UnretainedRunCancellationFactory {
-    async fn handle_for_run(
-        &self,
-        _scope: &TurnScope,
-        _run_id: TurnRunId,
-    ) -> Result<RunCancellationHandle, AgentLoopHostError> {
-        Ok(RunCancellationHandle::default())
-    }
-}
-
-fn process_runtime_fixture() -> (
-    ProcessRuntimeSystem,
-    Arc<AgentTurnProcessRuntime>,
-    Arc<dyn ironclaw_turns::LoopCheckpointStore>,
-) {
-    let process_system = ProcessRuntimeSystem::in_memory_ephemeral().expect("process system");
-    let turn_store = Arc::new(process_system.agent_turn_runtime());
-    let checkpoint_store = Arc::new(ProcessLoopCheckpointStore::new(
-        process_system.checkpoints(),
-    )) as Arc<dyn ironclaw_turns::LoopCheckpointStore>;
-    (process_system, turn_store, checkpoint_store)
-}
-
-/// Test-only in-memory await-edge trio (writer/settler/evidence trait
-/// objects. These harness tests don't exercise real subagent spawn/settle
-/// flows.
-#[allow(clippy::type_complexity)]
-fn test_await_edge_trio(
-    process_system: &ProcessRuntimeSystem,
-    turn_store: &Arc<AgentTurnProcessRuntime>,
-    capability_result_writer: Arc<dyn LoopCapabilityResultWriter>,
-    thread_service: Arc<InMemorySessionThreadService>,
-) -> (
-    Arc<dyn ironclaw_loop_host::AwaitEdgeWriter>,
-    Arc<dyn ironclaw_loop_host::AwaitEdgeSettler>,
-    Arc<dyn ironclaw_turn_runner::loop_exit_applier::AwaitDependentRunEvidenceStore>,
-) {
-    let store = Arc::new(AwaitEdgeStore::new(process_system.dependencies()));
-    let resolver = Arc::new(AwaitEdgeResolver::new_unbound(
-        Arc::clone(&store),
-        Arc::clone(turn_store) as Arc<dyn ironclaw_turns::AgentTurnSpawnTreeRuntimePort>,
-        capability_result_writer,
-        thread_service,
-    ));
-    let driver = Arc::new(ScopeRecoveryDriver::new(
-        Arc::clone(&resolver),
-        Arc::clone(&store),
-    ));
-    (
-        driver as Arc<dyn ironclaw_loop_host::AwaitEdgeWriter>,
-        resolver as Arc<dyn ironclaw_loop_host::AwaitEdgeSettler>,
-        store as Arc<dyn ironclaw_turn_runner::loop_exit_applier::AwaitDependentRunEvidenceStore>,
-    )
-}
-
-fn test_safety_context() -> InstructionSafetyContext {
-    InstructionSafetyContext::new("policy:test", "test safety context")
-        .expect("test safety context")
 }
 
 fn binding_with_user(
@@ -699,104 +506,6 @@ async fn user_message_no_profile_submission_uses_planned_reborn_default() {
         PLANNED_DEFAULT_PROFILE_ID
     );
     assert_eq!(state.status, TurnStatus::Queued);
-}
-
-#[tokio::test]
-async fn product_live_runtime_rejects_unretained_cancellation_factory() {
-    let binding_service = FakeConversationBindingService::new();
-    let envelope = sample_user_message_envelope("planned-product-inert-cancel");
-    let binding = binding_with_user("user:product-live", "thread:product-live-cancel");
-    binding_service.program_binding(envelope.source_binding_key(), binding.clone());
-
-    let thread_service = InMemorySessionThreadService::default();
-    let (process_system, turn_store, checkpoint_store) = process_runtime_fixture();
-    let model_gateway = Arc::new(ReplyModelGateway {
-        reply: "planned product reply".to_string(),
-        requests: Arc::new(Mutex::new(Vec::new())),
-    });
-    let thread_scope = ThreadScope {
-        tenant_id: binding.tenant_id.clone(),
-        agent_id: binding.agent_id.clone().expect("agent id"),
-        project_id: binding.project_id.clone(),
-        owner_user_id: Some(binding.actor_user_id.clone()),
-        mission_id: None,
-    };
-    let model_route_resolver = Arc::new(
-        StaticModelRouteResolver::new(ModelRoutePolicy::new(
-            ModelSelectionMode::DeveloperAnyConfigured,
-        ))
-        .with_route(
-            ModelSlot::Default,
-            ModelRoute::new("nearai", "qwen3-coder").expect("valid model route"),
-        ),
-    );
-
-    let unused_capability_result_writer: Arc<dyn LoopCapabilityResultWriter> =
-        Arc::new(UnusedCapabilityResultWriter);
-    let (subagent_await_edge_writer, subagent_await_edge_settler, subagent_await_edge_evidence) =
-        test_await_edge_trio(
-            &process_system,
-            &turn_store,
-            Arc::clone(&unused_capability_result_writer),
-            Arc::new(thread_service.clone()),
-        );
-    let error = match build_product_live_planned_runtime(DefaultPlannedRuntimeParts {
-        attachment_read_port: None,
-        tool_image_port: None,
-        prompt_diagnostic_sink: None,
-        reply_attachment_intent_port: None,
-        gate_record_store: None,
-        process_system,
-        thread_service: Arc::new(thread_service.clone()),
-        thread_scope: thread_scope.clone(),
-        model_gateway,
-        loop_checkpoint_store: checkpoint_store.clone(),
-        milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-        capability_factory: Arc::new(EmptyCapabilityFactory),
-        capability_surface_resolver: Arc::new(AllowAllCapabilitySurfaceResolver),
-        capability_result_writer: Arc::clone(&unused_capability_result_writer),
-        subagent_await_edge_writer,
-        subagent_await_edge_settler,
-        subagent_await_edge_evidence: Arc::clone(&subagent_await_edge_evidence),
-        subagent_definition_resolver: Arc::new(
-            ironclaw_turn_runner::subagent::flavors::StaticSubagentDefinitionResolver,
-        ),
-        subagent_spawn_input_codec: Arc::new(JsonSpawnSubagentInputCodec::new(Arc::new(
-            ProductLiveCapabilityIo::default(),
-        ))),
-        subagent_spawn_limits: ironclaw_loop_host::SubagentSpawnLimits::default(),
-        loop_exit_evidence: Arc::new(ThreadCheckpointLoopExitEvidencePort::new_with_thread_scope(
-            Arc::new(InMemorySessionThreadService::default()),
-            Arc::new(in_memory_agent_turn_runtime()) as Arc<dyn AgentTurnRuntimePort>,
-            checkpoint_store,
-            subagent_await_edge_evidence,
-            thread_scope,
-        )),
-        config: DefaultPlannedRuntimeConfig::default(),
-        model_route_resolver: Some(model_route_resolver),
-        cancellation_factory: Some(Arc::new(UnretainedRunCancellationFactory)),
-        skill_context_source: None,
-        input_queue: Some(Arc::new(EmptyInputQueue)),
-        input_queue_reconcile: None,
-        identity_context_source: Arc::new(EmptyIdentityContextSource),
-        user_profile_source: Arc::new(EmptyUserProfileSource),
-        memory_context_service: None,
-        after_turn_memory_writer: None,
-        model_policy_guard: Some(Arc::new(NoOpPolicyGuard)),
-        model_budget_accountant: Some(Arc::new(NoOpBudgetAccountant)),
-        safety_context: Some(test_safety_context()),
-        hook_dispatcher_builder_factory: None,
-        after_turn_hook_wiring: None,
-        communication_context_provider: None,
-        hook_security_audit_sink: None,
-        turn_event_sink: None,
-        scheduler_wake_wiring: None,
-    }) {
-        Ok(_) => panic!("product-live readiness must reject inert cancellation"),
-        Err(error) => error,
-    };
-
-    assert!(error.to_string().contains("inert cancellation_factory"));
 }
 
 #[tokio::test]
@@ -2651,10 +2360,6 @@ mod session_lane {
 
     #[async_trait]
     impl ironclaw_turns::TurnCoordinatorDouble for CountingCoordinator {
-        async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-            Ok(TurnRunId::new())
-        }
-
         async fn submit_turn(
             &self,
             request: SubmitTurnRequest,

@@ -34,8 +34,8 @@ use ironclaw_host_api::{
         RuntimeHttpEgress, RuntimeHttpEgressError, RuntimeHttpEgressRequest,
     },
     ids::{
-        ApprovalRequestId, CapabilityGrantId, CapabilityId, CorrelationId, ExtensionId,
-        InvocationId, PackageId, RunId, SecretHandle, TenantId, UserId,
+        ApprovalRequestId, CapabilityGrantId, CapabilityId, ExtensionId, InvocationId, PackageId,
+        RunId, SecretHandle, TenantId, UserId,
     },
     mount::MountView,
     path::VirtualPath,
@@ -45,7 +45,7 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_runtime::{
     BuiltinObligationServices, CapabilitySurfaceVersion, HostRuntime, HostRuntimeServices,
-    RuntimeCapabilityOutcome, RuntimeStatusRequest, SurfaceKind,
+    RuntimeCapabilityOutcome, SurfaceKind,
 };
 use ironclaw_network::{
     NetworkHttpEgress, NetworkHttpError, NetworkHttpRequest, NetworkHttpResponse, NetworkUsage,
@@ -113,15 +113,6 @@ async fn reborn_e2e_gate_invokes_script_through_host_runtime_with_status_events_
     assert!(health.ready);
     assert!(health.missing_runtime_backends.is_empty());
 
-    let status_before = runtime
-        .runtime_status(RuntimeStatusRequest::new(
-            scope.clone(),
-            CorrelationId::new(),
-        ))
-        .await
-        .unwrap();
-    assert!(status_before.active_work.is_empty());
-
     let input = json!({
         "message": "reborn e2e happy path",
         "secret_sentinel": "SECRET_REBORN_E2E_GATE_SHOULD_NOT_LEAK",
@@ -154,15 +145,6 @@ async fn reborn_e2e_gate_invokes_script_through_host_runtime_with_status_events_
         ResourceTally::default()
     );
     assert!(governor.usage_for(&tenant_account).output_bytes > 0);
-
-    let status_after = runtime
-        .runtime_status(RuntimeStatusRequest::new(
-            scope.clone(),
-            CorrelationId::new(),
-        ))
-        .await
-        .unwrap();
-    assert!(status_after.active_work.is_empty());
 
     let replay = event_log
         .read_after_cursor(

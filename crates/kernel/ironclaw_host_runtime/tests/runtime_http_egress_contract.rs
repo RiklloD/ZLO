@@ -41,7 +41,6 @@ use ironclaw_network::{
     PolicyNetworkHttpEgress, ReqwestNetworkTransport,
 };
 use ironclaw_resources::InMemoryResourceGovernor;
-use ironclaw_sandbox::ScriptRuntimeHttpAdapter;
 use ironclaw_secrets::{SecretMaterial, SecretStore, SecretStorePort};
 use ironclaw_wasm::{
     WasmHostHttp, WasmHttpRequest, WasmRuntimeHttpAdapter, WasmStagedRuntimeCredential,
@@ -2180,49 +2179,6 @@ async fn wasm_http_adapter_borrows_real_host_staged_network_policy() {
 
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"ok".to_vec());
-    let requests = network_recorder.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].policy, staged_policy);
-    assert_eq!(requests[0].url, "https://api.example.test/v1/run");
-    assert_eq!(requests[0].body, b"hello".to_vec());
-    drop(requests);
-}
-
-#[tokio::test]
-async fn script_http_adapter_borrows_real_host_staged_network_policy() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 202,
-        headers: vec![],
-        body: b"script-ok".to_vec(),
-        usage: network_usage(5, 9),
-    });
-    let network_recorder = network.requests.clone();
-    let services = test_obligation_services();
-    let scope = sample_scope();
-    let capability_id = sample_capability_id();
-    let staged_policy = sample_policy();
-    stage_policy_sync(&services, &scope, &capability_id, staged_policy.clone());
-    let service = services.host_http_egress(network);
-    let adapter = ScriptRuntimeHttpAdapter::new(Arc::new(service));
-
-    let response = adapter
-        .request(CapabilityHostHttpRequest {
-            scope: scope.clone(),
-            capability_id: capability_id.clone(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: caller_supplied_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            timeout_ms: Some(1000),
-        })
-        .await
-        .expect("script adapter should reach host egress using staged policy");
-
-    assert_eq!(response.status, 202);
-    assert_eq!(response.body, b"script-ok".to_vec());
     let requests = network_recorder.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].policy, staged_policy);

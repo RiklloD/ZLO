@@ -1,10 +1,8 @@
 //! TraceLlm -- a replay-based LLM provider for E2E testing.
 //!
 //! Replays canned responses from a JSON trace, advancing through steps
-//! sequentially. Supports both text and tool-call responses with optional
-//! request-hint validation.
+//! sequentially. Supports both text and tool-call responses.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +23,7 @@ use ironclaw_llm::{
 #[allow(unused_imports)]
 pub use ironclaw_llm::recording::{
     ExpectedToolResult, HttpExchange, HttpExchangeRequest, HttpExchangeResponse,
-    MemorySnapshotEntry, RequestHint, TraceResponse, TraceStep, TraceToolCall,
+    MemorySnapshotEntry, TraceResponse, TraceStep, TraceToolCall,
 };
 
 // ---------------------------------------------------------------------------
@@ -230,13 +228,6 @@ impl LlmTrace {
         }
     }
 
-    /// Load a trace from a JSON file.
-    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
-        let contents = std::fs::read_to_string(path)?;
-        let trace: Self = serde_json::from_str(&contents)?;
-        Ok(trace)
-    }
-
     /// Return only the playable steps from the raw steps (text + tool_calls),
     /// skipping `user_input` markers. Only meaningful for recorded traces that
     /// were deserialized from a flat `steps` array.
@@ -255,28 +246,9 @@ impl LlmTrace {
 
 /// An `LlmProvider` that replays canned responses from a trace.
 ///
-/// Steps from all turns are flattened into a single sequence at construction
-/// time. By default the provider advances linearly through them, but when
-/// concurrent threads share the same `TraceLlm` (e.g. an engine v2 mission
-/// thread spawned alongside the foreground turn) it falls back to *hint-based
-/// matching*: it scans forward for the first remaining step whose
-/// `request_hint.last_user_message_contains` substring is present in the
-/// current request's last user message. This lets the foreground thread and
-/// the mission thread each pick up their own steps regardless of which
-/// tokio task is scheduled first.
-///
-/// **Matching policy** (in order):
-/// 1. **Head match (fast path):** if the next step in the queue either has
-///    no hint or its hint substring is present in the current last user
-///    message, return it. Preserves backward compatibility with sequential
-///    traces (and with traces whose steps have no hint at all).
-/// 2. **Hint scan:** otherwise scan forward for the first remaining step
-///    whose hint matches. Removes that step from the middle of the queue
-///    so it isn't returned twice. Used when concurrent sub-threads
-///    interleave their LLM calls in a different order than recording time.
-/// 3. **Legacy fallback:** if no step matches the current request, return
-///    the head of the queue and increment `hint_mismatches`. Preserves the
-///    "warn but continue" contract that pre-existing tests rely on.
+/// Steps from all turns are flattened into one sequence at construction time,
+/// and each call takes the next one. A recorded step's `request_hint` is kept
+/// in the fixture but does not steer replay.
 pub struct TraceLlm {
     model_name: String,
     /// Vendor id this provider reports through `LlmProvider::provider_id`.
@@ -290,7 +262,6 @@ pub struct TraceLlm {
     /// Calls dispatched through the provider streaming method. Kept separate
     /// from `calls_served` so caller-path tests can prove transport selection.
     streaming_calls: AtomicUsize,
-    hint_mismatches: AtomicUsize,
     /// Every model call's request, tools, and response format are captured as
     /// one record. Keeping these fields under one lock preserves their shared
     /// index when concurrent model calls interleave.
@@ -381,138 +352,6 @@ fn excerpt_around(text: &str, at: usize) -> &str {
     &text[start..end]
 }
 
-/// Return the `last_user_message_contains` substring of a step, if any.
-fn step_hint(step: &TraceStep) -> Option<&str> {
-    step.request_hint
-        .as_ref()
-        .and_then(|h| h.last_user_message_contains.as_deref())
-}
-
-/// Best-effort coercion of a Python `repr(dict)` string into valid JSON.
-/// Mirrors `coerce_python_repr_to_json` in `src/llm/recording.rs` so the
-/// recorder and replay engine treat the same shapes consistently. The
-/// engine v2 Python orchestrator stringifies tool results with `str(output)`,
-/// which uses single quotes and Python keyword literals (`True`/`False`/`None`).
-fn coerce_python_repr_to_json(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    let mut out = String::with_capacity(content.len());
-    let bytes = content.as_bytes();
-    let mut state: u8 = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        match state {
-            0 => match c {
-                b'\'' => {
-                    out.push('"');
-                    state = 1;
-                }
-                b'"' => {
-                    out.push('"');
-                    state = 2;
-                }
-                b'T' if bytes.get(i..i + 4) == Some(b"True") => {
-                    out.push_str("true");
-                    i += 4;
-                    continue;
-                }
-                b'F' if bytes.get(i..i + 5) == Some(b"False") => {
-                    out.push_str("false");
-                    i += 5;
-                    continue;
-                }
-                b'N' if bytes.get(i..i + 4) == Some(b"None") => {
-                    out.push_str("null");
-                    i += 4;
-                    continue;
-                }
-                _ => out.push(c as char),
-            },
-            1 => match c {
-                b'\\' if i + 1 < bytes.len() => {
-                    out.push('\\');
-                    out.push(bytes[i + 1] as char);
-                    i += 2;
-                    continue;
-                }
-                b'"' => {
-                    out.push('\\');
-                    out.push('"');
-                }
-                b'\'' => {
-                    out.push('"');
-                    state = 0;
-                }
-                _ => out.push(c as char),
-            },
-            2 => match c {
-                b'\\' if i + 1 < bytes.len() => {
-                    out.push('\\');
-                    out.push(bytes[i + 1] as char);
-                    i += 2;
-                    continue;
-                }
-                b'"' => {
-                    out.push('"');
-                    state = 0;
-                }
-                _ => out.push(c as char),
-            },
-            _ => unreachable!(),
-        }
-        i += 1;
-    }
-    if state != 0 {
-        return None;
-    }
-    Some(out)
-}
-
-/// Parse the sanitize-rewrite format `[Tool \`name\` returned: <payload>]`.
-///
-/// Returns the tool name and the payload string. Mirrors the recorder's
-/// helper of the same name in `src/llm/recording.rs` so that templates
-/// produced by the recorder can be resolved at replay time.
-fn parse_user_tool_result(content: &str) -> Option<(String, &str)> {
-    let rest = content.strip_prefix("[Tool ")?;
-    let (name_start, after_name_quote) = if let Some(stripped) = rest.strip_prefix('`') {
-        (stripped, true)
-    } else {
-        (rest, false)
-    };
-    let (name, after_name) = if after_name_quote {
-        let close = name_start.find('`')?;
-        (&name_start[..close], &name_start[close + 1..])
-    } else {
-        let close = name_start.find(' ')?;
-        (&name_start[..close], &name_start[close..])
-    };
-    let after_returned = after_name.trim_start().strip_prefix("returned:")?;
-    let payload = after_returned.trim_start();
-    let payload = payload.strip_suffix(']').unwrap_or(payload);
-    Some((name.to_string(), payload.trim()))
-}
-
-/// Decide whether `step` is an acceptable match for the current request.
-///
-/// A step matches if it has no hint (legacy behaviour) OR its hint substring
-/// is present in the current request's last user message. Used by the
-/// hint-based matching policy in [`TraceLlm::next_step`].
-fn step_matches(step: &TraceStep, last_user_content: Option<&str>) -> bool {
-    match step_hint(step) {
-        None => true,
-        Some(hint) => last_user_content
-            .map(|content| {
-                content
-                    .to_ascii_lowercase()
-                    .contains(&hint.to_ascii_lowercase())
-            })
-            .unwrap_or(false),
-    }
-}
-
 #[allow(dead_code)]
 impl TraceLlm {
     /// Create from an in-memory trace.
@@ -526,7 +365,6 @@ impl TraceLlm {
             context_length: None,
             calls_served: AtomicUsize::new(0),
             streaming_calls: AtomicUsize::new(0),
-            hint_mismatches: AtomicUsize::new(0),
             captured_calls: Mutex::new(Vec::new()),
         }
     }
@@ -545,12 +383,6 @@ impl TraceLlm {
         self
     }
 
-    /// Load from a JSON file and create the provider.
-    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
-        let trace = LlmTrace::from_file(path)?;
-        Ok(Self::from_trace(trace))
-    }
-
     /// Number of calls made so far.
     pub fn calls(&self) -> usize {
         self.calls_served.load(Ordering::Relaxed)
@@ -559,11 +391,6 @@ impl TraceLlm {
     /// Number of calls dispatched through [`LlmProvider::complete_streaming`].
     pub fn streaming_calls(&self) -> usize {
         self.streaming_calls.load(Ordering::Relaxed)
-    }
-
-    /// Number of request-hint mismatches observed (warnings only).
-    pub fn hint_mismatches(&self) -> usize {
-        self.hint_mismatches.load(Ordering::Relaxed)
     }
 
     /// Clone of all captured request message lists.
@@ -651,19 +478,15 @@ impl TraceLlm {
     /// later scripted call needs a server-minted value (e.g. a durable
     /// `result_ref`) only discoverable after an earlier turn completes —
     /// the caller reads that value back from persisted state, then pushes
-    /// the dependent step before the next `submit_turn`. The template
-    /// substitution in `next_step` still applies to pushed steps.
+    /// the dependent step before the next `submit_turn`.
     pub fn push_step(&self, step: TraceStep) {
         self.steps.lock().unwrap().push_back(step);
     }
 
     // -- internal helpers ---------------------------------------------------
 
-    /// Pick the next step that satisfies the current request.
-    ///
-    /// See the [`TraceLlm`] doc comment for the matching policy. Removes the
-    /// chosen step from the queue and applies template substitution on tool
-    /// call arguments before returning.
+    /// Capture the request and take the next step, with the `$trace_result`
+    /// bindings of its tool arguments resolved.
     fn next_step(
         &self,
         messages: &[ChatMessage],
@@ -680,14 +503,10 @@ impl TraceLlm {
             metadata: metadata.clone(),
         });
 
-        let last_user_content: Option<String> = messages
-            .iter()
-            .rev()
-            .find(|m| matches!(m.role, Role::User))
-            .map(|m| m.content.clone());
-
         let mut steps = self.steps.lock().unwrap();
-        if steps.is_empty() {
+        // Clone the step, but leave it queued until every binding resolves so a
+        // corrected retry can replay the same response.
+        let Some(mut step) = steps.front().cloned() else {
             return Err(LlmError::RequestFailed {
                 provider: self.model_name.clone(),
                 reason: format!(
@@ -695,64 +514,13 @@ impl TraceLlm {
                     self.calls_served.load(Ordering::Relaxed)
                 ),
             });
-        }
-
-        // Select and clone a step, but leave it queued until every binding
-        // resolves so a corrected retry can replay the same response.
-        let selected_index = {
-            // (1) Head fast path: head matches (or has no hint at all).
-            let head_matches = step_matches(&steps[0], last_user_content.as_deref());
-            if head_matches {
-                0
-            } else {
-                // (2) Hint scan: look for the first step whose hint substring
-                //     is present in the current last user message.
-                let scan_pos = (1..steps.len())
-                    .find(|&i| step_matches(&steps[i], last_user_content.as_deref()));
-                if let Some(idx) = scan_pos {
-                    idx
-                } else {
-                    // (3) Legacy fallback: nothing matches. Return the head
-                    //     and warn — preserves the "warn but continue" contract
-                    //     that pre-existing tests rely on.
-                    self.hint_mismatches.fetch_add(1, Ordering::Relaxed);
-                    if let Some(hint) = step_hint(&steps[0]) {
-                        eprintln!(
-                            "[TraceLlm WARN] Request hint mismatch: expected last user message to contain {:?}, \
-                             got {:?}",
-                            hint,
-                            last_user_content.as_deref(),
-                        );
-                    }
-                    0
-                }
-            }
         };
-        let mut step = steps
-            .get(selected_index)
-            .cloned()
-            .expect("selected trace step remains queued");
 
-        // Soft-validate min_message_count on the chosen step.
-        if let Some(ref hint) = step.request_hint
-            && let Some(min_count) = hint.min_message_count
-            && messages.len() < min_count
-        {
-            self.hint_mismatches.fetch_add(1, Ordering::Relaxed);
-            eprintln!(
-                "[TraceLlm WARN] Request hint mismatch: expected >= {} messages, got {}",
-                min_count,
-                messages.len(),
-            );
-        }
-
-        // Apply template substitution on tool_call arguments.
         if let TraceResponse::ToolCalls {
             ref mut tool_calls, ..
         } = step.response
         {
             let observed = Self::extract_observed_tool_results(messages);
-            let vars = Self::extract_tool_result_vars(messages);
             for tc in tool_calls.iter_mut() {
                 resolve_trace_result_bindings(&mut tc.arguments, &observed).map_err(|error| {
                     LlmError::RequestFailed {
@@ -760,15 +528,10 @@ impl TraceLlm {
                         reason: error.to_string(),
                     }
                 })?;
-                if !vars.is_empty() {
-                    Self::substitute_templates(&mut tc.arguments, &vars);
-                }
             }
         }
 
-        steps
-            .remove(selected_index)
-            .expect("selected trace step remains queued");
+        steps.pop_front();
         drop(steps);
         self.calls_served.fetch_add(1, Ordering::Relaxed);
         Ok(step)
@@ -783,10 +546,7 @@ impl TraceLlm {
                 }
                 let tool_call_id = message.tool_call_id.clone()?;
                 let content = Self::unwrap_tool_output(&message.content);
-                let parsed = serde_json::from_str(content.as_ref()).ok().or_else(|| {
-                    coerce_python_repr_to_json(content.as_ref())
-                        .and_then(|json| serde_json::from_str(&json).ok())
-                })?;
+                let parsed = serde_json::from_str(content.as_ref()).ok()?;
                 Some(ObservedToolResult {
                     tool_call_id,
                     content: parsed,
@@ -796,75 +556,6 @@ impl TraceLlm {
             .collect()
     }
 
-    /// Build a map of `"key.field" -> resolved_value` from tool result
-    /// messages in the conversation. Used to resolve `{{key.field}}`
-    /// templates in recorded tool call arguments at replay time.
-    ///
-    /// This must be symmetric with the recorder's `build_prior_tool_lookup`
-    /// — both shapes of prior tool result need to be indexed:
-    ///
-    /// 1. **Native `Role::Tool`** — keyed by `tool_call_id`. Used by
-    ///    providers that pass tool results through unmodified.
-    /// 2. **Sanitized `Role::User`** — `sanitize_tool_messages` rewrites
-    ///    orphaned tool results as `[Tool \`name\` returned: <json>]` user
-    ///    messages. Keyed as `tool:<name>` (the recorder uses the same key
-    ///    so the templates resolve here).
-    ///
-    /// Tool result content may be wrapped in `<tool_output>` XML tags by
-    /// the safety layer, so we strip those before parsing.
-    fn extract_tool_result_vars(
-        messages: &[ChatMessage],
-    ) -> std::collections::HashMap<String, String> {
-        let mut vars = std::collections::HashMap::new();
-        for msg in messages {
-            // Shape 1: native Role::Tool with structured content.
-            if msg.role == Role::Tool {
-                let Some(call_id) = msg.tool_call_id.as_deref() else {
-                    continue;
-                };
-                let content = Self::unwrap_tool_output(&msg.content);
-                Self::index_json_into_vars(&mut vars, call_id, content.as_ref());
-                continue;
-            }
-            // Shape 2: Role::User rewrite of orphaned tool results.
-            if msg.role == Role::User
-                && let Some((tool_name, payload)) = parse_user_tool_result(&msg.content)
-            {
-                let key = format!("tool:{tool_name}");
-                Self::index_json_into_vars(&mut vars, &key, payload);
-            }
-        }
-        vars
-    }
-
-    /// Parse `content` as a JSON object and merge top-level scalar fields
-    /// into `vars` as `"<key>.<field>" -> stringified value`. Falls back to
-    /// Python-repr coercion if JSON parsing fails — the engine v2 orchestrator
-    /// emits tool results as `str(dict)`, which uses single quotes and
-    /// Python keyword literals.
-    fn index_json_into_vars(
-        vars: &mut std::collections::HashMap<String, String>,
-        key: &str,
-        content: &str,
-    ) {
-        let parsed: Option<serde_json::Value> = serde_json::from_str(content).ok().or_else(|| {
-            coerce_python_repr_to_json(content).and_then(|s| serde_json::from_str(&s).ok())
-        });
-        let Some(json) = parsed else { return };
-        let Some(obj) = json.as_object() else {
-            return;
-        };
-        for (field, val) in obj {
-            let str_val = match val {
-                serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Number(n) => n.to_string(),
-                serde_json::Value::Bool(b) => b.to_string(),
-                _ => continue,
-            };
-            vars.insert(format!("{key}.{field}"), str_val);
-        }
-    }
-
     /// Strip `<tool_output name="...">...\n</tool_output>` wrapper from
     /// safety-layer output and reverse the targeted `</tool_output` escape.
     fn unwrap_tool_output(content: &str) -> std::borrow::Cow<'_, str> {
@@ -872,55 +563,6 @@ impl TraceLlm {
             return std::borrow::Cow::Owned(body);
         }
         std::borrow::Cow::Borrowed(content)
-    }
-
-    /// Walk a JSON value and replace any string matching `{{call_id.path}}`
-    /// with the resolved value from the vars map. Operates in-place.
-    fn substitute_templates(
-        value: &mut serde_json::Value,
-        vars: &std::collections::HashMap<String, String>,
-    ) {
-        match value {
-            serde_json::Value::String(s) => {
-                // Full-value replacement: if the entire string is `{{...}}`,
-                // replace the whole value (preserving type if possible).
-                if s.starts_with("{{") && s.ends_with("}}") && s.matches("{{").count() == 1 {
-                    let key = s[2..s.len() - 2].trim();
-                    if let Some(resolved) = vars.get(key) {
-                        *s = resolved.clone();
-                        return;
-                    }
-                }
-                // Inline replacement: replace all `{{...}}` occurrences within the string.
-                let mut result = s.clone();
-                while let Some(start) = result.find("{{") {
-                    if let Some(end) = result[start..].find("}}") {
-                        let end = start + end + 2;
-                        let key = result[start + 2..end - 2].trim();
-                        if let Some(resolved) = vars.get(key) {
-                            result = format!("{}{}{}", &result[..start], resolved, &result[end..]);
-                        } else {
-                            // Unresolved template — leave as-is and stop to avoid infinite loop.
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                *s = result;
-            }
-            serde_json::Value::Object(map) => {
-                for val in map.values_mut() {
-                    Self::substitute_templates(val, vars);
-                }
-            }
-            serde_json::Value::Array(arr) => {
-                for val in arr.iter_mut() {
-                    Self::substitute_templates(val, vars);
-                }
-            }
-            _ => {}
-        }
     }
 }
 

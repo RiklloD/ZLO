@@ -707,11 +707,11 @@ fn default_patterns() -> Vec<(LeakPattern, LeakPreviewPolicy)> {
         // Do not "helpfully" restore the word boundaries.
         //
         // The `icsbx_` literal here must stay in sync with
-        // `ironclaw_secrets::placeholder::CREDENTIAL_PLACEHOLDER_PREFIX`
+        // `ironclaw_secrets::CREDENTIAL_PLACEHOLDER_PREFIX`
         // (crates/substrates/ironclaw_secrets/src/placeholder.rs), which is the actual
         // owner of this prefix. `ironclaw_safety` deliberately does not take
         // `ironclaw_secrets` as a normal dependency just to share one string
-        // constant — see `sandbox_credential_placeholder_prefix_matches_registry`
+        // constant — see `sandbox_credential_placeholder_prefix_matches_minted_tokens`
         // below, a dev-dependency-only regression test that fails loudly if
         // the two ever drift apart.
         LeakPattern {
@@ -1827,12 +1827,12 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_credential_placeholder_prefix_matches_registry() {
+    fn sandbox_credential_placeholder_prefix_matches_minted_tokens() {
         // `ironclaw_safety` deliberately does not take `ironclaw_secrets` as a
         // normal dependency just to share the "icsbx_" prefix constant (it
         // stays a dependency-light substrate). This dev-dependency-only test
         // is the regression net instead: if the prefix is ever rotated in
-        // `ironclaw_secrets::placeholder::CREDENTIAL_PLACEHOLDER_PREFIX`
+        // `ironclaw_secrets::CREDENTIAL_PLACEHOLDER_PREFIX`
         // without updating the hardcoded regex literal above, this fails
         // loudly instead of the leak detector silently going stale.
         assert_eq!(
@@ -1842,43 +1842,8 @@ mod tests {
              update both if this constant ever changes"
         );
 
-        // Pin the length half of the shared contract too, not just the
-        // prefix: the regex requires 16+ alphanumeric characters after the
-        // prefix (`{16,}`), so the registry's own required suffix length must
-        // never drop below that floor, or shorter-but-valid placeholders
-        // would silently stop matching.
-        const {
-            assert!(
-                ironclaw_secrets::CREDENTIAL_PLACEHOLDER_SUFFIX_LEN >= 16,
-                "leak_detector's sandbox_credential_placeholder regex requires 16+ alphanumeric \
-                 characters after the prefix; the registry's required suffix length must stay at \
-                 or above that floor"
-            );
-        }
-
-        // Better than asserting a bare number: construct a minimum-shaped
-        // token through the registry's own public API (not just a literal
-        // matching today's expected length) and assert the detector actually
-        // flags it. This pins behavior, not a number.
-        let minimum_shaped_token = ironclaw_secrets::CredentialPlaceholderToken::parse(format!(
-            "{}{}",
-            ironclaw_secrets::CREDENTIAL_PLACEHOLDER_PREFIX,
-            "a".repeat(ironclaw_secrets::CREDENTIAL_PLACEHOLDER_SUFFIX_LEN)
-        ))
-        .expect("a suffix of exactly CREDENTIAL_PLACEHOLDER_SUFFIX_LEN alphanumeric characters must be accepted by the registry's own public API");
-        let detector = LeakDetector::new();
-        let result = detector.scan(&format!("leaked token: {minimum_shaped_token}"));
-        assert!(
-            result
-                .matches
-                .iter()
-                .any(|m| m.pattern_name == "sandbox_credential_placeholder"),
-            "a minimum-shaped, registry-accepted placeholder token must be caught by the leak detector"
-        );
-
-        // Shape a registry-issued token actually has: the fixed prefix plus a
-        // UUIDv4 `simple()` suffix (32 lowercase hex chars, no dashes) — see
-        // `CredentialPlaceholderToken::generate()` in ironclaw_secrets.
+        // The shape a minted token has: the fixed prefix plus a UUIDv4
+        // `simple()` suffix (32 lowercase hex chars, no dashes).
         let token = format!(
             "{}{}",
             ironclaw_secrets::CREDENTIAL_PLACEHOLDER_PREFIX,
@@ -1891,7 +1856,7 @@ mod tests {
                 .matches
                 .iter()
                 .any(|m| m.pattern_name == "sandbox_credential_placeholder"),
-            "a realistically-shaped registry-issued placeholder token must be caught"
+            "a realistically shaped placeholder token must be caught"
         );
     }
 

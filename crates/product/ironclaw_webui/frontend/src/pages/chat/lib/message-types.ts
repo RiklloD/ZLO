@@ -9,7 +9,6 @@ export const CHAT_MESSAGE_ROLES = Object.freeze({
    *  progress narration that belongs with the run's activity, never the
    *  answer. Set from the projection's `narration` flag. */
   NARRATION: "narration",
-  IMAGE: "image",
 } as const);
 
 export type ChatMessageRole =
@@ -39,14 +38,11 @@ export type ChatMessage = {
   role: ChatMessageRole;
   content?: string;
   timestamp?: string;
-  images?: string[];
   attachments?: ChatAttachment[];
-  generatedImages?: Array<{ data_url?: string | null; path?: string | null }>;
   isOptimistic?: boolean;
   status?: string;
   error?: string;
   errorKey?: string;
-  toolCalls?: unknown[];
   [key: string]: unknown;
 };
 

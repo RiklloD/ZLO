@@ -6,18 +6,10 @@
 
 use thiserror::Error;
 
-use crate::identity::HookId;
-
 /// Errors visible at the boundary between the dispatcher and its callers.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum HookError {
-    /// A registered hook id does not resolve to a loadable binding in the
-    /// active registry. Returned by lookup paths only; dispatch never proceeds
-    /// against a missing hook silently.
-    #[error("hook id `{0}` is not bound in the active registry")]
-    UnknownHook(HookId),
-
     /// Registry construction failure — typically a manifest validation error
     /// surfacing at registry assembly time.
     #[error("hook registry construction failed: {0}")]

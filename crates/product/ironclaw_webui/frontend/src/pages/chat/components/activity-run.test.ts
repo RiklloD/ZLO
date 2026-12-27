@@ -74,7 +74,7 @@ test("ActivityRun keeps declined tool activity collapsed", () => {
   assert.equal(hasComponentNamed(tree, "ActivityItem"), false);
 });
 
-test("ActivityRun keeps failed nested tool activity collapsed", () => {
+test("ActivityRun keeps failed tool activity collapsed", () => {
   const context: vm.Context = cardContext({
     Icon() {},
     MarkdownRenderer() {},
@@ -89,15 +89,10 @@ test("ActivityRun keeps failed nested tool activity collapsed", () => {
   const tree = context.globalThis.__testExports.ActivityRun({
     activity: [
       {
-        id: "assistant-tool-call",
-        role: "assistant",
-        toolCalls: [
-          {
-            id: "tool-search",
-            toolName: "web-access.search",
-            toolStatus: "error",
-          },
-        ],
+        id: "tool-search",
+        role: "tool_activity",
+        toolName: "web-access.search",
+        toolStatus: "error",
       },
     ],
   });

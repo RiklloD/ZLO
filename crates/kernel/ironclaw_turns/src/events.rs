@@ -149,23 +149,6 @@ impl TurnLifecycleEvent {
             detail,
         }
     }
-
-    /// Return the transport-facing lifecycle event view.
-    ///
-    /// `TurnLifecycleEvent` is the internal event record and may carry raw
-    /// resolver refs. Public lifecycle projections expose only redacted status
-    /// facts; reducers that need raw refs must use [`TurnEventReducerService`].
-    pub fn into_public_projection_entry(self) -> TurnLifecycleProjectionEntry {
-        TurnLifecycleProjectionEntry {
-            cursor: self.cursor,
-            scope: self.scope,
-            occurred_at: self.occurred_at,
-            run_id: self.run_id,
-            status: self.status,
-            kind: self.kind,
-            sanitized_reason: self.sanitized_reason,
-        }
-    }
 }
 
 pub(crate) fn lifecycle_owner_user_id(
@@ -260,26 +243,6 @@ pub struct TurnEventProjectionRequest {
     pub limit: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnLifecycleProjectionEntry {
-    pub cursor: EventCursor,
-    pub scope: TurnScope,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub occurred_at: Option<Timestamp>,
-    pub run_id: TurnRunId,
-    pub status: TurnStatus,
-    pub kind: TurnEventKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sanitized_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnEventProjectionSnapshot {
-    pub entries: Vec<TurnLifecycleProjectionEntry>,
-    pub next_cursor: TurnEventProjectionCursor,
-    pub truncated: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnEventReducerSnapshot {
     pub entries: Vec<TurnLifecycleEvent>,
@@ -360,41 +323,11 @@ pub trait TurnEventProjectionSource: Send + Sync {
     }
 }
 
-pub struct TurnEventProjectionService<S>
-where
-    S: TurnEventProjectionSource + ?Sized,
-{
-    source: Arc<S>,
-}
-
 pub struct TurnEventReducerService<S>
 where
     S: TurnEventProjectionSource + ?Sized,
 {
     source: Arc<S>,
-}
-
-impl<S> TurnEventProjectionService<S>
-where
-    S: TurnEventProjectionSource + ?Sized,
-{
-    pub fn new(source: Arc<S>) -> Self {
-        Self { source }
-    }
-
-    pub async fn snapshot(
-        &self,
-        request: TurnEventProjectionRequest,
-    ) -> Result<TurnEventProjectionSnapshot, TurnEventProjectionError> {
-        read_public(self.source.as_ref(), request).await
-    }
-
-    pub async fn updates(
-        &self,
-        request: TurnEventProjectionRequest,
-    ) -> Result<TurnEventProjectionSnapshot, TurnEventProjectionError> {
-        read_public(self.source.as_ref(), request).await
-    }
 }
 
 impl<S> TurnEventReducerService<S>
@@ -450,25 +383,6 @@ where
             })?;
         reducer_snapshot_from_page(request, page)
     }
-}
-
-async fn read_public<S>(
-    source: &S,
-    request: TurnEventProjectionRequest,
-) -> Result<TurnEventProjectionSnapshot, TurnEventProjectionError>
-where
-    S: TurnEventProjectionSource + ?Sized,
-{
-    let snapshot = read_reducer(source, request).await?;
-    Ok(TurnEventProjectionSnapshot {
-        entries: snapshot
-            .entries
-            .into_iter()
-            .map(TurnLifecycleEvent::into_public_projection_entry)
-            .collect(),
-        next_cursor: snapshot.next_cursor,
-        truncated: snapshot.truncated,
-    })
 }
 
 async fn read_reducer<S>(
@@ -604,8 +518,8 @@ mod tests {
         TurnError, TurnGateRef, TurnId, TurnRunId, TurnRunState, TurnScope, TurnStatus,
         events::{
             EventCursor, TurnBlockedGateKind, TurnBlockedGateMetadata, TurnEventKind,
-            TurnEventPage, TurnEventProjectionService, TurnEventProjectionSource,
-            TurnEventReducerService, TurnLifecycleEvent, project_turn_events,
+            TurnEventPage, TurnEventProjectionSource, TurnEventReducerService, TurnLifecycleEvent,
+            project_turn_events,
         },
     };
 
@@ -816,24 +730,6 @@ mod tests {
     }
 
     #[test]
-    fn public_projection_entry_strips_owner_and_raw_gate_metadata() {
-        let event = blocked_event(1, scope("thread-a"));
-        let owner = event.owner_user_id.clone();
-        assert!(owner.is_some());
-        assert!(event.blocked_gate.is_some());
-
-        let public = event.into_public_projection_entry();
-
-        let serialized = serde_json::to_string(&public).expect("serialize public projection");
-        assert!(!serialized.contains("gate:approval-a"));
-        assert!(!serialized.contains("owner-a"));
-        assert_eq!(
-            public.sanitized_reason.as_deref(),
-            Some("approval_required")
-        );
-    }
-
-    #[test]
     fn project_turn_events_allows_cursor_equal_to_retention_floor() {
         let scope = scope("thread-a");
         let event = blocked_event(6, scope.clone());
@@ -853,32 +749,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn projection_service_redacts_raw_gate_metadata_in_public_snapshot() {
-        let scope = scope("thread-a");
-        let source = MemoryProjectionSource {
-            events: vec![blocked_event(1, scope.clone())],
-        };
-        let service = TurnEventProjectionService::new(std::sync::Arc::new(source));
-
-        let snapshot = service
-            .snapshot(crate::events::TurnEventProjectionRequest {
-                scope,
-                owner_user_id: None,
-                after: None,
-                limit: 10,
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(snapshot.entries.len(), 1);
-        let serialized = serde_json::to_string(&snapshot).expect("serialize public snapshot");
-        assert!(!serialized.contains("gate:approval-a"));
-        assert!(!serialized.contains("owner-a"));
-        assert_eq!(snapshot.entries[0].kind, TurnEventKind::Blocked);
-    }
-
-    #[tokio::test]
-    async fn reducer_snapshot_keeps_activity_id_while_public_snapshot_redacts_gate_metadata() {
+    async fn reducer_snapshot_keeps_activity_id() {
         let scope = scope("thread-activity-id");
         let activity_id = CapabilityActivityId::new();
         let event = blocked_event_with_activity(1, scope.clone(), activity_id);
@@ -886,7 +757,7 @@ mod tests {
             events: vec![event],
         });
 
-        let reducer_snapshot = TurnEventReducerService::new(source.clone())
+        let reducer_snapshot = TurnEventReducerService::new(source)
             .snapshot(crate::events::TurnEventProjectionRequest {
                 scope: scope.clone(),
                 owner_user_id: None,
@@ -904,21 +775,6 @@ mod tests {
                 .activity_id,
             Some(activity_id)
         );
-
-        let public_snapshot = TurnEventProjectionService::new(source)
-            .snapshot(crate::events::TurnEventProjectionRequest {
-                scope,
-                owner_user_id: None,
-                after: None,
-                limit: 10,
-            })
-            .await
-            .expect("public snapshot");
-
-        let serialized =
-            serde_json::to_string(&public_snapshot).expect("serialize public snapshot");
-        assert!(!serialized.contains("gate:approval-a"));
-        assert!(!serialized.contains(&activity_id.to_string()));
     }
 
     #[tokio::test]

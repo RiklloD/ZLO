@@ -1303,7 +1303,7 @@ impl ProductBindingResolver for NoopTriggeredBindingService {
 /// template unchanged on the first poll so the driver posts the matching gate
 /// prompt and records the delivered gate route, then reports `Completed` on
 /// every subsequent poll so the driver delivers the seeded final reply and
-/// records a terminal outcome. `prepare_turn`/`submit_turn`/`resume_turn` are
+/// records a terminal outcome. `submit_turn`/`resume_turn` are
 /// never reached on this path.
 struct ScriptedTriggerCoordinator {
     template: TurnRunState,
@@ -4135,10 +4135,6 @@ impl RecordingTurnCoordinator {
 
 #[async_trait]
 impl ironclaw_turns::TurnCoordinatorDouble for RecordingTurnCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Ok(TurnRunId::new())
-    }
-
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,

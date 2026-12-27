@@ -38,7 +38,7 @@ pub(crate) struct GithubCopilotProvider {
     token_manager: Arc<CopilotTokenManager>,
     model: String,
     base_url: String,
-    active_model: std::sync::RwLock<String>,
+    active_model: String,
     extra_headers: Vec<(String, String)>,
     /// Parameter names that this provider does not support.
     unsupported_params: HashSet<String>,
@@ -75,7 +75,7 @@ impl GithubCopilotProvider {
             config.base_url.clone()
         };
 
-        let active_model = std::sync::RwLock::new(config.model.clone());
+        let active_model = config.model.clone();
         let unsupported_params: HashSet<String> =
             config.unsupported_params.iter().cloned().collect();
 
@@ -390,22 +390,7 @@ impl LlmProvider for GithubCopilotProvider {
     }
 
     fn active_model_name(&self) -> String {
-        match self.active_model.read() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        match self.active_model.write() {
-            Ok(mut guard) => {
-                *guard = model.to_string();
-            }
-            Err(poisoned) => {
-                *poisoned.into_inner() = model.to_string();
-            }
-        }
-        Ok(())
+        self.active_model.clone()
     }
 }
 

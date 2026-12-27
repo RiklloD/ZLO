@@ -10,7 +10,6 @@
 use std::fmt;
 use std::path::PathBuf;
 
-
 use crate::error::HostApiError;
 
 /// Where a conversation that works in a folder of the person's has it: for

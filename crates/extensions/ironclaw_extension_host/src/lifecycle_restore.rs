@@ -298,14 +298,13 @@ pub fn prepare_install(
         &host_ports,
         &contracts,
         Some(manifest_hash.clone()),
-    )?
+    )?;
     // Install records no readiness verdict. "Nothing model-visible yet" is
     // read from the package itself
     // (`ResolvedExtensionManifest::has_model_visible_capabilities`), so a
     // package whose capabilities arrive from a later runtime step needs no
     // stored flag — and, more importantly, a package that never has such a
     // step is never asked the question.
-    .with_removal_cleanup_requirements(available.cleanup_requirements.clone());
     let manifest_record = match retained_definition {
         Some(retained)
             if retained.raw_toml() == catalog_record.raw_toml()
@@ -380,8 +379,7 @@ pub(crate) fn prepare_manifest_migration(
         &host_ports,
         &contracts,
         Some(manifest_hash.clone()),
-    )?
-    .with_removal_cleanup_requirements(available.cleanup_requirements.clone());
+    )?;
     let installation = ExtensionInstallation::new(
         existing.installation_id().clone(),
         existing.extension_id().clone(),

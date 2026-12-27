@@ -85,11 +85,11 @@ pub struct CapabilityLease {
 }
 ```
 
-`LeaseBackedAuthorizer` combines request-local grants with active non-fingerprinted leases visible to the current `ExecutionContext.resource_scope` and then applies the same grant matching rules. Fingerprinted approval leases are resume-only authority: they are not exposed as generic grants to `CapabilityHost::invoke_json`, because replay must first compare the approved `InvocationFingerprint` and claim the lease through `CapabilityHost::resume_json`.
+Leases are resume-only authority: authorizers never read them, and `CapabilityHost::invoke_json` does not see them as grants. `CapabilityHost::resume_json` compares the approved `InvocationFingerprint`, claims the lease and passes its grant as request-local authority for the replay.
 
 Lease lookup is tenant/user/agent/invocation scoped; a lease issued under one tenant/user/agent/invocation must not authorize another tenant/user/agent/invocation, even when UUIDs collide. V1 approval leases are exact-invocation leases until reusable approval scopes are explicitly implemented.
 
-V1 supports active, claimed, consumed, and revoked lease state. Revocation, claim, and consumption are tenant/user/agent/invocation scoped. Consumed, claimed, revoked, expired, exhausted, and fingerprinted approval leases are ignored by generic lease-backed authorization.
+V1 supports active, claimed, consumed, and revoked lease state. Revocation, claim, and consumption are tenant/user/agent/invocation scoped. Consumed, claimed, revoked, expired and exhausted leases are not returned by `active_leases_for_context`.
 
 `CapabilityLeaseStore` is async:
 

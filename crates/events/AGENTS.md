@@ -1,6 +1,6 @@
 # `crates/events/` — evidence, derived views, transport streams: a one-way pipeline
 
-**Layer(s):** `substrates` (all 4 crates) · **Crates:** 4 · **May depend on:** `crates/contracts/` + the storage fabric (`ironclaw_filesystem`, store only) + one `ironclaw_outbound` vocabulary edge (streams only) · **Depended on by:** producers across kernel/loop/domains/product record through `ironclaw_event_log` (14 workspace crates name it — `grep -rl '^ironclaw_event_log = ' --include=Cargo.toml crates`); consumers read through `ironclaw_event_projections`; composition constructs via `ironclaw_event_store`; `ironclaw_assistant` subscribes via `ironclaw_event_streams`.
+**Layer(s):** `substrates` (all 4 crates) · **Crates:** 4 · **May depend on:** `crates/contracts/` + the storage fabric (`ironclaw_filesystem`, store only) · **Depended on by:** producers across kernel/loop/domains/product record through `ironclaw_event_log` (14 workspace crates name it — `grep -rl '^ironclaw_event_log = ' --include=Cargo.toml crates`); consumers read through `ironclaw_event_projections`; composition constructs via `ironclaw_event_store`; `ironclaw_assistant` subscribes via `ironclaw_event_streams`.
 
 ## What this family is
 
@@ -82,13 +82,12 @@ All gates live in `crates/app/ironclaw_architecture_tests` (run:
   `event_store_names_the_driver_only_inside_its_private_backend_module` — the
   last one scans every `src/` file of the store minus the brace-matched private
   module body, so a driver mention anywhere else in the crate fails.
-- **Same-layer edges** (`reborn_same_layer_edge_inventory.rs`): exactly five
+- **Same-layer edges** (`reborn_same_layer_edge_inventory.rs`): exactly four
   events-owned edges are pinned — `event_store → {event_log, filesystem}`,
-  `event_projections → event_log`, `event_streams → {event_projections,
-  outbound}`. A new same-layer edge fails; so does a stale one.
+  `event_projections → event_log`, `event_streams → event_projections`. A new same-layer edge fails; so does a stale one.
 - **Watch vs push are two decisions.** `ironclaw_event_streams` authorizes a
   subscription independently of whether `ironclaw_outbound` has authorized a
-  push; its outbound dependency is one vocabulary type. A write path into
+  push. A write path into
   outbound from this family is always a defect.
 
 ## Crossing out of this family
@@ -98,8 +97,6 @@ All gates live in `crates/app/ironclaw_architecture_tests` (run:
   stages, turn refs).
 - **`crates/substrates/ironclaw_filesystem` (sideways, store only):** the
   storage fabric the durable adapters append through.
-- **`crates/domains/ironclaw_outbound` (sideways, streams only):** the
-  `ProjectionUpdateRef` type on the delivery-status payload.
 - **`crates/app/ironclaw_composition` (consumer):** the assembly root is the
   one place `ironclaw_event_store`'s backend-selection factory is called to
   construct the logs everyone else receives by injection.

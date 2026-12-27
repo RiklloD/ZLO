@@ -263,10 +263,6 @@ impl LlmProvider for ProviderRouter {
         self.primary.active_model_name()
     }
 
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.primary.set_model(model)
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         self.primary.cache_write_multiplier()
     }

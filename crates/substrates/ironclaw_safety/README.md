@@ -19,13 +19,12 @@ material itself.
 
 ## Public surface
 
-- `SafetyLayer` — composes sanitizer + validator + policy engine + leak
+- `SafetyLayer` — composes sanitizer + policy engine + leak
   detector into one call.
 - Individually consumable scanners: `Sanitizer` (injection patterns over
-  untrusted text), `Validator` (structural/size validation for provider-bound
-  content), `LeakDetector` (credential material about to leave a trust
+  untrusted text), `LeakDetector` (credential material about to leave a trust
   boundary), plus `credential_detect`, `sensitive_paths`, and
-  `display_redaction`/`redaction` (modules: `sanitizer`, `validator`,
+  `display_redaction`/`redaction` (modules: `sanitizer`,
   `leak_detector`, `policy`, `prompt_validation`, `provider_validation`,
   `credential_detect`, `sensitive_paths`, `display_redaction`, `redaction`).
 - `redact_model_input_text` — an infallible, source-independent model-view

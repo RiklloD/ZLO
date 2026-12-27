@@ -37,7 +37,6 @@ use ironclaw_threads::{
     CapabilityDisplayPreviewEnvelopeInput, CapabilityDisplayPreviewStatus, EnsureThreadRequest,
     FilesystemSessionThreadService, ListThreadsForScopeRequest, LoadContextWindowRequest,
     MessageContent, SessionThreadError, SessionThreadService, ToolResultSafeSummary,
-    UpdateAssistantDraftRequest,
 };
 use ironclaw_turns::{
     DefaultTurnCoordinator, ResumeTurnPrecondition, ResumeTurnRequest, SubmitTurnRequest,
@@ -215,7 +214,6 @@ pub(crate) struct UserTurnStageLatencySummary {
     pub(crate) tool_wait: StageLatencySummary,
     pub(crate) append_tool_result: StageLatencySummary,
     pub(crate) append_tool_preview: StageLatencySummary,
-    pub(crate) update_assistant_draft: StageLatencySummary,
     pub(crate) resource_reconcile: StageLatencySummary,
     pub(crate) resource_release: StageLatencySummary,
 }
@@ -269,7 +267,6 @@ pub(crate) struct UserTurnStageDurations {
     pub(crate) tool_wait: Option<Duration>,
     pub(crate) append_tool_result: Option<Duration>,
     pub(crate) append_tool_preview: Option<Duration>,
-    pub(crate) update_assistant_draft: Option<Duration>,
     pub(crate) resource_reconcile: Option<Duration>,
     pub(crate) resource_release: Option<Duration>,
 }
@@ -1487,7 +1484,7 @@ where
         operation_index: usize,
         stages: &mut UserTurnStageDurations,
     ) -> Result<(), OperationFailure> {
-        let mut draft_text = stress_payload(
+        let draft_text = stress_payload(
             format!(
                 "stress tool session {operation_ref} starting {} tool calls",
                 args.tool_calls_per_turn
@@ -1501,7 +1498,7 @@ where
                     scope: context.thread_scope.clone(),
                     thread_id: thread_id.clone(),
                     turn_run_id: claimed.state.run_id.to_string(),
-                    content: MessageContent::text(draft_text.clone()),
+                    content: MessageContent::text(draft_text),
                 }),
         )
         .await
@@ -1554,22 +1551,6 @@ where
             )
             .await
             .map_err(|error| thread_failure("append_tool_preview", error))?;
-
-            let status = if failed { "failed" } else { "completed" };
-            draft_text.push_str(&format!("\ntool {tool_index} {status}: {result_ref}"));
-            draft_text = stress_payload(draft_text, args.assistant_message_bytes);
-            time_stage(
-                &mut stages.update_assistant_draft,
-                self.thread_service
-                    .update_assistant_draft(UpdateAssistantDraftRequest {
-                        scope: context.thread_scope.clone(),
-                        thread_id: thread_id.clone(),
-                        message_id: draft.message_id,
-                        content: MessageContent::text(draft_text.clone()),
-                    }),
-            )
-            .await
-            .map_err(|error| thread_failure("update_assistant_draft", error))?;
         }
 
         time_stage(
@@ -2311,11 +2292,6 @@ fn stage_latencies_us(stages: &UserTurnStageDurations) -> serde_json::Value {
         &mut output,
         "append_tool_preview",
         stages.append_tool_preview,
-    );
-    insert_stage_latency(
-        &mut output,
-        "update_assistant_draft",
-        stages.update_assistant_draft,
     );
     insert_stage_latency(&mut output, "resource_reconcile", stages.resource_reconcile);
     insert_stage_latency(&mut output, "resource_release", stages.resource_release);

@@ -1472,7 +1472,7 @@ mod tests {
             // A non-interactive session with a complete `openai` config in the
             // environment must seed `[llm.default]` from it SILENTLY (no prompt
             // possible) AND persist the detected key into the encrypted secret
-            // store — the installed service inherits only `IRONCLAW_REBORN_HOME`,
+            // store: the installed service inherits only `IRONCLAW_REBORN_HOME`,
             // not the seeding shell's env, so the store is the only channel that
             // reaches the daemon.
             ("when headless", Box::new(NonInteractivePromptSource)),

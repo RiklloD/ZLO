@@ -1,5 +1,8 @@
 # Successor PR: production hook gate-ref factory
 
+> Parked. A first version existed in `ironclaw_turn_runner` without a caller
+> and was removed; how to restore it is in `docs/internal/parked-features.md`.
+
 > Successor work from PR #3573. Until this lands, hook `PauseApproval` /
 > `PauseAuth` decisions surface as `Denied` in production because the
 > default factory is `FailClosedHookGateRefFactory`.

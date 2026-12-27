@@ -1,5 +1,5 @@
 #![no_main]
-use ironclaw_safety::{LeakDetector, Sanitizer, Validator};
+use ironclaw_safety::{LeakDetector, Sanitizer};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -18,17 +18,6 @@ fuzz_target!(|data: &[u8]| {
         // If no modification occurred, content must equal input.
         if !sanitized.was_modified {
             assert_eq!(sanitized.content, input);
-        }
-
-        // Exercise Validator: input validation (length, encoding, patterns).
-        let validator = Validator::new();
-        let result = validator.validate(input);
-        // ValidationResult must always be well-formed: if valid, no errors.
-        if result.is_valid {
-            assert!(
-                result.errors.is_empty(),
-                "valid result should have no errors"
-            );
         }
 
         // Exercise LeakDetector: secret detection (API keys, tokens, etc.).

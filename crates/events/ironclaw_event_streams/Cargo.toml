@@ -15,7 +15,6 @@ layer = "substrates"
 async-trait = { workspace = true }
 ironclaw_event_projections = { path = "../ironclaw_event_projections" }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
-ironclaw_outbound = { path = "../../domains/ironclaw_outbound" }
 parking_lot = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }

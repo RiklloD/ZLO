@@ -65,8 +65,8 @@ mod tests {
     ///
     /// `InvalidInvocation`, `Invalid`, `ScopeMismatch` and `PolicyDenied` all
     /// returned `None` here, so they fell through to
-    /// `host_stage_unavailable_model` — which `is_auto_retriable_category`
-    /// lists as a transient outage that "re-drives cleanly on a silent retry".
+    /// `host_stage_unavailable_model`: the category of a
+    /// transient outage.
     /// None of the four can succeed on an identical retry: policy does not
     /// change between attempts, and a malformed request stays malformed. The
     /// run burned retries on a call that could not work and told the operator
@@ -77,7 +77,6 @@ mod tests {
     /// This pins the claim.
     #[test]
     fn permanent_model_stage_failures_are_not_categorized_as_transient_outages() {
-        use crate::retry_disposition::is_auto_retriable_category;
         use AgentLoopHostErrorKind as K;
 
         for kind in [
@@ -93,10 +92,6 @@ mod tests {
                      host-stage outage and is silently auto-retried"
                     )
                 });
-            assert!(
-                !is_auto_retriable_category(category),
-                "{kind:?} -> {category:?} is auto-retriable, but an identical retry cannot succeed"
-            );
             assert_ne!(
                 category,
                 ironclaw_host_api::failure::categories::HOST_STAGE_UNAVAILABLE_MODEL_CATEGORY,

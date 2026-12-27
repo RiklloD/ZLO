@@ -81,8 +81,7 @@ impl ModelStrategy for StructuredResultModelStrategy {
 /// Strategy hint to the host about which already-resolved route to use.
 ///
 /// `Fallback` selects a pre-resolved entry from the host's ordered chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModelPreference {
     /// Route-chain index 0: the primary route.
     Primary,
@@ -156,21 +155,5 @@ mod tests {
             strategy.preference(&state).await,
             ModelPreference::Fallback { index: 2 }
         );
-    }
-
-    #[test]
-    fn preference_round_trips_through_snake_case_json() {
-        let primary = serde_json::to_string(&ModelPreference::Primary).expect("serialize primary");
-        assert_eq!(primary, "\"primary\"");
-        let decoded_primary: ModelPreference =
-            serde_json::from_str(&primary).expect("deserialize primary");
-        assert_eq!(decoded_primary, ModelPreference::Primary);
-
-        let fallback =
-            serde_json::to_string(&ModelPreference::Fallback { index: 2 }).expect("serialize");
-        assert_eq!(fallback, "{\"fallback\":{\"index\":2}}");
-        let decoded_fallback: ModelPreference =
-            serde_json::from_str(&fallback).expect("deserialize fallback");
-        assert_eq!(decoded_fallback, ModelPreference::Fallback { index: 2 });
     }
 }

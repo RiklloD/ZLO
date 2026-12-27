@@ -423,7 +423,6 @@ pub(crate) fn available_package(
         resolved_manifest: Arc::new(record.resolved().clone()),
         source: ManifestSource::UserRegistered,
         package,
-        cleanup_requirements: Vec::new(),
         surface_kinds: surface_kinds_from_manifest_record(record, id)?,
         channel_directions: None,
         channel_presentation: None,

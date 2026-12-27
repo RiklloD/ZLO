@@ -581,7 +581,6 @@ mod tests {
                     max_context_tokens: 1000,
                     setup_marker: None,
                 },
-                credentials: vec![],
                 requires: GatingRequirements::default(),
             },
             prompt_content: "Test prompt".to_string(),

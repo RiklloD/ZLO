@@ -233,7 +233,6 @@ where
         request.runtime == ironclaw_host_api::runtime::RuntimeKind::Mcp;
     let apply_credentials_started_at = latency_started_at();
     let redaction_values = match super::credential::apply_credential_injections(
-        service.secrets(),
         service.secret_injections(),
         &mut request,
     ) {

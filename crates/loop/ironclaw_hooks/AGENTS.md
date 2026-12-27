@@ -3,8 +3,7 @@
 Working rules for the Reborn loop hook framework. Orientation lives in
 `README.md`; family rules in `crates/loop/AGENTS.md`.
 
-This crate owns the contract for inline (before-behavior) and event-triggered
-(after-fact) hooks across the Reborn loop, and the `HookedLoop*Port`
+This crate owns the contract for inline hooks across the Reborn loop, and the `HookedLoop*Port`
 middleware decorators (`src/middleware/`) that wrap the composed host
 outermost. It does not own:
 
@@ -64,14 +63,8 @@ an external source; the fourth is run-scoped only.
   (`RestrictedGateSink` / `RestrictedMutatorSink`) omit `allow` entirely. An
   `Installed` hook cannot mint `Decision::Allow` — that method is not on the
   sink trait.
-- **SelfAuthored** — the agent authors a hook for the current run via
-  `SelfAuthoredEvaluator` (typically after user ratification). The sink
-  (`SelfAuthoredHookSink`) is monotonic-restriction only: no `Allow`, no
-  `Effect`. **Run-scoped only**: the dispatcher discards self-authored
-  hooks at run end; durable persistence requires the channel-to-user path
-  tracked at #3567. This tier exists in the trust enum + threat model but
-  has no manifest representation and is not loadable from an external
-  source.
+- **SelfAuthored** is a trust-enum value with no installer. The module that
+  let an agent author a hook is parked: `docs/internal/parked-features.md`.
 
 Trust class is *fixed by source*, never declarable. The extension manifest's
 `[[hooks]]` section can describe the hook but cannot claim a trust class
@@ -161,10 +154,9 @@ the `tier_specific_installers_are_documented_as_loader_contract` test in
   the registrar-only invariant stops being enforced with every test still
   green. The test's own doc comment names the generic installer as the
   evasion it exists to forbid. The `arch-exempt: too_many_args, needs
-  HookInstallContext aggregation, plan #4088` waivers in `dispatch/mod.rs`
-  apply **only** to the two already-generic installers (`install_observer`,
-  `install_event_triggered`), whose names the scan still matches after
-  aggregation — they are not license to flatten the tier-specific ones.
+  HookInstallContext aggregation, plan #4088` waiver in `dispatch/mod.rs`
+  applies **only** to the already-generic installer `install_observer`, whose
+  name the scan still matches after aggregation; it is not license to flatten the tier-specific ones.
   Re-verify: `cargo test -p ironclaw_architecture_tests --test reborn_composition_boundaries composition_crate_installs_installed_tier_only_through_registrar`
 
 ## Module layout
@@ -191,8 +183,8 @@ the `tier_specific_installers_are_documented_as_loader_contract` test in
   language for `Installed` hooks and its evaluator
 - `predicate_state` + `libsql_backend` / `postgres_backend` — the predicate
   store and its durable backends (complete but unwired; ADR 0004)
-- `installed_hook` / `self_authored` / `telemetry` / `wasm` — installed-tier
-  execution, the self-authored evaluator, milestone telemetry, and the
+- `installed_hook` / `telemetry` / `wasm` — installed-tier
+  execution, milestone telemetry, and the
   sandboxed WASM engine
 
 ## Dispatcher-per-build (per-run isolation)

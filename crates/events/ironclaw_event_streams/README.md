@@ -29,10 +29,9 @@ projections means subscription state can never leak into fold logic.
 
 ## Depends on / consumed by
 
-- **Internal deps (normal):** `ironclaw_event_projections`,
-  `ironclaw_host_api` (including its turn vocabulary), and
-  `ironclaw_outbound` — the last only for the `ProjectionUpdateRef` type on
-  the delivery-status payload (`ironclaw_event_log` appears only as a dev-dependency).
+- **Internal deps (normal):** `ironclaw_event_projections` and
+  `ironclaw_host_api` (including its turn vocabulary); `ironclaw_event_log`
+  appears only as a dev-dependency.
 - **Consumed by 1 workspace crate** (reproduce:
   `grep -rl '^ironclaw_event_streams = ' --include=Cargo.toml crates`):
   `ironclaw_assistant`, which adapts subscriptions into product transports.
@@ -61,7 +60,7 @@ projections means subscription state can never leak into fold logic.
   `ironclaw_event_log`, `ironclaw_event_store`, `ironclaw_filesystem`, and
   every transport/product crate; same-layer edges pinned in
   `reborn_same_layer_edge_inventory.rs` (`event_streams →
-  {event_projections, outbound}`).
+  event_projections`).
 - **Test through `EventStreamManager`** when a helper gates access, admission,
   redaction, or source subscription — not the helper alone.
 

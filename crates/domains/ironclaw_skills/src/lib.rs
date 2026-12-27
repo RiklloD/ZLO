@@ -60,9 +60,8 @@ pub mod validation;
 
 // Re-export core types at crate root for convenience.
 pub use types::{
-    ActivationCriteria, GatingRequirements, LoadedSkill, MAX_PROMPT_FILE_SIZE,
-    ProviderRefreshStrategy, SkillCredentialLocation, SkillCredentialSpec, SkillManifest,
-    SkillOAuthConfig, SkillSource, SkillTrust,
+    ActivationCriteria, GatingRequirements, LoadedSkill, MAX_PROMPT_FILE_SIZE, SkillManifest,
+    SkillSource, SkillTrust,
 };
 
 pub use install_metadata::{
@@ -94,6 +93,5 @@ pub use selector::{
 pub use validation::{
     SafeRelativePathError, escape_skill_content, escape_xml_attr, lint_skill_routing_metadata,
     lint_skill_routing_metadata_advisory, lint_skill_routing_metadata_blocking,
-    normalize_line_endings, normalize_safe_relative_path, validate_credential_name,
-    validate_credential_spec, validate_path_pattern, validate_skill_name,
+    normalize_line_endings, normalize_safe_relative_path, validate_skill_name,
 };

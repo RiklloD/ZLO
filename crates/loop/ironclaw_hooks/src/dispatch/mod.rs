@@ -13,8 +13,7 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use ironclaw_event_log::{
-    EventCursor, RuntimeEvent, RuntimeEventKind, SecurityAuditEvent, SecurityAuditSink,
-    SecurityBoundary, SecurityDecision,
+    SecurityAuditEvent, SecurityAuditSink, SecurityBoundary, SecurityDecision,
 };
 use ironclaw_loop_contracts::{HookDecisionSummary, HookMilestoneSink, LoopHostMilestoneKind};
 
@@ -42,11 +41,9 @@ use crate::kinds::mutator::HookPatch;
 use crate::kinds::observer::ObserverFact;
 use crate::ordering::{HookOrderKey, HookPhase, HookPriority};
 use crate::points::{
-    AfterTurnHookContext, BeforeCapabilityHookContext, BeforePromptHookContext,
-    EventTriggeredHookContext, ObserverHookContext,
+    AfterTurnHookContext, BeforeCapabilityHookContext, BeforePromptHookContext, ObserverHookContext,
 };
 use crate::registry::{HookBinding, HookBindingScope, HookPointSpec, HookRegistry};
-use crate::sink::EventTriggeredHook;
 use crate::sink::{
     GateSinkState, ObserverHook, PrivilegedAfterTurnHook, PrivilegedBeforeCapabilityHook,
     PrivilegedBeforePromptHook, RecordingGateSink, RecordingMutatorSink, RecordingObserverSink,
@@ -57,9 +54,6 @@ use crate::trust::HookTrustClass;
 use crate::wasm::{
     WasmBeforeCapabilityHook, WasmBeforePromptHook, WasmHookFailure, WasmObserverHook,
 };
-
-mod lifecycle_owner;
-use lifecycle_owner::{LifecycleOwnerLookup, resolve_event_owner};
 
 /// Default per-hook wall-clock budget. Tunable per dispatcher.
 pub const DEFAULT_HOOK_TIMEOUT: Duration = Duration::from_millis(50);
@@ -138,12 +132,6 @@ pub(crate) enum BeforePromptHookImpl {
 pub(crate) enum ObserverHookImpl {
     Any(Box<dyn ObserverHook>),
     Wasm(WasmObserverHook),
-}
-
-/// Tier-tagged trait object for an event-triggered observer hook. Sealed to
-/// this crate for the same reason as [`ObserverHookImpl`].
-pub(crate) enum EventTriggeredHookImpl {
-    Any(Box<dyn EventTriggeredHook>),
 }
 
 /// Trait object for an `after_turn` lifecycle hook. Only one variant, because
@@ -234,7 +222,6 @@ pub struct HookDispatcher {
     before_capability: HashMap<HookId, BeforeCapabilityHookImpl>,
     before_prompt: HashMap<HookId, BeforePromptHookImpl>,
     observers: HashMap<HookId, ObserverHookImpl>,
-    event_triggered: HashMap<HookId, EventTriggeredHookImpl>,
     after_turn: HashMap<HookId, AfterTurnHookImpl>,
     timeout: Duration,
     /// Per-hook budget for [`HookPointSpec::AfterTurn`], separate from
@@ -266,7 +253,6 @@ impl HookDispatcher {
             before_capability: HashMap::new(),
             before_prompt: HashMap::new(),
             observers: HashMap::new(),
-            event_triggered: HashMap::new(),
             after_turn: HashMap::new(),
             timeout: DEFAULT_HOOK_TIMEOUT,
             after_turn_timeout: AFTER_TURN_HOOK_TIMEOUT,
@@ -396,27 +382,6 @@ impl HookDispatcher {
         registry.active_at(point).cloned().collect()
     }
 
-    /// Validate that every hook id pinned by a checkpoint still resolves in
-    /// the active registry before replay proceeds. This catches extension
-    /// version drift and WASM module substitution as an explicit
-    /// `UnknownHook` instead of silently dropping a previously-audited hook.
-    pub fn validate_checkpoint_hook_ids_for_replay(
-        &self,
-        hook_ids: &[HookId],
-    ) -> Result<(), crate::error::HookError> {
-        let registry = self.registry.lock().map_err(|_| {
-            crate::error::HookError::RegistryConstruction(
-                "hook registry mutex poisoned".to_string(),
-            )
-        })?;
-        for hook_id in hook_ids {
-            if !registry.contains_hook(*hook_id) {
-                return Err(crate::error::HookError::UnknownHook(*hook_id));
-            }
-        }
-        Ok(())
-    }
-
     /// Insert a new binding into the dispatcher's registry. Used by the
     /// [`crate::registrar::HookRegistrar`] to wire manifest entries into a
     /// live dispatcher. Returns the same errors as
@@ -485,14 +450,6 @@ impl HookDispatcher {
 
     pub(crate) fn install_observer_impl(&mut self, hook_id: HookId, hook: ObserverHookImpl) {
         self.observers.insert(hook_id, hook);
-    }
-
-    pub(crate) fn install_event_triggered_impl(
-        &mut self,
-        hook_id: HookId,
-        hook: EventTriggeredHookImpl,
-    ) {
-        self.event_triggered.insert(hook_id, hook);
     }
 
     // ── Tier-specific public installers for before_capability ───────────────
@@ -753,10 +710,7 @@ impl HookDispatcher {
             }
             HookPointSpec::EventTriggered => {
                 return Err(crate::error::HookError::RegistryConstruction(
-                    "event-triggered hooks must be installed via \
-                     `install_event_triggered`/`install_event_triggered_impl`, \
-                     not `install_observer_hook`"
-                        .to_string(),
+                    "event-triggered hooks have no dispatcher and cannot be installed".to_string(),
                 ));
             }
             HookPointSpec::AfterTurn => {
@@ -805,44 +759,6 @@ impl HookDispatcher {
         )
     }
 
-    pub(crate) fn install_trusted_observer(
-        &mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        point: HookPointSpec,
-        hook: Box<dyn ObserverHook>,
-    ) -> Result<(), crate::error::HookError> {
-        self.install_observer(
-            hook_id,
-            phase,
-            point,
-            HookTrustClass::Trusted,
-            None,
-            HookBindingScope::Global,
-            hook,
-        )
-    }
-
-    pub(crate) fn install_installed_observer(
-        &mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        point: HookPointSpec,
-        owning_extension: ironclaw_host_api::ids::ExtensionId,
-        scope: HookBindingScope,
-        hook: Box<dyn ObserverHook>,
-    ) -> Result<(), crate::error::HookError> {
-        self.install_observer(
-            hook_id,
-            phase,
-            point,
-            HookTrustClass::Installed,
-            Some(owning_extension),
-            scope,
-            hook,
-        )
-    }
-
     /// Install an Installed-tier WASM observer hook. Observer failures are
     /// isolated by the failure-policy matrix.
     pub(crate) fn install_installed_wasm_observer(
@@ -871,91 +787,6 @@ impl HookDispatcher {
         Ok(())
     }
 
-    // arch-exempt: too_many_args, needs HookInstallContext aggregation, plan #4088
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn install_event_triggered(
-        &mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        event_kind: RuntimeEventKind,
-        trust_class: HookTrustClass,
-        owning_extension: Option<ironclaw_host_api::ids::ExtensionId>,
-        scope: HookBindingScope,
-        hook: Box<dyn EventTriggeredHook>,
-    ) -> Result<(), crate::error::HookError> {
-        let binding = HookBinding {
-            hook_id,
-            hook_version: HookVersion::ONE,
-            trust_class,
-            phase,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::EventTriggered,
-            event_kind_filter: Some(event_kind),
-            owning_extension,
-            scope,
-            poisoned: false,
-        };
-        self.insert_binding(binding)?;
-        self.install_event_triggered_impl(hook_id, EventTriggeredHookImpl::Any(hook));
-        Ok(())
-    }
-
-    pub(crate) fn install_builtin_event_triggered(
-        &mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        event_kind: RuntimeEventKind,
-        hook: Box<dyn EventTriggeredHook>,
-    ) -> Result<(), crate::error::HookError> {
-        self.install_event_triggered(
-            hook_id,
-            phase,
-            event_kind,
-            HookTrustClass::Builtin,
-            None,
-            HookBindingScope::Global,
-            hook,
-        )
-    }
-
-    pub(crate) fn install_trusted_event_triggered(
-        &mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        event_kind: RuntimeEventKind,
-        hook: Box<dyn EventTriggeredHook>,
-    ) -> Result<(), crate::error::HookError> {
-        self.install_event_triggered(
-            hook_id,
-            phase,
-            event_kind,
-            HookTrustClass::Trusted,
-            None,
-            HookBindingScope::Global,
-            hook,
-        )
-    }
-
-    pub(crate) fn install_installed_event_triggered(
-        &mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        event_kind: RuntimeEventKind,
-        owning_extension: ironclaw_host_api::ids::ExtensionId,
-        scope: HookBindingScope,
-        hook: Box<dyn EventTriggeredHook>,
-    ) -> Result<(), crate::error::HookError> {
-        self.install_event_triggered(
-            hook_id,
-            phase,
-            event_kind,
-            HookTrustClass::Installed,
-            Some(owning_extension),
-            scope,
-            hook,
-        )
-    }
-
     // ── After-turn installers (tier-specific; see AGENTS.md) ──────────────
 
     /// Install a builtin-tier privileged `after_turn` lifecycle hook.
@@ -966,9 +797,7 @@ impl HookDispatcher {
     /// `SelfAuthored` binding at `after_turn` is not a call anyone can write.
     /// The tier matters here because an `after_turn` hook may start follow-on
     /// work off a terminal run, which is authority neither untrusted tier
-    /// carries — mirrored in the trust matrix, where
-    /// [`HookTrustClass::permits_kind_by_default`] denies
-    /// [`crate::trust::DecisionKind::Lifecycle`] to both.
+    /// carries. The registry refuses a raw binding of either tier as well.
     ///
     /// The body is duplicated with [`Self::install_trusted_after_turn`] rather
     /// than shared behind a `trust_class` parameter, matching the
@@ -1462,132 +1291,6 @@ impl HookDispatcher {
         (out, poisoned)
     }
 
-    /// Dispatch event-triggered observer hooks for a durable runtime event.
-    ///
-    /// This path is intentionally separate from `dispatch_observer_at`: event
-    /// hooks are fed by durable event-log replay in `ironclaw_turn_runner`, not by
-    /// the inline loop tick. The hook sink is observer-only, so a hook can
-    /// record audit facts but cannot gate or patch already-completed work.
-    pub async fn dispatch_event_triggered_at(
-        &self,
-        tenant: ironclaw_host_api::ids::TenantId,
-        event_cursor: EventCursor,
-        event: &RuntimeEvent,
-    ) -> ObserverDispatchOutcome {
-        self.dispatch_event_triggered_at_inner(tenant, event_cursor, event, false)
-            .await
-    }
-
-    /// Replay variant of [`Self::dispatch_event_triggered_at`]. Hooks receive
-    /// the same context with `is_replay = true` so observer side effects can
-    /// dedupe against `event.event_id` (PR #3640 finding A3).
-    pub async fn dispatch_event_triggered_replay_at(
-        &self,
-        tenant: ironclaw_host_api::ids::TenantId,
-        event_cursor: EventCursor,
-        event: &RuntimeEvent,
-    ) -> ObserverDispatchOutcome {
-        self.dispatch_event_triggered_at_inner(tenant, event_cursor, event, true)
-            .await
-    }
-
-    async fn dispatch_event_triggered_at_inner(
-        &self,
-        tenant: ironclaw_host_api::ids::TenantId,
-        event_cursor: EventCursor,
-        event: &RuntimeEvent,
-        is_replay: bool,
-    ) -> ObserverDispatchOutcome {
-        let (ordered, mut poisoned) = self.bindings_for_event_kind_with_poison_snapshot(event.kind);
-        let mut facts = Vec::new();
-        let mut failures = Vec::new();
-        let ctx = EventTriggeredHookContext {
-            tenant_id: tenant,
-            event,
-            event_cursor,
-            is_replay,
-        };
-        let event_scope_provider = self.scope_provider_for_runtime_event(event);
-
-        for (_key, binding) in ordered {
-            if poisoned.contains(&binding.hook_id) {
-                continue;
-            }
-            // event_kind_filter is enforced by `bindings_for_event_kind`'s
-            // per-kind index (PR #3640 finding C4) — no per-iteration check
-            // needed here.
-            if !binding.scope.permits(
-                binding.owning_extension.as_ref(),
-                event_scope_provider.as_ref(),
-            ) {
-                continue;
-            }
-            // NOTE(#3640): skip self-observation. A hook
-            // that subscribes to a hook-lifecycle event kind
-            // (HookDispatched/HookDecisionEmitted/HookFailed) and whose
-            // owning_extension scope happens to match its own provider would
-            // otherwise be dispatched for events about ITS OWN execution —
-            // a `HookFailed` from dispatch N triggers dispatch N+1, which
-            // fails again, infinite storm. Skip when the event's hook_id
-            // (the lifecycle subject) equals the binding's own hook_id.
-            // This does not cover the broader case of a hook emitting
-            // arbitrary RuntimeEvents through a captured `DurableEventLog`
-            // — that requires architectural restriction on what hooks can
-            // capture, tracked separately.
-            if is_hook_lifecycle_kind(event.kind)
-                && event.hook_id.as_deref() == Some(binding.hook_id.to_hex().as_str())
-            {
-                continue;
-            }
-            let Some(hook) = self.event_triggered.get(&binding.hook_id) else {
-                self.poison_with_failure(
-                    binding.hook_id,
-                    FailureCategory::Malformed,
-                    binding.trust_class,
-                    &crate::trust::DecisionKind::Observer,
-                    "binding present without installed implementation",
-                    &mut failures,
-                )
-                .await;
-                poisoned.insert(binding.hook_id);
-                continue;
-            };
-            self.emit_dispatched(&binding).await;
-            match self.run_event_triggered_hook(hook, &binding, &ctx).await {
-                Ok(mut emitted) => {
-                    self.emit_decision(&binding, HookDecisionSummary::Pass)
-                        .await;
-                    facts.append(&mut emitted);
-                }
-                Err(failure) => {
-                    self.emit_failure(&failure).await;
-                    poisoned.insert(failure.hook_id);
-                    failures.push(failure);
-                }
-            }
-        }
-
-        ObserverDispatchOutcome { facts, failures }
-    }
-
-    fn scope_provider_for_runtime_event(
-        &self,
-        event: &RuntimeEvent,
-    ) -> Option<ironclaw_host_api::ids::ExtensionId> {
-        // The lifecycle provider-ownership security policy lives in
-        // `lifecycle_owner` (PR #3931 P2 extraction). Here we only translate
-        // the registry-lock probe into a `LifecycleOwnerLookup` value; the
-        // resolver applies the fail-closed policy. The probe closure is only
-        // invoked for lifecycle events that carry a `hook_id` anchor.
-        resolve_event_owner(event, |hook_id| match self.registry.lock() {
-            Err(_poisoned) => LifecycleOwnerLookup::Poisoned,
-            Ok(registry) => match registry.owning_extension_for_hook_hex(hook_id).cloned() {
-                Some(owner) => LifecycleOwnerLookup::Owner(owner),
-                None => LifecycleOwnerLookup::Unknown,
-            },
-        })
-    }
-
     #[cfg(test)]
     fn ordered_bindings(&self, point: HookPointSpec) -> Vec<(HookOrderKey, HookBinding)> {
         let registry = self.registry.lock().expect("hooks registry mutex poisoned"); // safety: mutex poison means another thread panicked; failing closed here is correct
@@ -1601,30 +1304,6 @@ impl HookDispatcher {
             .collect();
         out.sort_by_key(|(k, _)| *k);
         out
-    }
-
-    /// Event-triggered bindings whose `event_kind_filter` matches `kind`,
-    /// pre-filtered through the registry's per-kind index (PR #3640 finding
-    /// C4), alongside an O(1)-lookup `HashSet<HookId>` snapshotting the
-    /// currently-poisoned bindings. The returned `Vec` is ordered by
-    /// `(phase, priority, hook_id)` so the dispatch loop preserves the same
-    /// deterministic ordering as inline-point dispatch. Matches the snapshot
-    /// pattern used by `ordered_bindings_with_poison_snapshot` so
-    /// event-triggered dispatch shares the O(H) hot-path behaviour with
-    /// inline observer dispatch.
-    fn bindings_for_event_kind_with_poison_snapshot(
-        &self,
-        kind: RuntimeEventKind,
-    ) -> (Vec<(HookOrderKey, HookBinding)>, HashSet<HookId>) {
-        let registry = self.registry.lock().expect("hooks registry mutex poisoned"); // safety: mutex poison means another thread panicked; failing closed here is correct
-        let mut out: Vec<_> = registry
-            .active_for_event_kind(kind)
-            .cloned()
-            .map(|b| (HookOrderKey::new(b.phase, b.priority, b.hook_id), b))
-            .collect();
-        out.sort_by_key(|(k, _)| *k);
-        let poisoned: HashSet<HookId> = registry.poisoned_ids().collect();
-        (out, poisoned)
     }
 
     async fn run_before_capability_hook(
@@ -1895,41 +1574,6 @@ impl HookDispatcher {
         }
     }
 
-    async fn run_event_triggered_hook(
-        &self,
-        hook: &EventTriggeredHookImpl,
-        binding: &HookBinding,
-        ctx: &EventTriggeredHookContext<'_>,
-    ) -> Result<Vec<ObserverFact>, HookFailureRecord> {
-        let timeout = self.timeout;
-        let run = async {
-            match hook {
-                EventTriggeredHookImpl::Any(h) => {
-                    let mut sink = RecordingObserverSink::new();
-                    AssertUnwindSafe(h.observe(ctx, &mut sink))
-                        .catch_unwind()
-                        .await
-                        .map_err(|_| ())
-                        .map(|()| sink.facts)
-                }
-            }
-        };
-
-        match tokio::time::timeout(timeout, run).await {
-            Ok(Ok(facts)) => Ok(facts),
-            Ok(Err(())) => Err(self.classify_failure(
-                binding,
-                FailureCategory::Panic,
-                "event-triggered hook panicked",
-            )),
-            Err(_elapsed) => Err(self.classify_failure(
-                binding,
-                FailureCategory::Timeout,
-                "event-triggered hook exceeded dispatch timeout",
-            )),
-        }
-    }
-
     async fn run_after_turn_hook(
         &self,
         hook: &AfterTurnHookImpl,
@@ -2140,21 +1784,6 @@ impl HookDispatcher {
     }
 }
 
-/// Returns `true` if `kind` is one of the hook-lifecycle event kinds emitted
-/// by the dispatcher itself when a hook is dispatched/decides/fails. These
-/// are the kinds that can drive self-trigger storms when a hook subscribes
-/// to them with a scope that matches its own provider; the dispatch loop
-/// skips events whose `hook_id` equals the binding's own id (see
-/// `dispatch_event_triggered_at`).
-fn is_hook_lifecycle_kind(kind: RuntimeEventKind) -> bool {
-    matches!(
-        kind,
-        RuntimeEventKind::HookDispatched
-            | RuntimeEventKind::HookDecisionEmitted
-            | RuntimeEventKind::HookFailed
-    )
-}
-
 fn decision_kind_for(point: HookPointSpec) -> crate::trust::DecisionKind {
     match point {
         HookPointSpec::BeforeCapability => crate::trust::DecisionKind::Gate,
@@ -2295,14 +1924,6 @@ impl HookDispatcherBuilder {
         self
     }
 
-    /// Insert a free-standing binding (e.g., from a registrar that has its
-    /// own impl-installation flow). Most callers should use one of the
-    /// `install_*` helpers below instead.
-    pub fn insert_binding(mut self, binding: HookBinding) -> Result<Self, crate::error::HookError> {
-        self.dispatcher.insert_binding(binding)?;
-        Ok(self)
-    }
-
     // ── Tier-specific public installers, mirroring HookDispatcher ────────
 
     pub fn install_builtin_before_capability(
@@ -2385,30 +2006,6 @@ impl HookDispatcherBuilder {
         Ok(self)
     }
 
-    // arch-exempt: too_many_args, needs HookInstallContext aggregation, plan #4088
-    #[allow(clippy::too_many_arguments)]
-    pub fn install_observer(
-        mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        point: HookPointSpec,
-        trust_class: HookTrustClass,
-        owning_extension: Option<ironclaw_host_api::ids::ExtensionId>,
-        scope: HookBindingScope,
-        hook: Box<dyn ObserverHook>,
-    ) -> Result<Self, crate::error::HookError> {
-        self.dispatcher.install_observer(
-            hook_id,
-            phase,
-            point,
-            trust_class,
-            owning_extension,
-            scope,
-            hook,
-        )?;
-        Ok(self)
-    }
-
     pub fn install_builtin_observer(
         mut self,
         hook_id: HookId,
@@ -2418,106 +2015,6 @@ impl HookDispatcherBuilder {
     ) -> Result<Self, crate::error::HookError> {
         self.dispatcher
             .install_builtin_observer(hook_id, phase, point, hook)?;
-        Ok(self)
-    }
-
-    pub fn install_trusted_observer(
-        mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        point: HookPointSpec,
-        hook: Box<dyn ObserverHook>,
-    ) -> Result<Self, crate::error::HookError> {
-        self.dispatcher
-            .install_trusted_observer(hook_id, phase, point, hook)?;
-        Ok(self)
-    }
-
-    pub fn install_installed_observer(
-        mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        point: HookPointSpec,
-        owning_extension: ironclaw_host_api::ids::ExtensionId,
-        scope: HookBindingScope,
-        hook: Box<dyn ObserverHook>,
-    ) -> Result<Self, crate::error::HookError> {
-        self.dispatcher.install_installed_observer(
-            hook_id,
-            phase,
-            point,
-            owning_extension,
-            scope,
-            hook,
-        )?;
-        Ok(self)
-    }
-
-    // arch-exempt: too_many_args, needs HookInstallContext aggregation, plan #4088
-    #[allow(clippy::too_many_arguments)]
-    pub fn install_event_triggered(
-        mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        event_kind: RuntimeEventKind,
-        trust_class: HookTrustClass,
-        owning_extension: Option<ironclaw_host_api::ids::ExtensionId>,
-        scope: HookBindingScope,
-        hook: Box<dyn EventTriggeredHook>,
-    ) -> Result<Self, crate::error::HookError> {
-        self.dispatcher.install_event_triggered(
-            hook_id,
-            phase,
-            event_kind,
-            trust_class,
-            owning_extension,
-            scope,
-            hook,
-        )?;
-        Ok(self)
-    }
-
-    pub fn install_builtin_event_triggered(
-        mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        event_kind: RuntimeEventKind,
-        hook: Box<dyn EventTriggeredHook>,
-    ) -> Result<Self, crate::error::HookError> {
-        self.dispatcher
-            .install_builtin_event_triggered(hook_id, phase, event_kind, hook)?;
-        Ok(self)
-    }
-
-    pub fn install_trusted_event_triggered(
-        mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        event_kind: RuntimeEventKind,
-        hook: Box<dyn EventTriggeredHook>,
-    ) -> Result<Self, crate::error::HookError> {
-        self.dispatcher
-            .install_trusted_event_triggered(hook_id, phase, event_kind, hook)?;
-        Ok(self)
-    }
-
-    pub fn install_installed_event_triggered(
-        mut self,
-        hook_id: HookId,
-        phase: HookPhase,
-        event_kind: RuntimeEventKind,
-        owning_extension: ironclaw_host_api::ids::ExtensionId,
-        scope: HookBindingScope,
-        hook: Box<dyn EventTriggeredHook>,
-    ) -> Result<Self, crate::error::HookError> {
-        self.dispatcher.install_installed_event_triggered(
-            hook_id,
-            phase,
-            event_kind,
-            owning_extension,
-            scope,
-            hook,
-        )?;
         Ok(self)
     }
 
@@ -2572,9 +2069,9 @@ mod tests {
     use crate::kinds::observer::NoteCategory;
     use crate::ordering::HookPhase;
     use crate::sink::{
-        EventTriggeredHook, ObserverHook, ObserverSink, PrivilegedAfterTurnHook,
-        PrivilegedBeforeCapabilityHook, PrivilegedGateSink, RestrictedBeforeCapabilityHook,
-        RestrictedBeforePromptHook, RestrictedGateSink, RestrictedMutatorSink,
+        ObserverHook, ObserverSink, PrivilegedAfterTurnHook, PrivilegedBeforeCapabilityHook,
+        PrivilegedGateSink, RestrictedBeforeCapabilityHook, RestrictedBeforePromptHook,
+        RestrictedGateSink, RestrictedMutatorSink,
     };
     use async_trait::async_trait;
 
@@ -4070,7 +3567,6 @@ mod tests {
                     "unexpected error message: {msg}"
                 );
             }
-            other => panic!("expected RegistryConstruction, got {other:?}"),
         }
     }
 
@@ -4663,533 +4159,6 @@ mod tests {
         );
     }
 
-    // ─── Event-triggered hook dispatch tests (PR #3640 D8/D11/D12 + B) ─────
-
-    fn event_resource_scope() -> ironclaw_host_api::resource::ResourceScope {
-        let user = ironclaw_host_api::ids::UserId::new("user-ev").expect("valid user");
-        let invocation = ironclaw_host_api::ids::InvocationId::new();
-        ironclaw_host_api::resource::ResourceScope::local_default(user, invocation)
-            .expect("valid scope")
-    }
-
-    fn event_capability() -> ironclaw_host_api::ids::CapabilityId {
-        ironclaw_host_api::ids::CapabilityId::new("event.fixture").expect("valid capability")
-    }
-
-    struct NotingEventHook;
-    #[async_trait]
-    impl EventTriggeredHook for NotingEventHook {
-        async fn observe(&self, _ctx: &EventTriggeredHookContext<'_>, sink: &mut dyn ObserverSink) {
-            sink.note(NoteCategory::HookFired, "event observed");
-        }
-    }
-
-    struct PanickingEventHook;
-    #[async_trait]
-    impl EventTriggeredHook for PanickingEventHook {
-        async fn observe(
-            &self,
-            _ctx: &EventTriggeredHookContext<'_>,
-            _sink: &mut dyn ObserverSink,
-        ) {
-            panic!("intentional event-triggered hook panic");
-        }
-    }
-
-    fn event_triggered_binding(id: HookId, kind: RuntimeEventKind) -> HookBinding {
-        HookBinding {
-            hook_id: id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Telemetry,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::EventTriggered,
-            event_kind_filter: Some(kind),
-            owning_extension: None,
-            scope: HookBindingScope::Global,
-            poisoned: false,
-        }
-    }
-
-    /// PR #3640 finding D8: an event-triggered binding present in the
-    /// registry without a matching installed hook implementation must poison
-    /// the slot and surface a Malformed failure, not silently no-op.
-    #[tokio::test]
-    async fn event_triggered_binding_without_impl_poisons_and_fails_malformed() {
-        let id = ext_hook_id("event-no-impl");
-        let mut registry = HookRegistry::new();
-        registry
-            .insert(event_triggered_binding(id, RuntimeEventKind::HookFailed))
-            .expect("insert event binding");
-        let dispatcher = HookDispatcher::new(registry);
-        // Note: we deliberately do NOT install an impl via
-        // `install_event_triggered_impl` — that's exactly the case under test.
-
-        // Use a *different* subject hook id on the event so the self-trigger
-        // guard does not skip the binding (the guard requires hook_id match
-        // on a lifecycle event kind).
-        let subject_id = ext_hook_id("event-no-impl-subject");
-        let event = RuntimeEvent::hook_failed(
-            event_resource_scope(),
-            event_capability(),
-            subject_id.to_hex(),
-            "panic",
-            "fail_isolated",
-            None,
-        );
-        let outcome = dispatcher
-            .dispatch_event_triggered_at(tenant(), EventCursor::new(1), &event)
-            .await;
-        assert!(
-            outcome.facts.is_empty(),
-            "no impl means no facts: {:?}",
-            outcome.facts
-        );
-        assert_eq!(
-            outcome.failures.len(),
-            1,
-            "missing impl must surface exactly one failure: {:?}",
-            outcome.failures
-        );
-        assert_eq!(outcome.failures[0].category, FailureCategory::Malformed);
-
-        // Second dispatch: the slot is now poisoned, so the binding is
-        // skipped entirely. No new failure, no new fact.
-        let outcome2 = dispatcher
-            .dispatch_event_triggered_at(tenant(), EventCursor::new(2), &event)
-            .await;
-        assert!(outcome2.facts.is_empty());
-        assert!(
-            outcome2.failures.is_empty(),
-            "poisoned slot must not refire malformed: {:?}",
-            outcome2.failures
-        );
-    }
-
-    /// PR #3640 finding D12: `run_event_triggered_hook` must catch panics
-    /// from the hook impl and surface them as `FailureCategory::Panic` rather
-    /// than unwinding into the dispatcher.
-    #[tokio::test]
-    async fn event_triggered_panicking_hook_caught_as_panic_failure() {
-        let id = ext_hook_id("event-panic");
-        let mut registry = HookRegistry::new();
-        registry
-            .insert(event_triggered_binding(id, RuntimeEventKind::HookFailed))
-            .expect("insert");
-        let mut dispatcher = HookDispatcher::new(registry);
-        dispatcher.install_event_triggered_impl(
-            id,
-            EventTriggeredHookImpl::Any(Box::new(PanickingEventHook)),
-        );
-
-        // Subject distinct from the watcher to avoid the self-trigger guard.
-        let subject_id = ext_hook_id("event-panic-subject");
-        let event = RuntimeEvent::hook_failed(
-            event_resource_scope(),
-            event_capability(),
-            subject_id.to_hex(),
-            "panic",
-            "fail_isolated",
-            None,
-        );
-        let outcome = dispatcher
-            .dispatch_event_triggered_at(tenant(), EventCursor::new(1), &event)
-            .await;
-        assert!(outcome.facts.is_empty(), "panic produces no facts");
-        assert_eq!(outcome.failures.len(), 1);
-        assert_eq!(outcome.failures[0].category, FailureCategory::Panic);
-    }
-
-    /// PR #3640 finding B: when a `HookFailed` (or `HookDispatched` /
-    /// `HookDecisionEmitted`) event has `provider: None`, the dispatcher
-    /// recovers the owning extension from the registry's hook-id index so
-    /// `OwnCapabilities` Installed hooks observing hook-meta events of their
-    /// own extension still fire. Without this fallback, scope filtering
-    /// would silently always-skip those events for `OwnCapabilities` hooks.
-    #[tokio::test]
-    async fn providerless_hook_meta_event_resolves_provider_via_registry() {
-        let owner = ironclaw_host_api::ids::ExtensionId::new("ext").expect("valid extension id");
-        // Subject: an installed `before_capability` hook owned by `ext`.
-        // We need this binding in the registry so the resolver can look up
-        // its owning extension by the event's `hook_id` field.
-        let subject_id = ext_hook_id("subject");
-        let subject = HookBinding {
-            hook_id: subject_id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Policy,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::BeforeCapability,
-            event_kind_filter: None,
-            owning_extension: Some(owner.clone()),
-            scope: HookBindingScope::OwnCapabilities,
-            poisoned: false,
-        };
-        // Watcher: a separate event-triggered hook owned by the same
-        // extension, scoped to `OwnCapabilities`, listening for HookFailed.
-        let watcher_id = ext_hook_id("watcher");
-        let watcher = HookBinding {
-            hook_id: watcher_id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Telemetry,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::EventTriggered,
-            event_kind_filter: Some(RuntimeEventKind::HookFailed),
-            owning_extension: Some(owner.clone()),
-            scope: HookBindingScope::OwnCapabilities,
-            poisoned: false,
-        };
-
-        let mut registry = HookRegistry::new();
-        registry.insert(subject).expect("subject");
-        registry.insert(watcher).expect("watcher");
-        let mut dispatcher = HookDispatcher::new(registry);
-        dispatcher.install_event_triggered_impl(
-            watcher_id,
-            EventTriggeredHookImpl::Any(Box::new(NotingEventHook)),
-        );
-
-        // Event has `provider: None` (the safer default historically used
-        // when emitting hook-meta events without the owning_extension arg).
-        let mut event = RuntimeEvent::hook_failed(
-            event_resource_scope(),
-            event_capability(),
-            subject_id.to_hex(),
-            "panic",
-            "fail_isolated",
-            None,
-        );
-        // Defensive: explicitly clear provider in case the constructor
-        // changes to populate it from `owning_extension` arg in future.
-        event.provider = None;
-
-        let outcome = dispatcher
-            .dispatch_event_triggered_at(tenant(), EventCursor::new(1), &event)
-            .await;
-        assert_eq!(
-            outcome.facts.len(),
-            1,
-            "watcher with OwnCapabilities scope must still observe its own \
-             extension's hook-failed event when provider is unset: {:?}",
-            outcome.failures
-        );
-    }
-
-    /// PR #3640 followup (Bug 3, hook-lifecycle provider spoofing): a
-    /// `HookFailed` event whose `hook_id` is owned by ext-B but whose
-    /// `provider` payload claims ext-A must NOT cause ext-A's
-    /// `OwnCapabilities` hooks to fire. For hook-lifecycle event kinds the
-    /// scope provider is resolved from the registry by `hook_id`, and the
-    /// untrusted `event.provider` claim is ignored when it disagrees with the
-    /// resolved owner. Fail-closed: the spoof targets ext-A's watcher, which
-    /// must stay inert.
-    #[tokio::test]
-    async fn hook_failed_with_spoofed_provider_does_not_fire_target_extension_hooks() {
-        let ext_a = ironclaw_host_api::ids::ExtensionId::new("ext-a").expect("valid extension id");
-        let ext_b = ironclaw_host_api::ids::ExtensionId::new("ext-b").expect("valid extension id");
-
-        // Subject hook genuinely owned by ext-B. Its hook_id is what the
-        // spoofed event will reference.
-        let subject_id = ext_hook_id("spoof-subject");
-        let subject = HookBinding {
-            hook_id: subject_id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Policy,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::BeforeCapability,
-            event_kind_filter: None,
-            owning_extension: Some(ext_b.clone()),
-            scope: HookBindingScope::OwnCapabilities,
-            poisoned: false,
-        };
-        // Watcher owned by ext-A, scoped to OwnCapabilities, listening for
-        // HookFailed. It must only observe events whose true owner is ext-A.
-        let watcher_id = ext_hook_id("spoof-watcher");
-        let watcher = HookBinding {
-            hook_id: watcher_id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Telemetry,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::EventTriggered,
-            event_kind_filter: Some(RuntimeEventKind::HookFailed),
-            owning_extension: Some(ext_a.clone()),
-            scope: HookBindingScope::OwnCapabilities,
-            poisoned: false,
-        };
-
-        let mut registry = HookRegistry::new();
-        registry.insert(subject).expect("subject");
-        registry.insert(watcher).expect("watcher");
-        let mut dispatcher = HookDispatcher::new(registry);
-        dispatcher.install_event_triggered_impl(
-            watcher_id,
-            EventTriggeredHookImpl::Any(Box::new(NotingEventHook)),
-        );
-
-        // Spoof: event names ext-B's subject hook_id but claims provider=ext-A.
-        let mut event = RuntimeEvent::hook_failed(
-            event_resource_scope(),
-            event_capability(),
-            subject_id.to_hex(),
-            "panic",
-            "fail_isolated",
-            None,
-        );
-        event.provider = Some(ext_a.clone());
-
-        // The resolved provider must be the true owner (ext-B), never the
-        // payload claim (ext-A).
-        let resolved = dispatcher.scope_provider_for_runtime_event(&event);
-        assert_eq!(
-            resolved,
-            Some(ext_b.clone()),
-            "hook-lifecycle scope provider must resolve from hook_id, not the spoofed payload"
-        );
-
-        let outcome = dispatcher
-            .dispatch_event_triggered_at(tenant(), EventCursor::new(1), &event)
-            .await;
-        assert_eq!(
-            outcome.facts.len(),
-            0,
-            "ext-A's OwnCapabilities watcher must NOT fire for a HookFailed \
-             spoofing provider=ext-A on a hook actually owned by ext-B: {:?}",
-            outcome.facts
-        );
-    }
-
-    /// PR #3640 finding D11: the registry-mutex-poison fallback path in
-    /// `scope_provider_for_runtime_event` returns `None` (fail-closed) so
-    /// providerless `OwnCapabilities` Installed hooks remain inert when the
-    /// registry cannot be trusted. We force the poison by panicking inside
-    /// a `catch_unwind` closure that holds the lock, then assert the
-    /// fallback returns `None` rather than propagating the poison error.
-    #[tokio::test]
-    async fn scope_provider_falls_back_to_none_on_poisoned_registry_mutex() {
-        let id = ext_hook_id("scope-poison-watcher");
-        let mut registry = HookRegistry::new();
-        registry
-            .insert(event_triggered_binding(id, RuntimeEventKind::HookFailed))
-            .expect("insert");
-        let dispatcher = Arc::new(HookDispatcher::new(registry));
-
-        // Poison the registry mutex by panicking inside a guarded scope held
-        // on a thread that owns a clone of the dispatcher Arc. `Mutex::lock`
-        // returns Err(PoisonError) on subsequent locks until cleared.
-        let poisoner = Arc::clone(&dispatcher);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "thread panics intentionally to poison the mutex; join Err is expected and discarded"
-        )]
-        let _ = std::thread::spawn(move || {
-            let _guard = poisoner.registry.lock().expect("first lock ok");
-            panic!("intentional poison");
-        })
-        .join();
-        assert!(
-            dispatcher.registry.is_poisoned(),
-            "mutex must be poisoned for this test to exercise the fallback"
-        );
-
-        // Synthesize a providerless hook-failed event and check the resolver
-        // returns None (fail-closed) instead of trying to recover the owning
-        // extension from the poisoned registry.
-        let subject_id = ext_hook_id("scope-poison-subject");
-        let event = RuntimeEvent::hook_failed(
-            event_resource_scope(),
-            event_capability(),
-            subject_id.to_hex(),
-            "panic",
-            "fail_isolated",
-            None,
-        );
-        let resolved = dispatcher.scope_provider_for_runtime_event(&event);
-        assert!(
-            resolved.is_none(),
-            "poisoned registry must fall back to None for scope resolution"
-        );
-    }
-
-    /// PR #3931 (Hole 2, unknown-hook spoof): a hook-lifecycle event whose
-    /// `hook_id` does NOT resolve in the registry must NOT let the carried
-    /// `provider` payload fire that extension's `OwnCapabilities` hooks. The
-    /// provider field is forgeable (it is part of the event payload, not an
-    /// unforgeable host stamp), so a synthesized lifecycle event naming an
-    /// unknown hook_id + provider=target could otherwise activate the target's
-    /// OwnCapabilities watchers. Fail-closed: provider resolves to `None`
-    /// (hook inert).
-    #[tokio::test]
-    async fn unknown_lifecycle_hook_id_with_carried_provider_stays_inert() {
-        let target =
-            ironclaw_host_api::ids::ExtensionId::new("target").expect("valid extension id");
-
-        // Watcher owned by `target`, OwnCapabilities-scoped, listening for
-        // HookFailed. It must only observe events whose true owner is `target`.
-        let watcher_id = ext_hook_id("hole2-unknown-watcher");
-        let watcher = HookBinding {
-            hook_id: watcher_id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Telemetry,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::EventTriggered,
-            event_kind_filter: Some(RuntimeEventKind::HookFailed),
-            owning_extension: Some(target.clone()),
-            scope: HookBindingScope::OwnCapabilities,
-            poisoned: false,
-        };
-
-        let mut registry = HookRegistry::new();
-        registry.insert(watcher).expect("watcher");
-        let mut dispatcher = HookDispatcher::new(registry);
-        dispatcher.install_event_triggered_impl(
-            watcher_id,
-            EventTriggeredHookImpl::Any(Box::new(NotingEventHook)),
-        );
-
-        // Synthesize a HookFailed naming a hook_id that is NOT in the registry,
-        // but claiming provider=target. The unknown hook_id used to fall
-        // through to the carried provider; it must now resolve to None.
-        let unknown_subject = ext_hook_id("hole2-unknown-subject");
-        let mut event = RuntimeEvent::hook_failed(
-            event_resource_scope(),
-            event_capability(),
-            unknown_subject.to_hex(),
-            "panic",
-            "fail_isolated",
-            None,
-        );
-        event.provider = Some(target.clone());
-
-        let resolved = dispatcher.scope_provider_for_runtime_event(&event);
-        assert!(
-            resolved.is_none(),
-            "unknown lifecycle hook_id must resolve to None, not the forgeable \
-             carried provider: {resolved:?}"
-        );
-
-        let outcome = dispatcher
-            .dispatch_event_triggered_at(tenant(), EventCursor::new(1), &event)
-            .await;
-        assert_eq!(
-            outcome.facts.len(),
-            0,
-            "target's OwnCapabilities watcher must NOT fire for a synthesized \
-             HookFailed naming an unknown hook_id + provider=target: {:?}",
-            outcome.facts
-        );
-    }
-
-    /// PR #3931 (Hole 2, poison + carried provider): a poisoned registry must
-    /// not be collapsed into the carried-provider fallback. The earlier
-    /// poison test used `provider: None`, so it passed even while a non-None
-    /// claim would have leaked through `(None, claimed) => claimed`. Here the
-    /// event carries `provider=target`; a poisoned registry must still resolve
-    /// to `None` (fail-closed), never the spoofable claim.
-    #[tokio::test]
-    async fn poisoned_registry_with_carried_provider_resolves_none() {
-        let target =
-            ironclaw_host_api::ids::ExtensionId::new("target").expect("valid extension id");
-        let id = ext_hook_id("hole2-poison-watcher");
-        let mut registry = HookRegistry::new();
-        registry
-            .insert(event_triggered_binding(id, RuntimeEventKind::HookFailed))
-            .expect("insert");
-        let dispatcher = Arc::new(HookDispatcher::new(registry));
-
-        let poisoner = Arc::clone(&dispatcher);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "thread panics intentionally to poison the mutex; join Err is expected and discarded"
-        )]
-        let _ = std::thread::spawn(move || {
-            let _guard = poisoner.registry.lock().expect("first lock ok");
-            panic!("intentional poison");
-        })
-        .join();
-        assert!(
-            dispatcher.registry.is_poisoned(),
-            "mutex must be poisoned for this test to exercise the fallback"
-        );
-
-        let subject_id = ext_hook_id("hole2-poison-subject");
-        let mut event = RuntimeEvent::hook_failed(
-            event_resource_scope(),
-            event_capability(),
-            subject_id.to_hex(),
-            "panic",
-            "fail_isolated",
-            None,
-        );
-        event.provider = Some(target.clone());
-
-        let resolved = dispatcher.scope_provider_for_runtime_event(&event);
-        assert!(
-            resolved.is_none(),
-            "poisoned registry must resolve to None even when the event carries \
-             a provider claim, never trust the spoofable payload: {resolved:?}"
-        );
-    }
-
-    /// PR #3640 finding A3: `is_replay` defaults to `false` on the
-    /// non-replay entry point and propagates `true` from the replay one.
-    #[tokio::test]
-    async fn event_triggered_is_replay_propagates_to_hook_context() {
-        use std::sync::Mutex;
-
-        #[derive(Default)]
-        struct Captured(Mutex<Vec<bool>>);
-        struct CapturingHook(Arc<Captured>);
-        #[async_trait]
-        impl EventTriggeredHook for CapturingHook {
-            async fn observe(
-                &self,
-                ctx: &EventTriggeredHookContext<'_>,
-                sink: &mut dyn ObserverSink,
-            ) {
-                self.0.0.lock().expect("mutex").push(ctx.is_replay);
-                sink.note(NoteCategory::HookFired, "captured");
-            }
-        }
-
-        let id = ext_hook_id("replay-flag");
-        let mut registry = HookRegistry::new();
-        registry
-            .insert(event_triggered_binding(id, RuntimeEventKind::HookFailed))
-            .expect("insert");
-        let mut dispatcher = HookDispatcher::new(registry);
-        let captured = Arc::new(Captured::default());
-        dispatcher.install_event_triggered_impl(
-            id,
-            EventTriggeredHookImpl::Any(Box::new(CapturingHook(Arc::clone(&captured)))),
-        );
-
-        let subject_id = ext_hook_id("replay-flag-subject");
-        let event = RuntimeEvent::hook_failed(
-            event_resource_scope(),
-            event_capability(),
-            subject_id.to_hex(),
-            "timeout",
-            "fail_isolated",
-            None,
-        );
-        dispatcher
-            .dispatch_event_triggered_at(tenant(), EventCursor::new(1), &event)
-            .await;
-        dispatcher
-            .dispatch_event_triggered_replay_at(tenant(), EventCursor::new(1), &event)
-            .await;
-        let observed = captured.0.lock().expect("mutex").clone();
-        assert_eq!(
-            observed,
-            vec![false, true],
-            "is_replay must be false on live dispatch, true on replay"
-        );
-    }
-
     // ─── after_turn lifecycle point ─────────────────────────────────────
 
     /// Records the hook ids that fired, in dispatch order.
@@ -5262,15 +4231,6 @@ mod tests {
                  enforced by which installers exist"
             );
         }
-        // The other half of the same contract, stated where a reader looks for
-        // it: the trust matrix denies the lifecycle decision kind to both
-        // untrusted tiers, so even a future generic path could not admit them.
-        for class in [HookTrustClass::Installed, HookTrustClass::SelfAuthored] {
-            assert!(
-                !class.permits_kind_by_default(crate::trust::DecisionKind::Lifecycle),
-                "{class:?} must not carry the lifecycle decision kind"
-            );
-        }
     }
 
     /// `after_turn` hooks have their own install path. Routing one through
@@ -5297,7 +4257,6 @@ mod tests {
                     "unexpected error message: {msg}"
                 );
             }
-            other => panic!("expected RegistryConstruction, got {other:?}"),
         }
     }
 

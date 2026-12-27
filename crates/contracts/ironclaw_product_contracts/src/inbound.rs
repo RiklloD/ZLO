@@ -4,7 +4,7 @@ use std::fmt;
 
 use chrono::{DateTime, Utc};
 use ironclaw_host_api::turn::{AcceptedMessageRef, TurnRunId};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::outbound::ProjectionCursor;
@@ -134,12 +134,12 @@ pub struct UserMessagePayload {
     /// it only when the operator has it configured, otherwise it falls back to
     /// the deployment's active model. `None` for surfaces that don't select a
     /// model (chat UI, channels).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_model: Option<String>,
     /// Recent vendor-side conversation history fetched host-side at channel
     /// ingress for shared-channel triggers. UNTRUSTED third-party text quoted
     /// for context; advisory only and absent everywhere else.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub channel_context: Option<String>,
 }
 
@@ -183,39 +183,6 @@ impl UserMessagePayload {
             validate_payload_string("channel context", context, CHANNEL_CONTEXT_MAX_BYTES)?;
         }
         Ok(())
-    }
-}
-
-#[derive(Deserialize)]
-struct UserMessagePayloadWire {
-    text: String,
-    attachments: Vec<ProductAttachmentDescriptor>,
-    trigger: ProductTriggerReason,
-    #[serde(default)]
-    requested_model: Option<String>,
-    #[serde(default)]
-    channel_context: Option<String>,
-}
-
-impl<'de> Deserialize<'de> for UserMessagePayload {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = UserMessagePayloadWire::deserialize(deserializer)?;
-        let payload = Self::new(wire.text, wire.attachments, wire.trigger)
-            .map(|payload| {
-                payload
-                    .with_requested_model(wire.requested_model)
-                    .with_channel_context(wire.channel_context)
-            })
-            .map_err(serde::de::Error::custom)?;
-        // `new` validated the payload while `requested_model` and
-        // `channel_context` were still `None`; re-validate the assembled value
-        // so the wire-supplied fields are bounded like every other ingress
-        // field (bypass flagged in PR review).
-        payload.validate().map_err(serde::de::Error::custom)?;
-        Ok(payload)
     }
 }
 
@@ -324,24 +291,7 @@ pub fn classify_channel_inbound_text(
     }
 }
 
-#[derive(Deserialize)]
-struct InboundCommandPayloadWire {
-    command: String,
-    arguments: String,
-    trigger: ProductTriggerReason,
-}
-
-impl<'de> Deserialize<'de> for InboundCommandPayload {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = InboundCommandPayloadWire::deserialize(deserializer)?;
-        Self::new(wire.command, wire.arguments, wire.trigger).map_err(serde::de::Error::custom)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
     ApproveOnce,
@@ -403,48 +353,7 @@ impl ScopedApprovalResolutionPayload {
     }
 }
 
-#[derive(Deserialize)]
-struct ApprovalResolutionPayloadWire {
-    gate_ref: String,
-    decision: ApprovalDecision,
-    source_trigger: Option<ProductTriggerReason>,
-}
-
-impl<'de> Deserialize<'de> for ApprovalResolutionPayload {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ApprovalResolutionPayloadWire::deserialize(deserializer)?;
-        let payload = Self::new(wire.gate_ref, wire.decision).map_err(serde::de::Error::custom)?;
-        Ok(match wire.source_trigger {
-            Some(source_trigger) => payload.with_source_trigger(source_trigger),
-            None => payload,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-struct ScopedApprovalResolutionPayloadWire {
-    decision: ApprovalDecision,
-    source_trigger: Option<ProductTriggerReason>,
-}
-
-impl<'de> Deserialize<'de> for ScopedApprovalResolutionPayload {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ScopedApprovalResolutionPayloadWire::deserialize(deserializer)?;
-        let payload = Self::new(wire.decision).map_err(serde::de::Error::custom)?;
-        Ok(match wire.source_trigger {
-            Some(source_trigger) => payload.with_source_trigger(source_trigger),
-            None => payload,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthResolutionResult {
     CredentialProvided { credential_ref: String },
@@ -482,28 +391,6 @@ impl AuthResolutionPayload {
     pub fn with_source_trigger(mut self, source_trigger: ProductTriggerReason) -> Self {
         self.source_trigger = Some(source_trigger);
         self
-    }
-}
-
-#[derive(Deserialize)]
-struct AuthResolutionPayloadWire {
-    auth_request_ref: String,
-    result: AuthResolutionResult,
-    source_trigger: Option<ProductTriggerReason>,
-}
-
-impl<'de> Deserialize<'de> for AuthResolutionPayload {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = AuthResolutionPayloadWire::deserialize(deserializer)?;
-        let payload =
-            Self::new(wire.auth_request_ref, wire.result).map_err(serde::de::Error::custom)?;
-        Ok(match wire.source_trigger {
-            Some(source_trigger) => payload.with_source_trigger(source_trigger),
-            None => payload,
-        })
     }
 }
 
@@ -545,24 +432,6 @@ impl ProjectionReadPayload {
     }
 }
 
-#[derive(Deserialize)]
-struct ProjectionReadPayloadWire {
-    thread_id_hint: Option<String>,
-    after_cursor: Option<ProjectionCursor>,
-    limit: Option<u16>,
-}
-
-impl<'de> Deserialize<'de> for ProjectionReadPayload {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ProjectionReadPayloadWire::deserialize(deserializer)?;
-        Self::new(wire.thread_id_hint, wire.after_cursor, wire.limit)
-            .map_err(serde::de::Error::custom)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectionSubscriptionPayload {
     pub thread_id_hint: Option<String>,
@@ -584,23 +453,7 @@ impl ProjectionSubscriptionPayload {
     }
 }
 
-#[derive(Deserialize)]
-struct ProjectionSubscriptionPayloadWire {
-    thread_id_hint: Option<String>,
-    after_cursor: Option<ProjectionCursor>,
-}
-
-impl<'de> Deserialize<'de> for ProjectionSubscriptionPayload {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ProjectionSubscriptionPayloadWire::deserialize(deserializer)?;
-        Self::new(wire.thread_id_hint, wire.after_cursor).map_err(serde::de::Error::custom)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ProductControlActionPayload {
     CancelRun { run_id: TurnRunId },
@@ -639,25 +492,7 @@ impl LinkedThreadActionPayload {
     }
 }
 
-#[derive(Deserialize)]
-struct LinkedThreadActionPayloadWire {
-    action_id: String,
-    data: Option<String>,
-    reply_target_message_id: Option<String>,
-}
-
-impl<'de> Deserialize<'de> for LinkedThreadActionPayload {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = LinkedThreadActionPayloadWire::deserialize(deserializer)?;
-        Self::new(wire.action_id, wire.data, wire.reply_target_message_id)
-            .map_err(serde::de::Error::custom)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductInboundPayload {
     UserMessage(UserMessagePayload),
@@ -674,7 +509,7 @@ pub enum ProductInboundPayload {
 
 /// Adapter-produced parse result. It deliberately excludes host-trusted fields
 /// (adapter id, installation id, verified auth claim, and received_at).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParsedProductInbound {
     pub external_event_id: ExternalEventId,
     pub external_actor_ref: ExternalActorRef,

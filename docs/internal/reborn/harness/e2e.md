@@ -13,7 +13,7 @@ This document is the branch-local map for the dedicated Reborn E2E gate. Reborn 
 | Capability host invoke/resume/spawn | `crates/kernel/ironclaw_capabilities/tests/capability_host_*` |
 | Dispatcher adapter selection | `crates/kernel/ironclaw_capabilities/tests/runtime_dispatch_contract.rs`, `runtime_dispatch_event_contract.rs`, and `capability_host_dispatcher_integration.rs` (the former `ironclaw_dispatcher` crate was deleted as dead in WS0, PR #6942) |
 | WASM runtime lane | `crates/lanes/ironclaw_wasm/tests/wasm_dispatch_integration.rs` and `wasm_http_adapter_contract.rs` |
-| Script runtime lane | `crates/lanes/ironclaw_sandbox/tests/script_dispatch_integration.rs` and `script_http_adapter_contract.rs` |
+| Script runtime lane | `crates/lanes/ironclaw_sandbox/tests/script_dispatch_integration.rs` |
 | MCP runtime lane | `crates/lanes/ironclaw_mcp/tests/mcp_dispatch_integration.rs` and `mcp_adapter_contract.rs` |
 | Process lifecycle | `crates/kernel/ironclaw_processes/tests/process_dispatch_integration.rs` and process service/store contracts |
 | Network policy and host HTTP egress | `crates/substrates/ironclaw_network/tests/*` plus host-runtime HTTP egress tests |

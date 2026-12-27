@@ -3,17 +3,11 @@ import { test } from "vitest";
 
 import { summarizeActivity } from "./activity-summary";
 
-test("summarizeActivity: nested toolCalls surface failed and running status", () => {
+test("summarizeActivity: tools surface failed and running status", () => {
   const summary = summarizeActivity([
     { id: "r", role: "thinking", content: "checking" },
-    {
-      id: "g",
-      role: "assistant",
-      toolCalls: [
-        { id: "a", toolStatus: "error" },
-        { id: "b", toolStatus: "running" },
-      ],
-    },
+    { id: "a", role: "tool_activity", toolStatus: "error" },
+    { id: "b", role: "tool_activity", toolStatus: "running" },
   ]);
 
   assert.equal(summary.hasError, true);
@@ -22,14 +16,8 @@ test("summarizeActivity: nested toolCalls surface failed and running status", ()
 
 test("summarizeActivity: declined tools are neutral, not failed", () => {
   const summary = summarizeActivity([
-    {
-      id: "g",
-      role: "assistant",
-      toolCalls: [
-        { id: "a", toolStatus: "success" },
-        { id: "b", toolStatus: "declined" },
-      ],
-    },
+    { id: "a", role: "tool_activity", toolStatus: "success" },
+    { id: "b", role: "tool_activity", toolStatus: "declined" },
   ]);
 
   assert.equal(summary.hasError, false);
@@ -51,14 +39,8 @@ test("summarizeActivity: summary label uses the active translator", () => {
   const summary = summarizeActivity(
     [
       { id: "r", role: "thinking", content: "checking" },
-      {
-        id: "g",
-        role: "assistant",
-        toolCalls: [
-          { id: "a", toolStatus: "error" },
-          { id: "b", toolStatus: "success" },
-        ],
-      },
+      { id: "a", role: "tool_activity", toolStatus: "error" },
+      { id: "b", role: "tool_activity", toolStatus: "success" },
     ],
     t,
   );
@@ -81,14 +63,8 @@ test("summarizeActivity: count labels use plural keys above one", () => {
     [
       { id: "r1", role: "thinking", content: "checking" },
       { id: "r2", role: "thinking", content: "checking again" },
-      {
-        id: "g",
-        role: "assistant",
-        toolCalls: [
-          { id: "a", toolStatus: "error" },
-          { id: "b", toolStatus: "error" },
-        ],
-      },
+      { id: "a", role: "tool_activity", toolStatus: "error" },
+      { id: "b", role: "tool_activity", toolStatus: "error" },
     ],
     t,
   );

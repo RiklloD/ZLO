@@ -354,16 +354,7 @@ fn live_update_key_for_envelope(
             .ok_or(ProjectionStreamError::InvalidRequest {
                 reason: "projection live update is missing thread target",
             })?;
-    let target = match envelope {
-        ProductProjectionEnvelope::DeliveryStatus(_) => {
-            ProjectionTarget::DeliveryStatus { thread_id }
-        }
-        ProductProjectionEnvelope::ThreadSnapshot(_)
-        | ProductProjectionEnvelope::ThreadUpdates(_)
-        | ProductProjectionEnvelope::ThreadLiveUpdate(_)
-        | ProductProjectionEnvelope::Debug(_) => ProjectionTarget::Thread { thread_id },
-    };
-    Ok(scope_key(scope, &target))
+    Ok(scope_key(scope, &ProjectionTarget::Thread { thread_id }))
 }
 
 fn prune_inactive_senders(

@@ -20,11 +20,11 @@ build.
 
 ## Public surface
 
-- `ResourceGovernor` trait (`src/lib.rs`) with three impls:
-  `InMemoryResourceGovernor`, `PersistentResourceGovernor`, and
+- `ResourceGovernor` trait (`src/lib.rs`) with two impls:
+  `InMemoryResourceGovernor` and
   `FilesystemResourceGovernor` (`src/filesystem_governor.rs`, the one
   host-runtime wires); `ResourceGovernorStorePort` with
-  `JsonFileResourceGovernorStore` / `ResourceGovernorStore`
+  `ResourceGovernorStore`
   (`src/resource_store.rs`). Re-derive:
   `rg -n "pub (trait|struct) \w*Governor\w*" src/`.
 - `GovernorRuntimeBudget` (`src/lib.rs:46`) — implements host_api's

@@ -131,7 +131,7 @@ function MessageBubbleImpl({
   commands,
 }: MessageBubbleProps) {
   const t = useT();
-  const { role, content, images, attachments, generatedImages, isOptimistic, status, error, errorKey, toolCalls, timestamp, commandResult } = message;
+  const { role, content, attachments, isOptimistic, status, error, errorKey, timestamp, commandResult } = message;
   const isUser = role === CHAT_MESSAGE_ROLES.USER;
   const finalReplyState =
     role === CHAT_MESSAGE_ROLES.ASSISTANT &&
@@ -240,17 +240,8 @@ function MessageBubbleImpl({
     }
   }, [artifactDownloading, t, threadId]);
 
-  if (
-    role === CHAT_MESSAGE_ROLES.TOOL_ACTIVITY ||
-    (toolCalls && toolCalls.length > 0)
-  ) {
-    const activity = (toolCalls && toolCalls.length > 0)
-      ? {
-          id: message.id,
-          toolCalls,
-        }
-      : message;
-    return (<ToolActivity activity={activity} />);
+  if (role === CHAT_MESSAGE_ROLES.TOOL_ACTIVITY) {
+    return (<ToolActivity activity={message} />);
   }
 
   if (role === CHAT_MESSAGE_ROLES.THINKING) {
@@ -279,26 +270,6 @@ function MessageBubbleImpl({
       <React.Suspense fallback={null}>
         <CommandResult response={commandResult} commands={commands} />
       </React.Suspense>
-    );
-  }
-
-  if (role === CHAT_MESSAGE_ROLES.IMAGE) {
-    const imgs = generatedImages || [];
-    return (
-      <div className="flex">
-        <div className="flex flex-wrap gap-2">
-          {imgs.map((img, i) =>
-            img.data_url
-              ? (<img key={i} src={img.data_url} className="max-h-64 rounded-lg border border-iron-700 object-cover" alt={t("chat.generatedImageAlt")} />)
-              : (
-                  <div key={i} className="rounded-lg border border-iron-700 bg-iron-900/70 px-4 py-3 text-sm text-iron-200">
-                    <div>{t("chat.generatedImageUnavailable")}</div>
-                    {img.path && (<div className="mt-1 font-mono text-xs text-iron-300">{img.path}</div>)}
-                  </div>
-                )
-          )}
-        </div>
-      </div>
     );
   }
 
@@ -413,12 +384,6 @@ function MessageBubbleImpl({
               >
                 {t(steerLabelKey)}
               </span>
-            </div>
-          )}
-
-          {images && images.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-2">
-              {images.map((src, i) => (<img key={i} src={src} className="max-h-48 rounded-lg border border-iron-700 object-cover" alt={t("chat.messageAttachmentAlt")} />))}
             </div>
           )}
 

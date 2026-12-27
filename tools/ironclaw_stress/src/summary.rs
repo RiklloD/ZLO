@@ -95,7 +95,6 @@ pub(crate) fn summarize_user_turn_stages(
         tool_wait: summarize_stage(&stages, |stage| stage.tool_wait),
         append_tool_result: summarize_stage(&stages, |stage| stage.append_tool_result),
         append_tool_preview: summarize_stage(&stages, |stage| stage.append_tool_preview),
-        update_assistant_draft: summarize_stage(&stages, |stage| stage.update_assistant_draft),
         resource_reconcile: summarize_stage(&stages, |stage| stage.resource_reconcile),
         resource_release: summarize_stage(&stages, |stage| stage.resource_release),
     })
@@ -181,7 +180,6 @@ fn thread_store_write_duration(stage: &UserTurnStageDurations) -> Duration {
         stage.finalize_assistant,
         stage.append_tool_result,
         stage.append_tool_preview,
-        stage.update_assistant_draft,
     ])
 }
 

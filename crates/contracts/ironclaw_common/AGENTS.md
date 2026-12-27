@@ -20,7 +20,7 @@ primitives with persisted-compatibility guarantees*, and **no internal
 dependency**. The owned set is closed:
 
 - Validated identity newtypes (`CredentialName`, `ExtensionName`, `McpServerName`, `ExternalThreadId`) with their length constants and validation errors — `identity.rs`. This is the home of the documented `#[serde(transparent)]` + `from_trusted` persisted-compatibility exception.
-- Attachment helpers (`AttachmentKind`, `AttachmentRef`, `IncomingAttachment`, `normalize_mime_type`) — `attachment.rs` — and the format registry — `attachment_format.rs`.
+- Attachment helpers (`AttachmentKind`, `AttachmentRef`, `normalize_mime_type`) — `attachment.rs` — and the format registry — `attachment_format.rs`.
 - Base-dir/path resolution (`ironclaw_base_dir`, `compute_ironclaw_base_dir`) — `paths.rs`.
 - PKCE (`pkce.rs`) and hashing (`hashing.rs`) primitives.
 - Environment override helpers (`env_or_override`, `set_runtime_env`, `lock_env`) — `env_helpers.rs`.

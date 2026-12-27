@@ -51,9 +51,9 @@ use ironclaw_extension_host::extension_lifecycle::{
 };
 use ironclaw_extension_host::{
     ActiveExtensionPublisher, AvailableExtensionCatalog, ExtensionLifecycleManager,
-    ExtensionRemovalCleanupRegistry, boot_installation_records, build_generic_extension_host,
-    first_party_reserved_extension_ids, hosted_http_mcp_runtime,
-    product_extension_host_api_contract_registry, restore_extension_lifecycle_state,
+    boot_installation_records, build_generic_extension_host, first_party_reserved_extension_ids,
+    hosted_http_mcp_runtime, product_extension_host_api_contract_registry,
+    restore_extension_lifecycle_state,
 };
 use ironclaw_product_contracts::lifecycle_service::LifecycleProductContext;
 use ironclaw_product_contracts::package_lifecycle::{LifecyclePackageKind, LifecyclePackageRef};
@@ -375,7 +375,6 @@ instructions = "Open the fixture app and scan the code."
         resolved_manifest,
         source: ManifestSource::HostBundled,
         package,
-        cleanup_requirements: Vec::new(),
         surface_kinds: Vec::new(),
         channel_directions: None,
         channel_presentation: None,
@@ -596,8 +595,7 @@ async fn build_lifecycle_test_services_over_backing(
                 oauth_client_profiles,
             },
         },
-    )
-    .with_removal_cleanup_registry(Arc::new(ExtensionRemovalCleanupRegistry::empty()));
+    );
     let extension_management = Arc::new(extension_management);
     let mut first_party_registry = ironclaw_host_runtime::builtin_first_party_handlers(Arc::new(
         ironclaw_triggers::InMemoryTriggerRepository::default(),
