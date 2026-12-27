@@ -96,6 +96,27 @@ Add `--no-logs` to leave the log tails out, or `--force` to overwrite an existin
 
 It works when the backend will not start. See [Triage an Issue](/using/triage).
 
+### Hosted sessions
+
+| Command | What it does |
+| --- | --- |
+| `zlo hosted` | Use your signed-in Claude Code or Antigravity CLI to hand work to a hosted session. Every command requires `--acknowledge-upload`. |
+
+```bash
+zlo hosted claude start "Review the parser changes" --acknowledge-upload
+zlo hosted claude send session_01AbC "Check the tests too" --acknowledge-upload
+zlo hosted antigravity --project my-project --acknowledge-upload
+zlo hosted antigravity --conversation my-conversation --acknowledge-upload
+```
+
+Replace the example identifiers with your own. The provider may receive
+your prompt and workspace content. Use a terminal to start Claude Code or
+open Antigravity. Check progress and results in the provider's app.
+
+ZLO rejects API-key sign-ins. Antigravity reports the Google account but
+doesn't identify its plan. To stay within your subscription, disable extra
+usage and paid credits in your provider account before you start.
+
 ---
 
 ## Other Devices
@@ -255,6 +276,7 @@ zlo memory reembed
 | `zlo extension search <query>` | Search available extension packages |
 | `zlo extension install <name>` | Install an extension package |
 | `zlo extension remove <name>` | Remove an installed extension |
+| `zlo mcp` | Connect a stdio MCP client to the running ZLO backend. Use `zlo mcp install` to register it with Claude Code or Codex and `zlo mcp status` to check the connection. |
 | `zlo ironhub search [query]` | Search the signed IronHub catalog (aliases: `iron-hub`, `hub`) |
 | `zlo ironhub list` | List available IronHub tools or skills |
 | `zlo ironhub info <name>` | Show one IronHub catalog entry |

@@ -63,6 +63,8 @@ mod peer_tests;
 #[cfg(test)]
 mod peer_tools_tests;
 pub(crate) mod peer_workspace;
+pub mod placement;
+pub mod profile_reach;
 pub mod profile_runtime;
 pub mod profiles;
 mod recovery;

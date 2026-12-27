@@ -42,3 +42,16 @@ test "a legacy runtime alone is not the installed cli" {
     assert zlo.providers.catalog.listed([route("claude-cli-2", false, .None)], claude)
     assert !zlo.providers.catalog.listed([route("codex", false, .None)], claude)
 }
+
+test "a vendor's cloud is not the installed cli" {
+    let codex = cli("codex")
+    assert zlo.providers.catalog.known_cli("codex-cloud") is .None
+    assert !zlo.providers.catalog.listed([route("codex-cloud", true, .None)], codex)
+    assert zlo.providers.catalog.listed([route("codex-2", true, .None)], codex)
+    assert zlo.providers.catalog.display_name("codex-cloud") == "Codex cloud"
+    let agy = cli("antigravity")
+    assert zlo.providers.catalog.known_cli("antigravity-cloud") is .None && zlo.providers.catalog.known_cli("claude-cloud") is .None
+    assert !zlo.providers.catalog.listed([route("antigravity-cloud", true, .None)], agy)
+    assert zlo.providers.catalog.listed([route("antigravity", true, .None)], agy)
+    assert zlo.providers.catalog.display_name("claude-cloud") == "Claude cloud" && zlo.providers.catalog.display_name("antigravity-cloud") == "Antigravity cloud"
+}

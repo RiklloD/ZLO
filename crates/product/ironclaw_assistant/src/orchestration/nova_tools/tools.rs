@@ -89,6 +89,7 @@ enum What {
     Change,
     Search,
     State,
+    Place,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +165,16 @@ impl Garden<'_> {
                     profile_id: profile,
                 };
                 self.search(&computers, search, now).await
+            }
+            What::Place => {
+                let query = given(args.query);
+                if query.is_none() && profile.is_none() {
+                    return Err(missing("a query or a profile"));
+                }
+                let work = query.unwrap_or_default();
+                Ok(self
+                    .belongs(&computers, &work, profile.as_deref(), now)
+                    .await)
             }
         }
     }
@@ -457,6 +468,8 @@ fn since_ms(raw: &str, now: Millis) -> Result<Millis, Refusal> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartArgs {
+    #[serde(default)]
+    work: MissionWork,
     profile: Option<String>,
     new_profile: Option<NewArea>,
     goal: String,
@@ -508,6 +521,7 @@ impl Garden<'_> {
             _ => return Err(missing("either a profile or a new_profile")),
         };
         let op = NovaOp::Start {
+            work: args.work,
             profile_id: profile_id.clone(),
             prompt: prompt.clone(),
             goal: goal.clone(),
@@ -537,6 +551,30 @@ impl Garden<'_> {
         match started.thread_id {
             Some(id) => {
                 let place = opened.map(|name| format!("Opened {name}, which is new. "));
+                if let Some(route) = started.placement {
+                    let status = if route.queued {
+                        "Queued, waiting for capacity"
+                    } else {
+                        "Submitted"
+                    };
+                    let location = if route.cloud {
+                        "cloud checkout"
+                    } else {
+                        "local checkout"
+                    };
+                    // Without a model nobody here knows what it runs on.
+                    let model = match &route.model {
+                        Some(model) => format!("model {model}"),
+                        None => "on the model set there, not picked by ZLO".to_string(),
+                    };
+                    return Ok(format!(
+                        "{}{status} on {} [{}], {location}, runtime {}, {model}.",
+                        place.unwrap_or_default(),
+                        computer.label,
+                        computer.reference(&id),
+                        route.runtime,
+                    ));
+                }
                 Ok(format!(
                     "{}Started on {}: [{}]. It is working now.",
                     place.unwrap_or_default(),

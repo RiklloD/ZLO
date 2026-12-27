@@ -138,15 +138,22 @@ pub trait PluginHost: Send + Sync {
 /// Whether `settings` autoloads one plugin tool: picked in the tool list
 /// (or no list) and, for an MCP tool, its server is enabled (or no list).
 pub fn profile_autoloads(settings: &ProfileSettings, tool: &CapabilityDescriptor) -> bool {
+    let server = (tool.runtime == RuntimeKind::Mcp).then_some(tool.provider.as_str());
+    autoloads(settings, tool.id.as_str(), server)
+}
+
+/// [`profile_autoloads`] of tool `id`; `mcp_server` when it is one's.
+pub(super) fn autoloads(settings: &ProfileSettings, id: &str, mcp_server: Option<&str>) -> bool {
     let picked = settings
         .allowed_capabilities
         .as_ref()
-        .is_none_or(|ids| ids.iter().any(|id| id == tool.id.as_str()));
-    let server_on = tool.runtime != RuntimeKind::Mcp
-        || settings
+        .is_none_or(|ids| ids.iter().any(|picked| picked == id));
+    let server_on = mcp_server.is_none_or(|server| {
+        settings
             .enabled_mcp_servers
             .as_ref()
-            .is_none_or(|servers| servers.iter().any(|s| s == tool.provider.as_str()));
+            .is_none_or(|servers| servers.iter().any(|s| s == server))
+    });
     picked && server_on
 }
 

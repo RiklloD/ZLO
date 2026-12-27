@@ -4,7 +4,7 @@
 use crate::orchestration::ahead::DECIDED;
 use ironclaw_orchestrator::model::Millis;
 use ironclaw_product_contracts::mission::{
-    AttentionKind, CodeChange, MadeFile, WorkPlan, WorkPulse,
+    AttentionKind, CodeChange, MadeFile, MapProfile, WorkPlan, WorkPulse,
 };
 use sha2::{Digest, Sha256};
 
@@ -226,6 +226,14 @@ pub(super) fn slug(label: &str) -> String {
     } else {
         out.to_string()
     }
+}
+
+/// The folder a profile works in, by its last name; `None` for the one ZLO
+/// made for it, which says nothing.
+pub(super) fn folder_name(profile: &MapProfile) -> Option<String> {
+    let path = profile.folder.as_deref()?.trim_end_matches(['/', '\\']);
+    let name = path.rsplit(['/', '\\']).next()?;
+    (!name.is_empty() && name != profile.profile_id).then(|| line(name, 40))
 }
 
 /// What a profile is for, when nobody wrote it down: the first plain

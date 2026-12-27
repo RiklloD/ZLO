@@ -5,6 +5,7 @@
 //! status transitions are conditional `UPDATE … WHERE status …` so exactly
 //! one writer wins (terminal event vs cancel fallback vs reconcile).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, ThreadId, UserId};
@@ -529,17 +530,23 @@ impl Store {
         Ok(())
     }
 
-    /// Threads with a turn running now (load balancing).
-    pub async fn running_threads(&self) -> Result<u32> {
-        let n = self
-            .row(
-                "SELECT COUNT(*) FROM orch_threads WHERE turn_state = 'running'",
+    /// Running turns of each runtime that has any, read at one moment.
+    pub(crate) async fn running_by_runtime(&self) -> Result<HashMap<String, u32>> {
+        let rows = self
+            .rows(
+                "SELECT runtime_id, COUNT(*) FROM orch_threads
+                 WHERE turn_state = 'running' GROUP BY runtime_id",
                 vec![],
-                |r| Cols::new(r).int(),
+                |r| {
+                    let mut cols = Cols::new(r);
+                    Ok((cols.text()?, cols.int()?))
+                },
             )
-            .await?
-            .unwrap_or(0);
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(runtime, n)| (runtime, u32::try_from(n).unwrap_or(u32::MAX)))
+            .collect())
     }
 
     /// How many threads have a turn running on one of `runtimes`.

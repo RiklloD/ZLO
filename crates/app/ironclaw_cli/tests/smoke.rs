@@ -1107,6 +1107,7 @@ fn help_mentions_reborn_commands() {
     assert!(stdout.contains("extension"), "stdout: {stdout}");
     assert!(stdout.contains("memory"), "stdout: {stdout}");
     assert!(stdout.contains("mcp"), "stdout: {stdout}");
+    assert!(stdout.contains("hosted"), "stdout: {stdout}");
     assert!(stdout.contains("ironhub"), "stdout: {stdout}");
     assert!(stdout.contains("models"), "stdout: {stdout}");
     assert!(stdout.contains("onboard"), "stdout: {stdout}");

@@ -345,7 +345,7 @@ pub(crate) fn off_path_diagnostic(agent: &TriageAgent, found: &FoundAgent) -> Op
 
 /// The `PATH` for an agent found outside it: its folder first, so what it
 /// starts by name (itself, its helpers) is found too. `None` keeps ours.
-fn child_path(found: &FoundAgent, path: &OsStr) -> Option<std::ffi::OsString> {
+pub(crate) fn child_path(found: &FoundAgent, path: &OsStr) -> Option<std::ffi::OsString> {
     let dir = found.off_path_dir.as_ref()?;
     match std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(path))) {
         Ok(joined) => Some(joined),

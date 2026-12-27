@@ -744,8 +744,30 @@ pub enum MissionOrigin {
     Schedule,
 }
 
+/// A self-contained task that can use a remote checkout. The host alone
+/// decides placement. Missing hints and existing clients stay local.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionWork {
+    #[default]
+    Local,
+    Code,
+    Review,
+}
+
+/// The actual route on admission. A queued request has not started work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionPlacement {
+    pub runtime: String,
+    pub model: Option<String>,
+    pub cloud: bool,
+    pub queued: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionStartRequest {
+    #[serde(default)]
+    pub work: MissionWork,
     pub profile_id: String,
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -763,6 +785,8 @@ pub struct MissionStartRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionStartResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<MissionPlacement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     pub profile_id: String,

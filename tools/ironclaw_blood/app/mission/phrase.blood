@@ -9,7 +9,7 @@ pub fn refusal(f: zlo.client.Failure) -> str {
         .Config | .Decode => "ZLO's engine and this app don't understand each other. One of them needs an update."
         .Api => {
             // Written for people already: the engine took the call and said no in words.
-            if f.status == 200u16 { return sentence(f.message) }
+            if f.status == 200u16 || f.field == zlo.client.CLOUD_MESSAGE { return sentence(f.message) }
             match f.status {
                 401u16 | 403u16 => "ZLO's engine no longer accepts this app. Connect to it again in Settings."
                 404u16 | 410u16 => "That isn't there any more."

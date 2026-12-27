@@ -180,6 +180,7 @@ tracing-test = "0.2"
 url = "2"
 urlencoding = "2"
 uuid = "1"
+vt100 = "0.16.2"
 # WASM sandbox for untrusted tool execution.
 # Floor 47.0.4: minimum current major patch containing the fixes for the
 # Wasmtime advisories RUSTSEC-2026-0149, RUSTSEC-2026-0188,

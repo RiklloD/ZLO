@@ -1358,7 +1358,7 @@ impl Engine {
     /// This machine's headroom (CPU load, memory, running turns).
     pub async fn local_resources(&self) -> EnvironmentResources {
         let mut resources = crate::resources::probe().await;
-        resources.active_turns = self.store.running_threads().await.unwrap_or(0);
+        resources.active_turns = self.local_turns().await.unwrap_or(0);
         resources
     }
 

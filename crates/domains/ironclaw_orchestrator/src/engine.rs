@@ -812,6 +812,40 @@ impl Engine {
         }
         self.refuse_open_tools(&thread, &thread.runtime_id)?;
         let runtime = self.runtime(&thread.runtime_id)?;
+        // Hosted recovery resolves uncertainty locally. No automatic
+        // prompt is submitted to the provider after a restart.
+        let hosted = runtime.garden_policy().is_some();
+        let profile = if let Some(policy) = runtime.garden_policy()
+            && origin != TurnOrigin::AutoContinue
+        {
+            if (!theirs && origin != TurnOrigin::DelegatedBrief)
+                || unattended
+                || !files.is_empty()
+                || !declared_reads.is_empty()
+                || text.contains("[@")
+            {
+                return Err(OrchestratorError::request(
+                    "hosted_input",
+                    "Cloud projects accept self-contained messages only.",
+                ));
+            }
+            let Some(folder) = self
+                .hosted_folder(&thread, runtime.as_ref(), policy)
+                .await?
+            else {
+                return Ok(false);
+            };
+            // The host uses the folder to select an environment. Nothing
+            // from the local profile belongs in a cloud prompt.
+            Some(TurnProfile {
+                folder: Some(folder),
+                ..Default::default()
+            })
+        } else if hosted {
+            None
+        } else {
+            self.turn_profile(thread_id).await
+        };
         // Nova acts on the person's own word only: what the engine or another
         // agent sent it runs as if nobody were there.
         let unattended = unattended || (thread.host_tools_only() && !theirs);
@@ -820,26 +854,29 @@ impl Engine {
         if work_dir.is_some() && !runtime.supports_work_dir() {
             return Err(crate::worktree::runtime_refused(runtime.as_ref()));
         }
-        let profile = self.turn_profile(thread_id).await;
         // A merge is writing into the checkout this turn would work in.
         let cwd = work_dir
             .clone()
             .or_else(|| profile.as_ref().and_then(|p| p.folder.clone()))
             .or_else(|| runtime.default_work_dir());
-        if let Some(cwd) = &cwd
+        if !hosted
+            && let Some(cwd) = &cwd
             && self.checkout_reserved(cwd).await?
         {
             return Ok(false);
         }
         // A context compaction runs as its own turn; steers wait for it.
         let maintenance = is_maintenance_prompt(&text);
-        let goal = self
-            .store
-            .goal(thread_id)
-            .await?
-            .filter(|g| g.status == ironclaw_product_contracts::inbox::GoalStatus::Active)
-            .map(|g| g.objective);
-        let memory = memory.filter(|_| !maintenance);
+        let goal = if hosted {
+            None
+        } else {
+            self.store
+                .goal(thread_id)
+                .await?
+                .filter(|g| g.status == ironclaw_product_contracts::inbox::GoalStatus::Active)
+                .map(|g| g.objective)
+        };
+        let memory = memory.filter(|_| !maintenance && !hosted);
         let asked = text.clone();
         // A route switch left context for the next message (the previous
         // runtime's conversation): a turn the engine starts itself (a queue
@@ -847,7 +884,7 @@ impl Engine {
         // which the product surface handles before it gets here. Taken only
         // now, once nothing above can refuse the start; a compaction turn
         // leaves it for the next real one.
-        let text = if maintenance {
+        let text = if maintenance || hosted {
             text
         } else {
             match self.take_next_message_context(thread_id).await? {
@@ -880,9 +917,17 @@ impl Engine {
                     profile,
                     files,
                     work_dir,
-                    linked_machines: self.linked_machines_note().await,
-                    holds: self.rules_note(&thread).await,
-                    briefing: briefing.filter(|_| !maintenance),
+                    linked_machines: if hosted {
+                        None
+                    } else {
+                        self.linked_machines_note().await
+                    },
+                    holds: if hosted {
+                        None
+                    } else {
+                        self.rules_note(&thread).await
+                    },
+                    briefing: briefing.filter(|_| !maintenance && !hosted),
                 },
             )
             .await;
@@ -959,6 +1004,9 @@ impl Engine {
                 return None; // silent-ok: the turn's own admission reads the thread again
             }
         };
+        if self.is_hosted(&thread).unwrap_or(true) {
+            return None;
+        }
         self.turn_memory.recall(&thread, text, origin).await
     }
 

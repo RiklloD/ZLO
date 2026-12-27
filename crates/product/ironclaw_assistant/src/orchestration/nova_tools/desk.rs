@@ -49,8 +49,13 @@ pub(super) enum NovaOp {
     Change { project: String },
     /// [`SearchPage`], newest first.
     Search(Search),
+    /// [`super::routing::ReachPage`]: what new work of these profiles starts
+    /// with here.
+    Reach { profile_ids: Vec<String> },
     /// [`MissionStartResponse`].
     Start {
+        #[serde(default)]
+        work: MissionWork,
         profile_id: String,
         prompt: String,
         goal: String,
@@ -89,6 +94,7 @@ impl NovaOp {
             | Self::Project { .. }
             | Self::Change { .. }
             | Self::Search(_)
+            | Self::Reach { .. }
             | Self::Routines
             | Self::Start { .. } => true,
             // Words kept for later are words sent, and a start is a start. A
@@ -161,6 +167,8 @@ pub(super) struct NovaState {
     /// CPU in use, in percent.
     #[serde(default)]
     pub load: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<ironclaw_orchestrator::placement::GardenCapacity>,
     /// What the person said holds, for the other computer to keep to as
     /// well ([`super::kept::look_around`]). No page shows it to Nova.
     #[serde(default)]
@@ -428,11 +436,13 @@ impl<'a> Call<'a> {
             NovaOp::Project { project } => encode(self.project(&project).await?),
             NovaOp::Change { project } => encode(self.change(&project).await?),
             NovaOp::Search(search) => encode(self.search(search).await?),
+            NovaOp::Reach { profile_ids } => encode(self.reach(&profile_ids).await?),
             NovaOp::Start {
                 profile_id,
                 prompt,
                 goal,
-            } => self.start(profile_id, prompt, goal).await,
+                work,
+            } => self.start(profile_id, prompt, goal, work).await,
             NovaOp::Open(area) => encode(self.open(area).await?),
             NovaOp::Keep(change) => {
                 self.invoke("Keeping that", MISSION_KEEP_COMMAND_ID, change)

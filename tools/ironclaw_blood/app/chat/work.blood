@@ -247,6 +247,7 @@ pub fn status(t: zlo.client.orchestration.TaskView, now_ms: i64) -> str {
     if t.status is .Known(.WaitingChildren) && t.pending_children > 0 { return "Waiting for ${t.pending_children} subagent(s)" }
     if t.status is .Known(.Completed) { return "Finished" }
     if t.status is .Known(.Cancelled) { return "Stopped" }
+    if t.status is .Known(.Running) && zlo.client.orchestration.cloud_of(t.runtime) is .Some(cloud) { return "Running ${zlo.mission.engines.in_cloud(cloud)}" }
     t.status_label()
 }
 

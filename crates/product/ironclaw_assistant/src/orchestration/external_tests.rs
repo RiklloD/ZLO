@@ -1391,3 +1391,145 @@ async fn a_lagging_live_stream_replays_nothing_older_than_its_snapshot() {
         later.map(|f| f.map(|r| r.map(|r| r.events)))
     );
 }
+
+/// Garden through the real create → bind → submit path. A new cloud route
+/// stays out of the picker and cannot acquire local context on a follow-up.
+#[tokio::test]
+async fn garden_admits_a_cloud_review_once_and_protects_local_mentions() {
+    use super::mission_tests::{caller, invoke_cmd, query_map, scope, setup};
+    use ironclaw_orchestrator::model::{ProfileId, now_ms};
+    use ironclaw_orchestrator::placement::GardenPolicy;
+    use ironclaw_orchestrator::profiles::ProfileOwner;
+    use ironclaw_product_contracts::mission::{
+        MISSION_START_COMMAND_ID, MissionOrigin, MissionStartRequest, MissionStartResponse,
+        MissionWork,
+    };
+    use ironclaw_product_contracts::profiles::{ApprovalMode, ProfileSettings};
+
+    struct Hosted {
+        policy: GardenPolicy,
+        sent: std::sync::Mutex<Vec<(ThreadRecord, TurnInput)>>,
+    }
+    #[async_trait]
+    impl TurnRuntime for Hosted {
+        fn id(&self) -> RuntimeId {
+            RuntimeId::new("hosted").unwrap()
+        }
+        fn garden_policy(&self) -> Option<&GardenPolicy> {
+            Some(&self.policy)
+        }
+        fn garden_local_provider(&self) -> Option<&str> {
+            Some("claude-cli")
+        }
+        async fn garden_subscription(&self) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn capabilities(&self) -> RuntimeCapabilities {
+            RuntimeCapabilities::default()
+        }
+        async fn create_thread(&self, req: CreateThread) -> Result<CreatedThread, RuntimeError> {
+            SignedInCli.create_thread(req).await
+        }
+        async fn start_turn(
+            &self,
+            thread: &ThreadRecord,
+            input: TurnInput,
+        ) -> Result<TurnAdmission, RuntimeError> {
+            self.sent.lock().unwrap().push((thread.clone(), input));
+            Ok(TurnAdmission::Started {
+                run_id: Some("cloud-run".into()),
+            })
+        }
+        async fn steer(
+            &self,
+            _: &ThreadRecord,
+            _: &str,
+            _: SteerHow,
+        ) -> Result<SteerOutcome, RuntimeError> {
+            Err(RuntimeError::Unsupported("steer"))
+        }
+        async fn cancel(&self, _: &ThreadRecord, _: &str) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        async fn history(
+            &self,
+            _: &ThreadRecord,
+            _: usize,
+        ) -> Result<Vec<HistoryMessage>, RuntimeError> {
+            Ok(Vec::new())
+        }
+    }
+    let (dir, _db, engine, _catalog, _hints, surface) = setup().await;
+    let hosted=Arc::new(Hosted{
+        policy:serde_json::from_value(json!({"tenant_id":"t1","user_id":"u1","local_slots":1,"cloud_slots":1,
+            "profiles":[{"profile_id":"builder","root":dir.path(),"review_model":"claude-opus-5-5"}]})).unwrap(),
+        sent:Default::default()
+    });
+    engine.register_runtime(Arc::new(SignedInCli));
+    engine.register_runtime(hosted.clone());
+    let store = engine.store();
+    store
+        .create_profile(
+            &ProfileOwner::from(&scope()),
+            &ProfileId::new("builder").unwrap(),
+            &ProfileSettings {
+                display_name: "Builder".into(),
+                working_folder: Some(dir.path().to_str().unwrap().into()),
+                default_provider: Some("claude-cli".into()),
+                approval_mode: Some(ApprovalMode::FullAccess),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let busy = ThreadId::new("busy").unwrap();
+    engine.ensure_thread(&busy, &scope(), None).await.unwrap();
+    store
+        .set_turn_running(&busy, Some("local-run"), now_ms())
+        .await
+        .unwrap();
+    let req = MissionStartRequest {
+        work: MissionWork::Review,
+        prompt: "Review the pushed fix".into(),
+        profile_id: "builder".into(),
+        origin: MissionOrigin::Nova,
+        confirmed: true,
+        client_action_id: Some("start-review".into()),
+        ..Default::default()
+    };
+    let start = || async {
+        invoke_cmd::<_, MissionStartResponse>(&surface, MISSION_START_COMMAND_ID, &req).await
+    };
+    let first = start().await;
+    assert_eq!(first, start().await);
+    let placement = first.placement.unwrap();
+    assert!(placement.cloud && !placement.queued);
+    let id = first.thread_id.unwrap();
+    let map = query_map(&surface).await;
+    let project = map
+        .profiles
+        .iter()
+        .flat_map(|p| &p.projects)
+        .find(|p| p.project_id == id)
+        .unwrap();
+    assert_eq!(project.engine.runtime_id, "hosted");
+    assert_eq!(project.engine.model.as_deref(), Some("claude-opus-5-5"));
+    let refused=surface.invoke(caller(),ProductSurfaceInvokeRequest {
+        operation_id:CapabilityId::new(crate::reborn_services::SUBMIT_TURN_COMMAND_ID).unwrap(),
+        input:json!({"thread_id":id,"content":"Include [@notes](zlo://file/private)","client_action_id":"private"}),
+        activity_id:ActivityId::new()
+    }).await;
+    assert!(refused.is_err());
+    let sent = hosted.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    let input = &sent[0].1;
+    assert_eq!(input.text, req.prompt);
+    assert!(input.memory.is_none() && input.goal.is_none());
+    assert!(input.linked_machines.is_none() && input.holds.is_none());
+    assert!(
+        input
+            .profile
+            .as_ref()
+            .is_none_or(|p| p.soul.is_empty() && p.skills.is_none())
+    );
+}

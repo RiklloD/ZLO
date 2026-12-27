@@ -97,7 +97,7 @@ pub fn end(c: zlo.client.Client, id: str, parent: Option<str>) needs { zlo.clien
 fn since(s: zlo.State, a: zlo.mission.desk.crew.Agent) -> str { if a.since is .Some(at) { zlo.mission.words.since(at, s.wall_ms) } else { "" } }
 
 fn press(s: zlo.State, computer: str, a: zlo.mission.desk.crew.Agent, spoken: str) -> zlo.mission.desk.parts.Press {
-    zlo.mission.desk.parts.Press { spoken: spoken.clone(), send: msg(.Go { computer: computer.clone(), agent: a.clone() }), lit: zlo.mission.desk.parts.is_open(s, a.id) }
+    zlo.mission.desk.parts.Press { spoken: spoken.clone(), send: msg(.Go { computer: computer.clone(), agent: a.clone() }), tip: a.who.clone(), lit: zlo.mission.desk.parts.is_open(s, a.id) }
 }
 
 /// The end of a row's first line: how long, and under the pointer the way to stop it.
@@ -129,13 +129,19 @@ fn agent_row(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.missio
     let asks = a.sign is .Asks && !told
     let ink = if asks { zlo.mission.optics.orange(p) } else { p.muted }
     let set_in = a.depth.to_f32() * SET_IN
-    let x = zlo.mission.desk.parts.Press { set_in, ..press(s, computer, a, if doing.is_empty() { a.title.clone() } else { "${a.title}, $doing" }) }
+    let cloud: Option<zlo.client.orchestration.Cloud> = if asks || told { .None } else { a.cloud }
+    let spoken = if doing.is_empty() { a.title.clone() } else { "${a.title}, $doing" }
+    let x = zlo.mission.desk.parts.Press { set_in, ..press(s, computer, a, if cloud is .Some(c) { "$spoken, ${zlo.mission.engines.in_cloud(c)}" } else { spoken }) }
     v.stack("mc-agent-${a.id}", ui.Box { style: v.style(s.l.listed(ui.Style {})), h: .Hug }) { mut v =>
         zlo.mission.desk.parts.pressed(s, mut v, "row", x) { mut v =>
             zlo.mission.desk.parts.engine(s, mut v, a.engine, LOGO)
             zlo.mission.desk.parts.said(mut v) { mut v =>
                 zlo.mission.desk.parts.first(s, mut v, a.title, if a.depth == 0 { p.text } else { zlo.kit.mix(p.text, p.muted, 0.45) }) { mut v => end_of(s, mut v, computer, a) }
-                if !doing.is_empty() {
+                if cloud is .Some(c) {
+                    let words: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: zlo.mission.engines.cloud_name(c), ink: p.faint }]
+                    if !doing.is_empty() { words.push(zlo.mission.desk.parts.Said { words: doing, ink }) }
+                    zlo.mission.desk.parts.under(s, mut v, words)
+                } else if !doing.is_empty() {
                     if asks { zlo.mission.desk.parts.found(s, mut v, doing, ink, zlo.mission.desk.parts.room(s) - set_in - SET_IN, 2) } else { zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: doing, ink }]) }
                 }
             }
@@ -167,7 +173,12 @@ fn ended(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.de
         zlo.mission.desk.parts.engine(s, mut v, a.engine, LOGO, true)
         zlo.mission.desk.parts.said(mut v) { mut v =>
             zlo.mission.desk.parts.first(s, mut v, a.title, if a.sign is .News { p.text } else { p.muted }) { mut v => zlo.mission.desk.parts.time(s, mut v, since(s, a)) }
-            if a.sign is .Broken { zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: "Stopped on an error", ink: zlo.mission.optics.crimson(p) }]) }
+            if a.sign is .Broken {
+                let words: Vec<zlo.mission.desk.parts.Said> = []
+                if a.cloud is .Some(c) { words.push(zlo.mission.desk.parts.Said { words: zlo.mission.engines.cloud_name(c), ink: p.faint }) }
+                words.push(zlo.mission.desk.parts.Said { words: "Stopped on an error", ink: zlo.mission.optics.crimson(p) })
+                zlo.mission.desk.parts.under(s, mut v, words)
+            }
         }
     }
 }

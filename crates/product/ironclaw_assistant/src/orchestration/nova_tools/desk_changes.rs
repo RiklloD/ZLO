@@ -113,11 +113,13 @@ impl Call<'_> {
         profile_id: String,
         prompt: String,
         goal: String,
+        work: MissionWork,
     ) -> Result<Value> {
         self.invoke(
             "Starting it",
             MISSION_START_COMMAND_ID,
             MissionStartRequest {
+                work,
                 profile_id,
                 prompt,
                 goal: Some(goal),

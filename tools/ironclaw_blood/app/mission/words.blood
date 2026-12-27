@@ -6,6 +6,7 @@
 namespace zlo.mission.words
 
 priv const MINUTE: i64 = 60_000
+priv const NOT_YET: str = "Not started yet"
 
 fn minutes_since(since_ms: i64, now_ms: i64) -> i64 { std.num.max<i64>(now_ms.saturating_sub(since_ms) / MINUTE, 0) }
 
@@ -46,7 +47,7 @@ pub fn task_standing(t: zlo.client.mission.MapTask, raised: Option<i64>, now: i6
     let state = zlo.mission.model.task_state(t)
     let last = t.last_activity_at
     let said = match state {
-        .Queued => if away(t.runs_on) { heard_of(last, now) } else { "Not started yet" }
+        .Queued => if away(t.runs_on) { heard_of(last, now) } else { NOT_YET }
         .Working => for_since("Working", t.working_since, now)
         .NeedsYou => for_since("Waiting on you", raised, now)
         .Limited => "Waiting for the provider"
@@ -72,11 +73,11 @@ pub fn project_standing(p: zlo.client.mission.MapProject, sign: zlo.mission.sky.
         .Broken => "Stopped on an error ${span(last, now)} ago"
         .Working => for_since("Working", first_start(p), now)
         .News => "Finished ${span(last, now)} ago"
-        .Still => match state {
+        .Still => if zlo.mission.engines.waits_for_cloud(p) { NOT_YET } else { match state {
             .CompleteRead | .CompleteUnread => "Finished ${span(last, now)} ago"
             .Parked => "Idle for ${span(last, now)}"
             _ => if away(p.runs_on) { heard_of(last, now) } else { "Nothing is running" }
-        }
+        } }
     }
     Standing { said, sign }
 }
@@ -226,7 +227,7 @@ pub fn task_line(map: zlo.client.mission.MissionMap, t: zlo.client.mission.MapTa
         .Limited | .Broken => .Some(task_state_label(state))
         .Queued | .Done => .None
     }
-    on(move line, t.runs_on)
+    on(move line, t.runs_on, zlo.mission.engines.task_cloud(t))
 }
 
 /// The line under a project's name.
@@ -243,16 +244,18 @@ pub fn project_line(map: zlo.client.mission.MissionMap, p: zlo.client.mission.Ma
             .Some(if said.is_empty() { "New result" } else { said })
         }
         .Working => .Some(working(zlo.mission.sky.far_of(p), live_verb(p), first_start(p), project_snag(p, now), now))
-        .Still => if zlo.mission.model.project_state(p) is .Parked { .Some("Idle") } else if p.outcome is .Some(o) { filled(brief(o)) } else { .None }
+        .Still => if zlo.mission.engines.waits_for_cloud(p) { .Some(NOT_YET) } else if zlo.mission.model.project_state(p) is .Parked { .Some("Idle") } else if p.outcome is .Some(o) { filled(brief(o)) } else { .None }
     }
-    on(move line, p.runs_on)
+    on(move line, p.runs_on, if sign is .Working { zlo.mission.engines.project_cloud(p) } else { .None })
 }
 
 /// Work on a linked computer says where it runs, and before anything else that the computer is
-/// away: what is known of it is from before.
-fn on(move line: Option<str>, computer: Option<zlo.client.mission.MapEnvironment>) -> Option<str> {
+/// away: what is known of it is from before. What runs in a cloud says which, also when a linked
+/// computer sent it there, and says it first: the end of a line is what a narrow place cuts.
+fn on(move line: Option<str>, computer: Option<zlo.client.mission.MapEnvironment>, cloud: Option<str>) -> Option<str> {
+    if computer is .Some(c) { if !c.reachable { return .Some("${c.label} is away") } }
+    if cloud is .Some(name) { if line is .Some(words) { return .Some("$name · $words") } }
     let .Some(c) = computer else { return line }
-    if !c.reachable { return .Some("${c.label} is away") }
     if line is .Some(words) { .Some("$words · on ${c.label}") } else { .Some("On ${c.label}") }
 }
 

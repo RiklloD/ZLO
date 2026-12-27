@@ -1,0 +1,234 @@
+/// Who does a piece of work, and where: on the computer in use, on a linked one, or in a vendor's cloud.
+namespace zlo.mission.engines_tests
+
+fn engine(runtime: str, provider: str, model: str) -> zlo.client.inbox.InboxEngine {
+    zlo.client.inbox.InboxEngine { runtime_id: runtime.clone(), provider: if provider.is_empty() { .None } else { .Some(provider.clone()) }, model: if model.is_empty() { .None } else { .Some(model.clone()) } }
+}
+fn cloud() -> zlo.client.inbox.InboxEngine { engine("codex-cloud", "", "gpt-6.1-sol") }
+fn fedora(reachable: bool) -> Option<zlo.client.mission.MapEnvironment> { .Some(zlo.client.mission.MapEnvironment { environment_id: "fedora", label: "Fedora", reachable }) }
+
+/// The day with nothing asked, ZLO's `zlo-layout` handed to the Codex cloud and its `zlo-feed` to Fedora.
+fn spread() -> zlo.client.mission.MissionMap {
+    let map = zlo.mission.driving.calm()
+    for f in mut map.profiles { for p in mut f.projects { for t in mut p.tasks {
+        if t.thread_id == "zlo-layout" { t.engine = cloud() }
+        if t.thread_id == "zlo-feed" { t.runs_on = fedora(true) }
+    } } }
+    map
+}
+
+test "an engine is said by its program and its model, and nothing is made up" {
+    assert zlo.mission.engines.who(engine("claude-cli-2", "anthropic", "claude-opus-5-5")) == "Claude Code · Claude Opus 5.5"
+    assert zlo.mission.engines.who(engine("codex", "", "default")) == "Codex CLI"
+    assert zlo.mission.engines.who(cloud()) == "Codex · GPT 6.1 Sol"
+    assert zlo.mission.engines.who(engine("codex-cloud", "", "")) == "Codex"
+    // ZLO's own loop is said by the provider it runs on.
+    assert zlo.mission.engines.who(engine("ironclaw", "openrouter", "deepseek/deepseek-v4")) == "OpenRouter · Deepseek V4"
+    assert zlo.mission.engines.who(engine("ironclaw", "", "")) == "ZLO"
+    // Another computer chose, and has not said what; or nobody said.
+    assert zlo.mission.engines.who(engine("peer", "", "")) == ""
+    assert zlo.mission.engines.who(engine("", "", "")) == ""
+}
+
+test "each vendor's cloud is its own, and no program on a computer is one" {
+    assert zlo.mission.engines.cloud(cloud()) is .Some(.Codex)
+    assert zlo.mission.engines.cloud(engine("claude-cloud", "", "")) is .Some(.Claude)
+    assert zlo.mission.engines.cloud(engine("antigravity-cloud", "", "")) is .Some(.Antigravity)
+    assert zlo.mission.engines.who(engine("claude-cloud", "", "claude-opus-5-5")) == "Claude Code · Claude Opus 5.5"
+    assert zlo.mission.engines.who(engine("antigravity-cloud", "", "default")) == "Antigravity"
+    for id in ["codex", "codex-2", "claude-cli", "claude-cli-2", "antigravity", "antigravity-2", "ironclaw", "peer", ""] { assert !zlo.mission.engines.hosted(engine(id, "openai_codex", "gpt-6.1-sol")) }
+}
+
+test "a line in the garden says the cloud as it says a linked computer, and only while it is there" {
+    let map = spread()
+    let now = zlo.scenes.data.NOW
+    let seen: u64 = 0
+    for f in map.profiles { for p in f.projects { for t in p.tasks {
+        let line = zlo.mission.words.task_line(map, t, now) ?? ""
+        if t.thread_id == "zlo-layout" {
+            seen += 1
+            assert line == "Codex cloud · Running cargo test"
+            let over = zlo.client.mission.MapTask { state: .Known(.NewResult), outcome: .Some("All green."), ..t.clone() }
+            assert zlo.mission.words.task_line(map, over, now) == .Some("All green.")
+            let queued = zlo.client.mission.MapTask { state: .Known(.Queued), ..t.clone() }
+            assert zlo.mission.words.task_line(map, queued, now) is .None
+            // Fedora sent it there and went away: what is known of it is from before.
+            let lost = zlo.client.mission.MapTask { runs_on: fedora(false), ..t.clone() }
+            assert zlo.mission.words.task_line(map, lost, now) == .Some("Fedora is away")
+            let sent = zlo.client.mission.MapTask { runs_on: fedora(true), ..t.clone() }
+            assert zlo.mission.words.task_line(map, sent, now) == .Some("Codex cloud · Running cargo test")
+        }
+        if t.thread_id == "zlo-feed" { seen += 1; assert line == "Reading 3 files · on Fedora" }
+        if t.thread_id == "mob-push" { seen += 1; assert !line.contains(" · on ") && !line.contains("cloud") }
+    } } }
+    assert seen == 3
+}
+
+fn project(map: zlo.client.mission.MissionMap, id: str) -> zlo.client.mission.MapProject {
+    for f in map.profiles { for p in f.projects { if p.project_id == id { return p.clone() } } }
+    zlo.scenes.data.project("none", "None", .Parked, [])
+}
+
+test "a project is in the cloud when all that works in it is" {
+    let map = spread()
+    let now = zlo.scenes.data.NOW
+    let all = project(map, "zlo-map")
+    assert all.tasks.len() == 2
+    assert !(zlo.mission.words.project_line(map, all, .Working, now) ?? "").contains("cloud")
+    for t in mut all.tasks { t.engine = cloud(); t.runs_on = .None }
+    assert (zlo.mission.words.project_line(map, all, .Working, now) ?? "").starts_with("Codex cloud · ")
+    // Its own agent works here.
+    all.working_since = .Some(now)
+    assert !(zlo.mission.words.project_line(map, all, .Working, now) ?? "").contains("cloud")
+}
+
+test "a planet at work says where its agents are" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(spread())
+        s.computers.here_name = "Studio"
+        assert zlo.mission.engines.at_work(s, "zlo") == .Some("At work: one on Studio, one in the Codex cloud, one on Fedora.")
+        // Alone, it is said who.
+        assert zlo.mission.engines.at_work(s, "mobile") == .Some("Claude Code · Claude Opus 5.5 is at work on Studio.")
+        assert zlo.mission.engines.at_work(s, "homelab") is .None
+        zlo.mission.focus_profile(mut s, "zlo")
+        let .Some(x) = zlo.mission.rest.introduction(s) else { assert false; return }
+        assert x.under.contains("one in the Codex cloud, one on Fedora.")
+        // A computer that went away is not said to be at work, nor a project the engine has not listed yet.
+        let map = spread()
+        for f in mut map.profiles { for p in mut f.projects { p.runs_on = fedora(false); for t in mut p.tasks { t.runs_on = fedora(false) } } }
+        zlo.mission.set_map(mut s, move map)
+        let _ = s.mission.store.add_planning("zlo", "Just asked for", s.wall_ms)
+        assert zlo.mission.engines.at_work(s, "zlo") is .None
+    }
+}
+
+fn line_of(mut s: zlo.State, thread: str) -> str {
+    zlo.mission.open_node(mut s, .Task(thread.clone()))
+    let .Some(x) = s.mission.sheet.open else { return "no sheet" }
+    zlo.mission.sheet.facts(s, x).runs
+}
+
+test "a sheet says who is on it and where" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(spread())
+        s.computers.here_name = "Studio"
+        assert line_of(mut s, "zlo-layout") == "Codex · GPT 6.1 Sol, in the Codex cloud"
+        assert line_of(mut s, "mob-push") == "Claude Code · Claude Opus 5.5, on Studio"
+        // The line above it says the linked computer already.
+        assert line_of(mut s, "zlo-feed") == "Claude Code · Claude Opus 5.5"
+        zlo.mission.open_node(mut s, .Task("zlo-layout"))
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        assert zlo.hand.shows(w, "Codex · GPT 6.1 Sol, in the Codex cloud")
+    }
+}
+
+test "the list of agents marks the hosted one and leaves the linked computer its section" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(spread())
+        let found: u64 = 0
+        for c in zlo.mission.desk.crew.all(s) { for a in c.at_work {
+            if a.id == "zlo-layout" { found += 1; assert a.cloud is .Some(.Codex) && a.who == "Codex · GPT 6.1 Sol" }
+            if a.id == "zlo-feed" { found += 1; assert a.cloud is .None && c.label == "Fedora" }
+        } }
+        assert found == 2
+    }
+}
+
+/// Its first turn waits for a free slot: the engine calls such a project read, and nothing of it was ever done.
+test "work the cloud has no room for yet is not said to be finished" {
+    let map = spread()
+    let now = zlo.scenes.data.NOW
+    let waits = zlo.client.mission.MapProject { engine: cloud(), ..zlo.scenes.data.project("p", "Port the parser", .CompleteRead, []) }
+    assert zlo.mission.words.project_standing(waits, .Still, .None, now).said == "Not started yet"
+    assert zlo.mission.words.project_line(map, waits, .Still, now) == .Some("Not started yet")
+    let over = zlo.client.mission.MapProject { last_ended_at: .Some(now), outcome: .Some("All green."), ..waits.clone() }
+    assert zlo.mission.words.project_standing(over, .Still, .None, now).said.starts_with("Finished")
+    assert zlo.mission.words.project_line(map, over, .Still, now) == .Some("All green.")
+    // Of any other the engine's word stands.
+    assert zlo.mission.words.project_standing(zlo.scenes.data.project("q", "Local", .CompleteRead, []), .Still, .None, now).said.starts_with("Finished")
+}
+
+test "a file for work in the cloud is turned down in words" {
+    let f = zlo.client.Failure.from_status(400u16, "{\"error\":\"invalid_request\",\"kind\":\"validation\",\"field\":\"cloud_message\",\"validation_code\":\"invalid_value\"}")
+    assert f.message == "Work in the cloud takes words only. Send it without files or mentions."
+    assert zlo.mission.phrase.refusal(f) == f.message
+}
+
+/// `map` with ZLO's `zlo-layout` as `change` leaves it, in the cloud `runtime`.
+fn with_layout(runtime: str, state: zlo.client.mission.MapTaskState, outcome: str, source: zlo.client.mission.OutcomeSource) -> zlo.client.mission.MissionMap {
+    let map = spread()
+    for f in mut map.profiles { for p in mut f.projects { for t in mut p.tasks {
+        if t.thread_id != "zlo-layout" { continue }
+        t.engine = engine(runtime, "", "")
+        t.state = .Known(state)
+        t.outcome = if outcome.is_empty() { .None } else { .Some(outcome.clone()) }
+        t.outcome_source = .Some(.Known(source))
+    } } }
+    map
+}
+
+fn facts_of(move map: zlo.client.mission.MissionMap) -> zlo.mission.sheet.Facts needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(move map)
+    zlo.mission.open_node(mut s, .Task("zlo-layout"))
+    let .Some(x) = s.mission.sheet.open else { return zlo.mission.sheet.Facts {} }
+    zlo.mission.sheet.facts(s, x)
+}
+
+test "work in several clouds is told apart" {
+    provide { std.sys.Random.Fixed } {
+        let now = zlo.scenes.data.NOW
+        let map = spread()
+        for f in mut map.profiles { for p in mut f.projects { for t in mut p.tasks {
+            if t.thread_id == "zlo-layout" { t.engine = engine("claude-cloud", "", "") }
+            if t.thread_id == "zlo-feed" { t.engine = engine("antigravity-cloud", "", ""); t.runs_on = .None }
+        } } }
+        let all = project(map, "zlo-map")
+        for t in all.tasks {
+            let line = zlo.mission.words.task_line(map, t, now) ?? ""
+            assert line.starts_with(if t.thread_id == "zlo-layout" { "Claude cloud · " } else { "Antigravity cloud · " })
+        }
+        assert (zlo.mission.words.project_line(map, all, .Working, now) ?? "").starts_with("Cloud · ")
+        let s = zlo.mission.driving.garden(move map)
+        s.computers.here_name = "Studio"
+        let said = zlo.mission.engines.at_work(s, "zlo") ?? ""
+        assert said.contains("one in the Claude cloud") && said.contains("one in the Antigravity cloud") && !said.contains("Codex")
+    }
+}
+
+test "a sheet says where work in each cloud can be taken over" {
+    provide { std.sys.Random.Fixed } {
+        for (runtime, door) in [("codex-cloud", "open its thread in Codex"), ("claude-cloud", "open its session at claude.ai/code"), ("antigravity-cloud", "open its conversation in Antigravity")] {
+            assert facts_of(with_layout(runtime, .Working, "", .Excerpt)).cloud == "To look at it or take over, $door."
+            let over = facts_of(with_layout(runtime, .NewResult, "All green.", .Excerpt)).cloud
+            assert over.starts_with("ZLO has not checked this result.") && over.contains("not in the folder here") && over.ends_with("$door.")
+            // The engine's reason is told whole, and the way to go on beside it.
+            let why = "ZLO lost sight of this run before its end. Session session_01AbC may still be running or may have finished. ${std.text.join(["Word" for _ in 0u64..60], " ")}."
+            let lost = facts_of(with_layout(runtime, .Broken, why, .Error))
+            assert lost.outcome == why && lost.cloud == "Before you send it on, $door."
+            assert facts_of(with_layout(runtime, .Broken, "", .Error)).cloud.starts_with("It may still be running in the ")
+            // Put aside by the person, it did not end well for that.
+            assert facts_of(with_layout(runtime, .Done, why, .Error)).cloud == lost.cloud
+            // Nothing is there to be taken over.
+            assert facts_of(with_layout(runtime, .Queued, "", .Excerpt)).cloud == ""
+            assert facts_of(with_layout(runtime, .Broken, "Nothing was sent: it is signed out.", .Error)).cloud == ""
+        }
+        assert facts_of(with_layout("claude-cli", .Working, "", .Excerpt)).cloud == ""
+    }
+}
+
+test "a run lost in a cloud is sent on only by a press meant for it" {
+    provide { std.sys.Random.Fixed } {
+        let map = zlo.scenes.data.lost_in_cloud()
+        let n = map.attention.len() - 1
+        let item = map.attention[n].clone()
+        let s = zlo.mission.driving.garden(move map)
+        assert zlo.mission.queue.enter_choice(item) == .Some("continue")
+        let all = zlo.mission.queue.answers(s, [item.clone()])
+        assert [a.label.clone() for a in all] == ["Retry", "Inspect"] && !all.any({ a => a.default })
+        zlo.mission.open_node(mut s, .Task("zlo-layout"))
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        assert zlo.hand.shows(w, "Before you send it on, open its session at claude.ai/code.")
+    }
+}

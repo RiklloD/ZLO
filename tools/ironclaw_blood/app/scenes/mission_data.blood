@@ -205,6 +205,34 @@ pub fn under_way() -> zlo.client.mission.MissionMap {
     out
 }
 
+/// The same with one task in the cloud `runtime` and one on a linked computer.
+pub fn in_cloud(runtime: str = "codex-cloud", model: str = "gpt-6.1-sol") -> zlo.client.mission.MissionMap {
+    let out = under_way()
+    for f in mut out.profiles { for p in mut f.projects { for t in mut p.tasks {
+        if t.thread_id == "zlo-layout" { t.engine = zlo.client.inbox.InboxEngine { runtime_id: runtime.clone(), model: if model.is_empty() { .None } else { .Some(model.clone()) } } }
+        if t.thread_id == "zlo-feed" { t.runs_on = .Some(zlo.client.mission.MapEnvironment { environment_id: "env-fedora", label: "fedora" }) }
+    } } }
+    out
+}
+
+/// The same with that task lost from sight in the Claude cloud.
+pub fn lost_in_cloud() -> zlo.client.mission.MissionMap {
+    let out = in_cloud("claude-cloud", "claude-opus-5-5")
+    for i in 0..out.profiles.len() { for j in 0..out.profiles[i].projects.len() { for k in 0..out.profiles[i].projects[j].tasks.len() {
+        if out.profiles[i].projects[j].tasks[k].thread_id != "zlo-layout" { continue }
+        let t = out.profiles[i].projects[j].tasks[k].clone()
+        t.state = .Known(.Broken)
+        t.working_since = .None
+        t.live_verb = .None
+        t.outcome = .Some("ZLO lost sight of this Claude cloud run before its end. Session session_01AbC may still be running or may have finished.")
+        t.outcome_source = .Some(.Known(.Error))
+        let p = out.profiles[i].projects[j].clone()
+        out.attention.push(stop(out.profiles[i].profile_id, p.project_id, p.title, t))
+        out.profiles[i].projects[j].tasks[k] = t
+    } } }
+    out
+}
+
 /// The same with two that may hang: one is silent, one goes in circles.
 pub fn hanging() -> zlo.client.mission.MissionMap {
     let out = under_way()

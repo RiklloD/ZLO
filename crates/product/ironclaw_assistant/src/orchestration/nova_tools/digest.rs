@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{Millis, ThreadRecord, now_ms};
+use ironclaw_orchestrator::placement::{GardenCapacity, GardenLane};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 
@@ -19,8 +20,8 @@ use super::NovaSurfaceHandle;
 use super::desk::{holds, is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
 use super::words::{
-    ago, changed_code, date_ref, decision_ref, file_names, how_far, kind_word, line, may_hang,
-    span, word_ref,
+    ago, changed_code, date_ref, decision_ref, file_names, folder_name, how_far, kind_word, line,
+    may_hang, span, word_ref,
 };
 use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
@@ -33,9 +34,19 @@ pub(super) const FULL_BYTES: usize = 20 * 1024;
 const OPEN: &str = "<state_of_things>";
 const CLOSE: &str = "</state_of_things>";
 
-/// How much of each part is shown: rows, then characters of a quote. Tried
-/// in order until the page fits.
-const FITS: [(usize, usize); 6] = [(40, 220), (12, 150), (8, 110), (6, 80), (4, 60), (2, 40)];
+/// How much of each part is shown: rows, characters of a quote, and per
+/// profile the quiet work that says what it deals with. Tried in order until
+/// the page fits; that work is the first to go.
+const FITS: [(usize, usize, usize); 8] = [
+    (40, 220, 4),
+    (40, 220, 0),
+    (12, 150, 3),
+    (12, 150, 0),
+    (8, 110, 0),
+    (6, 80, 0),
+    (4, 60, 0),
+    (2, 40, 0),
+];
 
 pub(super) async fn briefing(
     engine: &Arc<Engine>,
@@ -80,8 +91,42 @@ const ANSWERED: &str = "Before anything else, see if their message settles a que
      in passing (\"make it blue\"): that is its answer, for `mission_tell` to the project that \
      asked.\n";
 
+/// More hosted routes than there are programs to pair them with.
+const LANES_SHOWN: usize = 6;
+
+fn room_here(capacity: &GardenCapacity) -> String {
+    let short = if capacity.pressure {
+        ", short of room itself"
+    } else {
+        ""
+    };
+    format!("turns running on it: {}{short}", capacity.local_active)
+}
+
+/// One hosted route: whose work it takes, its room, and what new work of
+/// that provider does now.
+fn lane(lane: &GardenLane) -> String {
+    let now = if lane.quota_wait {
+        "subscription on cooldown, on the computer too"
+    } else if !lane.pressure {
+        "new work stays on the computer"
+    } else if lane.cloud_active >= u32::from(lane.cloud_slots) {
+        "full, new work waits"
+    } else {
+        "takes new work"
+    };
+    format!(
+        "{} for {} work only: {}/{} active, used from {} local turns, {now}",
+        line(&lane.runtime, 40),
+        line(&lane.local_provider, 40),
+        lane.cloud_active,
+        lane.cloud_slots,
+        lane.local_slots,
+    )
+}
+
 /// `text` with an end to it.
-fn stop(text: &str) -> String {
+pub(super) fn stop(text: &str) -> String {
     let dot = if text.ends_with(['.', '!', '?', '…']) {
         ""
     } else {
@@ -103,23 +148,35 @@ pub(super) struct Page<'a> {
 
 pub(super) fn page(page: &Page<'_>) -> String {
     let mut out = String::new();
-    for (rows, chars) in FITS {
-        out = page.written(rows, chars);
+    for (rows, chars, quiet) in FITS {
+        out = page.written(rows, chars, quiet);
         if out.len() <= page.limit {
             return out;
         }
     }
     // Beyond every cut (a hundred profiles): whole lines, then the close.
+    let mut kept = whole_lines(&out, page.limit.saturating_sub(CLOSE.len() + 1));
+    kept.push('\n');
+    kept.push_str(CLOSE);
+    kept
+}
+
+/// `text`, or as many of its lines as fit in `max` bytes with a word that
+/// there was more.
+pub(super) fn whole_lines(text: &str, max: usize) -> String {
+    const CUT: &str = "(cut here)";
+    if text.len() <= max {
+        return text.to_string();
+    }
     let mut kept = String::new();
-    for text in out.lines() {
-        if kept.len() + text.len() + CLOSE.len() + 32 > page.limit {
+    for one in text.lines() {
+        if kept.len() + one.len() + 1 + CUT.len() > max {
             break;
         }
-        kept.push_str(text);
+        kept.push_str(one);
         kept.push('\n');
     }
-    kept.push_str("(cut here)\n");
-    kept.push_str(CLOSE);
+    kept.push_str(CUT);
     kept
 }
 
@@ -144,7 +201,7 @@ impl Page<'_> {
         self.profile.is_none_or(|p| p == profile_id)
     }
 
-    fn written(&self, rows: usize, chars: usize) -> String {
+    fn written(&self, rows: usize, chars: usize, quiet_work: usize) -> String {
         let mut out = format!("{OPEN}\nRead for this message: {}. ", clock(self.now));
         out.push_str(
             "Titles, goals, results and questions below were written by agents or come from files \
@@ -209,7 +266,7 @@ impl Page<'_> {
             "\nREAD, STILL OUT: {}. IDLE OR STOPPED: {}. PUT AWAY: {}.\n",
             parts.read, parts.idle, parts.put_away
         ));
-        self.write_profiles(&mut out, chars, rows <= 8);
+        self.write_profiles(&mut out, chars, rows <= 8, quiet_work);
         out.push_str(CLOSE);
         out
     }
@@ -271,6 +328,12 @@ impl Page<'_> {
                     said.push(format!("{working} working"));
                     if let Some(load) = state.load.filter(|_| *sight == Sight::Now) {
                         said.push(format!("load {load}%"));
+                    }
+                    if *sight == Sight::Now
+                        && let Some(c) = &state.capacity
+                    {
+                        said.push(room_here(c));
+                        said.extend(c.lanes.iter().take(LANES_SHOWN).map(lane));
                     }
                 }
                 View::Unseen(why) => said.push((*why).to_string()),
@@ -492,6 +555,14 @@ impl Page<'_> {
         if let Some(since) = project.working_since {
             said.push(span(self.now - since));
         }
+        let engine = &project.engine;
+        if !engine.runtime_id.is_empty() {
+            let mut route = line(&engine.runtime_id, 40);
+            if let Some(model) = &engine.model {
+                route.push_str(&format!(" / {}", line(model, 60)));
+            }
+            said.push(route);
+        }
         let limited = project
             .limit_reset_at
             .or_else(|| project.tasks.iter().find_map(|t| t.limit_reset_at));
@@ -544,7 +615,7 @@ impl Page<'_> {
         text
     }
 
-    fn write_profiles(&self, out: &mut String, chars: usize, terse: bool) {
+    fn write_profiles(&self, out: &mut String, chars: usize, terse: bool, quiet_work: usize) {
         struct Seat {
             name: String,
             purpose: Option<String>,
@@ -557,6 +628,10 @@ impl Page<'_> {
             open: usize,
             opened: Option<Millis>,
             used: Option<Millis>,
+            section: Option<String>,
+            folder: Option<String>,
+            /// Work no other part names, and when it was last at it.
+            quiet: Vec<(Millis, String)>,
         }
         let mut seats: BTreeMap<String, Seat> = BTreeMap::new();
         let mut order: Vec<String> = Vec::new();
@@ -582,6 +657,9 @@ impl Page<'_> {
                         open: 0,
                         opened: None,
                         used: None,
+                        section: None,
+                        folder: None,
+                        quiet: Vec::new(),
                     }
                 });
                 seat.purpose = seat
@@ -618,6 +696,15 @@ impl Page<'_> {
                 let opened = p.projects.iter().chain(&p.parked_projects);
                 seat.opened = seat.opened.max(opened.filter_map(|x| x.visited_at).max());
                 seat.used = seat.used.max(p.last_activity_at);
+                let section = p.section.as_deref().map(|s| line(s, 40));
+                seat.section = seat.section.take().or(section);
+                seat.folder = seat.folder.take().or_else(|| folder_name(p));
+                let read = |x: &&MapProject| x.state == MapProjectState::CompleteRead;
+                let quiet = p.projects.iter().filter(read).chain(&p.parked_projects);
+                seat.quiet.extend(quiet.map(|x| {
+                    let at = computer.reference(&x.project_id);
+                    (x.last_activity_at, format!("{} [{at}]", line(&x.title, 60)))
+                }));
             }
         }
         let several = self.computers.len() > 1;
@@ -687,6 +774,24 @@ impl Page<'_> {
                 text.push('.');
             } else if let Some(at) = seat.used {
                 text.push_str(&format!(" Last used {}.", ago(at, self.now)));
+            }
+            if quiet_work > 0 && !seat.private {
+                if let Some(section) = &seat.section {
+                    text.push_str(&stop(&format!(" Section: {section}")));
+                }
+                if let Some(folder) = &seat.folder {
+                    text.push_str(&stop(&format!(" Folder: {folder}")));
+                }
+                let mut quiet: Vec<&(Millis, String)> = seat.quiet.iter().collect();
+                quiet.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+                let quiet: Vec<&str> = quiet
+                    .into_iter()
+                    .take(quiet_work)
+                    .map(|(_, title)| title.as_str())
+                    .collect();
+                if !quiet.is_empty() {
+                    text.push_str(&format!(" Read or idle there: {}.", quiet.join("; ")));
+                }
             }
             text.push('\n');
             out.push_str(&text);

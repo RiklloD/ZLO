@@ -21,6 +21,10 @@ pub struct Agent {
     pub depth: u64 = 0
     /// What its logo is looked up by.
     pub engine: Vec<str> = []
+    /// That engine in words; empty when nobody said.
+    pub who: str = ""
+    /// The vendor's cloud it works in: the computer it is listed on only sent it there.
+    pub cloud: Option<zlo.client.orchestration.Cloud> = .None
     /// What it is doing, or what it asks.
     pub doing: Option<str> = .None
     /// When it began, or when it ended.
@@ -88,6 +92,7 @@ fn of_row(s: zlo.State, r: zlo.client.inbox.InboxRow, depth: u64, sign: zlo.miss
     Agent {
         id: r.thread_id.clone(), title: zlo.inbox.title_of(r), profile_id: r.profile_id.clone(), parent: r.parent_thread_id.clone()
         depth: std.num.min<u64>(depth, 2), engine: if r.engines.is_empty() { [] } else { engine(r.engines[0]) }
+        who: if r.engines.is_empty() { "" } else { zlo.mission.engines.who(r.engines[0]) }, cloud: if r.engines.is_empty() { .None } else { zlo.mission.engines.cloud(r.engines[0]) }
         doing: filled(doing), since: if sign is .Asks | .Working { r.working_since } else { .Some(r.last_activity_at) }, sign
     }
 }
@@ -158,7 +163,7 @@ fn on_the_map(s: zlo.State) -> Vec<Mapped> {
         for p in f.projects {
             let leads = p.working_since is .Some(_) || p.state is .Known(.Planning)
             if leads {
-                out.push(Mapped { env: p.runs_on.clone(), agent: Agent { id: p.lead_thread_id.clone(), title: p.title.clone(), profile_id: f.profile_id.clone(), engine: engine(p.engine), doing: project_does(p, s.wall_ms), since: p.working_since, sign: .Working } })
+                out.push(Mapped { env: p.runs_on.clone(), agent: Agent { id: p.lead_thread_id.clone(), title: p.title.clone(), profile_id: f.profile_id.clone(), engine: engine(p.engine), who: zlo.mission.engines.who(p.engine), cloud: zlo.mission.engines.cloud(p.engine), doing: project_does(p, s.wall_ms), since: p.working_since, sign: .Working } })
             }
             for t in p.tasks {
                 let asks = t.state is .Known(.NeedsYou)
@@ -169,7 +174,7 @@ fn on_the_map(s: zlo.State) -> Vec<Mapped> {
                 else { doing = task_does(t, s.wall_ms) }
                 out.push(Mapped { env: t.runs_on.clone(), agent: Agent {
                     id: t.thread_id.clone(), title: t.title.clone(), profile_id: f.profile_id.clone(), parent: .Some(p.lead_thread_id.clone())
-                    depth: if leads { 1 } else { 0 }, engine: engine(t.engine), doing, since, sign: if asks { .Asks } else { .Working }
+                    depth: if leads { 1 } else { 0 }, engine: engine(t.engine), who: zlo.mission.engines.who(t.engine), cloud: zlo.mission.engines.cloud(t.engine), doing, since, sign: if asks { .Asks } else { .Working }
                 } })
             }
         }

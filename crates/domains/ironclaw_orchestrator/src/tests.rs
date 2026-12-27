@@ -15,6 +15,10 @@ use crate::store::Store;
 
 #[derive(Default)]
 pub(crate) struct FakeRuntime {
+    pub(crate) garden: Option<crate::placement::GardenPolicy>,
+    /// The local CLI `garden` is paired with; `local` when not said.
+    pub(crate) pair: Option<&'static str>,
+    pub(crate) garden_model: crate::placement::CloudModel,
     pub(crate) started: Mutex<Vec<(ThreadId, String)>>,
     pub(crate) cancelled: Mutex<Vec<ThreadId>>,
     pub(crate) history: Mutex<HashMap<ThreadId, Vec<HistoryMessage>>>,
@@ -108,6 +112,19 @@ pub(crate) fn msg(role: HistoryRole, text: &str) -> HistoryMessage {
 
 #[async_trait]
 impl TurnRuntime for FakeRuntime {
+    fn garden_policy(&self) -> Option<&crate::placement::GardenPolicy> {
+        self.garden.as_ref()
+    }
+    async fn garden_subscription(&self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn garden_local_provider(&self) -> Option<&str> {
+        self.garden.as_ref().map(|_| self.pair.unwrap_or("local"))
+    }
+    fn garden_model(&self) -> crate::placement::CloudModel {
+        self.garden_model.clone()
+    }
+
     fn id(&self) -> RuntimeId {
         RuntimeId::new(self.name.unwrap_or("fake")).unwrap()
     }
@@ -354,7 +371,9 @@ async fn task_status(engine: &Engine, id: &str) -> TaskStatus {
 }
 
 mod delegation_and_queue;
+mod garden_lanes;
 mod nova_turns;
+mod profile_reach;
 mod providers_and_worktrees;
 mod recovery_and_profiles;
 mod schedule_desktop;

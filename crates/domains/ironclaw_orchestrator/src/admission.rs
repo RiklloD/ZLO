@@ -210,11 +210,13 @@ impl Engine {
     }
 
     /// Older words waiting to run before a new message: recovered steers,
-    /// and deferred steers whose run is gone.
-    async fn carried_pending(&self, thread: &ThreadId) -> Result<bool> {
+    /// and deferred steers whose run is gone. A hosted thread may be
+    /// waiting for a slot even before its first turn, so keep its order.
+    async fn carried_pending(&self, thread: &ThreadId, hosted: bool) -> Result<bool> {
         Ok(self.store.queue(thread, false).await?.iter().any(|q| {
             q.status == QueueStatus::Pending
-                && matches!(q.kind, QueueKind::RecoveredSteer | QueueKind::DeferredSteer)
+                && (hosted
+                    || matches!(q.kind, QueueKind::RecoveredSteer | QueueKind::DeferredSteer))
         }))
     }
 
@@ -293,6 +295,13 @@ impl Engine {
         let thread = self.store.thread(thread_id).await?.ok_or_else(|| {
             OrchestratorError::not_found("thread_not_found", format!("No thread {thread_id}."))
         })?;
+        let hosted = self.is_hosted(&thread)?;
+        if hosted && (from.author != Author::User || from.unattended || text.contains("[@")) {
+            return Err(OrchestratorError::request(
+                "hosted_input",
+                "Cloud projects accept self-contained messages from the user only.",
+            ));
+        }
         // A compaction turn takes no explicit steer: refused before any
         // delivery row exists, so nothing can run it later.
         if thread.is_running() && intent != SendIntent::Auto && self.compacting(thread_id).await? {
@@ -305,7 +314,7 @@ impl Engine {
                     "This mode needs an active turn in the target thread.",
                 ));
             }
-            if self.carried_pending(thread_id).await? {
+            if self.carried_pending(thread_id, hosted).await? {
                 let queued_id = self
                     .store
                     .queue_insert(thread_id, text, from, QueueKind::Message, None, None)
@@ -313,7 +322,7 @@ impl Engine {
                 self.drain_locked(thread_id).await?;
                 return Ok(Admitted::Turn(UserTurn::Queued {
                     active_run_id: self.active_run(thread_id).await?,
-                    steerable: true,
+                    steerable: !hosted,
                     queued_id,
                 }));
             }
@@ -464,7 +473,7 @@ impl Engine {
         steerable: bool,
     ) -> Result<Admitted> {
         self.recover_first(thread_id).await;
-        if self.carried_pending(thread_id).await? {
+        if self.carried_pending(thread_id, false).await? {
             self.settle_delivery(delivery, claim, &Settle::to(QueueStatus::Pending))
                 .await;
             self.drain_locked(thread_id).await?;

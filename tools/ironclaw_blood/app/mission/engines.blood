@@ -1,0 +1,157 @@
+/// Who does a piece of work, and where: the agent program and its model, on the computer in use, on a
+/// linked one, or in a vendor's cloud (Codex, Claude or Antigravity), whose machines run the whole turn. All of
+/// it is what the map says of a thread; what nobody said is left out.
+///
+/// A cloud is no computer of the person's: a linked computer is named, answers and can be opened, a cloud
+/// only works. So the two are never said with the same words.
+namespace zlo.mission.engines
+
+/// What runs a thread that a linked computer has taken; that one's own map says who does it there.
+const PEER: str = "peer"
+
+/// The cloud its turns run in; none for work on a computer of the person's.
+pub fn cloud(e: zlo.client.inbox.InboxEngine) -> Option<zlo.client.orchestration.Cloud> { zlo.client.orchestration.cloud_of(e.runtime_id) }
+pub fn hosted(e: zlo.client.inbox.InboxEngine) -> bool { cloud(e) is .Some(_) }
+
+/// At the start of a line, and in a sentence.
+pub fn cloud_name(c: zlo.client.orchestration.Cloud) -> str { match c { .Codex => "Codex cloud", .Claude => "Claude cloud", .Antigravity => "Antigravity cloud" } }
+pub fn in_cloud(c: zlo.client.orchestration.Cloud) -> str { "in the ${cloud_name(c)}" }
+
+/// The agent that works there, as the person knows it.
+priv fn agent(c: zlo.client.orchestration.Cloud) -> str { match c { .Codex => "Codex", .Claude => "Claude Code", .Antigravity => "Antigravity" } }
+
+/// Where the person sees such work and takes it over: ZLO only watches it.
+priv fn door(c: zlo.client.orchestration.Cloud) -> str {
+    match c { .Codex => "open its thread in Codex", .Claude => "open its session at claude.ai/code", .Antigravity => "open its conversation in Antigravity" }
+}
+
+/// Where such work is in its life. The engine bounds the reason it gives, so what the person must know is said here.
+@derive(Copy, Eq, Show)
+pub enum Stand { Waiting, Running, Stopped, Over }
+
+/// What the engine says when a run never left this computer: there is nothing to take over.
+priv const UNSENT: str = "Nothing was sent"
+
+/// What the person has to know of work in the cloud `c`: where to take it over, and once it is over that only its
+/// own agent vouches for it. `why`: the engine's words on how it ended.
+pub fn guidance(c: zlo.client.orchestration.Cloud, stand: Stand, why: str) -> str {
+    match stand {
+        .Waiting => ""
+        .Running => "To look at it or take over, ${door(c)}."
+        .Stopped => if why.trim().starts_with(UNSENT) { "" }
+            else if why.trim().is_empty() { "It may still be running ${in_cloud(c)}. Before you send it on, ${door(c)}." }
+            else { "Before you send it on, ${door(c)}." }
+        .Over => "ZLO has not checked this result. Its changes are ${in_cloud(c)}, not in the folder here: ${door(c)}."
+    }
+}
+
+priv fn fell(source: Option<zlo.client.Maybe<zlo.client.mission.OutcomeSource>>) -> bool { source is .Some(.Known(.Error)) }
+
+pub fn task_stand(t: zlo.client.mission.MapTask) -> Stand {
+    match zlo.mission.model.task_state(t) {
+        .Queued => .Waiting
+        .Working | .NeedsYou | .Limited => .Running
+        .Broken => .Stopped
+        .NewResult | .Done => if fell(t.outcome_source) { .Stopped } else { .Over }
+    }
+}
+
+/// Of a project's own agent; its tasks have theirs.
+pub fn project_stand(p: zlo.client.mission.MapProject) -> Stand {
+    if p.working_since is .Some(_) { .Running } else if fell(p.outcome_source) { .Stopped } else if p.last_ended_at is .Some(_) || p.outcome is .Some(_) { .Over } else { .Waiting }
+}
+
+/// The cloud the thread `id` of the map works in.
+pub fn cloud_at(s: zlo.State, id: str) -> Option<zlo.client.orchestration.Cloud> {
+    if s.mission.store.task(id) is .Some(t) { return cloud(t.engine) }
+    if s.mission.store.project_of(id) is .Some(p) { return cloud(p.engine) }
+    .None
+}
+
+/// "Claude Code · Claude Opus 5.5"; empty when nobody said.
+pub fn who(e: zlo.client.inbox.InboxEngine) -> str {
+    let id = e.runtime_id
+    if id.is_empty() || id == PEER { return "" }
+    let provider = (e.provider ?? "").clone()
+    let native = zlo.providers.catalog.NATIVE
+    let name = if cloud(e) is .Some(c) { agent(c) }
+        else if id != native { if zlo.providers.catalog.known_cli(id) is .Some(k) { k.name.clone() } else { zlo.providers.catalog.display_name(id) } }
+        else if provider.is_empty() || provider == native { "ZLO" } else { zlo.providers.catalog.display_name(provider) }
+    let model = (e.model ?? "").clone()
+    if model.is_empty() || model == "default" { name } else { "$name · ${zlo.providers.catalog.pretty_model(model)}" }
+}
+
+/// The computer in use, inside a sentence.
+fn here(s: zlo.State) -> str {
+    let name = zlo.computers.focus.label(s)
+    if name == "This computer" { "this computer" } else { name }
+}
+
+/// The same with where, for a sheet. A linked computer is in the line over it, with whether it answers.
+pub fn runs(s: zlo.State, e: zlo.client.inbox.InboxEngine, on: Option<zlo.client.mission.MapEnvironment>) -> str {
+    let name = who(e)
+    if name.is_empty() { "" } else if cloud(e) is .Some(c) { "$name, ${in_cloud(c)}" } else if on is .Some(_) { name } else { "$name, on ${here(s)}" }
+}
+
+/// The cloud a task works in, by its name.
+pub fn task_cloud(t: zlo.client.mission.MapTask) -> Option<str> {
+    if !(t.state is .Known(.Working)) { return .None }
+    if cloud(t.engine) is .Some(c) { .Some(cloud_name(c)) } else { .None }
+}
+
+/// The same of a project, when all that works in it is in one: its own agent, else every task at work. "Cloud" when
+/// they are in several.
+pub fn project_cloud(p: zlo.client.mission.MapProject) -> Option<str> {
+    if p.working_since is .Some(_) { return if cloud(p.engine) is .Some(c) { .Some(cloud_name(c)) } else { .None } }
+    let all: Option<str> = .None
+    for t in p.tasks {
+        if !(t.state is .Known(.Working)) { continue }
+        let .Some(name) = task_cloud(t) else { return .None }
+        all = if all is .Some(before) && before != name { .Some("Cloud") } else { .Some(name) }
+    }
+    all
+}
+
+/// It was sent to a cloud and no turn of it ran: it waits for a slot there. The engine has no state for that and
+/// lists it as read.
+pub fn waits_for_cloud(p: zlo.client.mission.MapProject) -> bool {
+    hosted(p.engine) && p.working_since is .None && p.last_ended_at is .None && p.outcome is .None && p.tasks.is_empty()
+}
+
+struct Place { said: str, n: u64, cloud: bool }
+
+/// One more at `said`.
+fn count(mut all: Vec<Place>, said: str, cloud: bool) {
+    for i in 0..all.len() { if all[i].said == said { all[i].n += 1; return } }
+    all.push(Place { said: said.clone(), n: 1, cloud })
+}
+
+/// Where one that works is; none on a computer that does not answer, for nobody knows whether it still does.
+fn place(s: zlo.State, e: zlo.client.inbox.InboxEngine, on: Option<zlo.client.mission.MapEnvironment>) -> Option<str> {
+    if on is .Some(c) { if !c.reachable { return .None } }
+    if cloud(e) is .Some(c) { return .Some(in_cloud(c)) }
+    .Some(if on is .Some(c) { "on ${c.label}" } else { "on ${here(s)}" })
+}
+
+/// How the work of the profile `id` is spread: "At work: two on Studio, one in the Claude cloud."; one alone
+/// is said by who it is.
+pub fn at_work(s: zlo.State, id: str) -> Option<str> {
+    let .Some(f) = s.mission.store.profile(id) else { return .None }
+    let all: Vec<Place> = []
+    let only = ""
+    for p in f.projects {
+        // One just asked for has no engine yet, only a guess at one.
+        if p.working_since is .Some(_) && !p.project_id.starts_with("starting:") && place(s, p.engine, p.runs_on) is .Some(at) { count(mut all, at, hosted(p.engine)); only = who(p.engine) }
+        for t in p.tasks { if t.state is .Known(.Working) && place(s, t.engine, t.runs_on) is .Some(at) { count(mut all, at, hosted(t.engine)); only = who(t.engine) } }
+    }
+    if all.is_empty() { return .None }
+    // The computer in use first, then the clouds, then the linked ones, each as they come.
+    let first = "on ${here(s)}"
+    let ordered: Vec<str> = []
+    for rank in 0u64..3 { for x in all {
+        let its: u64 = if x.cloud { 1 } else if x.said == first { 0 } else { 2 }
+        if its == rank { ordered.push("${zlo.mission.phrase.count(x.n)} ${x.said}") }
+    } }
+    if all.len() == 1 && all[0].n == 1 && !only.is_empty() { return .Some("$only is at work ${all[0].said}.") }
+    .Some("At work: ${std.text.join(ordered, ", ")}.")
+}

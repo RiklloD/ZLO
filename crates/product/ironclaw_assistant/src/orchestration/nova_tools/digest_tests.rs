@@ -61,6 +61,7 @@ fn computer(profiles: usize, each: usize) -> Computer {
                 map,
                 purposes,
                 load: Some(12),
+                capacity: None,
                 rules: Vec::new(),
             }),
             Sight::Now,
@@ -104,7 +105,44 @@ fn a_big_garden_stays_bounded_and_says_what_it_left_out() {
 /// The newest result comes first, and a small garden is shown whole.
 #[test]
 fn a_small_garden_is_whole_and_newest_first() {
-    let turn = written(&[computer(2, 3)], TURN_BYTES);
+    let mut current = computer(2, 3);
+    if let View::Seen(state, _) = &mut current.view {
+        let lane = |name: &str, active, pressure, quota_wait| GardenLane {
+            runtime: format!("{name}-cloud"),
+            local_provider: name.into(),
+            local_slots: 2,
+            cloud_active: active,
+            cloud_slots: 3,
+            pressure,
+            quota_wait,
+        };
+        state.capacity = Some(GardenCapacity {
+            local_active: 2,
+            pressure: false,
+            lanes: vec![
+                lane("one", 1, true, true),
+                lane("two", 3, true, false),
+                lane("three", 0, true, false),
+                lane("four", 0, false, false),
+            ],
+        });
+    }
+    let turn = written(std::slice::from_ref(&current), TURN_BYTES);
+    // Each cloud with its own room: one that is full or limited says
+    // nothing of the next.
+    for said in [
+        "turns running on it: 2, one-cloud",
+        "one-cloud for one work only: 1/3 active, used from 2 local turns, subscription on cooldown",
+        "two-cloud for two work only: 3/3 active, used from 2 local turns, full, new work waits",
+        "three-cloud for three work only: 0/3 active, used from 2 local turns, takes new work",
+        "four-cloud for four work only: 0/3 active, used from 2 local turns, new work stays",
+    ] {
+        assert!(turn.contains(said), "{said} in {turn}");
+    }
+    if let View::Seen(_, sight) = &mut current.view {
+        *sight = Sight::Slow(NOW - 100);
+    }
+    assert!(!written(&[current], TURN_BYTES).contains("one-cloud"));
     assert!(!turn.contains("more: mission_read"), "{turn}");
     let at = |n: usize| turn.find(&format!("Project number {n} ")).unwrap();
     assert!(at(1) < at(2) && at(2) < at(4), "{turn}");
@@ -217,4 +255,37 @@ fn an_idle_garden_says_so() {
         turn.contains("Nothing waits, broke, finished or runs."),
         "{turn}"
     );
+}
+
+/// What a profile dealt with is the first to go when the page is full, before
+/// anything it said without it.
+#[test]
+fn quiet_work_never_costs_the_page_anything_else() {
+    let quiet = |titles: usize, garden: &mut Computer| {
+        if let View::Seen(state, _) = &mut garden.view {
+            for profile in &mut state.map.profiles {
+                for n in 0..titles {
+                    profile
+                        .parked_projects
+                        .push(project(9_000 + n, MapProjectState::Parked));
+                }
+            }
+        }
+    };
+    let mut small = computer(1, 1);
+    quiet(9, &mut small);
+    let turn = written(&[small], TURN_BYTES);
+    assert!(
+        turn.contains("Read or idle there: Project number 9000"),
+        "{turn}"
+    );
+    assert!(!turn.contains("Project number 9004"), "bounded: {turn}");
+
+    let idle = |page: String| page.split("IDLE OR STOPPED").next().unwrap().to_string();
+    let full = idle(written(&[computer(9, 5)], TURN_BYTES));
+    let mut more = computer(9, 5);
+    quiet(9, &mut more);
+    let turn = written(&[more], TURN_BYTES);
+    assert!(turn.len() <= TURN_BYTES);
+    assert_eq!(idle(turn), full);
 }

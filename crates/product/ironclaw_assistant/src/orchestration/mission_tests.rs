@@ -611,6 +611,7 @@ async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_acces
         &surface,
         MISSION_START_COMMAND_ID,
         MissionStartRequest {
+            work: MissionWork::Code,
             profile_id: "prod".into(),
             prompt: "Deploy hotfix".into(),
             goal: Some("Deploy hotfix".into()),
@@ -628,6 +629,7 @@ async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_acces
         &surface,
         MISSION_START_COMMAND_ID,
         MissionStartRequest {
+            work: MissionWork::Code,
             profile_id: "prod".into(),
             prompt: "Deploy hotfix".into(),
             goal: Some("Deploy hotfix".into()),
@@ -647,6 +649,7 @@ async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_acces
     // Sent again because its answer got lost, a start is the same start; the
     // same words under another id are a project of their own.
     let start = |id: &str| MissionStartRequest {
+        work: MissionWork::Code,
         profile_id: "prod".into(),
         prompt: "Deploy hotfix".into(),
         client_action_id: Some(id.into()),
@@ -956,6 +959,7 @@ async fn threads_and_turns_the_server_starts_itself_carry_an_action_id() {
         .await
         .unwrap();
     let start = serde_json::to_value(MissionStartRequest {
+        work: MissionWork::Code,
         profile_id: "prod".into(),
         prompt: "Deploy hotfix".into(),
         goal: None,

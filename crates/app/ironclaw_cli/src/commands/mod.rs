@@ -7,6 +7,7 @@ pub(crate) mod doctor;
 pub(crate) mod environment;
 pub(crate) mod export;
 pub(crate) mod extension;
+pub(crate) mod hosted;
 pub(crate) mod import;
 pub(crate) mod ironhub;
 pub(crate) mod mcp;
@@ -49,6 +50,9 @@ pub(crate) enum Command {
     Export(export::ExportCommand),
     /// Search, install and remove local plugins.
     Extension(extension::ExtensionCommand),
+    /// Hand work to a Claude Code or Antigravity cloud session on your own
+    /// subscription.
+    Hosted(hosted::CloudCommand),
     /// Restore a setup written by `zlo export` on this computer.
     Import(import::ImportCommand),
     /// Search and install signed registry packages from IronHub.
@@ -124,6 +128,8 @@ impl Command {
             Self::Extension(command) => {
                 command.execute(crate::context::RebornCliContext::resolve_from_env()?)
             }
+            // Runs the vendors' own CLIs only: needs no ZLO home.
+            Self::Hosted(command) => command.execute(),
             Self::Import(command) => {
                 command.execute(crate::context::RebornCliContext::resolve_from_env()?)
             }

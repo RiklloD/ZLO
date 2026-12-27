@@ -47,11 +47,17 @@ serde_json = { workspace = true }
 # Session import: digests of a checkpoint's preceding bytes and message keys.
 sha2 = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "process", "io-util", "fs"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "process", "io-util", "fs", "net"] }
 tracing = { workspace = true }
 # v7: Muse command and session ids are UUIDv7. v5: imported sessions get a
 # stable thread id per caller and session.
 uuid = { workspace = true, features = ["v4", "v5", "v7"] }
+
+[target.'cfg(unix)'.dependencies]
+# Cloud sessions need a controlling terminal, process groups and owner-only config checks.
+nix = { workspace = true, features = ["signal", "fs", "user", "term", "process"] }
+# The managed terminal reads the rendered screen (including split redraws).
+vt100 = { workspace = true }
 
 [dev-dependencies]
 # The skill-listing driver tests run the shared usage store over memory.

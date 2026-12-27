@@ -31,6 +31,9 @@ fn strip_private(map: &mut MissionMap) {
         profile.standing = None;
         profile.dates.clear();
         profile.holds.clear();
+        profile.section = None;
+        profile.folder = None;
+        profile.git_branch = None;
         for project in profile
             .projects
             .iter_mut()
@@ -104,6 +107,10 @@ impl Call<'_> {
         Ok(NovaState {
             map,
             purposes,
+            capacity: match &resources {
+                Ok(r) => self.engine.garden_capacity(&self.scope, r).await?,
+                Err(_) => None,
+            },
             load: resources
                 .ok() // silent-ok: the load is left out when it is slow to read
                 .and_then(|r| r.cpu_usage)

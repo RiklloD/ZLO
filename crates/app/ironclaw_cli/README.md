@@ -36,6 +36,75 @@ None consumed in the workspace — it is a binary. Its own structure:
   `src/commands/serve.rs`) — the sanctioned inversion of the port composition
   defines.
 
+## Hosted sessions (`zlo hosted`)
+
+Hands work to a cloud session of Claude Code or Antigravity, on your own
+subscription. These commands are for you to run; ZLO's own runtimes use the
+hidden `zlo hosted worker` below.
+
+```bash
+# New Claude Code cloud session from this folder, in this terminal
+zlo hosted claude start "Fix the failing parser tests" --acknowledge-upload
+# One message to an existing session; Claude Code's JSON goes to stdout
+zlo hosted claude send session_01AbC "Also update the docs" --acknowledge-upload
+# Antigravity remote agent, in this terminal
+zlo hosted antigravity --project my-project --acknowledge-upload
+zlo hosted antigravity --conversation <id> --acknowledge-upload
+```
+
+These run `claude --cloud <prompt>`, `claude -p --cloud <session>
+--output-format json` (message on stdin) and `agy --remote-agent --project |
+--conversation <value>`. The flags were read from Claude Code 2.1.358 and
+Antigravity 1.6.4.
+
+- **Upload:** without `--acknowledge-upload` it says what may be uploaded and
+  stops.
+- **Subscription only:** Claude Code must report a claude.ai login with a Pro,
+  Max or Team plan (`claude auth status`); Antigravity must report a Google
+  account (`agy login --status`), which does not say which plan it has. The CLI
+  gets an allowlisted environment without API keys or provider overrides, and
+  settings files that put one back are refused.
+- **What ZLO cannot rule out:** the vendor billing past the plan's limits
+  (Claude's extra usage, Google's AI credits). Turn those off in your account.
+  ZLO refuses only when Antigravity's `settings.json` turns credits on.
+- **Interactive sessions stay yours:** `start` and `antigravity` need a real
+  terminal, and ZLO adds no permission flag and answers no question. All of
+  `zlo hosted` refuses to run inside a Claude Code or Antigravity session.
+- **No completion claim:** the exit code is the CLI's own. ZLO does not track
+  the hosted run; look at claude.ai/code or in Antigravity.
+
+### `zlo hosted worker` (hidden)
+
+The same launches for a ZLO runtime that starts this binary as a child. Every
+check above applies here too.
+
+| `zlo hosted worker …` | Runs | Needs |
+| --- | --- | --- |
+| `<claude\|antigravity> --check` | the CLI's sign-in status | — |
+| `claude --session <id>` | `claude -p --cloud <id> --output-format json` | prompt on stdin, closed after it (UTF-8, at most 1 MiB) |
+| `claude --start <brief>` | `claude --cloud <brief>` | a terminal |
+| `claude --teleport <id>` | `claude --teleport <id>` | a terminal |
+| `antigravity --project <id>` or `--conversation <id>` | `agy --remote-agent …` | a terminal |
+
+- **Account:** `--check` prints JSON containing `account` (64 lowercase hex digits)
+  and `remote_plans` (allowed plan names to check on the remote terminal,
+  empty when the sign-in report already proves the plan). It exits non-zero
+  with the reason on stderr when sign-in cannot be confirmed. The hash
+  covers the address and, for Claude Code, the organization. It is not a
+  secret, but not anonymous either: whoever knows those can compute it.
+- **Every launch** needs `--acknowledge-upload`, which stands for consent the
+  operator gave the runtime, and `--account <hash>`. Another account signed in
+  since then stops it. The sign-in is read just before the launch, not held.
+- **Ids:** `--session` and `--teleport` take `session_…` or `cse_…` only, no
+  URL.
+- **Same folder:** `--check` also reads the settings files that apply in the
+  current folder, so run it where the launch will run. `--teleport` opens the
+  session in the current folder and may switch branches. Use a dedicated
+  disposable checkout of the same repo, separate from the working folder.
+  See [Garden placement](../../../docs/internal/blood-desktop/garden-placement.md#claude-code-and-antigravity).
+- **Stopping:** signal the whole process group. The CLI is a child of this
+  command and there is no time limit.
+
 ## Depends on / consumed by
 
 - **Normal workspace deps (14):** `ironclaw_composition`, `ironclaw_config`,

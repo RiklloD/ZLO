@@ -115,6 +115,11 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   `profile_runtime::UserTurn` is the typed delivery (started / steered /
   queued / restarted); `Engine::user_turn_once` answers a retried client
   action id without reaching the runtime again.
+- `profile_reach::ProfileReach` — read-only: what a new thread of a profile
+  gets on this computer (provider and model by the same `starting_route` a
+  thread takes, whether that is signed in, access, own files, worktrees). Nova
+  reads it before she hands work out (`mission_read` what=place); it places
+  nothing.
 - `runtime::TurnRuntime` — the runtime seam (create thread, start turn,
   steer, cancel, history, optional native fork, catalog, and
   `thread_action` for runtime-native operations — Codex review and
@@ -461,3 +466,17 @@ Rollback needs no schema migration.
 cargo test -p ironclaw_orchestrator
 cargo clippy -p ironclaw_orchestrator --all-targets -- -D warnings
 ```
+
+## Garden placement
+
+Nova resolves the profile and project. `placement` selects the subscription
+CLI and model for eligible new repository work, including profile-initiated
+delegations. The existing admission path enforces capacity and preserves
+the selected thread route. Several hosted runtimes can serve one person. A
+profile uses only the one it is mapped to whose `garden_local_provider` is its
+default provider. With no such pair, or two of them, its portable work is
+refused instead of moving to another account. Local turns are counted once for
+all providers and never include hosted ones. Slots and quota pauses belong to
+each hosted runtime (`placement::GardenLane`). A runtime that cannot pick a
+model per turn says so with `garden_model`. See [Garden placement](../../../docs/internal/blood-desktop/garden-placement.md)
+for host opt-in, access, pressure thresholds, queue behavior and rollback.

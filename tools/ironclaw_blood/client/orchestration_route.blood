@@ -142,18 +142,48 @@ pub struct RouteChange {
     pub effort: Option<str> = .None
 }
 
+/// A vendor's cloud that runs whole turns. The engine sends it whole tasks (Nova's); it is no provider a conversation
+/// could be switched to, so no list to pick from holds it. Each has a program of the same vendor on the computer
+/// (`codex`, `claude-cli`, `antigravity`), which is another runtime.
+@derive(Copy, Eq, Show)
+pub enum Cloud { Codex, Claude, Antigravity }
+
+/// The cloud `runtime` is, if it is one (`codex-cloud-2` is a second account's).
+pub fn cloud_of(runtime: str) -> Option<Cloud> {
+    if names(runtime, "codex-cloud") { .Some(.Codex) } else if names(runtime, "claude-cloud") { .Some(.Claude) } else if names(runtime, "antigravity-cloud") { .Some(.Antigravity) } else { .None }
+}
+
+priv fn names(runtime: str, id: str) -> bool { runtime == id || runtime.starts_with("$id-") }
+
+pub fn is_hosted(runtime: str) -> bool { cloud_of(runtime) is .Some(_) }
+
+/// `all` without what nobody may pick.
+priv fn to_pick(mut all: Vec<RouteProvider>) { all.retain({ p => !is_hosted(p.provider) && !is_hosted(p.runtime) }) }
+
 /// The thread route's provider lists without a thread.
 pub fn providers(c: zlo.client.Client) -> ProviderCatalog
-    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, "${zlo.client.V2}/providers")? }
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let got: ProviderCatalog = ask(c, "${zlo.client.V2}/providers")?
+    to_pick(mut got.providers)
+    got
+}
 
 /// Asks the backend to look again for coding-agent CLIs installed since it started;
 /// answers the catalog after it. An older backend answers 404: restarting it is the
 /// only way then.
 pub fn rescan_providers(c: zlo.client.Client) -> ProviderCatalog
-    needs { zlo.client.Wire } fails { zlo.client.Failure } { read(c.call(.Post, "${zlo.client.V2}/providers/rescan", "")?)? }
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let got: ProviderCatalog = read(c.call(.Post, "${zlo.client.V2}/providers/rescan", "")?)?
+    to_pick(mut got.providers)
+    got
+}
 
 pub fn thread_route(c: zlo.client.Client, thread_id: str) -> ThreadRoute
-    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, thread_path(thread_id, "/route"))? }
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let got: ThreadRoute = ask(c, thread_path(thread_id, "/route"))?
+    to_pick(mut got.providers)
+    got
+}
 
 @derive(std.Json)
 priv struct RouteBody {

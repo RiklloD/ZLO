@@ -49,7 +49,10 @@ impl Memory {
         change(map.entry(environment_id.to_string()).or_default());
     }
 
-    pub(super) fn keep(&self, environment_id: &str, state: Box<NovaState>) {
+    pub(super) fn keep(&self, environment_id: &str, mut state: Box<NovaState>) {
+        // Both live reads and background refreshes come here. Only a
+        // fresh observation can say whether a computer has room.
+        state.capacity = None;
         self.change(environment_id, |known| {
             *known = Remembered {
                 state: Some((state, now_ms())),

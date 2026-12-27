@@ -415,6 +415,11 @@ struct Facts {
     short: str = ""
     /// What the person answered when it asked them, the latest first.
     decided: Vec<zlo.client.mission.SettledQuestion> = []
+    /// Who is on it, and where.
+    runs: str = ""
+    engine: Vec<str> = []
+    /// Work in a vendor's cloud: where to take it over, and what its result is worth.
+    cloud: str = ""
     goal: str = ""
     keep: bool = false
     unread: bool = false
@@ -452,8 +457,10 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
     }
     if blocks == 1 { out.also.push("holding up a task") } else if blocks > 1 { out.also.push("holding up $blocks tasks") }
     let runs_on: Option<zlo.client.mission.MapEnvironment> = .None
+    let engine = zlo.client.inbox.InboxEngine { runtime_id: "" }
     let branch: Option<str> = .None
     let (doing, heat, outcome): (str, str, str) = ("", "", "")
+    let stand: zlo.mission.engines.Stand = .Waiting
     if s.mission.store.task(x.thread) is .Some(t) {
         let standing = zlo.mission.words.task_standing(t, raised, now)
         out.said = standing.said.clone()
@@ -461,6 +468,8 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
         out.under = .Some((project.project_id.clone(), project.title.clone()))
         out.live_subagents = t.live_subagents
         runs_on = t.runs_on.clone()
+        engine = t.engine.clone()
+        stand = zlo.mission.engines.task_stand(t)
         branch = t.worktree_branch.clone()
         doing = (t.live_verb ?? "").clone()
         out.plan = t.plan.clone()
@@ -474,6 +483,8 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
         out.idle = zlo.mission.model.project_state(project) is .Parked && sign is .Still
         out.live_subagents = project.live_subagents
         runs_on = project.runs_on.clone()
+        engine = project.engine.clone()
+        stand = zlo.mission.engines.project_stand(project)
         branch = project.worktree_branch.clone()
         doing = (project.live_verb ?? "").clone()
         out.plan = project.plan.clone()
@@ -484,13 +495,25 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
         out.decided = project.decided.clone()
     }
     if runs_on is .Some(env) {
-        out.also.push(if env.reachable { "on ${env.label}" } else { "on ${env.label}, away now" })
+        // What it sent to the cloud is not on it.
+        let at = if zlo.mission.engines.hosted(engine) { "from" } else { "on" }
+        out.also.push(if env.reachable { "$at ${env.label}" } else { "$at ${env.label}, away now" })
         out.computer = env.label.clone()
+    }
+    // One just asked for has no engine yet, only a guess at one.
+    if !x.thread.starts_with("starting:") {
+        out.runs = zlo.mission.engines.runs(s, engine, runs_on)
+        out.engine = zlo.mission.desk.crew.engine(engine)
     }
     if branch is .Some(b) { out.also.push(b.clone()) }
     if out.sign is .Working { out.doing = doing.clone(); out.heat = heat.clone(); out.short = "" }
     if !(out.sign is .Working | .Asks) { out.plan = .None }
     out.outcome = zlo.mission.words.gist(outcome)
+    if zlo.mission.engines.cloud(engine) is .Some(cloud) {
+        // Why it stopped names the session it ran in, and what to do about it: none of that is cut.
+        if stand is .Stopped { out.outcome = outcome.clone() }
+        out.cloud = zlo.mission.engines.guidance(cloud, stand, outcome)
+    }
     out
 }
 
@@ -508,7 +531,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     let col = if whole { zlo.chat.column(s, w) } else { w - 2.0 * g }
     let left = (w - col) * 0.5
     let name = zlo.kit.set(mut v, s.l, [s.l.span(called(s, x), zlo.mission.optics.title(s.l.p))], col, zlo.mission.optics.title(s.l.p).line, 3)
-    let head_h = 16.0 + 28.0 + 12.0 + name.h + if f.said.is_empty() { 0.0 } else { 23.0 }
+    let head_h = 16.0 + 28.0 + 12.0 + name.h + if f.said.is_empty() { 0.0 } else { 23.0 } + if f.runs.is_empty() { 0.0 } else { 23.0 }
     let line = if whole { 0.0 } else { field_height(s, mut v, col) }
     // "What next?" with the likeliest answers over it.
     let next: Option<zlo.mission.model.NodeId> = if work || whole || !s.mission.sheet.reply.text.trim().is_empty() { .None } else { about(s, x) }
@@ -585,6 +608,12 @@ priv fn header(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, name: 
                 v.row("mc-sheet-state", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     zlo.kit.line(mut v, s.l, "how", f.said, zlo.mission.optics.word(p).tint(zlo.mission.words.sign_ink(p, f.sign)))
                     if !f.also.is_empty() { zlo.kit.line_fill(mut v, s.l, "also", ", ${std.text.join(f.also, ", ")}", zlo.mission.optics.line(p).tint(p.muted)) }
+                }
+            }
+            if !f.runs.is_empty() {
+                v.row("mc-sheet-runs", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                    zlo.brands.logo(s, mut v, "logo", f.engine, 13.0, on, .Some(p.faint))
+                    zlo.kit.line_fill(mut v, s.l, "who", f.runs, zlo.mission.optics.line(p).tint(p.faint))
                 }
             }
         }
@@ -694,6 +723,7 @@ priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32,
             }
         }
     }
+    if !f.cloud.is_empty() { v.col("mc-sheet-cloud", hung) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", f.cloud, zlo.mission.optics.reading(p).tint(p.muted), w) } }
     let (heading, all) = hands(s, x)
     let more = all.is_empty() && f.live_subagents > 0
     if !all.is_empty() {

@@ -212,6 +212,30 @@ test "providers carry the launch kind" {
     assert !signed_in.launch_unknown()
 }
 
+/// Nova sends work there; nobody picks it for a conversation, whatever an engine lists.
+test "a hosted runtime is on no list to pick from" {
+    provide { zlo.client.scripted.Live } {
+        let rows = "[{\"provider\":\"codex\",\"runtime\":\"codex\"},{\"provider\":\"codex-cloud\",\"runtime\":\"codex-cloud\",\"authenticated\":true,\"models\":[\"gpt-6.1-sol\"]},{\"provider\":\"openai\",\"runtime\":\"codex-cloud\"},{\"provider\":\"claude-cloud\",\"runtime\":\"claude-cloud\",\"authenticated\":true},{\"provider\":\"antigravity-cloud\",\"runtime\":\"antigravity-cloud\",\"authenticated\":true}]"
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/route", 200u16, "{\"threadId\":\"t\",\"runtime\":\"codex-cloud\",\"provider\":\"codex-cloud\",\"providers\":$rows}"),
+            zlo.client.scripted.route("/providers", 200u16, "{\"providers\":$rows}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            assert [p.provider.clone() for p in providers(c)?.providers] == ["codex"]
+            assert [p.provider.clone() for p in rescan_providers(c)?.providers] == ["codex"]
+            // The thread itself still says what it runs on.
+            let route = thread_route(c, "t")?
+            assert [p.provider.clone() for p in route.providers] == ["codex"] && route.runtime == "codex-cloud"
+        }
+    }
+    assert cloud_of("codex-cloud") is .Some(.Codex) && cloud_of("claude-cloud-2") is .Some(.Claude) && cloud_of("antigravity-cloud") is .Some(.Antigravity)
+    for id in ["codex", "codex-2", "claude-cli", "claude-cli-2", "antigravity", "claude-cloudy", ""] { assert !is_hosted(id) }
+}
+
 test "a picker edit starts from the gateway's copy" {
     provide { zlo.client.scripted.Live } {
         let s = zlo.client.scripted.server([

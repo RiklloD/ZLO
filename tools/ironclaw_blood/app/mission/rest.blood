@@ -558,19 +558,21 @@ struct Intro {
     under: str
 }
 
-/// The profile the person stands before, in its own terms: where it stands, else what it is for, where it works and when
-/// it last did.
+/// The profile the person stands before, in its own terms: where it stands, else what it is for, where its agents are at
+/// work, its folder and when it last did something.
 fn introduction(s: zlo.State) -> Option<Intro> {
     let .Some(at) = s.mission.focus else { return .None }
     let .Some(f) = s.mission.store.profile(at) else { return .None }
     let ahead = if zlo.mission.ahead.next_of(s, at) is .Some(x) { "${x.what} is ${x.told()}." } else { "" }
+    let load = zlo.mission.engines.at_work(s, at) ?? ""
     if f.standing is .Some(x) {
-        let written = "Written ${zlo.mission.words.while_ago(x.written_at, s.wall_ms, s.zone)}."
-        return .Some(Intro { lead: x.text.clone(), under: if ahead.is_empty() { written } else { "$ahead $written" } })
+        let said = [ahead, load, "Written ${zlo.mission.words.while_ago(x.written_at, s.wall_ms, s.zone)}."]
+        return .Some(Intro { lead: x.text.clone(), under: std.text.join([w.clone() for w in said if !w.is_empty()], " ") })
     }
     let about = (f.about ?? "").trim()
     let under: Vec<str> = []
     if !ahead.is_empty() { under.push(ahead) }
+    if !load.is_empty() { under.push(load) }
     let folder = workplace((f.folder ?? "").clone(), s.compose.home)
     if !folder.is_empty() { under.push(if f.git_branch is .Some(branch) { "Works in $folder, on $branch." } else { "Works in $folder." }) }
     let busy = if s.mission.sky.planet(at) is .Some(p) { p.tally.working > 0 } else { false }

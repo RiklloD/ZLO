@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_product_contracts::mission::MissionWork;
 use ironclaw_product_contracts::profiles::NOVA_PROFILE_ID;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +24,8 @@ pub struct DelegateRequest {
     pub task: String,
     pub title: Option<String>,
     pub role: Option<String>,
+    /// Safe to do from the pushed checkout, with the task alone.
+    pub remote_checkout: bool,
     pub target: Option<Target>,
     pub mode: Option<String>,
     pub timeout_s: Option<f64>,
@@ -181,10 +184,14 @@ impl Engine {
     pub(crate) async fn catalog(&self, scope: &ThreadScope) -> Vec<(RuntimeId, CatalogProvider)> {
         // Side by side: a cold list starts that agent's program, and one slow
         // CLI must not hold up the others.
-        let read = self.all_runtimes().into_iter().map(|runtime| async move {
-            let list = runtime.catalog(scope).await;
-            (runtime, list)
-        });
+        let read = self
+            .all_runtimes()
+            .into_iter()
+            .filter(|runtime| runtime.garden_policy().is_none())
+            .map(|runtime| async move {
+                let list = runtime.catalog(scope).await;
+                (runtime, list)
+            });
         let mut out = Vec::new();
         for (runtime, list) in futures::future::join_all(read).await {
             match list {
@@ -389,7 +396,7 @@ impl Engine {
             .map(|r| r.id().to_string())
             .collect();
         let environments = self.environments_view().await;
-        Ok(json!({
+        let mut output = json!({
             "inherited": {"provider": ctx.provider, "model": ctx.model, "threadId": ctx.thread_id.as_str()},
             "profiles": profiles,
             "providers": providers,
@@ -405,7 +412,11 @@ impl Engine {
                 "secretRequests": self.secret_vault.get().is_some(),
             },
             "limits": {"maxDepth": settings.max_depth, "maxRunningPerParent": settings.max_running_per_parent},
-        }))
+        });
+        if let Some(route) = self.remote_checkout_for(ctx).await? {
+            output["remoteCheckout"] = serde_json::to_value(route)?;
+        }
+        Ok(output)
     }
 
     fn brief(
@@ -566,6 +577,62 @@ impl Engine {
                     route.effort,
                 )
             }
+        };
+        let (runtime_id, provider, model) = if req.remote_checkout {
+            let work = match role {
+                TaskRole::Implementation | TaskRole::Test => MissionWork::Code,
+                TaskRole::Review => MissionWork::Review,
+                _ => {
+                    return Err(OrchestratorError::invalid(
+                        "remote_checkout requires implementation, test or review",
+                    ));
+                }
+            };
+            if child_context != ChildContext::Brief
+                || isolation != crate::worktree::Isolation::Shared
+                || req.target.is_some()
+                || req.peer_origin.is_some()
+                || req.environment.is_some()
+                || req.workspace.is_some()
+                || req.attachments.is_some()
+                || self.caller_unattended(ctx)
+                || self.store.link_origin(&parent.thread_id).await?.is_some()
+                || parent.host_tools_only()
+                || text.contains("[@")
+                || !brief_paths(&text).is_empty()
+                || self.thread_work_dir(&parent.thread_id).await?.is_some()
+                || self
+                    .store
+                    .arrival_folder(&parent.thread_id)
+                    .await?
+                    .is_some()
+                || crate::peer::is_outside_agent_thread_id(parent.thread_id.as_str())
+            {
+                return Err(OrchestratorError::invalid(
+                    "remote_checkout needs a self-contained brief from the current profile without a target, worktree or files",
+                ));
+            }
+            match self.choose_for_profile(&parent, work).await? {
+                Some(choice) if choice.queued => {
+                    return Err(OrchestratorError::request(
+                        "cloud_busy",
+                        "Cloud slots are in use. No child started.",
+                    ));
+                }
+                Some(choice) => (
+                    RuntimeId::new(&choice.runtime)?,
+                    Some(choice.runtime),
+                    choice.model,
+                ),
+                None => {
+                    return Err(OrchestratorError::request(
+                        "garden_placement",
+                        "This profile has no approved subscription route for remote checkout. No task started.",
+                    ));
+                }
+            }
+        } else {
+            (runtime_id, provider, model)
         };
         // Inherited from a parent on a removed provider, or reached by any
         // other way: a child never starts on one.
@@ -823,12 +890,16 @@ impl Engine {
                 unattended: false,
             })
             .await?;
-        let brief = self.brief(
-            task,
-            parent.title.as_deref().unwrap_or(""),
-            settings.max_depth,
-            context,
-        );
+        let brief = if runtime.garden_policy().is_some() {
+            task.prompt.clone()
+        } else {
+            self.brief(
+                task,
+                parent.title.as_deref().unwrap_or(""),
+                settings.max_depth,
+                context,
+            )
+        };
         let brief = match worktree {
             ChildFolder::Own(plan) => {
                 let binding = self

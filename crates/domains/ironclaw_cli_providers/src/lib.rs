@@ -4,7 +4,8 @@
 //! on `~/.claude-account2` when a different account is signed in there), the Antigravity ACP agent
 //! (`antigravity`), Meta's Muse Code (`muse-code`) and OpenAI's Codex CLI
 //! (`codex`), and the agents that speak ACP (OpenCode, Cursor, Copilot and
-//! others, [`acp::agents`]). Every tool call any
+//! others, [`acp::agents`]). Unix hosts can also enable Claude, Antigravity
+//! and Codex cloud sessions. Every tool call any local one
 //! of them asks to make waits for an IronClaw approval in
 //! [`bridge::CliBridge`]; without a bridge, it is denied.
 #![deny(clippy::let_underscore_must_use)]
@@ -22,8 +23,12 @@ mod desktop_cli;
 
 pub mod antigravity;
 pub mod codex;
+#[cfg(unix)]
+pub mod codex_cloud;
 mod decision_ledger;
 mod hook_approval;
+#[cfg(unix)]
+mod hosted;
 pub mod interaction;
 mod journal;
 pub mod muse;
@@ -456,6 +461,15 @@ impl CliRuntimeDiscovery {
         if !engine.register_runtime_if_absent(runtime) {
             return Antigravity::Nothing;
         }
+        #[cfg(unix)]
+        if !legacy {
+            hosted::register(
+                engine,
+                &home,
+                hosted::Provider::Antigravity,
+                Some(Arc::clone(&self.bridge)),
+            );
+        }
         memo.antigravity_legacy = legacy;
         Antigravity::Added
     }
@@ -481,7 +495,9 @@ impl ironclaw_orchestrator::engine::RuntimeDiscovery for CliRuntimeDiscovery {
 /// Register the Codex CLI runtime when a `codex` binary is installed. With
 /// `bridge`, it writes in its workspace sandbox and every approval it asks
 /// for is an IronClaw approval; without, the sandbox is read-only. Returns
-/// how many were registered (0 or 1).
+/// how many were registered (0 or 1). The same binary's Cloud lane is
+/// registered with it where the host set it up (`codex_cloud`); it is no
+/// agent to pick, so it is not counted.
 pub fn register_codex_runtime(
     engine: &Arc<Engine>,
     bridge: Option<Arc<bridge::CliBridge>>,
@@ -494,6 +510,8 @@ pub fn register_codex_runtime(
         tracing::debug!("codex cli not found; codex runtime not registered");
         return 0;
     };
+    #[cfg(unix)]
+    register_codex_cloud_runtime(engine, &home, &binary, bridge.clone());
     let sink: Weak<dyn TurnEventSink> = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
     match codex::CodexRuntime::new(codex::default_config(&home, &binary), sink, bridge) {
         Ok(runtime) => usize::from(
@@ -503,6 +521,34 @@ pub fn register_codex_runtime(
             tracing::debug!(%error, "codex runtime id rejected");
             0
         }
+    }
+}
+
+/// Register the Codex Cloud lane when the host's own config turns it on.
+/// Without a config, or with a doubtful one, there is no such runtime.
+#[cfg(unix)]
+fn register_codex_cloud_runtime(
+    engine: &Arc<Engine>,
+    home: &std::path::Path,
+    binary: &std::path::Path,
+    bridge: Option<Arc<bridge::CliBridge>>,
+) {
+    let settings = match codex_cloud::load_settings(&codex_cloud::config_file(home)) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::debug!(%error, "codex cloud not registered");
+            return;
+        }
+    };
+    let sink: Weak<dyn TurnEventSink> = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
+    let config = codex_cloud::default_config(home, binary);
+    match codex_cloud::CodexCloudRuntime::new(config, settings, sink, bridge) {
+        Ok(runtime) => {
+            let added = engine.register_runtime_if_absent(Arc::new(runtime));
+            tracing::debug!(added, "codex cloud lane configured");
+        }
+        Err(error) => tracing::debug!(%error, "codex cloud runtime id rejected"),
     }
 }
 
@@ -523,6 +569,8 @@ pub fn register_claude_runtimes(
     };
     let sink: Weak<dyn TurnEventSink> = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
     let mut registered = 0;
+    #[cfg(unix)]
+    hosted::register(engine, &home, hosted::Provider::Claude, bridge.clone());
     let mut added_primary = false;
     for config in claude::default_accounts(&home, &binary, skills) {
         let is_primary = config.runtime_id == "claude-cli";

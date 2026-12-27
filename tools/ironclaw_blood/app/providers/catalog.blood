@@ -68,6 +68,9 @@ pub fn display_name(id: str) -> str {
         // Coding-agent CLIs, as a background task's model.
         "claude-cli" => "Claude CLI"
         "codex" => "Codex CLI"
+        "codex-cloud" => "Codex cloud"
+        "claude-cloud" => "Claude cloud"
+        "antigravity-cloud" => "Antigravity cloud"
         _ => std.text.join([upper_first(w) for w in id.replace("-", "_").split("_") if !w.is_empty()], " ")
     }
 }
@@ -178,8 +181,9 @@ fn every() -> Vec<KnownCli> {
     ]
 }
 
-/// The known program `runtime` belongs to.
+/// The known program `runtime` belongs to. A vendor's cloud is no program on a computer, though its id may begin as one's.
 pub fn known_cli(runtime: str) -> Option<KnownCli> {
+    if zlo.client.orchestration.is_hosted(runtime) { return .None }
     for k in known_clis() { if runtime.starts_with(k.runtime) { return .Some(k.clone()) } }
     .None
 }
@@ -204,7 +208,7 @@ pub fn next_steps(known: KnownCli, route: zlo.client.orchestration.RouteProvider
 
 /// Whether `r` is one of `known`'s runtimes.
 pub fn KnownCli.owns(known: KnownCli, r: zlo.client.orchestration.RouteProvider) -> bool {
-    r.provider.starts_with(known.runtime) || r.runtime.starts_with(known.runtime)
+    !zlo.client.orchestration.is_hosted(r.runtime) && !zlo.client.orchestration.is_hosted(r.provider) && (r.provider.starts_with(known.runtime) || r.runtime.starts_with(known.runtime))
 }
 
 /// Whether `r` is an older runtime of `known`, which its own program replaces.

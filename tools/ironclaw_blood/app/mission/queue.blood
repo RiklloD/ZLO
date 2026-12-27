@@ -110,6 +110,12 @@ pub fn enter_choice(item: zlo.client.mission.AttentionItem) -> Option<str> {
     .None
 }
 
+/// The same with what the map knows of its thread. A run in a vendor's cloud that ZLO lost sight of may still be going,
+/// and a second one beside it is no default: the person looks there first.
+fn enter_at(s: zlo.State, item: zlo.client.mission.AttentionItem) -> Option<str> {
+    if zlo.mission.model.is_broken(item) && zlo.mission.engines.cloud_at(s, item.thread_id) is .Some(_) { .None } else { enter_choice(item) }
+}
+
 /// Nova's suggested choice for `item`, on questions only.
 pub fn suggestion(s: zlo.State, item: zlo.client.mission.AttentionItem) -> Option<zlo.client.mission.AttentionChoice> {
     if !(item.kind is .Known(.Question)) { return .None }
@@ -201,7 +207,7 @@ pub fn enter(mut s: zlo.State) -> bool {
     let .Some(walked) = s.mission.walked else { return false }
     let .Some(item) = find(s, walked) else { return false }
     if !in_view(s, item.source_ref) { return false }
-    if enter_choice(item) is .Some(choice) { answer(mut s, item.source_ref, choice) }
+    if enter_at(s, item) is .Some(choice) { answer(mut s, item.source_ref, choice) }
     true
 }
 
@@ -401,7 +407,7 @@ pub fn answers(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> Vec<A
     let first = stack[0]
     let stepping = s.mission.queue.stepping == .Some(first.source_ref.clone())
     let many = stack.len() > 1 && !stepping
-    let default: Option<str> = if many { .None } else { enter_choice(first) }
+    let default: Option<str> = if many { .None } else { enter_at(s, first) }
     let refs = [a.source_ref.clone() for a in stack]
     let ways: Vec<zlo.client.mission.AttentionChoice> = []
     if first.why is .Some(why) && first.kind is .Known(.Broken) {

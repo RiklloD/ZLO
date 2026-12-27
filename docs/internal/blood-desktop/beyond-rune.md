@@ -147,6 +147,48 @@ say: what is holding you up, and stop there and tell me what you have.
 - Reading one file in parts and tools that do not say what they are about are not counted as repeats.
 - Scenes: `mission-ember`, `-planet`, `-sheet`, each with `-light`.
 
+## Where the work runs
+
+Three hosted runtimes are known, each apart from the program of the same
+vendor on a computer:
+
+| Hosted runtime | Local one | Said as | Where a person takes it over |
+|---|---|---|---|
+| `codex-cloud` | `codex` | Codex cloud | its thread in Codex |
+| `claude-cloud` | `claude-cli` | Claude cloud | its session at claude.ai/code |
+| `antigravity-cloud` | `antigravity` | Antigravity cloud | its conversation in Antigravity |
+
+A number behind the id (`claude-cloud-2`) is another account. None of them
+is on a list to pick from: `client/orchestration_route.blood` takes them out
+of every catalog, whatever the engine lists.
+
+An open planet summarizes its active work by computer and by cloud.
+Project and task sheets name the program, model and location when known.
+Cloud work stays under the planet that owns it. A linked computer can
+start cloud work, so the sheet can name both the computer and the cloud.
+The moon caption names the cloud only while work runs there.
+
+The [Garden placement policy](garden-placement.md) describes how Nova
+and a profile request a hosted checkout. A hosted project with no first
+turn says “Not started yet”. The map alone cannot tell why it waits.
+
+A sheet of hosted work also says what the person has to do with it:
+
+- While it runs: where to look at it or take it over.
+- When it is over: that ZLO has not checked the result, and that its changes
+  are in the cloud and not in the local folder.
+- When it stopped: the engine's reason in full, then where to look before
+  sending it on. A run that was never sent ("Nothing was sent…") has no such
+  line. Retry is offered but Enter does not take it: a run ZLO lost sight of
+  may still be going.
+
+The engine cuts every outcome to 280 characters, so this advice is the app's
+own. It names the vendor's place, not the one session: the map carries no
+link or id for it.
+
+Use the scenes `mission-cloud-planet`, `mission-cloud-sheet`,
+`mission-cloud-stopped` and `mission-cloud-agents` to check the views.
+
 ## On the way
 
 An agent that ran several turns while nobody looked said several things, and its sheet showed the last. What came out before that

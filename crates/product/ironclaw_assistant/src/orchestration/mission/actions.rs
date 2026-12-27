@@ -226,6 +226,7 @@ pub(in crate::orchestration) async fn start_project(
             },
         );
         return Ok(MissionStartResponse {
+            placement: None,
             thread_id: None,
             profile_id: request.profile_id,
             needs_confirmation: true,
@@ -298,7 +299,20 @@ pub(in crate::orchestration) async fn start_project(
     if let Some(goal) = request.goal.as_deref() {
         name_project(engine, &scope_of(caller), &tid, goal).await;
     }
-    crate::orchestration::standing::hand_over(engine, &owner, &tid, &request.profile_id).await;
+    // Never expand local files or transfer the profile's private context
+    // into a hosted task. The destination gets a self-contained brief.
+    let work = if prompt.contains("[@") || request.origin == MissionOrigin::Schedule {
+        MissionWork::Local
+    } else {
+        request.work
+    };
+    let mut placement = engine
+        .place_project(&tid, &scope_of(caller), work)
+        .await
+        .map_err(map_orch_error)?;
+    if !placement.as_ref().is_some_and(|p| p.cloud) {
+        crate::orchestration::standing::hand_over(engine, &owner, &tid, &request.profile_id).await;
+    }
 
     let submit_req = ProductSubmitTurnRequest {
         client_action_id: Some(format!("{action}-words")),
@@ -306,7 +320,7 @@ pub(in crate::orchestration) async fn start_project(
         content: Some(prompt.to_string()),
         ..Default::default()
     };
-    surface
+    let submission = surface
         .invoke(
             caller.clone(),
             ProductSurfaceInvokeRequest {
@@ -326,7 +340,14 @@ pub(in crate::orchestration) async fn start_project(
         Some(thread_id_str.clone()),
     );
 
+    if let Some(route) = &mut placement {
+        route.queued = submission
+            .output
+            .get("queued_id")
+            .is_some_and(|id| id.is_string());
+    }
     Ok(MissionStartResponse {
+        placement,
         thread_id: Some(thread_id_str),
         profile_id: request.profile_id,
         needs_confirmation: false,

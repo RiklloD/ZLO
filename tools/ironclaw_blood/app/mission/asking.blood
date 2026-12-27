@@ -234,7 +234,9 @@ priv fn why(s: zlo.State, x: Up, width: f32) -> Option<Told> {
             if said.is_empty() { late } else if late.is_empty() { said } else { "$said $late" }
         }
     }
-    .Some(set(words, zlo.mission.optics.reading(s.l.p).tint(s.l.p.muted), width * 0.9, 2))
+    // Why work in a cloud stopped says where it can be found: two lines would cut that off.
+    let far = match x.signal { .Start(_) => false, .Decision(stack) => zlo.mission.model.is_broken(stack[0]) && zlo.mission.engines.cloud_at(s, stack[0].thread_id) is .Some(_) }
+    .Some(set(words, zlo.mission.optics.reading(s.l.p).tint(s.l.p.muted), width * 0.9, if far && !low(s) { 5 } else { 2 }))
 }
 
 /// Who asks, and what about.

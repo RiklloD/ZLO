@@ -8,6 +8,7 @@
 //! (`3f2a9c1e@mac`), so a request goes where its project is without Nova
 //! thinking about it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::model::{Millis, now_ms};
 use ironclaw_product_contracts::environment_access::PeerLinkAccess;
+use ironclaw_product_contracts::mission::MapProfile;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -405,24 +407,40 @@ impl Garden<'_> {
         Ok(computer)
     }
 
-    /// The computer called `name`; without one, where `profile_id` is, this
-    /// one first.
+    /// The computer called `name`; without one, where `profile` is, this one
+    /// first. `profile` is an id, or a name only one profile has.
     pub(super) fn place<'c>(
         &self,
         computers: &'c [Computer],
         name: Option<&str>,
         profile: &str,
     ) -> Result<(&'c Computer, String), Refusal> {
+        let profile = profile.trim();
+        let ids = |by: &dyn Fn(&MapProfile) -> bool| -> BTreeSet<String> {
+            let states = computers.iter().filter_map(Computer::state);
+            let all = states.flat_map(|s| &s.map.profiles);
+            all.filter(|p| by(p))
+                .map(|p| p.profile_id.clone())
+                .collect()
+        };
+        let mut known = ids(&|p| p.profile_id.eq_ignore_ascii_case(profile));
+        if known.is_empty() {
+            known = ids(&|p| p.display_name.eq_ignore_ascii_case(profile));
+        }
+        if known.len() > 1 {
+            let known: Vec<String> = known.into_iter().collect();
+            return Err(Refusal::new(
+                "ambiguous",
+                format!(
+                    "More than one profile is called {profile}: use the id. Ids: {}.",
+                    known.join(", ")
+                ),
+            ));
+        }
         let has = |c: &Computer| {
-            let state = c.state()?;
-            state
-                .map
-                .profiles
-                .iter()
-                .find(|p| {
-                    p.profile_id.eq_ignore_ascii_case(profile)
-                        || p.display_name.eq_ignore_ascii_case(profile)
-                })
+            let mut there = c.state()?.map.profiles.iter();
+            there
+                .find(|p| known.contains(&p.profile_id))
                 .map(|p| p.profile_id.clone())
         };
         if let Some(name) = name.filter(|n| !n.trim().is_empty()) {

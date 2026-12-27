@@ -84,3 +84,15 @@ test "a write's card splits what is asked from what would change" {
     let (command, none) = zlo.chat.gate.parts_of("Run this command?", .Some("a\n\nb"))
     assert command == "a\n\nb" && none == ""
 }
+
+test "a subagent in the cloud says so while it runs" {
+    let task = w_task("{'taskId':'t','title':'x','status':'running','runtime':'codex-cloud','createdAt':0}")?
+    assert zlo.chat.work.status(task, 0) == "Running in the Codex cloud"
+    task.runtime = "claude-cloud"
+    assert zlo.chat.work.status(task, 0) == "Running in the Claude cloud"
+    task.runtime = "antigravity-cloud"
+    assert zlo.chat.work.status(task, 0) == "Running in the Antigravity cloud"
+    task.status = .Known(.Completed)
+    assert zlo.chat.work.status(task, 0) == "Finished"
+    assert zlo.chat.work.status(w_task("{'taskId':'t','title':'x','status':'running','runtime':'codex','createdAt':0}")?, 0) == "Running"
+}

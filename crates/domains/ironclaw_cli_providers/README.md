@@ -545,6 +545,84 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
   with `MUSE_NO_AUTO_UPDATE=1`), retry rows (`turn/retryScheduled`),
   subagent child threads, and `view/gap` recovery (one host per turn).
 
+## Codex Cloud (`codex-cloud`)
+
+`codex_cloud` runs new garden work on Codex Cloud with `codex exec --cloud`
+(checked against codex-cli `0.180.0`, its source and offline argument
+probes; never yet against a live Cloud run). `register_codex_runtime`
+registers it beside `codex`, only when `~/.ironclaw/codex-cloud/config.json`
+is valid. The file and its folder must belong to the user and be writable by
+nobody else; a change needs a backend restart.
+
+```json
+{
+  "repositories": [{"root": "/abs/repo", "environment_id": "<saved Cloud environment>"}],
+  "garden": {
+    "tenant_id": "...", "user_id": "...", "local_slots": 2, "cloud_slots": 3,
+    "profiles": [{"profile_id": "...", "root": "/abs/repo"}]
+  }
+}
+```
+
+`garden` is the orchestrator's `placement::GardenPolicy`; each of its roots
+needs a repository entry. The runtime has no catalog, so no picker, agent or
+stand-in route offers it.
+
+- **Admission** requires the configured person, profile and exact folder,
+  a mapped environment and a file-backed ChatGPT sign-in. Accepted plan
+  identifiers are `go`, `plus`, `pro`, `prolite`, `promax`, `team` and
+  `self_serve_business_prolite`. Other plans and any API key in the login
+  file are refused. The provider still decides whether Cloud is available.
+  Nova, worktrees, attached files, handoffs, delivered results and threads
+  that ran elsewhere are refused.
+- **What is sent:** the prompt, over stdin. Memory, goal, rules, SOUL,
+  skills and briefing are not, so a brief must carry what it needs. The CLI
+  gets an allowlisted environment, an empty working folder and no user
+  config. Cloud sees its environment's checkout: local uncommitted or
+  unpushed work is not there, and its changes reach no local folder.
+- **Approvals:** Cloud's own permissions apply; ZLO's approvals do not gate
+  a run. One that waits for an approval or an answer ends failed.
+- **Once only:** `sessions/<session>.json` says "sent" before the CLI starts
+  and holds the thread, account digest, environment, repository, model and
+  Cloud thread id. Only proof settles it (`verdict.rs`): a terminal event, a
+  confirmed interrupt, or a CLI that gave up before it named a thread.
+  Otherwise the session stays closed to automatic turns; the person's next
+  message resumes the same Cloud thread, or nothing does when its id is
+  unknown.
+- **Success** needs `turn.completed`, an answer and exit 0. It is the Cloud
+  agent's word: ZLO does not check a branch or pull request itself.
+- **Stop** sends SIGINT, which makes the CLI interrupt the Cloud turn, and
+  waits 20 s. Unconfirmed, the turn ends `Interrupted` and says the run may
+  still be going. A message sent during a run waits for its end.
+- **Restart:** the CLI dies with the backend, the Cloud run does not. The
+  engine's "continue" is answered with a failed turn and sends nothing.
+- **Usage limits:** the stream carries no reset time, so none is reported
+  and nothing resumes by itself. ChatGPT credits bought on the account are
+  OpenAI's to spend; the CLI has no switch for them.
+
+## Interactive cloud runtimes
+
+The optional `claude-cloud` and `antigravity-cloud` runtimes pair with
+`claude-cli` and the current `agy` driver. See
+[Garden placement](../../../docs/internal/blood-desktop/garden-placement.md#claude-code-and-antigravity)
+for the separate operator configs, account pins, reader checkout and
+billing limitations. Neither lane has a provider picker entry.
+The backend executable must support `zlo hosted worker`.
+
+`hosted/terminal.rs` owns a 120×40 pseudo-terminal and process group.
+`hosted/driver.rs` reads the rendered screen via vt100, checks the session
+receipt or remote composer and admits a marked answer from the provider.
+It never types into Claude's local copy or accepts permission prompts.
+Only the brief, outcome and session reference go to the ZLO journal.
+An exclusive synced ticket under `sessions/` prevents a second submission
+even if the process dies before obtaining a receipt. Stop disconnects
+locally. The cloud may keep working. Turn completion means the agent
+reported a result. No remote branch is merged or independently validated.
+
+Run the offline terminal and worker tests with the `hosted::` filter and
+the CLI's `hosted_cli` integration binary. The ignored `hosted_live` probe
+requires explicit scratch paths, account mappings and real subscriptions.
+
 ## The approval seam
 
 `permissions::decide_receipted` is the one function the Antigravity and Muse drivers
@@ -554,6 +632,8 @@ denies when there is no bridge. Each answer is for that one call: nothing
 is remembered.
 
 ## Tests
+
+`tests/codex_cloud.rs` drives the Cloud lane against a fake `codex exec`.
 
 `tests/claude_driver.rs` and `tests/agent_hosts.rs` run the drivers against
 fake agent scripts. `tests/live_smoke.rs` holds ignored live canaries, one

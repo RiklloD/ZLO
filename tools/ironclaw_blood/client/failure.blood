@@ -69,6 +69,9 @@ pub fn Failure.never_arrived(f: Failure) -> bool { f.kind is .NotThere }
 
 pub fn Failure.is_refused_key(f: Failure) -> bool { f.status == 401u16 || f.status == 403u16 }
 
+/// The `field` of a message to work in a vendor's cloud that names what only this computer has.
+pub const CLOUD_MESSAGE: str = "cloud_message"
+
 /// The failure behind HTTP `status` with response text `text`.
 pub fn Failure.from_status(status: u16, text: str) -> Failure {
     let body: Option<ErrorBody> = try { .Some(std.json.decode<ErrorBody>(text)?) } catch { std.json.Bad { .. } => .None }
@@ -84,6 +87,7 @@ pub fn Failure.from_status(status: u16, text: str) -> Failure {
         said = first_text([b.message.clone()])
         if said.is_empty() { said = as_words(code) }
         if said.is_empty() { said = status_words(status) }
+        if refused == CLOUD_MESSAGE { return Failure { kind: .Api, message: "Work in the cloud takes words only. Send it without files or mentions.", status, code, field: refused, retryable } }
         if !refused.is_empty() { said.push(" ($refused)") }
     } else if text.len() <= 200 && !text.starts_with("{") && !text.starts_with("<") {
         // A route's own refusal can be a plain sentence ("unknown field `x`"); a

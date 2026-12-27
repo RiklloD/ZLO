@@ -8,6 +8,7 @@
 //!   computer's Nova. The boundaries live there.
 //! - [`code`]: what a result changed in the code.
 //! - [`digest`]: the state of things put before each message.
+//! - [`routing`]: what speaks for each profile when work has to go somewhere.
 //! - [`kept`]: how each linked computer last was, for when it is away.
 //!
 //! Boundaries:
@@ -27,6 +28,7 @@ pub(super) mod digest;
 mod garden;
 mod kept;
 mod routines;
+mod routing;
 mod tools;
 pub(super) mod words;
 
@@ -143,16 +145,16 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
     [
         (
             MISSION_READ_TOOL,
-            "Look something up beyond the state of things you already have. what=project: one project in detail (goal, tasks, last answer). what=change: what its last result changed in the code, file by file, with the lines. what=search: find projects by words, time or profile, on every computer, put away or not, with when each was last opened. what=state: the state of things again, or one profile's in full.",
+            "Look something up beyond the state of things you already have. what=project: one project in detail (goal, tasks, last answer). what=change: what its last result changed in the code, file by file, with the lines. what=search: find projects by words, time or profile, on every computer, put away or not, with when each was last opened. what=state: the state of things again, or one profile's in full. what=place: where a piece of work belongs: which profiles share its words, in what (their purpose, work out or put away, what holds there), and what new work there has: its tools, access and model on each computer.",
             json!({
                 "type": "object",
                 "properties": {
-                    "what": {"type": "string", "enum": ["project", "change", "search", "state"]},
+                    "what": {"type": "string", "enum": ["project", "change", "search", "state", "place"]},
                     "project": {"type": "string", "description": format!("what=project or change. {reference}")},
                     "file": {"type": "string", "description": "what=change: only files with this in their path."},
-                    "query": {"type": "string", "description": "what=search: a word or two from titles, goals or results, in the language they are likely in."},
+                    "query": {"type": "string", "description": "what=search: a word or two from titles, goals or results, in the language they are likely in. what=place: the names and subject words of the work, from their message and what you spoke of before; the same in another language when their work may be in it."},
                     "since": {"type": "string", "description": "what=search: only work active since then: 24h, 7d, yesterday or 2026-12-20."},
-                    "profile": {"type": "string", "description": "what=search or state: only this profile (its id)."}
+                    "profile": {"type": "string", "description": "what=search, state or place: only this profile (its id)."}
                 },
                 "required": ["what"],
                 "additionalProperties": false
@@ -165,6 +167,7 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
                 "type": "object",
                 "properties": {
                     "profile": {"type": "string", "description": "Profile id. Leave it out with new_profile."},
+                    "work": {"type":"string", "enum":["local","code","review"], "description":"Default local. Use code or review only for a self-contained task on a pushed repository, safe to run without any local tools, context, approvals or files. Placement is decided by the host."},
                     "new_profile": {
                         "type": "object",
                         "description": "Opens a profile for something none of them is for.",

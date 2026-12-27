@@ -71,6 +71,7 @@ pub const TOOLS: [ToolSpec; 10] = [
                     "context": {"type": "string", "enum": ["inherit", "brief"], "description": "inherit: the child also gets this conversation so far (same profile; on another environment it travels as text with the same provider/model). brief (default): only the task."},
                     "isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "shared (default): the child works in this thread's folder (its worktree, when it has one). worktree: its own git worktree on a new zlo/<slug> branch from this folder's committed HEAD; uncommitted edits here are not in it; needs a git repo; .zlo/worktree.toml setup runs after the person approves. The child commits what should merge; a clean worktree is removed when it ends, one with changes is kept for t3_thread merge_worktree."},
                     "title": {"type": "string", "description": "Short label shown in the UI."},
+                    "remote_checkout": {"type":"boolean","description":"Set true only for a self-contained implementation, test or review of pushed repository content. No local files, parent history, local tools, target or worktree. The scheduler may run it on the profile’s approved subscription cloud under pressure."},
                     "role": {"type": "string", "enum": ["implementation", "research", "review", "design", "test", "general"]},
                     "target": target_schema(),
                     "machine": {"type": "string", "description": "With environment= a cloud that offers machine sizes (its t3_capabilities lists them, what each is for and costs): the size to run on, picked for the work (e.g. a Rust build bigger than a docs edit). Its owner may cap it; a bigger ask runs on the cap. Ignored elsewhere."},
@@ -348,6 +349,16 @@ impl Engine {
     }
 
     async fn dispatch_tool(&self, name: &str, ctx: &CallContext, input: &Value) -> Result<Value> {
+        // A linked machine can send the working copy before delegate()
+        // runs. A pushed-checkout brief must never take that path.
+        if name == "t3_delegate"
+            && input["remote_checkout"] == true
+            && !input["environment"].is_null()
+        {
+            return Err(OrchestratorError::invalid(
+                "Omit environment for remote_checkout.",
+            ));
+        }
         if let Some(forwarded) = self.forward_tool(name, ctx, input).await {
             return forwarded;
         }

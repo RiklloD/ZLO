@@ -536,6 +536,31 @@ impl RuntimeError {
 /// The seam between the engine and whatever executes turns.
 #[async_trait]
 pub trait TurnRuntime: Send + Sync {
+    /// A hosted destination opts in with a host-owned policy. It has no
+    /// ordinary model picker entries and is never a default or stand-in.
+    fn garden_policy(&self) -> Option<&crate::placement::GardenPolicy> {
+        None
+    }
+
+    /// Preflight the paired CLI, including when the machine has headroom.
+    async fn garden_subscription(&self) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Unsupported("hosted subscription"))
+    }
+
+    /// Local subscription CLI sharing the same account and usage limits: its
+    /// runtime id, which is also its provider's in the catalog and in a
+    /// profile's settings. A profile uses the one hosted runtime paired with
+    /// its default provider, and none without a pair.
+    fn garden_local_provider(&self) -> Option<&str> {
+        None
+    }
+
+    /// Whether a hosted turn runs the model it is given. One that cannot
+    /// choose says so, and what is set at the provider when that is known.
+    fn garden_model(&self) -> crate::placement::CloudModel {
+        crate::placement::CloudModel::PerTask
+    }
+
     fn id(&self) -> RuntimeId;
 
     fn capabilities(&self) -> RuntimeCapabilities;

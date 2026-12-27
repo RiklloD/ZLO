@@ -423,6 +423,17 @@ impl OrchestratedProductSurface {
         roots: &[String],
     ) -> Result<(String, Option<String>), ProductSurfaceError> {
         let cli = thread.runtime_id.as_str() != super::runtime::IRONCLAW_RUNTIME_ID;
+        if self
+            .engine
+            .is_hosted(thread)
+            .map_err(ProductSurfaceError::internal_from)?
+            && (!attachments.is_empty() || typed.contains("[@"))
+        {
+            return Err(ProductSurfaceError::validation(
+                "cloud_message",
+                ProductSurfaceValidationCode::InvalidValue,
+            ));
+        }
         let prompt = if attachments.is_empty() {
             super::cli_attachments::Prompt {
                 text: typed,
@@ -1217,11 +1228,35 @@ impl ProductSurface for OrchestratedProductSurface {
                     let mut changed = false;
                     let roots = std::mem::take(&mut body.mention_roots);
                     changed |= !roots.is_empty();
-                    let handoff = match self.engine.take_next_message_context(&id).await {
-                        Ok(context) => context,
-                        Err(error) => {
-                            soft("next-message context", Err::<(), _>(error));
-                            None
+                    // Resolve ownership before consuming a handoff or reading
+                    // files. A cloud turn only takes the actual message.
+                    let thread = self
+                        .engine
+                        .owned_thread(&id, &scope)
+                        .await
+                        .map_err(ProductSurfaceError::internal_from)?;
+                    let hosted = self
+                        .engine
+                        .is_hosted(&thread)
+                        .map_err(ProductSurfaceError::internal_from)?;
+                    if hosted
+                        && (!body.attachments.is_empty()
+                            || body.content.as_deref().is_some_and(|t| t.contains("[@")))
+                    {
+                        return Err(ProductSurfaceError::validation(
+                            "cloud_message",
+                            ProductSurfaceValidationCode::InvalidValue,
+                        ));
+                    }
+                    let handoff = if hosted {
+                        None
+                    } else {
+                        match self.engine.take_next_message_context(&id).await {
+                            Ok(context) => context,
+                            Err(error) => {
+                                soft("next-message context", Err::<(), _>(error));
+                                None
+                            }
                         }
                     };
                     // A message without a model runs on the thread's pick
@@ -1231,16 +1266,9 @@ impl ProductSurface for OrchestratedProductSurface {
                         .model
                         .as_deref()
                         .is_none_or(|m| m.trim().is_empty() || m == "default");
-                    let thread = match self.engine.owned_thread(&id, &scope).await {
-                        Ok(thread) => Some(thread),
-                        Err(error) => {
-                            soft("thread route", Err::<(), _>(error));
-                            None
-                        }
-                    };
                     if unpicked {
-                        let mut model = thread.as_ref().and_then(|t| t.model.clone());
-                        let mut provider = thread.as_ref().and_then(|t| t.provider.clone());
+                        let mut model = thread.model.clone();
+                        let mut provider = thread.provider.clone();
                         if model.is_none() {
                             match profiles::default_model(&self.engine, &id).await {
                                 Ok(Some((p, m))) => {
@@ -1251,25 +1279,19 @@ impl ProductSurface for OrchestratedProductSurface {
                                 Err(error) => soft("profile default model", Err::<(), _>(error)),
                             }
                         }
-                        let effort = match &thread {
-                            Some(thread) => match self.engine.turn_effort(thread).await {
-                                Ok(effort) => effort,
-                                Err(error) => {
-                                    soft("thread effort", Err::<(), _>(error));
-                                    None
-                                }
-                            },
-                            None => None,
+                        let effort = match self.engine.turn_effort(&thread).await {
+                            Ok(effort) => effort,
+                            Err(error) => {
+                                soft("thread effort", Err::<(), _>(error));
+                                None
+                            }
                         };
-                        let model = match &thread {
-                            Some(thread) => super::runtime::native_turn_model_on(
-                                thread,
-                                provider.as_deref(),
-                                model,
-                                effort.as_deref(),
-                            ),
-                            None => model,
-                        };
+                        let model = super::runtime::native_turn_model_on(
+                            &thread,
+                            provider.as_deref(),
+                            model,
+                            effort.as_deref(),
+                        );
                         if model.is_some() {
                             body.model = model;
                             changed = true;
@@ -1297,7 +1319,12 @@ impl ProductSurface for OrchestratedProductSurface {
                         roots: &roots,
                         handoff: handoff.as_deref(),
                     };
-                    if let Some(thread) = self.external(&id, &scope).await {
+                    let external = if hosted {
+                        Some(thread)
+                    } else {
+                        self.external(&id, &scope).await
+                    };
+                    if let Some(thread) = external {
                         // CLI engines take text: files land on disk and the
                         // prompt names their paths (T3 Code's model).
                         let files = crate::DecodeInboundAttachments::decode_attachments(&body)?;

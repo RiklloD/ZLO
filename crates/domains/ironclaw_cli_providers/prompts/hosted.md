@@ -1,0 +1,1 @@
+Work only in the remote environment. Do not request access to a local computer. In your final response report what you verified and any outstanding permissions or failures. Give at most 800 characters in plain text, without markdown. Wrap that answer with BEGIN_key and END_key, replacing both occurrences of key with {key}. Use these markers only on the final answer. Task:
