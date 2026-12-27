@@ -41,7 +41,7 @@ if ($script -notmatch '(?m)^VENDOR_PATHS=\(([^)]+)\)') { Die 'bootstrap.sh does 
 $paths = @($Matches[1] -split '\s+' | Where-Object { $_ })
 $tools = Join-Path $env:USERPROFILE ".local\blood-$version"
 
-if ($Install -and -not (Test-Path -LiteralPath (Join-Path $tools 'blood.exe'))) {
+if ($Install -and -not (Test-Path -LiteralPath (Join-Path $tools 'bin\blood.exe'))) {
     # Windows PowerShell 5.1 begins with protocols GitHub no longer speaks.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $work = Join-Path ([IO.Path]::GetTempPath()) ("zlo-blood-" + [Guid]::NewGuid().ToString('n'))
@@ -53,19 +53,22 @@ if ($Install -and -not (Test-Path -LiteralPath (Join-Path $tools 'blood.exe'))) 
         if ($sum -ne $BloodSha256) { Die "the downloaded compiler is not the one this script knows (SHA-256 $sum)" }
         $out = Join-Path $work 'out'
         Expand-Archive -LiteralPath $zip -DestinationPath $out
-        $exe = @(Get-ChildItem -LiteralPath $out -Recurse -Filter 'blood.exe')
-        if ($exe.Count -ne 1) { Die 'the downloaded archive holds no blood.exe' }
+        # The compiler finds its standard library in share\, beside bin\: the archive is kept as it is.
+        foreach ($part in 'bin\blood.exe', 'share\blood\std-store') {
+            if (-not (Test-Path -LiteralPath (Join-Path $out $part))) { Die "the downloaded archive has no $part" }
+        }
         # Whole or not there: a download cut short never looks installed.
         New-Item -ItemType Directory -Force -Path (Split-Path $tools) | Out-Null
         if (Test-Path -LiteralPath $tools) { Remove-Item -LiteralPath $tools -Recurse -Force }
-        Copy-Item -LiteralPath $exe[0].DirectoryName -Destination "$tools.new" -Recurse
+        if (Test-Path -LiteralPath "$tools.new") { Remove-Item -LiteralPath "$tools.new" -Recurse -Force }
+        Copy-Item -LiteralPath $out -Destination "$tools.new" -Recurse
         Rename-Item -LiteralPath "$tools.new" -NewName (Split-Path $tools -Leaf)
     } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 $blood = $env:BLOOD
 if (-not $blood) {
-    foreach ($at in (Join-Path $tools 'blood.exe'), (Join-Path $env:USERPROFILE '.blood\bin\blood.exe')) {
+    foreach ($at in (Join-Path $tools 'bin\blood.exe'), (Join-Path $env:USERPROFILE '.blood\bin\blood.exe')) {
         if (-not $blood -and (Test-Path -LiteralPath $at)) { $blood = $at }
     }
 }

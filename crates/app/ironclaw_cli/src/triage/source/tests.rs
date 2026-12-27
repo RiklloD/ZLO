@@ -606,9 +606,9 @@ mod process {
             .trim()
             .parse()
             .expect("pid");
-        until(|| !process::is_running(child)).await;
+        until(|| !ironclaw_host_os::process::is_running(child)).await;
         assert!(
-            !process::is_running(child),
+            !ironclaw_host_os::process::is_running(child),
             "the grandchild {child} still runs"
         );
     }
