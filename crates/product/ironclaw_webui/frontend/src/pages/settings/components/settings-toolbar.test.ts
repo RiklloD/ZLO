@@ -67,7 +67,6 @@ test("SettingsToolbar supplies the controlled SearchField contract", () => {
     searchQuery: "model",
     onSearchChange,
     onSearchClear,
-    canGoBack: false,
   });
 
   const searchProps = findComponentProps(rendered, SearchField);

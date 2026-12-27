@@ -12,12 +12,6 @@
  *   as        element tag, default "div"
  *   className string — layout / spacing additions
  *   children
- *
- * Sub-components (all optional, compose freely)
- *   <CardHeader>   — top section, optional bottom divider
- *   <CardBody>     — main content area
- *   <CardFooter>   — bottom section, optional top divider
- *   <CardLabel>    — mono-caps eyebrow label
  */
 import type {
   ComponentPropsWithoutRef,
@@ -74,10 +68,6 @@ export type CardProps<T extends ElementType = "div"> = CardOwnProps<T> &
   DataAttributes &
   Omit<ComponentPropsWithoutRef<T>, keyof CardOwnProps<T>>;
 
-export type CardSectionProps = ComponentPropsWithoutRef<"div"> & {
-  divider?: boolean;
-};
-
 /* ─── Card ────────────────────────────────────────────────────────── */
 
 export function Card<T extends ElementType = "div">(props: CardProps<T>) {
@@ -103,84 +93,5 @@ export function Card<T extends ElementType = "div">(props: CardProps<T>) {
     >
       {children}
     </Element>
-  );
-}
-
-/* ─── CardHeader ──────────────────────────────────────────────────── */
-
-export function CardHeader({
-  children,
-  className = "",
-  divider = false,
-  ...rest
-}: CardSectionProps) {
-  return (
-    <div
-      {...rest}
-      className={cn(
-        "px-5 py-4 md:px-7 md:py-5",
-        divider && "border-b border-[var(--v2-panel-border)]",
-        className
-      )}
-    >
-      {children}
-    </div>
-  );
-}
-
-/* ─── CardBody ────────────────────────────────────────────────────── */
-
-export function CardBody({
-  children,
-  className = "",
-  ...rest
-}: CardSectionProps) {
-  return (
-    <div {...rest} className={cn("px-5 py-4 md:px-7 md:py-5", className)}>
-      {children}
-    </div>
-  );
-}
-
-/* ─── CardFooter ──────────────────────────────────────────────────── */
-
-export function CardFooter({
-  children,
-  className = "",
-  divider = true,
-  ...rest
-}: CardSectionProps) {
-  return (
-    <div
-      {...rest}
-      className={cn(
-        "px-5 py-4 md:px-7 md:py-5",
-        divider && "border-t border-[var(--v2-panel-border)]",
-        className
-      )}
-    >
-      {children}
-    </div>
-  );
-}
-
-/* ─── CardLabel ───────────────────────────────────────────────────── */
-
-/** Mono-caps eyebrow label — sits above section headings. */
-export function CardLabel({
-  children,
-  className = "",
-  ...rest
-}: ComponentPropsWithoutRef<"div">) {
-  return (
-    <div
-      {...rest}
-      className={cn(
-        "font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.22em] text-[var(--v2-text-faint)]",
-        className
-      )}
-    >
-      {children}
-    </div>
   );
 }

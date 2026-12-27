@@ -6,10 +6,6 @@ import {
   type VmComponentProps,
 } from "../../../test-support/vm-module-harness";
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -101,7 +97,6 @@ function renderToolsModule({
     SelectMenu: "SelectMenu",
     Skeleton: "Skeleton",
     Switch,
-    html,
     matchesSearch: (query, values) =>
       !query || values.some((value) => String(value || "").includes(query)),
     useT: () => translate,

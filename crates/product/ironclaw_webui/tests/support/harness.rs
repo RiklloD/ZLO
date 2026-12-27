@@ -2,16 +2,6 @@
 //! suite (`auth_route_contract.rs`, `headers_errors_contract.rs`,
 //! `network_limits_contract.rs`).
 //!
-//! Each of those files used to carry its own byte-identical copy of the
-//! ~230-line `StubServices` `ProductSurface` impl plus the shared
-//! `with_peer` helper and tenant/agent/project constants. They are
-//! consolidated here and pulled in via
-//! `#[path = "support/harness.rs"] mod harness;` so a new
-//! `ProductSurface` method only has to be stubbed once. This file is
-//! NOT a test binary (it lives under `tests/support/`), and it is
-//! deliberately not referenced from `support/mod.rs`, so the OAuth-route
-//! tests' `mod support;` does not compile it.
-//!
 //! `#![allow(dead_code)]` is the standard shared-test-module idiom: not
 //! every including binary exercises every helper or reads every
 //! `StubServices` field, and that asymmetry is expected, not a smell.

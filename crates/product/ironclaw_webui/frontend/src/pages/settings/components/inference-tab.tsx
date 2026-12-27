@@ -2,10 +2,8 @@ import { Badge } from "../../../design-system/badge";
 import { Card } from "../../../design-system/card";
 import { Skeleton } from "../../../design-system/skeleton";
 import { useT } from "../../../lib/i18n";
-import { INFERENCE_FIELDS } from "../lib/settings-schema";
-import { filterSettingsSections, matchesSearch } from "../lib/settings-search";
+import { matchesSearch } from "../lib/settings-search";
 import { ProviderManagement } from "./provider-management";
-import { SettingsGroup } from "./settings-field";
 import { SettingsSearchEmpty } from "./settings-search-empty";
 import { useLlmProviders } from "../hooks/useLlmProviders";
 import { UserModelPreferenceSelector } from "./user-model-preference-selector";
@@ -16,8 +14,6 @@ import { ModelCapabilityBadges } from "./model-capability-badges";
 type InferenceTabProps = {
   isAdmin?: boolean;
   settings: Record<string, unknown> & { selected_model?: string };
-  onSave: (key: string, value: unknown) => void;
-  savedKeys: Record<string, boolean>;
   isLoading: boolean;
   searchQuery?: string;
 };
@@ -25,8 +21,6 @@ type InferenceTabProps = {
 export function InferenceTab({
   isAdmin = false,
   settings,
-  onSave,
-  savedKeys,
   isLoading,
   searchQuery = "",
 }: InferenceTabProps) {
@@ -35,7 +29,6 @@ export function InferenceTab({
   // same query the provider list below renders from).
   // Shares the `["llm-providers"]` react-query cache, so no extra fetch.
   const providerState = useLlmProviders({
-    settings,
     enabled: isAdmin,
   });
   const { activeProviderId, selectedModel, providers, hasActiveProvider } = providerState;
@@ -64,7 +57,6 @@ export function InferenceTab({
         : [],
   });
   const activeModelEntry = modelEntryFor(policyCatalog.modelEntries, model);
-  const sections = filterSettingsSections(INFERENCE_FIELDS, settings, searchQuery, t);
   const showProviderSummary = matchesSearch(searchQuery, [
     t("inference.provider"),
     t("inference.backend"),
@@ -84,7 +76,7 @@ export function InferenceTab({
     "near",
   ]);
 
-  if (isAdmin && !showProviderSummary && !showProviderManagement && sections.length === 0) {
+  if (isAdmin && !showProviderSummary && !showProviderManagement) {
     return (<SettingsSearchEmpty query={searchQuery} />);
   }
 
@@ -124,23 +116,8 @@ export function InferenceTab({
       {isAdmin && showProviderManagement &&
       (
         <ProviderManagement
-          settings={settings}
           searchQuery={searchQuery}
         />
-      )}
-
-      {isAdmin && sections.map(
-        (section) =>
-          (
-            <SettingsGroup
-              key={section.groupKey}
-              groupKey={section.groupKey}
-              fields={section.fields}
-              settings={settings}
-              onSave={onSave}
-              savedKeys={savedKeys}
-            />
-          )
       )}
     </div>
   );

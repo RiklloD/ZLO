@@ -4,10 +4,6 @@ import { test } from "vitest";
 import { runVmModuleForTest } from "../../../test-support/vm-module-harness";
 import type { VmComponentProps } from "../../../test-support/vm-module-harness";
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -88,7 +84,6 @@ test("model preference selector contains long model names inside its card", () =
       ...MODEL_CAPABILITY_CONTEXT,
       Card: "Card",
       SelectMenu,
-      html,
       useT: () => (key, params: VmComponentProps = {}) =>
         key === "llm.followWorkspaceDefault"
           ? `Workspace default (${params.model})`
@@ -148,7 +143,6 @@ test("stale model preference can be reset when selection policy is unavailable",
       ...MODEL_CAPABILITY_CONTEXT,
       Card: "Card",
       SelectMenu,
-      html,
       useT: () => (key, params: VmComponentProps = {}) =>
         key === "llm.followWorkspaceDefault"
           ? `Workspace default (${params.model})`
@@ -204,7 +198,6 @@ test("model preference selector blocks writes when the preference read fails", (
       ...MODEL_CAPABILITY_CONTEXT,
       Card: "Card",
       SelectMenu,
-      html,
       useT: () => (key) => key,
       useUserModelPreference: () => ({
         catalog: {
@@ -266,7 +259,6 @@ for (const {
         ApiError: class ApiError extends Error {},
         Card: "Card",
         SelectMenu: "SelectMenu",
-        html,
         useT: () => (key) => key,
         useUserModelPreference: () => ({
           catalog: {

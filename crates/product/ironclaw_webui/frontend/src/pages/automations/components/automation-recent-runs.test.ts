@@ -38,10 +38,6 @@ function sourceForTest() {
   return `${lines.join("\n")}\nglobalThis.__testExports = { RecentRunRow, RunDots, RunHistorySummary };`;
 }
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -111,7 +107,6 @@ function loadComponents() {
     URLSearchParams,
     buildScopedLogsPath,
     cn: (...parts) => parts.filter(Boolean).join(" "),
-    html,
     runSummaryView,
     useT: () => t,
   };

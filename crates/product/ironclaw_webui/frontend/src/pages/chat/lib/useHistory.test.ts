@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 import {
-  carryFinalAssistantOrderFlags,
   isFinalAssistantMessage,
   isRunActivityMessage,
 } from "./stream-order-memory";
@@ -1280,7 +1279,6 @@ test("mergeFullRefresh keeps same-run activity before confirmed assistant replie
   const context: vm.Context = {
     globalThis: {},
     React: createReactStub(),
-    carryFinalAssistantOrderFlags,
     isFinalAssistantMessage,
     isRunActivityMessage,
   };
@@ -1334,14 +1332,12 @@ test("mergeFullRefresh keeps same-run activity before confirmed assistant replie
     merged.map((message) => message.id).join(","),
     "msg-user-1,tool-web-search,msg-assistant-1",
   );
-  assert.equal(merged[2].keepFollowingActivityAfter, undefined);
 });
 
 test("mergeFullRefresh preserves completed intermediate assistant phases", () => {
   const context: vm.Context = {
     globalThis: {},
     React: createReactStub(),
-    carryFinalAssistantOrderFlags,
     isFinalAssistantMessage,
     isRunActivityMessage,
   };
@@ -1403,55 +1399,6 @@ test("mergeFullRefresh preserves completed intermediate assistant phases", () =>
     "msg-user-1,text-text:run-1:1,tool-web-search,msg-assistant-1",
     "the durable final replaces only the last live phase; earlier phases keep their original order",
   );
-});
-
-test("mergeFullRefresh preserves final assistant activity-order flag by run", () => {
-  const context: vm.Context = {
-    globalThis: {},
-    React: createReactStub(),
-    carryFinalAssistantOrderFlags,
-    isFinalAssistantMessage,
-    isRunActivityMessage,
-  };
-  vm.runInNewContext(useHistorySourceForTest(), context);
-  const { mergeFullRefresh } = context.globalThis.__testExports;
-
-  const merged = mergeFullRefresh(
-    [
-      {
-        id: "msg-user-1",
-        role: "user",
-        turnRunId: "run-1",
-      },
-      {
-        id: "tool-web-search",
-        role: "tool_activity",
-        toolName: "web_search",
-        turnRunId: "run-1",
-      },
-      {
-        id: "msg-assistant-1",
-        role: "assistant",
-        content: "confirmed final",
-        isFinalReply: true,
-        turnRunId: "run-1",
-      },
-    ],
-    [
-      {
-        id: "reply-run-1",
-        role: "assistant",
-        content: "live final",
-        isFinalReply: true,
-        turnRunId: "run-1",
-        keepFollowingActivityAfter: true,
-      },
-    ],
-  );
-
-  assert.equal(merged.length, 3);
-  assert.equal(merged[2].id, "msg-assistant-1");
-  assert.equal(merged[2].keepFollowingActivityAfter, true);
 });
 
 test("mergeFullRefresh uses run-settled time for confirmed assistant replies", () => {

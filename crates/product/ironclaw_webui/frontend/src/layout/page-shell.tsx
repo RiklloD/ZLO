@@ -5,7 +5,6 @@ type PageScrollProps = HTMLAttributes<HTMLDivElement> & {
   contained?: boolean;
   contentClassName?: string;
   overlay?: ReactNode;
-  scrollClassName?: string;
 };
 
 export function PageScroll({
@@ -14,7 +13,6 @@ export function PageScroll({
   contentClassName = "",
   contained = false,
   overlay = null,
-  scrollClassName = "",
   ...rest
 }: PageScrollProps) {
   const content = (
@@ -25,7 +23,7 @@ export function PageScroll({
 
   if (contained) {
     const scroller = (
-      <div className={cn("min-h-0 flex-1 overflow-y-auto", scrollClassName)}>
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {content}
       </div>
     );
@@ -41,7 +39,7 @@ export function PageScroll({
 
   return (
     <div
-      className={cn("flex h-full flex-col overflow-y-auto", scrollClassName, className)}
+      className={cn("flex h-full flex-col overflow-y-auto", className)}
       {...rest}
     >
       {overlay ? (<>{content}{overlay}</>) : content}

@@ -147,12 +147,6 @@ impl WebuiAuthentication {
         }
     }
 
-    /// Record which paired device presented the bearer.
-    pub fn with_device(mut self, device_id: DeviceId) -> Self {
-        self.device_id = Some(device_id);
-        self
-    }
-
     /// Record the paired device and what it may do.
     pub fn with_device_grant(
         mut self,

@@ -85,7 +85,6 @@ function createReactStub() {
 function instantiate({
   data,
   profile = { tenant_id: "tenant", user_id: "user" },
-  activeThreadId = null,
   inboxError = null,
   mutationsPending = false,
   archiveError = null,
@@ -116,14 +115,11 @@ function instantiate({
     },
     invalidateQueries: () => {},
   };
-  let mutationIndex = 0;
   const context: vm.Context = {
     React: react,
     Promise,
     useI18n: () => ({ t: (key) => key }),
     useQueryClient: () => queryClient,
-    useThreadStates: () => new Map(),
-    THREAD_STATE: { NEEDS_ATTENTION: "needs_attention" },
     useQuery: (options) => {
       queryOptions = options;
       queryKeys.push(options.queryKey);
@@ -135,7 +131,6 @@ function instantiate({
       };
     },
     useMutation: ({ mutationFn, onMutate, onError, onSuccess, onSettled }) => {
-      mutationIndex += 1;
       return {
         /* The whole lifecycle, not just the happy half: `onMutate` writes the
          * optimistic value, and a rejecting `mutationFn` has to reach `onError`
@@ -163,7 +158,6 @@ function instantiate({
         },
         isPending: mutationsPending,
         error: null,
-        mutationIndex,
       };
     },
     listNotifications: async (request) => {
@@ -204,8 +198,7 @@ function instantiate({
     let hook;
     for (let attempt = 0; attempt < MAX_RENDER_ATTEMPTS; attempt += 1) {
       react.beginRender();
-      mutationIndex = 0;
-      hook = context.globalThis.__testExports.useNotifications({ profile, activeThreadId });
+      hook = context.globalThis.__testExports.useNotifications({ profile });
       if (!react.didScheduleUpdate()) return hook;
     }
     throw new Error(
@@ -293,7 +286,6 @@ test("archives a durable notification and drops it from the cached inbox", async
   const harness = instantiate({
     data: {
       inbox: { notifications: [notification(), notification("notification-2")], unread_count: 2 },
-      approvalThreads: { threads: [] },
     },
   });
 
@@ -321,7 +313,6 @@ test("archiving a read record leaves the unread badge alone", async () => {
         notifications: [notification("notification-1", "thread-1", "2026-08-19T00:00:00Z")],
         unread_count: 0,
       },
-      approvalThreads: { threads: [] },
     },
   });
 
@@ -360,7 +351,6 @@ const PAGED_INBOX = {
       next_cursor: null,
     },
   ],
-  approvalThreads: { threads: [] },
 };
 
 test("paging follows the cursor instead of only widening one request", async () => {
@@ -431,21 +421,10 @@ test("stops offering more pages once the inbox reports no cursor", () => {
   const harness = instantiate({
     data: {
       inbox: { notifications: [notification()], unread_count: 1, next_cursor: null },
-      approvalThreads: { threads: [] },
     },
   });
 
   assert.equal(harness.hook.canLoadMore, false);
-});
-
-test("does not mark a notification merely because its thread route is active", () => {
-  const harness = instantiate({
-    data: {
-      inbox: { notifications: [notification()], unread_count: 1 },
-    },
-    activeThreadId: "thread-1",
-  });
-  assert.deepEqual(harness.readCalls, []);
 });
 
 test("marks a run completion only after its matching final reply rendered", () => {
@@ -464,7 +443,6 @@ test("marks a run completion only after its matching final reply rendered", () =
         unread_count: 1,
       },
     },
-    activeThreadId: "thread-1",
   });
   harness.hook.prepareMessageOpen(harness.hook.messages[0]);
   const pending = harness.render();
@@ -500,7 +478,6 @@ test("acknowledges a rendered completion while an earlier mark-read is in flight
         unread_count: 1,
       },
     },
-    activeThreadId: "thread-1",
     mutationsPending: true,
   });
   harness.hook.prepareMessageOpen(harness.hook.messages[0]);
@@ -555,7 +532,6 @@ test("archiving twice composes instead of resurrecting the first record", async 
         ],
         unread_count: 3,
       },
-      approvalThreads: { threads: [] },
     },
   });
 
@@ -643,7 +619,6 @@ test("a failed archive puts the row back and reports the failure", async () => {
         notifications: [notification("notification-1"), notification("notification-2")],
         unread_count: 2,
       },
-      approvalThreads: { threads: [] },
     },
   });
 

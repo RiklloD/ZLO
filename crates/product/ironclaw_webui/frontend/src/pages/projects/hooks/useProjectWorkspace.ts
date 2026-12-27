@@ -35,7 +35,6 @@ export function useProjectWorkspace(projectId) {
     project: projectQuery.data || null,
     threads: threadsQuery.data?.threads || [],
     isLoading: enabled && (projectQuery.isLoading || threadsQuery.isLoading),
-    isRefreshing: projectQuery.isFetching || threadsQuery.isFetching,
     error: projectQuery.error || threadsQuery.error || null,
     invalidate,
   };

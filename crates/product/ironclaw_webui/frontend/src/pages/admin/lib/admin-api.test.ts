@@ -30,7 +30,6 @@ import {
   fetchUserSecrets,
   putUserSecret,
   deleteUserSecret,
-  createUserToken,
   fetchExtensionAdminConfiguration,
   replaceExtensionAdminConfiguration,
 } from "./admin-api";
@@ -365,10 +364,4 @@ test("deleteUserSecret DELETEs the same URL-encoded secret path", async () => {
     "/api/webchat/v2/admin/users/u%201/secrets/open%20ai%2Fkey",
   );
   assert.equal(calls[0].init.method, "DELETE");
-});
-
-test("createUserToken rejects (re-issue is not yet supported) without any request", async () => {
-  stubFetch(() => ({}));
-  await assert.rejects(() => createUserToken("u-1", "my token"), /re-issue not yet supported/);
-  assert.equal(calls.length, 0);
 });

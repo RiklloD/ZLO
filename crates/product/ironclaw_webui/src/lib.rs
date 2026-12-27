@@ -20,19 +20,11 @@
 //!   reads v1 secrets / settings / DB.
 
 mod auth;
-// Bearer-authed generic channel-pairing routes (`/api/webchat/v2/extensions/
-// {extension_id}/pairing/*`). Moved here from `ironclaw_extension_host` —
-// PROPOSAL §6.8.2 sheds "Axum pairing routes → `webui`" and §6.9.4 has this
-// crate gain them; the pairing service core stays in the extension host.
 mod channel_pairing;
 mod cli_token_login;
-// Remote environments: descriptor, device pairing, device tokens, and the
-// Tailscale identity listener wrapper. See the module docs.
 mod device_scopes;
 mod environment_access;
 mod oidc;
-// Operator observability: the public `/api/ready` probe over the host's
-// readiness snapshot and the operator-only Prometheus scrape. See the module docs.
 mod operator_observability;
 mod outside_mcp;
 mod peer_background;
@@ -45,16 +37,11 @@ mod peer_routes;
 mod peer_sync;
 mod peer_sync_routes;
 mod product_auth;
-// Self-update ("update all machines"): the operator routes over the
-// binary-implemented `SelfUpdateService` port. See the module docs.
 mod self_update;
 mod session;
 mod signed_session_login;
-// "Triage an issue": the operator route over the binary-implemented
-// `TriageService` port. See the module docs.
 mod triage;
-// Folded in from the former `ironclaw_webui_v2` crate: the WebChat v2 HTTP
-// route surface + static SPA bundle. Public so this crate's own middleware,
+// Public so this crate's own middleware,
 // composition's `#[cfg(test)]` unit tests, and downstream test crates can
 // reach the route/handler/descriptor items.
 pub mod webui_v2;

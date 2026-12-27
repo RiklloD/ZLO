@@ -9,7 +9,6 @@ vi.mock("./api", () => ({
 import { apiFetch } from "./api";
 import {
   cancelDeviceLink,
-  deviceLinkStatusPath,
   pollDeviceLink,
   startDeviceLink,
   submitDeviceLinkInput,
@@ -121,8 +120,4 @@ test("device-link flow routes reject malformed successful responses", async () =
     startDeviceLink({ provider: "telegram", extensionName: "telegram" }),
     /invalid device-link flow response/,
   );
-});
-
-test("device-link status path rejects a missing flow id", () => {
-  assert.throws(() => deviceLinkStatusPath(""), /flowId is required/);
 });

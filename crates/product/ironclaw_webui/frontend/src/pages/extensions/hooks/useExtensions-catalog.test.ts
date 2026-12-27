@@ -209,7 +209,6 @@ test("useExtensions exposes catalog errors and refetches both catalog queries", 
 
   assert.equal(result.extensionsError, null);
   assert.equal(result.registryError, catalogError);
-  assert.equal(result.error, catalogError);
   assert.equal(
     queryConfigs.find(({ queryKey }) => queryKey[0] === "extensions")?.networkMode,
     "always",

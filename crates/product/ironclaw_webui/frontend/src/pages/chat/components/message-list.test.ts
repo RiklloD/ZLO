@@ -58,27 +58,6 @@ function loadHelpers() {
   return context.globalThis.__testExports;
 }
 
-test("MessageList keeps scroll helpers exported", () => {
-  for (const name of [
-    "BOTTOM_FOLLOW_THRESHOLD_PX",
-    "JUMP_TO_LATEST_THRESHOLD_PX",
-    "distanceFromBottom",
-    "isNearBottom",
-    "shouldShowJumpToLatest",
-    "scrollToBottom",
-    "capturePrependScrollAnchor",
-    "restorePrependScrollAnchor",
-    "messageKey",
-    "isNewUserMessage",
-  ]) {
-    assert.match(
-      messageListSource,
-      new RegExp(`export (?:const|function) ${name}\\b`),
-      `${name} should remain importable by regression tests`,
-    );
-  }
-});
-
 test("MessageList follows streamed content only while near the bottom", () => {
   const {
     BOTTOM_FOLLOW_THRESHOLD_PX,

@@ -16,8 +16,6 @@ import { EmptyState } from "./components/empty-state";
 import { KeyboardShortcuts } from "./components/keyboard-shortcuts";
 import { MessageList } from "./components/message-list";
 import { OnboardingPairingCard } from "./components/onboarding-pairing-card";
-import { RecoveryNotice } from "./components/recovery-notice";
-import { SuggestionChips } from "./components/suggestion-chips";
 import { TypingIndicator } from "./components/typing-indicator";
 import { useChat } from "./hooks/useChat";
 import { useChatCommands } from "./hooks/useChatCommands";
@@ -128,22 +126,18 @@ export function Chat({
     pendingGate,
     pendingOnboarding,
     busyGateNotice,
-    suggestions,
     sseStatus,
     historyLoading,
     historyLoadError,
     hasMore,
     cooldownSeconds,
-    recoveryNotice,
     activeRun,
     send,
     runCommand,
     cancelRun,
     retryMessage,
     approve,
-    recoverHistory,
     loadMore,
-    setSuggestions,
     submitAuthToken,
     startOnboardingOAuth,
     dismissOnboardingPairing,
@@ -175,7 +169,6 @@ export function Chat({
         extensionName: channelConnectionGate.channel,
         strategy: channelConnectionGate.strategy,
         instructions: channelConnectionGate.instructions,
-        inputPlaceholder: channelConnectionGate.inputPlaceholder,
         submitLabel: channelConnectionGate.submitLabel,
         errorMessage: channelConnectionGate.errorMessage,
       }
@@ -369,15 +362,6 @@ export function Chat({
     ]
   );
 
-  const handleSuggestion = React.useCallback(
-    async (text) => {
-      if (composerSendDisabled) return;
-      setSuggestions([]);
-      await handleSend(text);
-    },
-    [composerSendDisabled, handleSend, setSuggestions]
-  );
-
   // Starting an OOBE suggestion is a server-side operation: the backend creates
   // the suggestion's own thread and submits its turn through the normal
   // ProductSurface path, then returns the binding. The browser only navigates
@@ -517,13 +501,6 @@ export function Chat({
             pending={activeThreadIsProcessing}
             commands={chatCommands}
           >
-            {recoveryNotice &&
-            (
-              <RecoveryNotice
-                notice={recoveryNotice}
-                onRecover={recoverHistory}
-              />
-            )}
             {showTypingIndicator &&
             (<TypingIndicator />)}
             {activeThreadHasOnboarding &&
@@ -611,12 +588,6 @@ export function Chat({
               </div>
             )}
           </MessageList>
-
-          <SuggestionChips
-            suggestions={suggestions}
-            onSelect={handleSuggestion}
-            disabled={composerSendDisabled}
-          />
 
           <ChatInput
             onSend={handleSend}

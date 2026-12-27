@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-import { INFERENCE_FIELDS } from "../lib/settings-schema";
-import { filterSettingsSections, matchesSearch } from "../lib/settings-search";
+import { matchesSearch } from "../lib/settings-search";
 import { runVmModuleForTest } from "../../../test-support/vm-module-harness";
-
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
 
 function visit(node, fn) {
   if (Array.isArray(node)) {
@@ -46,11 +41,7 @@ function renderInferenceModule() {
     ModelSelectionPolicyEditor: component("ModelSelectionPolicyEditor"),
     ModelCapabilityBadges: component("ModelCapabilityBadges"),
     UserModelPreferenceSelector: component("UserModelPreferenceSelector"),
-    SettingsGroup: component("SettingsGroup"),
     SettingsSearchEmpty: component("SettingsSearchEmpty"),
-    html,
-    INFERENCE_FIELDS,
-    filterSettingsSections,
     matchesSearch,
     modelEntryFor: (entries, model) => entries.find((entry) => entry.id === model),
     normalizeModelCatalog: (catalog) => ({
@@ -86,22 +77,15 @@ function renderInferenceModule() {
   return { context, exports };
 }
 
-test("Inference tab omits unsupported operator-config fields", () => {
+test("Inference tab shows admins provider management, model policy and capability badges", () => {
   const { context, exports } = renderInferenceModule();
   const rendered = exports.InferenceTab({
     isAdmin: true,
     settings: {},
-    onSave: () => {},
-    savedKeys: {},
     isLoading: false,
     searchQuery: "",
   });
 
-  assert.equal(
-    findComponentNodes(rendered, context.SettingsGroup).length,
-    0,
-    "unsupported settings like temperature must not render editable controls"
-  );
   assert.equal(
     findComponentNodes(rendered, context.ProviderManagement).length,
     1,
@@ -124,8 +108,6 @@ test("Inference tab gives non-admin users model preference without provider cont
   const rendered = exports.InferenceTab({
     isAdmin: false,
     settings: {},
-    onSave: () => {},
-    savedKeys: {},
     isLoading: false,
     searchQuery: "",
   });

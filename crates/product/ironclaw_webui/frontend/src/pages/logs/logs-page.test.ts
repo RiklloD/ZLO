@@ -34,8 +34,6 @@ function createLogsPageHarness(overrides = {}) {
     setTargetFilter: () => {},
     autoScroll: true,
     setAutoScroll: () => {},
-    serverLevel: null,
-    changeServerLevel: () => {},
     scope: { active: [] },
     isLoading: false,
     error: null,
@@ -382,28 +380,6 @@ test("LogsPage filters targets through the compact shared SearchField", () => {
   targetSearch.onChange("ironclaw::runtime");
   targetSearch.onClear();
   assert.deepEqual(changes, ["ironclaw::runtime", ""]);
-});
-
-test("LogsPage changes the server level through the compact shared SelectMenu", () => {
-  const changes = [];
-  const harness = createLogsPageHarness({
-    serverLevel: "info",
-    changeServerLevel: (value) => changes.push(value),
-  });
-
-  const selects = componentProps(harness.render(), harness.SelectMenu);
-  assert.equal(selects.length, 2);
-  const serverSelect = selects[1];
-  assert.equal(serverSelect.value, "info");
-  assert.equal(serverSelect.size, "sm");
-  assert.equal(serverSelect["data-testid"], "logs-server-level");
-  assert.equal(
-    Array.from(serverSelect.options, (option: VmComponentProps) => option.value).join(","),
-    "trace,debug,info,warn,error",
-  );
-
-  serverSelect.onChange("error");
-  assert.deepEqual(changes, ["error"]);
 });
 
 test("LogsPage renders the load-older action while a cursor is available", () => {

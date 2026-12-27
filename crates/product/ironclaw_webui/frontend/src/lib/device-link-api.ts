@@ -156,21 +156,9 @@ interface DeviceLinkScope {
 // straight to `submitDeviceLinkInput` and never retained: the host takes
 // custody of the resulting session, and the browser never sees it.
 //
-// Route shape, and why it is a mix.
-//
-// STATUS is genuinely shared and is a pure READ: a device link IS an
-// `AuthFlowRecord`, and the generic flow-status route fetches that record with
-// no OAuth-specific logic. PROPOSAL §8.12's additive fields ride exactly this
-// response, so a card that re-renders (a refresh, a second tab, a re-opened
-// settings pane) hydrates from it without disturbing the live link.
-// NAMING WART: that route is spelled `oauth/flow/...` for historical reasons
-// even though the object it serves is generic. Renaming it to
-// `/product-auth/flow/{flow_id}/status` (keeping the old spelling as an alias
-// for shipped OAuth clients) is the right follow-up; it is a route-descriptor
-// change, not part of this feature.
-//
-// START, POLL, INPUT and CANCEL are NOT shared, because the operations differ
-// — every one of them makes a vendor-visible transition:
+// START, POLL, INPUT and CANCEL have their own routes instead of sharing the
+// OAuth and manual-token ones, because the operations differ:
+// every one of them makes a vendor-visible transition:
 //   - start takes a link MODE (QR vs phone); OAuth start builds an authorize URL.
 //   - poll ASKS THE VENDOR whether the code was accepted. An earlier revision of
 //     this file had the card poll the read-only status route instead; that
@@ -184,11 +172,6 @@ interface DeviceLinkScope {
 //   - cancel must ask the vendor to log the device out, or an accepted-but-
 //     abandoned link leaves an orphan authorization on the user's account
 //     (PROPOSAL §4.3). Nothing existing does that.
-// The generic flow-status route (shared with OAuth — same record type).
-export function deviceLinkStatusPath(flowId: string) {
-  if (!flowId) throw new Error("flowId is required");
-  return `/api/reborn/product-auth/oauth/flow/${encodeURIComponent(flowId)}/status`;
-}
 
 // Drop optional identifiers the caller does not have.
 //

@@ -189,7 +189,7 @@ test("log queries forward abort signals to both caller and operator endpoints", 
   assert.equal(calls[1].options.signal, controller.signal);
 });
 
-test("listThreads passes pagination and candidate-thread filters", async () => {
+test("listThreads passes pagination", async () => {
   const calls = [];
   const controller = new AbortController();
   installSessionToken("token-1");
@@ -204,16 +204,12 @@ test("listThreads passes pagination and candidate-thread filters", async () => {
 
   const response = await listThreads({
     limit: 100,
-    candidateThreadId: "thread-active",
     signal: controller.signal,
   });
 
   assert.deepEqual(response, { threads: [] });
   assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0].path,
-    "/api/webchat/v2/threads?limit=100&candidate_thread_id=thread-active",
-  );
+  assert.equal(calls[0].path, "/api/webchat/v2/threads?limit=100");
   assert.equal(calls[0].options.signal, controller.signal);
 });
 

@@ -243,10 +243,8 @@ export function useAdminUsers() {
     activateError: activateMut.error,
     activatingUserId: activateMut.variables || null,
     resetActionErrors,
-    // The one-time API bearer is issued ONLY at user creation, so the create
-    // result (which carries `.token`) feeds the one-time token banner. There is
-    // no re-issue endpoint for existing users, so no `createToken` action is
-    // exposed here — see `lib/admin-api.ts::createUserToken`.
+    // The one-time API bearer (`.token`) is issued only at user creation; there
+    // is no re-issue endpoint for existing users.
     newToken: createMut.data?.token ? createMut.data : null,
     clearToken: () => {
       createMut.reset();

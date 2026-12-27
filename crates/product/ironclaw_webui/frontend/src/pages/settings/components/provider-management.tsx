@@ -33,9 +33,9 @@ function GroupHeader({ label, count, dotClass }) {
   );
 }
 
-export function ProviderManagement({ settings, searchQuery = "" }) {
+export function ProviderManagement({ searchQuery = "" }) {
   const t = useT();
-  const actions = useProviderManagementActions({ settings, searchQuery, t });
+  const actions = useProviderManagementActions({ searchQuery, t });
   const state = actions.providerState;
   const policyCatalog = normalizeModelCatalog({
     models:

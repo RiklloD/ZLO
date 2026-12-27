@@ -16,8 +16,6 @@ type SettingsToolbarProps = {
   searchQuery: string;
   onSearchChange: (value: string) => void;
   onSearchClear: () => void;
-  onBack?: () => void;
-  canGoBack: boolean;
 };
 
 function isSettingsImportPayload(value: unknown): value is SettingsImportPayload {
@@ -61,8 +59,6 @@ export function SettingsToolbar({
   searchQuery,
   onSearchChange,
   onSearchClear,
-  onBack,
-  canGoBack,
 }: SettingsToolbarProps) {
   const t = useT();
   const messageTimerRef = React.useRef(null);
@@ -127,20 +123,6 @@ export function SettingsToolbar({
     <div className="rounded-md border border-white/10 bg-white/[0.03] px-3 py-3">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
         <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center">
-          {canGoBack &&
-          (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onBack}
-              className="w-fit gap-2"
-            >
-              <Icon name="chevron" className="h-3.5 w-3.5 rotate-90" />
-              {t("settings.back")}
-            </Button>
-          )}
-
           <SearchField
             value={searchQuery}
             onChange={onSearchChange}

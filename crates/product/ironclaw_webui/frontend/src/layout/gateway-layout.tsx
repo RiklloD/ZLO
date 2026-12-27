@@ -103,7 +103,6 @@ export function GatewayLayout({
   // keys off the honest `hasActiveProvider` (a persisted selection).
   const navigate = useNavigate();
   const llmProviders = useLlmProviders({
-    settings: {},
     enabled: isAdmin,
   });
   // Onboarding is admin-only; non-admins never see the first-run gate.

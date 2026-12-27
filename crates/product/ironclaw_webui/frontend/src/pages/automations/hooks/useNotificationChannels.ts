@@ -128,15 +128,10 @@ export function useNotificationChannels() {
     rows,
     selectedIds,
     isLoading: channelsQuery.isLoading || targetsQuery.isLoading,
-    isRefreshing: channelsQuery.isFetching || targetsQuery.isFetching,
     isSaving: saveMutation.isPending,
     error: channelsQuery.error || targetsQuery.error || null,
     saveError: saveMutation.error || null,
     saveNotificationChannels: (targetIds: string[]) =>
       saveMutation.mutateAsync(targetIds),
-    refetch: () => {
-      channelsQuery.refetch();
-      targetsQuery.refetch();
-    },
   };
 }

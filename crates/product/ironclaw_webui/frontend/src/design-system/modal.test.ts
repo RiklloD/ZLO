@@ -9,7 +9,6 @@ function setupModalContext(translate = (key) => key) {
     React: {
       useEffect: () => {},
     },
-    html: (strings, ...values) => ({ strings: Array.from(strings), values }),
     cn: (...classes) => classes.filter(Boolean).join(" "),
     Icon() {},
     useT: () => translate,

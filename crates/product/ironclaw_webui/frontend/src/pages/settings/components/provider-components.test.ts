@@ -15,10 +15,6 @@ const PROVIDER_GROUP_LABELS = [
   "llm.groupSetup",
 ];
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -173,7 +169,6 @@ function renderProviderManagement({
     ProviderLoginStatus: "ProviderLoginStatus",
     SettingsSearchEmpty: "SettingsSearchEmpty",
     groupProvidersByStatus,
-    html,
     modelEntryFor: (entries, model) => entries.find((entry) => entry.id === model) ?? null,
     normalizeModelCatalog: (catalog) => ({
       models: catalog.models || [],
@@ -202,7 +197,6 @@ function renderProviderManagement({
     import.meta.url
   );
   const rendered = exports.ProviderManagement({
-    settings: {},
     searchQuery,
   });
   const cardProps = findComponentNodes(rendered, ProviderCard).map((node) =>
@@ -293,7 +287,6 @@ function createProviderCardHarness() {
     modelCapabilityDescription: () => "Text, Image input",
     React: createReactStateStub(state),
     adapterLabel: (adapter) => adapter,
-    html,
     isProviderConfigured: (provider) => provider.configured !== false,
     providerAcceptsApiKey: (provider) => provider.accepts_api_key !== false,
     providerDisplayModel: (provider) => provider.default_model || "model",
@@ -345,7 +338,6 @@ function createNearAiSetupMenuHarness() {
         if (state.listeners?.[type] === handler) delete state.listeners[type];
       },
     },
-    html,
   };
 
   const exports = runVmModuleForTest(
@@ -393,7 +385,6 @@ test("ProviderDialog enables search on the fetched model selector", () => {
     modelEntryFor: (entries, model) => entries.find((entry) => entry.id === model),
     ADAPTER_OPTIONS: [],
     adapterLabel: (adapter) => adapter,
-    html,
     useProviderDialogForm: () => ({
       form: {
         adapter: "nearai",

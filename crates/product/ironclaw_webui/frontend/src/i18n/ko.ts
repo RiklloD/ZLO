@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("ko", {
-  // Language metadata
-  "language.name": "한국어",
-
   // Common
   "common.unknown": "알 수 없음",
   "common.cancel": "취소",
@@ -131,7 +128,6 @@ registerPack("ko", {
   "chat.fileDownloadFailed": "해당 파일을 다운로드할 수 없습니다.",
   "chat.processWorking": "작업 중…",
   "chat.workedFor": "{duration} 동안 작업함",
-  "chat.reloadHistory": "기록 다시 불러오기",
   "chat.busyRejectedResend": "IronClaw가 처리 중이어서 이 메시지가 전송되지 않았습니다. 다시 전송해 주세요.",
   "chat.jumpToLatest": "최신 항목으로 이동",
   "chat.queued": "대기 중",
@@ -152,8 +148,6 @@ registerPack("ko", {
   "chat.noConversations": "아직 대화가 없습니다. 작성기 제안에서 스레드를 시작하세요.",
 
   // Chat — connection
-  "connection.connected": "연결됨",
-  "connection.reconnecting": "재연결 중...",
   "connection.disconnected": "연결 끊김",
   "connection.connecting": "연결 중...",
   "connection.paused": "탭이 숨겨진 동안 일시 중지됨",
@@ -285,7 +279,6 @@ registerPack("ko", {
   "traceCommons.note": "마지막 동기화 기준 로컬 보기입니다 — 공식 크레딧 원장은 서버에 있습니다. 최종 크레딧은 개인정보 검토, 리플레이/평가, 중복 검사 및 후속 유용성 평가 후 변경될 수 있습니다.",
 
   // Settings — toolbar
-  "settings.back": "뒤로",
   "settings.searchPlaceholder": "설정 검색...",
   "settings.clearSearch": "검색 지우기",
   "settings.noMatchingSettings": "\"{query}\"과 일치하는 설정 없음",
@@ -666,9 +659,6 @@ registerPack("ko", {
   "automations.runs.unknown": "알 수 없음: {count}건",
   "automations.runs.showingOf": "최근 실행 {total}건 중 {shown}건 표시",
 
-  // Extensions page
-  "ext.registry": "레지스트리",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "확장 검색…",
   "ext.registry.emptyTitle": "레지스트리가 비어 있습니다",
@@ -721,9 +711,6 @@ registerPack("ko", {
   "projects.summary.projectsBadge": "프로젝트",
   "projects.status.active": "활성",
   "projects.status.archived": "보관됨",
-  "projects.status.paused": "일시 중지",
-  "projects.status.completed": "완료",
-  "projects.status.failed": "실패",
   "projects.status.unknown": "알 수 없음",
   "projects.threadState.running": "실행 중",
   "projects.threadState.done": "완료됨",
@@ -908,9 +895,7 @@ registerPack("ko", {
   "logs.scope.tool": "도구",
   "logs.scope.source": "소스",
   "logs.clearScope": "범위 지우기",
-  "logs.serverLevel": "서버 수준:",
   "logs.entryCount": "{count}개 항목",
-  "logs.pausedBadge": "● 일시 중지됨",
   "logs.empty": "로그 항목 대기 중…",
   "logs.loadOlder": "이전 로그 불러오기",
   "logs.retentionLimitReached":
@@ -1003,13 +988,7 @@ registerPack("ko", {
   "extensions.accountVendorDenied": "인증이 거부되었습니다 — 다시 연결하여 재시도하세요.",
   "extensions.reconnectExpired": "다시 연결",
   "extensions.state.active": "활성",
-  "extensions.state.configured": "구성됨",
-  "extensions.state.disabled": "비활성화됨",
-  "extensions.state.unsupported": "지원되지 않음",
-  "extensions.state.auth_required": "인증 필요",
   "extensions.state.setup_needed": "설정 필요",
-  "extensions.state.failed": "실패",
-  "extensions.state.installed": "설치",
   "extensions.state.available": "사용 가능",
   "extensions.loadFailed": "설정 로드 실패:",
   "extensions.noConfigRequired": "이 확장 프로그램에는 구성이 필요하지 않습니다.",

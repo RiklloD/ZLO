@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("en", {
-  // Language metadata
-  "language.name": "English",
-
   // Common
   "common.unknown": "Unknown",
   "common.cancel": "Cancel",
@@ -133,7 +130,6 @@ registerPack("en", {
   "chat.fileDownloadFailed": "Couldn't download that file.",
   "chat.processWorking": "Working…",
   "chat.workedFor": "Worked for {duration}",
-  "chat.reloadHistory": "Reload history",
   "chat.busyRejectedResend":
     "This message wasn't delivered to the running task. Send it again if you still need it.",
   "chat.jumpToLatest": "Jump to latest",
@@ -156,8 +152,6 @@ registerPack("en", {
     "No conversations yet. Start a thread from the composer suggestions.",
 
   // Chat — connection
-  "connection.connected": "Connected",
-  "connection.reconnecting": "Reconnecting...",
   "connection.disconnected": "Disconnected",
   "connection.connecting": "Connecting...",
   "connection.paused": "Paused while tab is hidden",
@@ -296,7 +290,6 @@ registerPack("en", {
   "traceCommons.traceReceivedAt": "Received",
 
   // Settings — toolbar
-  "settings.back": "Back",
   "settings.searchPlaceholder": "Search settings...",
   "settings.clearSearch": "Clear search",
   "settings.noMatchingSettings": "No settings match \"{query}\"",
@@ -739,9 +732,6 @@ registerPack("en", {
   "automations.detail.run": "run",
   "automations.detail.noThread": "No thread attached",
 
-  // Extensions page
-  "ext.registry": "Registry",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "Search extensions…",
   "ext.registry.emptyTitle": "Registry is empty",
@@ -806,9 +796,6 @@ registerPack("en", {
   "projects.summary.projectsBadge": "Projects",
   "projects.status.active": "Active",
   "projects.status.archived": "Archived",
-  "projects.status.paused": "Paused",
-  "projects.status.completed": "Completed",
-  "projects.status.failed": "Failed",
   "projects.status.unknown": "Unknown",
   "projects.threadState.running": "Running",
   "projects.threadState.done": "Done",
@@ -1002,9 +989,7 @@ registerPack("en", {
   "logs.scope.tool": "Tool",
   "logs.scope.source": "Source",
   "logs.clearScope": "Clear scope",
-  "logs.serverLevel": "Server level:",
   "logs.entryCount": "{count} entries",
-  "logs.pausedBadge": "● paused",
   "logs.empty": "Waiting for log entries…",
   "logs.loadOlder": "Load older logs",
   "logs.retentionLimitReached":
@@ -1089,13 +1074,7 @@ registerPack("en", {
   "extensions.runtime.first_party": "First-party",
   "extensions.runtime.system": "System",
   "extensions.state.active": "active",
-  "extensions.state.configured": "configured",
-  "extensions.state.disabled": "disabled",
-  "extensions.state.unsupported": "unsupported",
-  "extensions.state.auth_required": "auth needed",
   "extensions.state.setup_needed": "finish setup",
-  "extensions.state.failed": "failed",
-  "extensions.state.installed": "installed",
   "extensions.state.available": "available",
   "extensions.loadFailed": "Failed to load setup:",
   "extensions.noConfigRequired": "No configuration required for this extension.",

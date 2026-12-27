@@ -69,10 +69,6 @@ function sourceForTest() {
   return `${lines.join("\n")}\nglobalThis.__testExports = { NotificationChannelsPanel, DevicePushBlock, SessionChannelRow };`;
 }
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -265,7 +261,6 @@ function createHarness(
     React,
     TextEncoder,
     cn: (...parts) => parts.filter(Boolean).join(" "),
-    html,
     useT: () => t,
     getSessionChannelExtensionId: () => "session-channel",
     useDevicePush: () =>

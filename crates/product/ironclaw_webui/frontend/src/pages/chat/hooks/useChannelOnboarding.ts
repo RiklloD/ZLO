@@ -131,8 +131,6 @@ function channelConnectionRequirementFromCard(card) {
     extensionName: channel,
     strategy: typeof parsed.strategy === "string" ? parsed.strategy : null,
     instructions: typeof parsed.instructions === "string" ? parsed.instructions : null,
-    inputPlaceholder:
-      typeof parsed.input_placeholder === "string" ? parsed.input_placeholder : null,
     submitLabel: typeof parsed.submit_label === "string" ? parsed.submit_label : null,
     errorMessage: typeof parsed.error_message === "string" ? parsed.error_message : null,
   };
@@ -311,7 +309,6 @@ export function useChannelOnboarding(
           sourceMessageId: requirement.sourceMessageId,
           strategy: requirement.strategy,
           instructions: requirement.instructions,
-          inputPlaceholder: requirement.inputPlaceholder,
           submitLabel: requirement.submitLabel,
           errorMessage: requirement.errorMessage,
         });
@@ -325,7 +322,6 @@ export function useChannelOnboarding(
           sourceMessageId: requirement.sourceMessageId,
           strategy: requirement.strategy,
           instructions: requirement.instructions,
-          inputPlaceholder: requirement.inputPlaceholder,
           submitLabel: requirement.submitLabel,
           errorMessage: requirement.errorMessage,
         });
