@@ -96,10 +96,10 @@ pub(crate) fn is_private(path: &Path) -> bool {
 fn absolute(raw: &str) -> Result<PathBuf> {
     let raw = raw.trim();
     let path = match raw.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
             let home = std::env::var_os("HOME")
                 .ok_or_else(|| OrchestratorError::invalid("this computer has no home folder"))?;
-            PathBuf::from(home).join(rest.trim_start_matches('/'))
+            PathBuf::from(home).join(rest.trim_start_matches(std::path::is_separator))
         }
         _ => PathBuf::from(raw),
     };
@@ -117,9 +117,11 @@ async fn resolve(raw: &str) -> Result<PathBuf> {
     if is_private(&path) {
         return Err(refused(raw));
     }
-    let canonical = tokio::fs::canonicalize(&path).await.map_err(|e| {
-        OrchestratorError::not_found("file_not_found", format!("{raw}: {}", e.kind()))
-    })?;
+    let canonical = ironclaw_host_os::file::real_path_async(&path)
+        .await
+        .map_err(|e| {
+            OrchestratorError::not_found("file_not_found", format!("{raw}: {}", e.kind()))
+        })?;
     if is_private(&canonical) {
         return Err(refused(raw));
     }
@@ -401,9 +403,11 @@ async fn new_file_path(raw: &str) -> Result<PathBuf> {
     let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
         return Err(OrchestratorError::invalid("dest_path must name a file"));
     };
-    let parent = tokio::fs::canonicalize(parent).await.map_err(|e| {
-        OrchestratorError::invalid(format!("{raw}: its folder does not exist ({})", e.kind()))
-    })?;
+    let parent = ironclaw_host_os::file::real_path_async(parent)
+        .await
+        .map_err(|e| {
+            OrchestratorError::invalid(format!("{raw}: its folder does not exist ({})", e.kind()))
+        })?;
     let dest = parent.join(name);
     if is_private(&dest) {
         return Err(refused(raw));

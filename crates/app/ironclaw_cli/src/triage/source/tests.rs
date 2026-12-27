@@ -606,7 +606,10 @@ mod process {
             .trim()
             .parse()
             .expect("pid");
-        until(|| !pid_alive(child)).await;
-        assert!(!pid_alive(child), "the grandchild {child} still runs");
+        until(|| !process::is_running(child)).await;
+        assert!(
+            !process::is_running(child),
+            "the grandchild {child} still runs"
+        );
     }
 }

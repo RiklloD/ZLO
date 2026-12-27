@@ -15,12 +15,24 @@ pub(crate) fn default_environment_label() -> String {
     if let Some(name) = command_line("scutil", &["--get", "ComputerName"]) {
         return name;
     }
+    #[cfg(windows)]
+    if let Some(name) = ironclaw_host_os::host_name() {
+        return name;
+    }
     command_line("hostname", &["-s"])
         .or_else(|| command_line("hostname", &[]))
         .unwrap_or_else(|| "IronClaw".to_string())
 }
 
 /// Login accounts on this machine other than the one running `ironclaw`.
+#[cfg(windows)]
+pub(crate) fn detect_other_login_accounts() -> anyhow::Result<Vec<String>> {
+    ironclaw_host_os::machine::other_accounts()
+        .map_err(|error| anyhow::anyhow!("could not list this computer's accounts: {error}"))
+}
+
+/// Login accounts on this machine other than the one running `ironclaw`.
+#[cfg(not(windows))]
 pub(crate) fn detect_other_login_accounts() -> anyhow::Result<Vec<String>> {
     let current_uid = command_line("id", &["-u"])
         .and_then(|uid| uid.parse::<u32>().ok())
@@ -59,7 +71,7 @@ pub(crate) fn detect_other_login_accounts() -> anyhow::Result<Vec<String>> {
 }
 
 /// The directory service `nsswitch.conf` names for `passwd`, if any.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
 pub(crate) fn directory_passwd_source(nsswitch: &str) -> Option<String> {
     const DIRECTORY: [&str; 6] = ["ldap", "sss", "nis", "nisplus", "winbind", "hesiod"];
     nsswitch
@@ -93,7 +105,7 @@ pub(crate) fn other_macos_accounts(dscl_output: &str, current_uid: u32) -> Vec<S
 /// `passwd` accounts with a login shell, other than root and this user.
 /// No uid floor: distributions differ on where people's ids start, and a
 /// login shell is what makes an account able to reach the loopback port.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
 pub(crate) fn other_linux_accounts(passwd: &str, current_uid: u32) -> Vec<String> {
     const NO_LOGIN: [&str; 5] = ["nologin", "false", "sync", "halt", "shutdown"];
     passwd

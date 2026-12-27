@@ -27,12 +27,11 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
 use ironclaw_safety::sensitive_paths::is_sensitive_path_str;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use super::bounds::{HEAVY_DIRS, Limits, Listing, MAX_ROOTS, Want, is_session_name};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
-/// Roots one message may grant.
-const MAX_ROOTS: usize = 8;
 /// Top-level folders that hold other people's or the system's files.
 const BROAD_ROOTS: &[&str] = &[
     "/Users",
@@ -85,20 +84,10 @@ pub(super) struct Opened {
     pub(super) size: u64,
 }
 
-/// What kind of object a mention expects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Want {
-    File,
-    Dir,
-}
-
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
-
-/// Folders a listing never enters.
-const HEAVY_DIRS: [&str; 6] = ["node_modules", "target", ".git", "dist", "build", ".venv"];
 
 impl Roots {
     /// Keep the roots that may grant reads. `home` is the user's home
@@ -108,14 +97,14 @@ impl Roots {
     /// are the host folders the aliases name for the sender (`(alias,
     /// folder)`), kept ahead of the client's roots.
     pub(super) fn vet(raw: &[String], home: Option<&Path>, ours: &[(&str, &Path)]) -> Self {
-        let home = home.and_then(|h| std::fs::canonicalize(h).ok());
+        let home = home.and_then(|h| ironclaw_host_os::file::real_path(h).ok());
         let mut out = Vec::new();
         out.extend(ours.iter().filter_map(|(alias, at)| host_root(alias, at)));
         for sent in raw.iter().take(MAX_ROOTS).map(PathBuf::from) {
             if !sent.is_absolute() {
                 continue;
             }
-            let Ok(canonical) = std::fs::canonicalize(&sent) else {
+            let Ok(canonical) = ironclaw_host_os::file::real_path(&sent) else {
                 continue; // silent-ok: an unreadable root grants nothing
             };
             if too_broad(&canonical, home.as_deref()) {
@@ -227,7 +216,7 @@ impl Roots {
 /// `alias` by mentions. `None` when it does not exist yet or is not a folder
 /// reachable without symlinks.
 fn host_root(alias: &str, folder: &Path) -> Option<Root> {
-    let canonical = std::fs::canonicalize(folder).ok()?; // silent-ok: a workspace not created yet grants nothing
+    let canonical = ironclaw_host_os::file::real_path(folder).ok()?; // silent-ok: a workspace not created yet grants nothing
     let deep = canonical
         .components()
         .filter(|c| matches!(c, Component::Normal(_)))
@@ -265,7 +254,8 @@ pub(super) fn open_triage_session(
     prompt_name: &str,
     context_name: &str,
 ) -> Result<[Opened; 2], &'static str> {
-    let canonical = std::fs::canonicalize(sessions).map_err(|_| "no triage sessions here")?;
+    let canonical =
+        ironclaw_host_os::file::real_path(sessions).map_err(|_| "no triage sessions here")?;
     let raw = Path::new(raw);
     let rel = raw
         .strip_prefix(sessions)
@@ -330,26 +320,6 @@ pub(super) fn open_triage_session(
     Ok([open(prompt_name)?, open(context_name)?])
 }
 
-/// A name the triage session writer makes (`ironclaw_cli`'s
-/// `write_session`): an RFC 3339 millisecond UTC stamp with `:` and `.`
-/// turned into `-`, then `-` and a v4 uuid as 32 lowercase hex digits
-/// (`2026-11-24T09-30-05-000Z-0123…cdef`). Anything else under the sessions
-/// folder was not written by it.
-fn is_session_name(name: &str) -> bool {
-    const STAMP: &[u8] = b"dddd-dd-ddTdd-dd-dd-dddZ-";
-    let bytes = name.as_bytes();
-    if bytes.len() != STAMP.len() + 32 {
-        return false;
-    }
-    let (stamp, id) = bytes.split_at(STAMP.len());
-    stamp.iter().zip(STAMP).all(|(b, want)| match want {
-        b'd' => b.is_ascii_digit(),
-        _ => b == want,
-    }) && id
-        .iter()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-}
-
 /// `(device, inode)` of an open descriptor.
 fn identity(fd: &OwnedFd) -> Option<(u64, u64)> {
     let stat = rustix::fs::fstat(fd).ok()?;
@@ -370,45 +340,6 @@ fn from_anchor(path: &Path) -> Option<OwnedFd> {
     }
     Some(fd)
 }
-
-/// Bounds of one folder listing.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Limits {
-    /// Folder levels entered below the listed one.
-    pub(super) depth: usize,
-    /// Directory entries read in all, listed or not.
-    pub(super) max_visited: usize,
-    /// Names returned.
-    pub(super) max_files: usize,
-    /// The walk stops here.
-    pub(super) deadline: Instant,
-}
-
-impl Limits {
-    pub(super) fn new(depth: usize, max_visited: usize, max_files: usize) -> Self {
-        Self {
-            depth,
-            max_visited,
-            max_files,
-            deadline: Instant::now() + LIST_TIME,
-        }
-    }
-}
-
-/// What a listing found.
-#[derive(Debug, Default)]
-pub(super) struct Listing {
-    /// Paths relative to the listed folder; folders end in `/` when the
-    /// walk stopped at them.
-    pub(super) files: Vec<String>,
-    /// No bound cut the walk.
-    pub(super) complete: bool,
-    /// Most descriptors the walk held at once.
-    pub(super) max_open: usize,
-}
-
-/// A listing stops after this long.
-const LIST_TIME: Duration = Duration::from_secs(2);
 
 /// The files below an opened folder, read through descriptors only: each
 /// subfolder is opened no-follow relative to its parent's descriptor, depth
@@ -569,7 +500,7 @@ mod tests {
 
         assert_eq!(
             open(project.join("src/ok.rs"), Want::File).unwrap(),
-            std::fs::canonicalize(project.join("src/ok.rs")).unwrap()
+            ironclaw_host_os::file::real_path(project.join("src/ok.rs")).unwrap()
         );
         // A final-component symlink (what a swap leaves at open time).
         std::os::unix::fs::symlink(outside.join("secret.txt"), project.join("link.txt")).unwrap();

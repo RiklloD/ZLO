@@ -176,12 +176,7 @@ fn append(dest: &Path, offset: u64, total: u64, data: &[u8]) -> Result<Attachmen
     opts.read(true)
         .write(!sealed)
         .create(!sealed && offset == 0);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-    }
+    ironclaw_host_os::file::no_follow(ironclaw_host_os::file::private(&mut opts));
     let mut file = opts
         .open(if sealed { dest } else { &staging })
         .map_err(|error| {

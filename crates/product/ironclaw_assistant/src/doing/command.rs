@@ -26,13 +26,16 @@ struct Meaning {
 /// The commands of `line`, without the shell that wraps them.
 fn parts(line: &str) -> Vec<Vec<String>> {
     let line = line.trim();
-    // `bash -lc "…"`: what is run is inside.
-    let shells = ["bash", "sh", "zsh", "/bin/bash", "/bin/sh", "/bin/zsh"];
-    if let Some((first, rest)) = line.split_once(' ')
-        && shells.contains(&first)
+    // `bash -lc "…"`, on Windows `"C:\…\pwsh.exe" -Command "…"`: what is run
+    // is inside.
+    let program = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"'),
+        None => line.split_once(' '),
+    };
+    if let Some((first, rest)) = program
+        && is_shell(first)
         && let Some((flag, inner)) = rest.trim_start().split_once(' ')
-        && flag.starts_with('-')
-        && flag.ends_with('c')
+        && ((flag.starts_with('-') && flag.ends_with('c')) || flag.eq_ignore_ascii_case("-command"))
     {
         return parts(inner.trim().trim_matches(['"', '\'']));
     }
@@ -64,6 +67,14 @@ fn parts(line: &str) -> Vec<Vec<String>> {
     }
     all.retain(|words| !words.is_empty());
     all
+}
+
+/// Whether `program`, as written, is a shell.
+fn is_shell(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    matches!(name, "bash" | "sh" | "zsh" | "pwsh" | "powershell")
 }
 
 /// Said before a command and part of none: `sudo`, `timeout 60`, `FOO=1`.
@@ -214,6 +225,10 @@ mod tests {
                 "Running the tests",
             ),
             ("bash -lc \"pytest -q | tail -5\"", "Running the tests"),
+            (
+                r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'pytest -q'"#,
+                "Running the tests",
+            ),
             ("ls -la; cat notes.md | head -20", "Looking through files"),
             ("rg -n 'fn main' src | wc -l", "Looking through files"),
             ("mkdir -p out && cp a.pdf out/", "Sorting files"),

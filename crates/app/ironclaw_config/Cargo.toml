@@ -18,6 +18,7 @@ layer = "substrates"
 dist = false
 
 [dependencies]
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 serde = { workspace = true, features = ["derive"] }
 tempfile = { workspace = true }
 thiserror = { workspace = true }

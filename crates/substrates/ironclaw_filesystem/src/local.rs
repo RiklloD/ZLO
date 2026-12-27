@@ -97,7 +97,7 @@ impl DiskFilesystem {
         virtual_root: VirtualPath,
         host_root: HostPath,
     ) -> Result<(), FilesystemError> {
-        let folder = std::fs::canonicalize(host_root.as_path());
+        let folder = ironclaw_host_os::file::real_path(host_root.as_path());
         let there = self.mounts().iter().any(|mount| {
             mount.virtual_root.as_str() == virtual_root.as_str()
                 && folder.as_ref().is_ok_and(|f| *f == mount.host_root)
@@ -119,13 +119,14 @@ impl DiskFilesystem {
         host_root: HostPath,
         leaf_scoped: bool,
     ) -> Result<(), FilesystemError> {
-        let canonical_root = std::fs::canonicalize(host_root.as_path()).map_err(|error| {
-            FilesystemError::Backend {
-                path: virtual_root.clone(),
-                operation: FilesystemOperation::MountLocal,
-                reason: io_reason(error),
-            }
-        })?;
+        let canonical_root =
+            ironclaw_host_os::file::real_path(host_root.as_path()).map_err(|error| {
+                FilesystemError::Backend {
+                    path: virtual_root.clone(),
+                    operation: FilesystemOperation::MountLocal,
+                    reason: io_reason(error),
+                }
+            })?;
 
         if !canonical_root.is_dir() {
             return Err(FilesystemError::Backend {
@@ -156,7 +157,7 @@ impl DiskFilesystem {
         operation: FilesystemOperation,
     ) -> Result<PathBuf, FilesystemError> {
         let resolved = self.resolve_joined(path)?;
-        let canonical = tokio::fs::canonicalize(&resolved.joined)
+        let canonical = ironclaw_host_os::file::real_path_async(&resolved.joined)
             .await
             .map_err(|error| io_error(path.clone(), operation, error))?;
         ensure_contained(path, &resolved.containment_root, &canonical, true)?;
@@ -181,7 +182,7 @@ impl DiskFilesystem {
         // wherever the symlink points, bypassing containment entirely.
         match tokio::fs::symlink_metadata(&resolved.joined).await {
             Ok(metadata) => {
-                match tokio::fs::canonicalize(&resolved.joined).await {
+                match ironclaw_host_os::file::real_path_async(&resolved.joined).await {
                     Ok(canonical) => {
                         ensure_contained(path, &resolved.containment_root, &canonical, true)?;
                         return Ok(canonical);
@@ -218,7 +219,7 @@ impl DiskFilesystem {
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::CreateDirAll, error))?;
-        let canonical_parent = tokio::fs::canonicalize(parent)
+        let canonical_parent = ironclaw_host_os::file::real_path_async(parent)
             .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::CreateDirAll, error))?;
         // `joined` is constructed from validated virtual path segments under the
@@ -266,7 +267,7 @@ impl DiskFilesystem {
         tokio::fs::create_dir_all(&resolved.joined)
             .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::CreateDirAll, error))?;
-        let canonical = tokio::fs::canonicalize(&resolved.joined)
+        let canonical = ironclaw_host_os::file::real_path_async(&resolved.joined)
             .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::CreateDirAll, error))?;
         ensure_contained(path, &resolved.containment_root, &canonical, true)?;
@@ -1141,7 +1142,7 @@ async fn ensure_existing_ancestor_contained(
             })?
             .to_path_buf();
     }
-    let canonical = tokio::fs::canonicalize(&ancestor)
+    let canonical = ironclaw_host_os::file::real_path_async(&ancestor)
         .await
         .map_err(|error| io_error(virtual_path.clone(), operation, error))?;
     if bootstrap_root.is_some_and(|bootstrap_root| canonical == bootstrap_root) {

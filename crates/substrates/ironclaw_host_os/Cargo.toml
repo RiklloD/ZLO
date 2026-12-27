@@ -1,0 +1,47 @@
+[package]
+name = "ironclaw_host_os"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "What Unix and Windows do differently: process trees, program lookup, file identity"
+authors = ["NEAR AI <support@near.ai>"]
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.ironclaw]
+layer = "substrates"
+
+[dependencies]
+# `Command` and `Child` of the agent hosts are tokio's.
+tokio = { workspace = true, features = ["fs", "process", "sync"] }
+# Real paths without Windows' `\\?\` prefix.
+dunce = "1.0.5"
+tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Job objects end a whole process tree; the file calls read a file's identity.
+# Folder links that need no special right.
+junction = "1.3"
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "process", "rt", "time"] }
+
+[lints]
+workspace = true

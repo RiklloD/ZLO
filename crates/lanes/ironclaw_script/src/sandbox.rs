@@ -1,5 +1,6 @@
 //! The closed box a program runs in: `bwrap` on Linux, `sandbox-exec` on
-//! macOS, and resource limits everywhere.
+//! macOS, and resource limits everywhere (on Windows those of a job object,
+//! see `ProcessGroup::limit`).
 //!
 //! It is the second of three layers. The compiler already refuses a script
 //! any host access (`caps: []`), and every effect goes through the host; the
@@ -16,8 +17,7 @@ use tokio::sync::OnceCell;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// What a program may map: enough for the largest replies many times over.
-#[cfg(unix)]
-const ADDRESS_SPACE_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const ADDRESS_SPACE_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(unix)]
 const OPEN_FILES: u64 = 64;
 
@@ -48,6 +48,12 @@ impl Sandbox {
         let kind = self.kind.get_or_init(detect).await;
         let mut command = boxed(kind, program)?;
         command.env_clear().current_dir(folder);
+        // Windows starts nothing that uses its libraries without `SystemRoot`.
+        if cfg!(windows)
+            && let Some(root) = std::env::var_os("SystemRoot")
+        {
+            command.env("SystemRoot", root);
+        }
         limit(&mut command, timeout, matches!(kind, Kind::Limits));
         Ok(command)
     }
@@ -188,7 +194,7 @@ const SEATBELT_PROFILE: &str = r#"(version 1)
 
 fn seatbelt_command(program: &Path) -> io::Result<Command> {
     // Seatbelt compares real paths, and `/var` is a link to `/private/var`.
-    let program = program.canonicalize()?;
+    let program = ironclaw_host_os::file::real_path(&program)?;
     let mut definition = std::ffi::OsString::from("PROGRAM=");
     definition.push(&program);
     let mut command = Command::new(SANDBOX_EXEC);
@@ -259,6 +265,7 @@ fn limit(command: &mut Command, timeout: Duration, alone: bool) {
     }
 }
 
+/// Set on the started program instead: `ProcessGroup::limit`.
 #[cfg(not(unix))]
 fn limit(_command: &mut Command, _timeout: Duration, _alone: bool) {}
 

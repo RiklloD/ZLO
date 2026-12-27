@@ -61,7 +61,7 @@ fn protocols_with_memory_guidance() -> SystemPromptProtocols {
 #[tokio::test]
 async fn default_system_prompt_loads_and_resolves_as_identity_message() {
     let root = tempfile::tempdir().expect("tempdir");
-    let storage_root = root.path().canonicalize().expect("canonical root");
+    let storage_root = ironclaw_host_os::file::real_path(root.path()).expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     seed_default_system_prompt(&storage_root, &prompt_path).expect("prompt seeds");
     let source = DefaultSystemPromptIdentitySource::try_new(
@@ -159,7 +159,7 @@ async fn default_system_prompt_loads_and_resolves_as_identity_message() {
 #[tokio::test]
 async fn disclosure_active_appends_tool_search_protocol_to_system_prompt() {
     let root = tempfile::tempdir().expect("tempdir");
-    let storage_root = root.path().canonicalize().expect("canonical root");
+    let storage_root = ironclaw_host_os::file::real_path(root.path()).expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     seed_default_system_prompt(&storage_root, &prompt_path).expect("prompt seeds");
 
@@ -227,7 +227,7 @@ async fn disclosure_active_appends_tool_search_protocol_to_system_prompt() {
 #[tokio::test]
 async fn benchmarking_mode_active_appends_no_human_protocol_to_system_prompt() {
     let root = tempfile::tempdir().expect("tempdir");
-    let storage_root = root.path().canonicalize().expect("canonical root");
+    let storage_root = ironclaw_host_os::file::real_path(root.path()).expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     seed_default_system_prompt(&storage_root, &prompt_path).expect("prompt seeds");
 
@@ -338,7 +338,7 @@ async fn computer_use_pointer_follows_the_attached_engine() {
     }
 
     let root = tempfile::tempdir().expect("tempdir");
-    let storage_root = root.path().canonicalize().expect("canonical root");
+    let storage_root = ironclaw_host_os::file::real_path(root.path()).expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     seed_default_system_prompt(&storage_root, &prompt_path).expect("prompt seeds");
     let pointer = "Computer use: start with computer_use_list_apps.";
@@ -397,7 +397,7 @@ async fn computer_use_pointer_follows_the_attached_engine() {
 #[tokio::test]
 async fn memory_protocol_is_absent_without_a_bound_memory_provider() {
     let root = tempfile::tempdir().expect("tempdir");
-    let storage_root = root.path().canonicalize().expect("canonical root");
+    let storage_root = ironclaw_host_os::file::real_path(root.path()).expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     seed_default_system_prompt(&storage_root, &prompt_path).expect("prompt seeds");
 
@@ -463,7 +463,7 @@ async fn memory_protocol_is_absent_without_a_bound_memory_provider() {
 #[tokio::test]
 async fn scheduled_trigger_origin_appends_unattended_protocol_only_to_triggered_runs() {
     let root = tempfile::tempdir().expect("tempdir");
-    let storage_root = root.path().canonicalize().expect("canonical root");
+    let storage_root = ironclaw_host_os::file::real_path(root.path()).expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     seed_default_system_prompt(&storage_root, &prompt_path).expect("prompt seeds");
     let source = DefaultSystemPromptIdentitySource::try_new(
@@ -518,7 +518,7 @@ async fn scheduled_trigger_origin_appends_unattended_protocol_only_to_triggered_
 #[tokio::test]
 async fn default_system_prompt_reloads_edited_prompt_for_new_candidates() {
     let root = tempfile::tempdir().expect("tempdir");
-    let storage_root = root.path().canonicalize().expect("canonical root");
+    let storage_root = ironclaw_host_os::file::real_path(root.path()).expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     seed_default_system_prompt(&storage_root, &prompt_path).expect("prompt seeds");
     let source = DefaultSystemPromptIdentitySource::try_new(
@@ -594,7 +594,7 @@ async fn default_system_prompt_reloads_edited_prompt_for_new_candidates() {
 #[test]
 fn default_system_prompt_rejects_symlink() {
     let root = tempfile::tempdir().expect("tempdir");
-    let storage_root = root.path().canonicalize().expect("canonical root");
+    let storage_root = ironclaw_host_os::file::real_path(root.path()).expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     std::fs::create_dir_all(prompt_path.parent().expect("parent")).expect("prompt parent");
     let target = storage_root.join("target.md");

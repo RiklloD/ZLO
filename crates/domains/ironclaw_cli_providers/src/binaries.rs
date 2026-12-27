@@ -8,6 +8,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use ironclaw_host_os::program;
+
 /// The first `name` executable: on `PATH`, then in the install folders.
 pub(crate) fn find(home: &Path, name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH");
@@ -26,19 +28,22 @@ pub(crate) fn search(
     path: Option<&OsStr>,
     app_roots: &[PathBuf],
 ) -> Option<PathBuf> {
-    let dirs = path
+    let mut dirs = path
         .map(|p| std::env::split_paths(p).collect::<Vec<_>>())
         .unwrap_or_default() // silent-ok: no PATH searches the install folders only
         .into_iter()
         .chain(install_dirs(home, name));
-    dirs.map(|dir| dir.join(name))
-        .chain(bundled(home, name, app_roots))
-        .find(|p| executable(p))
+    dirs.find_map(|dir| program::in_dir(&dir, name))
+        .or_else(|| {
+            let mut copies = bundled(home, name, app_roots).into_iter();
+            copies.find(|p| program::is_executable(p))
+        })
 }
 
 /// The install folders, most usual first.
 fn install_dirs(home: &Path, name: &str) -> Vec<PathBuf> {
-    let mut dirs = vec![home.join(".local/bin")];
+    let mut dirs = program::windows_tool_dirs(home);
+    dirs.push(home.join(".local/bin"));
     if name == "claude" {
         // The CLI's own `claude migrate-installer` location.
         dirs.push(home.join(".claude/local"));
@@ -119,12 +124,34 @@ fn version_key(path: &Path) -> Vec<u64> {
         .unwrap_or_default() // silent-ok: a name that is not UTF-8 sorts last
 }
 
-fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// A backend started before the install has an old `PATH`.
+    #[test]
+    fn a_cli_is_found_where_its_windows_installer_puts_it() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        for (name, at) in [
+            ("claude", ".local\\bin\\claude.exe"),
+            (
+                "codex",
+                "AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
+            ),
+            ("agy", "AppData\\Local\\agy\\bin\\agy.exe"),
+            ("muse", "AppData\\Roaming\\npm\\muse.cmd"),
+        ] {
+            let path = h.join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            assert_eq!(search(h, name, None, &[]), None);
+            std::fs::write(&path, "").unwrap();
+            assert_eq!(search(h, name, None, &[]), Some(path));
+        }
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 

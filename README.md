@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-My personal AI desktop app for macOS and Linux, with a native interface written in [Blood](https://github.com/anomalyco/blood). The backend, in Rust, is a mix of my own fork of [IronClaw](https://github.com/nearai/ironclaw), which I tune a lot, and ZLO's own CLI manager.
+My personal AI desktop app for macOS, Windows and Linux, with a native interface written in [Blood](https://github.com/anomalyco/blood). The backend, in Rust, is a mix of my own fork of [IronClaw](https://github.com/nearai/ironclaw), which I tune a lot, and ZLO's own CLI manager.
 
 I'm [Lorik](https://github.com/RiklloD). I'm a business student who likes to tinker with tech. I have more ideas than engineering experience, and I work with AI agents to turn those ideas into software I can use. ZLO is the app I'm building around that way of working.
 
@@ -29,7 +29,7 @@ ZLO has two halves: the **window** (the desktop app) and the **backend** (my Iro
 
 | Setup | What runs where | When to use it |
 | --- | --- | --- |
-| **All on this Mac** (the default) | ZLO starts its own backend as a child process and stops it when you quit. | One machine, nothing to set up. |
+| **All on this computer** (the default) | ZLO starts its own backend as a child process and stops it when you quit. | One machine, nothing to set up. |
 | **Backend on another computer** | The backend runs on a server or another Mac. ZLO connects to it over your tailnet or SSH. | Keep the agent running while the laptop sleeps, or work on a machine with more power, your repos, or a better connection. |
 | **App only** (ZLO Light) | A build of ZLO without a backend inside. It only ever connects to other computers. | A laptop that should never run agents itself. |
 
@@ -67,6 +67,20 @@ curl -fsSL https://raw.githubusercontent.com/RiklloD/ZLO/main/install.sh | ZLO_R
 
 Without an Apple Development signing identity the app is signed ad-hoc, so macOS asks for Accessibility and Screen Recording again after each update.
 
+### Windows
+
+On 64-bit Windows 10 (version 1809 or later) or Windows 11, paste this into PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/RiklloD/ZLO/main/install.ps1 | iex
+```
+
+It downloads the latest prebuilt ZLO, checks its SHA-256, and installs it to `%LOCALAPPDATA%\Programs\ZLO` for your account only, so it asks for no administrator. ZLO goes into the Start menu, the `zlo` command on your `PATH`, and an entry under **Settings → Apps** to uninstall it. Your data is in `%USERPROFILE%\.zlo` and stays when you uninstall. Run the command again, or `zlo update`, to update.
+
+ZLO needs [Git for Windows](https://git-scm.com/download/win) (`winget install --id Git.Git -e`): agents' commands are written for a POSIX shell, and ZLO runs them in the one Git brings. The programs are not signed yet, so SmartScreen may ask once before the first start.
+
+`$env:ZLO_NO_MODIFY_PATH = 1` before the command leaves your `PATH` alone, and `$env:ZLO_INSTALL_DIR` installs somewhere else.
+
 ## Install with a coding agent
 
 You can have Claude Code, Codex, Antigravity or another coding agent install ZLO for you. Paste this into the agent:
@@ -78,9 +92,11 @@ https://github.com/RiklloD/ZLO#instructions-for-agents exactly.
 
 ### Instructions for agents
 
+On Windows, check that `git --version` works (if not, ask the person before you run `winget install --id Git.Git -e`), run the [PowerShell command](#windows) above, then `& "$env:LOCALAPPDATA\Programs\ZLO\bin\zlo.exe" doctor`, and skip the steps below: they are for a Mac.
+
 You are installing ZLO, a macOS desktop app built from source, for the person you are working with. Follow these steps in order. Don't improvise around a failure; report it.
 
-1. **Check the machine.** `uname -s` must print `Darwin` and `uname -m` must print `arm64`. ZLO runs only on Apple Silicon Macs. On anything else, stop and tell the person.
+1. **Check the machine.** `uname -s` must print `Darwin` and `uname -m` must print `arm64`. ZLO runs only on Apple Silicon Macs. On Windows, see above; on anything else, stop and tell the person.
 2. **Check the Xcode command-line tools.** Run `xcode-select -p`. If it fails, run `xcode-select --install`. That opens a macOS dialog only the person can click through. Ask them to finish it, wait until `xcode-select -p` succeeds, then continue.
 3. **Ask one question before you run the installer:** may it add one line to their shell profile (`~/.zprofile` for zsh), so the `zlo` command works in new terminals? If they say no, set `ZLO_NO_MODIFY_PATH=1` in step 4.
 4. **Run the installer** from a shell, in the foreground or as a background job with a timeout of at least 30 minutes. The first build takes 10 to 20 minutes, and later ones are faster.

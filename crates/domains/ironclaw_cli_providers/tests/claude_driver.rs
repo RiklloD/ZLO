@@ -4,6 +4,9 @@
 //! usage and telemetry, Stop killing the whole process group, and the
 //! approval bridge (hook registration, allow and timeout-deny answers, live
 //! text, the per-turn MCP token).
+// The agent CLIs here are stand-ins written in `sh`, which Windows cannot
+// start as programs.
+#![cfg(unix)]
 #![deny(clippy::let_underscore_must_use)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -656,12 +659,22 @@ async fn profile_soul_skills_and_folder_reach_the_cli() {
 
     let args = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = args.lines().collect();
-    let in_worktree = format!("PWD={} ", worktree.canonicalize().unwrap().display());
+    let in_worktree = format!(
+        "PWD={} ",
+        ironclaw_host_os::file::real_path(&worktree)
+            .unwrap()
+            .display()
+    );
     for line in &lines[3..5] {
         assert!(line.starts_with(&in_worktree), "{line}");
         assert!(line.contains(&format!("--resume {session}")), "{line}");
     }
-    let in_folder = format!("PWD={} ", folder.canonicalize().unwrap().display());
+    let in_folder = format!(
+        "PWD={} ",
+        ironclaw_host_os::file::real_path(&folder)
+            .unwrap()
+            .display()
+    );
     let plugin_arg = format!("--plugin-dir {}", plugin.display());
     for line in &lines[..2] {
         assert!(line.starts_with(&in_folder), "{line}");

@@ -137,14 +137,13 @@ pub(crate) fn native_turn_model_on(
 /// left out; the child sees the brief either way.
 async fn host_attachments(paths: &[std::path::PathBuf]) -> Vec<ProductInboundAttachment> {
     use base64::Engine as _;
-    use std::os::unix::fs::MetadataExt as _;
     use tokio::io::AsyncReadExt as _;
     let budgets = ironclaw_attachments::DEFAULT_ATTACHMENT_BUDGETS;
     let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
         tracing::debug!("brief attachments skipped: no HOME");
         return Vec::new();
     };
-    let home = match tokio::fs::canonicalize(&home).await {
+    let home = match ironclaw_host_os::file::real_path_async(&home).await {
         Ok(home) => home,
         Err(error) => {
             tracing::debug!(%error, "brief attachments skipped: home unresolved");
@@ -163,7 +162,7 @@ async fn host_attachments(paths: &[std::path::PathBuf]) -> Vec<ProductInboundAtt
             Ok(rest) => home.join(rest),
             Err(_) => raw.clone(),
         };
-        let real = match tokio::fs::canonicalize(&path).await {
+        let real = match ironclaw_host_os::file::real_path_async(&path).await {
             Ok(real) => real,
             // Most candidates are prose that only looks like a path.
             Err(error) => {
@@ -178,7 +177,11 @@ async fn host_attachments(paths: &[std::path::PathBuf]) -> Vec<ProductInboundAtt
         let hidden = rel
             .components()
             .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
-        if hidden || rel.starts_with("Library") || seen.contains(&real) {
+        if hidden
+            || rel.starts_with("Library")
+            || rel.starts_with("AppData")
+            || seen.contains(&real)
+        {
             tracing::debug!("brief path skipped: hidden, Library or repeated");
             continue;
         }
@@ -202,7 +205,8 @@ async fn host_attachments(paths: &[std::path::PathBuf]) -> Vec<ProductInboundAtt
             tracing::debug!("brief path skipped: not a file or over budget");
             continue;
         }
-        let file = match tokio::fs::File::open(&real).await {
+        let id = ironclaw_host_os::file::identity_at(&real);
+        let file = match std::fs::File::open(&real) {
             Ok(file) => file,
             Err(error) => {
                 tracing::debug!(%error, "brief path skipped: open");
@@ -210,18 +214,23 @@ async fn host_attachments(paths: &[std::path::PathBuf]) -> Vec<ProductInboundAtt
             }
         };
         // The opened file must be the vetted one, not a swapped-in link.
-        let opened = match file.metadata().await {
+        let opened = match file.metadata() {
             Ok(meta) => meta,
             Err(error) => {
                 tracing::debug!(%error, "brief path skipped: opened metadata");
                 continue;
             }
         };
-        if !opened.is_file() || (opened.dev(), opened.ino()) != (vetted.dev(), vetted.ino()) {
+        let same = matches!(
+            (&id, &ironclaw_host_os::file::identity(&file)),
+            (Ok(vetted), Ok(opened)) if vetted == opened
+        );
+        if !opened.is_file() || !same {
             tracing::debug!("brief path skipped: changed while opening");
             continue;
         }
         let mut bytes = Vec::new();
+        let file = tokio::fs::File::from_std(file);
         if let Err(error) = file.take(room as u64 + 1).read_to_end(&mut bytes).await {
             tracing::debug!(%error, "brief path skipped: read");
             continue;

@@ -161,7 +161,7 @@ fn initialize_directory(path: &Path, label: &str) -> Result<(), RebornBuildError
 }
 
 fn canonicalize_path(path: &Path, label: &str) -> Result<PathBuf, RebornBuildError> {
-    std::fs::canonicalize(path).map_err(|error| RebornBuildError::InvalidConfig {
+    ironclaw_host_os::file::real_path(path).map_err(|error| RebornBuildError::InvalidConfig {
         reason: format!("{label} could not be resolved: {error}"),
     })
 }

@@ -15,6 +15,9 @@
 //! lid do what they always did. The holder reads a pipe this process keeps
 //! open, so it ends with it, even on `SIGKILL`.
 //!
+//! On Windows it tells the system the same while mains power is there. That
+//! ends with this process by itself.
+//!
 //! Set `ZLO_DISABLE_SLEEP_INHIBITOR=1` to opt out (e.g. in tests or CI).
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -29,6 +32,10 @@ pub(crate) struct SleepInhibitorGuard {
     child: Option<Child>,
     /// Dropped, it ends the thread that watches the power, and its holder.
     #[cfg(target_os = "linux")]
+    _watch: Option<std::sync::mpsc::Sender<()>>,
+    /// Dropped, it ends the thread that watches the power, and with it what
+    /// that thread asked for.
+    #[cfg(windows)]
     _watch: Option<std::sync::mpsc::Sender<()>>,
 }
 
@@ -66,7 +73,7 @@ pub(crate) fn inhibit_system_sleep() -> SleepInhibitorGuard {
         return SleepInhibitorGuard {
             #[cfg(target_os = "macos")]
             child: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             _watch: None,
         };
     }
@@ -106,7 +113,24 @@ pub(crate) fn inhibit_system_sleep() -> SleepInhibitorGuard {
         linux::watch()
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        let (watch, ended) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("zlo-awake".into())
+            .spawn(move || ironclaw_host_os::power::stay_awake_on_mains(&ended));
+        match started {
+            Ok(_) => SleepInhibitorGuard {
+                _watch: Some(watch),
+            },
+            Err(error) => {
+                tracing::debug!(%error, "no thread to keep this computer awake with");
+                SleepInhibitorGuard { _watch: None }
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         SleepInhibitorGuard {}
     }

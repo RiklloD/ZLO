@@ -5,6 +5,9 @@
 //! - a steer at a pending approval declines it, then steers;
 //! - a steer is delivered at most once, even when its answer is late;
 //! - a steer's transcript row lands inside its run, after the reply it cut.
+// The agent CLIs here are stand-ins written in `sh`, which Windows cannot
+// start as programs.
+#![cfg(unix)]
 #![deny(clippy::let_underscore_must_use)]
 
 use std::os::unix::fs::PermissionsExt;

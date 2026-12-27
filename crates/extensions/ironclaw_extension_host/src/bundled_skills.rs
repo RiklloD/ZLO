@@ -372,9 +372,7 @@ fn prepare_standalone_storage_root(
             standalone_storage_root.display()
         )));
     }
-    standalone_storage_root
-        .canonicalize()
-        .map_err(invalid_config)
+    ironclaw_host_os::file::real_path(standalone_storage_root).map_err(invalid_config)
 }
 
 fn reject_existing_symlink(path: &Path, label: &str) -> Result<(), RebornBuildError> {

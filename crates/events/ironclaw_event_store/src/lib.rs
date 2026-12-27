@@ -393,7 +393,7 @@ fn classify_libsql_target(path_or_url: &str) -> LibsqlTargetClass {
         // accidentally routing through `Builder::new_local`.
         return LibsqlTargetClass::Bare;
     }
-    if path_or_url.starts_with('/') {
+    if path_or_url.starts_with('/') || std::path::Path::new(path_or_url).is_absolute() {
         return LibsqlTargetClass::LocalAbsolute;
     }
     if path_or_url.starts_with("./") || path_or_url.starts_with("../") {
@@ -799,10 +799,12 @@ mod postgres_backed {
         #[allow(deprecated)]
         let crypto_provider = rustls::crypto::ring::default_provider().into();
         let config = rustls::ClientConfig::builder_with_provider(crypto_provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|source| RebornEventStoreError::backend("postgres", "configure rustls", source))?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+            .with_safe_default_protocol_versions()
+            .map_err(|source| {
+                RebornEventStoreError::backend("postgres", "configure rustls", source)
+            })?
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
         Ok(MakeRustlsConnect::new(config))
     }
 

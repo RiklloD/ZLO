@@ -298,7 +298,7 @@ impl<'a> Git<'a> {
         #[cfg(not(unix))]
         let place = {
             let _ = &meta;
-            tokio::fs::canonicalize(&common)
+            ironclaw_host_os::file::real_path_async(&common)
                 .await
                 .map(|p| p.to_string_lossy().into_owned())
                 .map_err(|e| {

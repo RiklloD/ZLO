@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::git::is_full_hash;
-use super::job::InstallKind;
+use super::job::{InstallKind, LINUX_BACKEND, LINUX_WINDOW, STAGED_BINARY, STAGED_WINDOW};
 
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(20);
 const ARTIFACT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -65,6 +65,8 @@ pub(crate) fn artifact_key_for(
         (InstallKind::Zlo { .. }, "macos", "aarch64") => Some("macos-arm64-app"),
         (InstallKind::LinuxApp { .. }, "linux", "x86_64") => Some("linux-x86_64-desktop"),
         (InstallKind::LinuxApp { .. }, "linux", "aarch64") => Some("linux-arm64-desktop"),
+        (InstallKind::LinuxApp { .. }, "windows", "x86_64") => Some("windows-x86_64-desktop"),
+        (InstallKind::Binary { .. }, "windows", "x86_64") => Some("windows-x86_64-backend"),
         (InstallKind::Binary { .. }, "linux", "x86_64") => Some("linux-x86_64-backend"),
         (InstallKind::Binary { .. }, "linux", "aarch64") => Some("linux-arm64-backend"),
         (InstallKind::Binary { .. }, "macos", "aarch64") => Some("macos-arm64-backend"),
@@ -317,12 +319,7 @@ fn download_and_stage_inner(
         anyhow::bail!("SHA-256 mismatch for {key}: expected {expected_sha}, got {actual_sha}");
     }
 
-    let tar_bin = if Path::new("/usr/bin/tar").is_file() {
-        "/usr/bin/tar"
-    } else {
-        "tar"
-    };
-    let mut cmd = Command::new(tar_bin);
+    let mut cmd = Command::new(tar_program());
     cmd.arg("-xzf")
         .arg(&archive_path)
         .arg("-C")
@@ -346,6 +343,22 @@ fn download_and_stage_inner(
     verify_staged_layout(install, staging)
 }
 
+/// The system's own `tar`. On Windows a `tar` on PATH is often Git's, which
+/// takes `C:` for the name of another computer.
+fn tar_program() -> PathBuf {
+    let system = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+            .join(r"System32\tar.exe")
+    } else {
+        PathBuf::from("/usr/bin/tar")
+    };
+    if system.is_file() {
+        system
+    } else {
+        "tar".into()
+    }
+}
+
 fn verify_staged_layout(install: &InstallKind, staging: &Path) -> anyhow::Result<()> {
     match install {
         InstallKind::Zlo { .. } => {
@@ -359,15 +372,17 @@ fn verify_staged_layout(install: &InstallKind, staging: &Path) -> anyhow::Result
             }
         }
         InstallKind::LinuxApp { .. } => {
-            if !staging.join("zlo-backend").is_file() || !staging.join("window/zlo").is_file() {
+            let window = staging.join(STAGED_WINDOW).join(LINUX_WINDOW);
+            if !staging.join(LINUX_BACKEND).is_file() || !window.is_file() {
                 anyhow::bail!(
-                    "Downloaded Linux desktop release did not contain zlo-backend and window/zlo"
+                    "Downloaded desktop release did not contain {LINUX_BACKEND} and \
+                     {STAGED_WINDOW}/{LINUX_WINDOW}"
                 );
             }
         }
         InstallKind::Binary { .. } => {
-            if !staging.join("zlo").is_file() {
-                anyhow::bail!("Downloaded backend release did not contain zlo");
+            if !staging.join(STAGED_BINARY).is_file() {
+                anyhow::bail!("Downloaded backend release did not contain {STAGED_BINARY}");
             }
         }
     }

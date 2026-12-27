@@ -3,6 +3,9 @@
 //! scripts: session create then resume, fail-closed permissions, outcome,
 //! transcript and telemetry folding, steering, and Stop ending the whole
 //! process group. No real model is called.
+// The agent CLIs here are stand-ins written in `sh`, which Windows cannot
+// start as programs.
+#![cfg(unix)]
 #![deny(clippy::let_underscore_must_use)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -3353,7 +3356,10 @@ async fn antigravity_turns_run_in_the_threads_folder_and_read_attachments() {
         .filter_map(|l| l.strip_prefix("cwd "))
         .map(PathBuf::from)
         .collect();
-    let canonical: Vec<PathBuf> = expected.iter().map(|p| p.canonicalize().unwrap()).collect();
+    let canonical: Vec<PathBuf> = expected
+        .iter()
+        .map(|p| ironclaw_host_os::file::real_path(&p).unwrap())
+        .collect();
     assert_eq!(cwds, canonical, "{log}");
     let opened: Vec<serde_json::Value> = frames(&log, "session/new")
         .into_iter()

@@ -102,7 +102,7 @@ pub(super) async fn workspace_root(dir: &Path) -> String {
 /// `path` resolved (`/tmp` is `/private/tmp` on macOS); unresolvable paths
 /// stay as given, so they never match a real root by accident of spelling.
 pub(super) fn canonical(path: &Path) -> String {
-    std::fs::canonicalize(path)
+    ironclaw_host_os::file::real_path(path)
         .unwrap_or_else(|_| path.to_path_buf()) // silent-ok: compared, never opened
         .display()
         .to_string()

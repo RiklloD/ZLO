@@ -252,7 +252,10 @@ async fn switching_engines_replaces_the_attached_one_and_sweeps_the_old() {
         .collect();
     assert_eq!(installed, ["beta"]);
     drop(held);
-    assert!(!engines(home.path()).contains(&first), "the old one is swept");
+    assert!(
+        !engines(home.path()).contains(&first),
+        "the old one is swept"
+    );
     assert_eq!(engines(home.path()), [current(home.path()).unwrap()]);
 }
 

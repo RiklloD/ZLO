@@ -25,6 +25,7 @@ const FALLBACK_TAILSCALE_PATHS: &[&str] = &[
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",
     "/usr/bin/tailscale",
+    r"C:\Program Files\Tailscale\tailscale.exe",
 ];
 
 /// Captured output of one Tailscale CLI run.
@@ -73,15 +74,12 @@ impl TailscaleCli for SystemTailscale {
 }
 
 fn locate_binary_in(path_var: &std::ffi::OsStr, fallbacks: &[&Path]) -> Option<PathBuf> {
-    std::env::split_paths(path_var)
-        .map(|dir| dir.join("tailscale"))
-        .find(|candidate| candidate.is_file())
-        .or_else(|| {
-            fallbacks
-                .iter()
-                .find(|candidate| candidate.is_file())
-                .map(|candidate| candidate.to_path_buf())
-        })
+    ironclaw_host_os::program::on_path(Some(path_var), "tailscale").or_else(|| {
+        fallbacks
+            .iter()
+            .find(|candidate| candidate.is_file())
+            .map(|candidate| candidate.to_path_buf())
+    })
 }
 
 /// What `remote enable` needs from `tailscale status --json`.

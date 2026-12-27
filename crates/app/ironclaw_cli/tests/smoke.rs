@@ -1502,10 +1502,7 @@ fn profile_list_shows_supported_profiles_without_reborn_home() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO profiles"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO profiles"), "stdout: {stdout}");
     assert!(stdout.contains("local-dev (default)"), "stdout: {stdout}");
     assert!(stdout.contains("local-dev-yolo"), "stdout: {stdout}");
     assert!(stdout.contains("hosted-single-tenant"), "stdout: {stdout}");
@@ -1606,10 +1603,7 @@ fn skills_list_reports_reborn_skill_data() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO skills"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO skills"), "stdout: {stdout}");
     assert!(stdout.contains("configured:"), "stdout: {stdout}");
     assert!(stdout.contains("source: standalone"), "stdout: {stdout}");
     assert!(stdout.contains("- coding (system)"), "stdout: {stdout}");
@@ -1780,10 +1774,7 @@ fn models_list_reports_reborn_provider_catalog_without_v1_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO model providers"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO model providers"), "stdout: {stdout}");
     assert!(stdout.contains("providers_file:"), "stdout: {stdout}");
     assert!(
         stdout.contains("active: not-configured"),
@@ -2173,10 +2164,7 @@ fn config_path_reports_reborn_home_without_touching_v1_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO config path"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO config path"), "stdout: {stdout}");
     assert!(
         stdout.contains(&format!("reborn_home: {}", reborn_home.display())),
         "stdout: {stdout}"
@@ -2676,7 +2664,10 @@ fn serve_maps_no_database_and_gives_freed_memory_back() {
 
     assert_eq!(status, 200, "the engine must answer from its database");
     let wal_index = maps.lines().any(|line| line.ends_with(".db-shm"));
-    assert!(wal_index, "the database is open, so its WAL index is mapped");
+    assert!(
+        wal_index,
+        "the database is open, so its WAL index is mapped"
+    );
     let databases = maps.lines().filter(|line| line.ends_with(".db")).count();
     assert_eq!(databases, 0, "no database file may be mapped");
     assert!(
@@ -3833,10 +3824,7 @@ fn run_reports_runtime_readiness_snapshot_without_touching_v1_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO runtime readiness"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO runtime readiness"), "stdout: {stdout}");
     assert!(
         stdout.contains(reborn_home.to_str().expect("utf8 path")),
         "stdout: {stdout}"
@@ -3908,10 +3896,7 @@ fn doctor_uses_reborn_home_override_without_touching_v1_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO doctor"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO doctor"), "stdout: {stdout}");
     assert!(
         stdout.contains(reborn_home.to_str().expect("utf8 path")),
         "stdout: {stdout}"
@@ -5355,10 +5340,7 @@ fn onboard_bootstraps_reborn_home_without_touching_v1_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO onboarding"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO onboarding"), "stdout: {stdout}");
     assert!(stdout.contains("v1_state: not-used"), "stdout: {stdout}");
     assert!(
         reborn_home.join("config.toml").exists(),
@@ -7399,10 +7381,7 @@ fn status_reports_reborn_home_without_touching_v1_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO status"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO status"), "stdout: {stdout}");
     assert!(
         stdout.contains(reborn_home.to_str().expect("utf8 path")),
         "stdout: {stdout}"
@@ -7511,10 +7490,7 @@ fn config_list_reports_entries_without_creating_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO config"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO config"), "stdout: {stdout}");
     assert!(stdout.contains("api_version"), "stdout: {stdout}");
     assert!(stdout.contains("boot.profile"), "stdout: {stdout}");
     assert!(stdout.contains("harness.id"), "stdout: {stdout}");

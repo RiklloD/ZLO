@@ -6,6 +6,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use ironclaw_host_os::process::{self, GroupCommand as _};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -23,8 +24,7 @@ pub(crate) struct StdioServer {
     /// it started cannot outlive it. Only signalled while the leader is
     /// unreaped (its pid, and so the group id, cannot be reused yet); `None`
     /// once it has been signalled or the leader reaped.
-    #[cfg(unix)]
-    group: Option<rustix::process::Pid>,
+    group: Option<i32>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
@@ -49,6 +49,7 @@ impl StdioServer {
             .args(&engine.args)
             .current_dir(&engine.root)
             .env_clear();
+        command.envs(ironclaw_host_os::program::system_env());
         for name in INHERITED_ENV {
             if let Ok(value) = std::env::var(name) {
                 command.env(name, value);
@@ -73,20 +74,15 @@ impl StdioServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        #[cfg(unix)]
-        command.process_group(0);
+        command.lead_group();
         let mut child = command
             .spawn()
             .map_err(|error| ComputerUseError::Spawn { kind: error.kind() })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(ComputerUseError::Exited);
         };
-        #[cfg(unix)]
-        let group = child
-            .id()
-            .and_then(|pid| rustix::process::Pid::from_raw(pid as i32));
+        let group = process::group_of(&child);
         let mut server = Self {
-            #[cfg(unix)]
             group,
             child,
             stdin,
@@ -114,12 +110,9 @@ impl StdioServer {
     }
 
     /// Kill the engine's process group, once, while the leader is unreaped.
-    #[cfg(unix)]
     fn kill_group(&mut self) {
         if let Some(group) = self.group.take()
-            && let Err(error) =
-                rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-            && error != rustix::io::Errno::SRCH
+            && let Err(error) = process::kill_group(group)
         {
             tracing::debug!(%error, "computer-use engine process group not killed");
         }
@@ -173,7 +166,6 @@ impl StdioServer {
     /// Close stdin and kill; waits briefly so the child is reaped. The group
     /// goes first, while the leader is unreaped.
     pub(crate) async fn shutdown(mut self) {
-        #[cfg(unix)]
         self.kill_group();
         #[expect(
             clippy::let_underscore_must_use,
@@ -232,7 +224,6 @@ impl Drop for StdioServer {
     /// before the child field is dropped, so the leader is still unreaped
     /// unless `alive` or `shutdown` reaped it, and they cleared the group.
     fn drop(&mut self) {
-        #[cfg(unix)]
         self.kill_group();
     }
 }

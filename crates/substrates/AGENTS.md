@@ -1,7 +1,7 @@
 # `crates/substrates/` — privileged mechanism, never authority
 
-**Layer(s):** `substrates` · **Crates:** 7 · **May depend on:** `ironclaw_host_api`
-(contracts), `ironclaw_observability`, plus exactly three charted sibling edges
+**Layer(s):** `substrates` · **Crates:** 8 · **May depend on:** `ironclaw_host_api`
+(contracts), `ironclaw_observability`, `ironclaw_host_os`, plus exactly three charted sibling edges
 (below) · **Depended on by:** every layer above — kernel services mediate
 filesystem/secrets/network for the tiers above them, domain crates hold direct
 filesystem handles (the storage-placement rule), and `ironclaw_composition`
@@ -23,6 +23,7 @@ in `crates/kernel/` before the call arrives.
 | --- | --- | --- |
 | [`ironclaw_filesystem`](./ironclaw_filesystem) | Storage fabric: `RootFilesystem` trait, `ScopedFilesystem` mount enforcement, mount catalog, CAS floor, disk/libSQL/Postgres/in-memory backends | Bytes or records need a durable home behind the one trait |
 | [`ironclaw_documents`](./ironclaw_documents) | Bounded, structure-preserving OOXML transforms and deterministic HTML-subset PDF rendering | Document bytes need addressable reads or typed, loss-averse transforms without filesystem authority |
+| [`ironclaw_host_os`](./ironclaw_host_os) | What the operating system does differently: process groups, finding programs, the POSIX shell, file identity and links, stopping another ZLO | A step needs one call on Unix and another on Windows |
 | [`ironclaw_libsql_runtime`](./ironclaw_libsql_runtime) | libSQL connection admission: one bounded read pool + exactly one writer lane per database | You need a libSQL connection — this is the only legal source |
 | [`ironclaw_network`](./ironclaw_network) | Egress policy and hardened outbound transport; the workspace's only `reqwest` owner | An outbound HTTP call must be policy-checked before it exists |
 | [`ironclaw_observability`](./ironclaw_observability) | Zero-cost-when-off latency-trace macros; exactly one dependency (`tracing`) | You want to time an operation without adopting a tracing stack |
@@ -45,6 +46,8 @@ stated per crate):
   edges (5 total) — standing narrowing targets, not charter.
 - `ironclaw_observability` — anyone (7 consumers); the only crate here with no
   security-relevant surface.
+- `ironclaw_host_os`: any crate that starts programs or compares files; it
+  decides nothing, so what may run or be read is settled before the call.
 - `ironclaw_safety` — any caller needing detection (re-derive the fan-in with
   `grep -rl '^ironclaw_safety = ' --include=Cargo.toml crates tools | wc -l`).
 - `ironclaw_secrets` — the tightest. The auth engine (`ironclaw_auth`) is the
@@ -93,11 +96,12 @@ All gates below run with `cargo test -p ironclaw_architecture_tests`.
   `BoundaryRule` entries for `ironclaw_filesystem`, `ironclaw_libsql_runtime`,
   `ironclaw_secrets`, and `ironclaw_network`, each forbidding the high-signal
   upward edges by name.
-- **Sibling edges are closed at three (plus observability).** The only
+- **Sibling edges are closed at three (plus observability and host_os).** The only
   family-internal normal edges are `filesystem → safety` (one sensitive-path
   predicate), `filesystem → libsql_runtime` (connection admission), and
   `secrets → filesystem` (custody over the fabric) — plus `filesystem →
-  observability` (tracing). Same-layer edges are outside the layer matrix's
+  observability` (tracing), and `filesystem → host_os` and `safety → host_os`
+  (file identity and real paths on Windows). Same-layer edges are outside the layer matrix's
   reach, so each is inventoried with an owner in
   `reborn_same_layer_edge_inventory.rs`
   (`reborn_every_same_layer_edge_is_inventoried_and_no_entry_is_stale`); a new

@@ -559,8 +559,14 @@ mod tests {
             .expect("stage attachments");
         assert_eq!(paths.len(), 2);
         assert_ne!(
-            paths[0].file_name().and_then(|s| s.to_str()).map(str::to_ascii_lowercase),
-            paths[1].file_name().and_then(|s| s.to_str()).map(str::to_ascii_lowercase),
+            paths[0]
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase),
+            paths[1]
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase),
             "case-insensitive collision must be disambiguated for macOS"
         );
         engine.cleanup_staged_attachments(&task).await;

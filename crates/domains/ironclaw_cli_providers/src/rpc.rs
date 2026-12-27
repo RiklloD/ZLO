@@ -11,9 +11,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nix::errno::Errno;
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
+use ironclaw_host_os::process;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -445,23 +443,24 @@ pub(crate) fn start(command: &mut tokio::process::Command) -> std::io::Result<Ch
     command.spawn()
 }
 
-/// The child's process group id (it was spawned with `process_group(0)`).
+/// The child's process group (it was spawned with `lead_group`).
 pub(crate) fn group_of(child: &Child) -> Option<i32> {
-    child.id().and_then(|id| i32::try_from(id).ok())
+    process::group_of(child)
 }
 
 /// SIGTERM the whole group, then SIGKILL after `grace` if `child` is still
 /// running. Reaps `child`.
 pub(crate) async fn end_group(child: &mut Child, pgid: i32, grace: Duration) {
-    let group = Pid::from_raw(pgid);
-    if let Err(error) = killpg(group, Signal::SIGTERM) {
+    if let Err(error) = process::terminate_group(pgid) {
         tracing::debug!(%error, "agent host: SIGTERM failed");
     }
     if tokio::time::timeout(grace, child.wait()).await.is_err() {
-        if let Err(error) = killpg(group, Signal::SIGKILL) {
+        if let Err(error) = process::kill_group(pgid) {
             tracing::debug!(%error, "agent host: SIGKILL failed");
         }
-        if let Err(error) = child.wait().await {
+        // The leader itself too, so the wait below ends whatever became of
+        // its group.
+        if let Err(error) = child.kill().await {
             tracing::debug!(%error, "agent host: reaping the killed child failed");
         }
     }
@@ -482,8 +481,15 @@ pub(crate) async fn end_tree(child: &mut Child, pgid: i32, grace: Duration) {
     }
 }
 
+/// Windows: none. A detached descendant is still in its ancestor's job.
+#[cfg(windows)]
+async fn descendant_groups(_root: i32) -> Vec<i32> {
+    Vec::new()
+}
+
 /// The process groups of every descendant of `root`, other than its own.
 /// Empty when the process table cannot be read (traced).
+#[cfg(unix)]
 async fn descendant_groups(root: i32) -> Vec<i32> {
     let listed = tokio::time::timeout(
         Duration::from_secs(2),
@@ -541,12 +547,11 @@ async fn descendant_groups(root: i32) -> Vec<i32> {
     groups
 }
 
-/// SIGKILL the process group `pgid`. An already-empty group (`ESRCH`) is the
-/// usual outcome at cleanup and stays quiet; any other failure is traced.
+/// SIGKILL the process group `pgid`. An already-empty group is the usual
+/// outcome at cleanup and stays quiet; any other failure is traced.
 pub(crate) fn kill_group(pgid: i32, context: &'static str) {
-    match killpg(Pid::from_raw(pgid), Signal::SIGKILL) {
-        Ok(()) | Err(Errno::ESRCH) => {}
-        Err(error) => tracing::debug!(%error, context, "process group SIGKILL failed"),
+    if let Err(error) = process::kill_group(pgid) {
+        tracing::debug!(%error, context, "process group SIGKILL failed");
     }
 }
 

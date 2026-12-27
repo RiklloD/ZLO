@@ -269,7 +269,7 @@ fn find_in_dir(dir: &Path, names: &[String]) -> Option<PathBuf> {
     names
         .iter()
         .map(|name| dir.join(name))
-        .find(|candidate| is_executable(candidate))
+        .find(|candidate| ironclaw_host_os::program::is_executable(candidate))
 }
 
 /// Where the native installers put an agent CLI in the user's home without
@@ -407,21 +407,6 @@ pub(crate) fn profile_or_diagnostic(
                 )),
             )
         }
-    }
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false; // silent-ok: an unreadable candidate is not a match
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
     }
 }
 

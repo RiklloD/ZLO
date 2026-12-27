@@ -23,8 +23,8 @@ use super::janitor::{ChildJanitor, settle_or_hand_off};
 use super::lifecycle::ContainerGuard;
 use super::orphans::{
     HOST_LABEL_KEY, INSTANCE_LABEL_KEY, LANE_LABEL_KEY, LANE_LABEL_VALUE, LabelledContainer,
-    OrphanBounds, OrphanReaper, PID_LABEL_KEY, ScriptInstance, process_alive,
-    reap_previous_instances, remaining, thread_spawner,
+    OrphanBounds, OrphanReaper, PID_LABEL_KEY, ScriptInstance, reap_previous_instances, remaining,
+    thread_spawner,
 };
 use super::{ScriptBackend, ScriptBackendOutput, ScriptBackendRequest, ScriptExecutionSlot};
 
@@ -147,7 +147,7 @@ impl DockerScriptBackend {
             self.cli.as_ref(),
             &self.instance,
             self.bounds.force_remove,
-            &process_alive,
+            &ironclaw_host_os::process::is_running,
         )
     }
 }

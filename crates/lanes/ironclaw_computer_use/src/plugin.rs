@@ -206,7 +206,8 @@ impl Paths {
     /// Rooted at the home's canonical path (no links on the way to it), so
     /// every later check and the path the engine is started from agree.
     fn new(home: &Path) -> Self {
-        let home = std::fs::canonicalize(home).unwrap_or_else(|_missing| home.to_path_buf()); // silent-ok: a home that does not exist yet is created later and checked then
+        let home =
+            ironclaw_host_os::file::real_path(home).unwrap_or_else(|_missing| home.to_path_buf()); // silent-ok: a home that does not exist yet is created later and checked then
         Self { home }
     }
 
@@ -300,7 +301,7 @@ impl Paths {
             tracing::debug!(%error, "computer-use installed engine refused");
             say::BAD_PACKAGE
         })?;
-        let root = std::fs::canonicalize(&root)
+        let root = ironclaw_host_os::file::real_path(&root)
             .map_err(|error| traced(&error, "gone", say::UNSAFE_DIR))?;
         let exe = engine.executable();
         let rel = exe
@@ -1193,9 +1194,17 @@ impl ComputerUsePluginHost for HostComputerUsePlugin {
 
 mod unpack;
 use unpack::unpack;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use unpack::{link_stays_inside, plain_kind};
 
 #[cfg(test)]
 #[path = "plugin_tests.rs"]
+#[cfg_attr(
+    windows,
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "the engines most of these tests start are shell scripts, which Windows does not run"
+    )
+)]
 mod tests;

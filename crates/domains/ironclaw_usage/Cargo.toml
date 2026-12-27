@@ -16,13 +16,14 @@ async-trait = { workspace = true }
 chrono = { workspace = true, default-features = true }
 futures = { workspace = true }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+# `agy usage --json` runs in its own process group, killed whole afterwards;
+# finding the CLIs.
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 # Every provider call goes out through the network boundary with a
 # one-host policy (AGENTS.md: external HTTP goes through ironclaw_network).
 ironclaw_network = { path = "../../substrates/ironclaw_network" }
 # The report DTO and the operator secret-value port (the coding-plan key).
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts" }
-# `agy usage --json` runs in its own process group, killed whole afterwards.
-nix = { workspace = true, features = ["signal"] }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

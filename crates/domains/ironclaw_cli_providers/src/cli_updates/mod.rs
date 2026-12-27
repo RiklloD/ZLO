@@ -19,7 +19,8 @@
 mod install;
 mod latest;
 mod probe;
-#[cfg(test)]
+// The agent here is a shell script, which Windows starts as no program.
+#[cfg(all(test, unix))]
 mod tests;
 
 use std::collections::HashMap;
@@ -32,6 +33,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use futures::FutureExt;
+use ironclaw_host_os::process::GroupCommand as _;
 use ironclaw_network::NetworkHttpEgress;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::engine::cli_maintenance::CliMaintenance;
@@ -223,7 +225,7 @@ impl Inner {
     /// `agent` as installed now; `fresh` re-reads its version.
     async fn find(&self, agent: CliAgent, fresh: bool) -> Option<Found> {
         let path = (self.locate)(agent)?;
-        let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()); // silent-ok: a path that cannot be resolved is classified as found
+        let real = ironclaw_host_os::file::real_path(&path).unwrap_or_else(|_| path.clone()); // silent-ok: a path that cannot be resolved is classified as found
         let tools = |name: &str| (self.tools)(name);
         let installation = install::classify(agent, &path, &real, &self.home, &tools);
         let version = self.version(agent, &path, &real, fresh).await;
@@ -815,7 +817,7 @@ impl Inner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Its own group: a signal meant for the backend never reaches it.
-            .process_group(0);
+            .lead_group();
         for (key, value) in &updater.env {
             command.env(key, value);
         }
@@ -946,7 +948,8 @@ async fn read_lines(
                 break;
             }
         };
-        for &byte in &chunk[..n] { // safety: a byte buffer, not a string
+        for &byte in &chunk[..n] {
+            // safety: a byte buffer, not a string
             if byte == b'\n' || byte == b'\r' {
                 let text = String::from_utf8_lossy(&line).into_owned();
                 line.clear();

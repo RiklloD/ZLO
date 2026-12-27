@@ -1,0 +1,109 @@
+# ZLO on Windows: builds the backend, runs the tests of every crate with code of
+# its own for Windows, and starts the result on a real Windows computer.
+#
+# Only when a file changed that can break it. A run takes about half an hour, and
+# a newer push cancels the older run.
+name: Windows
+
+on:
+  push:
+    branches:
+      - main
+      - 'claude/clever-curie-tdg2rk'
+    paths: &paths
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/config.toml'
+      - 'tools/ironclaw_blood/**'
+      - 'install.ps1'
+      - 'scripts/ci/smoke-release-binary.py'
+      - '.github/workflows/windows.yml'
+      - '!**/AGENTS.md'
+      - '!**/README.md'
+      - '!**/CONTRACT.md'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  SKIP_FRONTEND_BUILD: "1"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      # A few paths in the repository pass the 260 characters Git keeps to by default.
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+        with:
+          shared-key: windows-backend
+          cache-on-failure: true
+      - name: Build zlo.exe
+        run: cargo build --locked -p ironclaw --bin zlo
+      - name: Needs no DLL a fresh Windows lacks
+        shell: bash
+        run: |
+          dumpbin=$(ls "/c/Program Files/Microsoft Visual Studio/2022/"*"/VC/Tools/MSVC/"*"/bin/Hostx64/x64/dumpbin.exe" | tail -1)
+          "$dumpbin" -nologo -dependents target/debug/zlo.exe | tee dependents.txt
+          ! grep -iE 'vcruntime|msvcp|ucrtbase' dependents.txt
+      - name: Start it
+        run: python scripts/ci/smoke-release-binary.py --binary target/debug/zlo.exe
+      - name: Serve, answer, stop
+        shell: pwsh
+        run: scripts/ci/smoke-windows-serve.ps1 -Binary target\debug\zlo.exe
+      - name: Service on, running, off
+        shell: pwsh
+        run: scripts/ci/smoke-windows-service.ps1 -Binary target\debug\zlo.exe
+
+  tests:
+    name: Tests
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+        with:
+          shared-key: windows-tests
+          cache-on-failure: true
+      - name: Crates with Windows code
+        run: >-
+          cargo test --locked --no-fail-fast --lib --bins
+          -p ironclaw_host_os
+          -p ironclaw_safety
+          -p ironclaw_filesystem
+          -p ironclaw_config
+          -p ironclaw_event_store
+          -p ironclaw_product_contracts
+          -p ironclaw_cli_providers
+          -p ironclaw_usage
+          -p ironclaw_orchestrator
+          -p ironclaw_processes
+          -p ironclaw_host_runtime
+          -p ironclaw_sandbox
+          -p ironclaw_script
+          -p ironclaw_computer_use
+          -p ironclaw_extension_host
+          -p ironclaw_skills
+          -p ironclaw_assistant
+          -p ironclaw_composition
+          -p ironclaw

@@ -653,7 +653,7 @@ mod project_folder_tests {
         use ironclaw_product_contracts::profiles::ProfileSettings;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = ironclaw_host_os::file::real_path(dir.path()).unwrap();
         let (home, storage) = (root.join("home"), root.join("home/.zlo"));
         let project = home.join("garden");
         for at in [&storage.join("workspace"), &project.join("src")] {

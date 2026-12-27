@@ -67,7 +67,7 @@ pub(crate) async fn inline_images(text: &str) -> Vec<InlineImage> {
     let Some(root) = root() else {
         return Vec::new();
     };
-    let Ok(root) = tokio::fs::canonicalize(&root).await else {
+    let Ok(root) = ironclaw_host_os::file::real_path_async(&root).await else {
         return Vec::new(); // silent-ok: no attachments folder means nothing was attached
     };
     let mut out = Vec::new();
@@ -89,7 +89,7 @@ pub(crate) async fn inline_media(
     text: &str,
     wanted: impl Fn(MediaKind) -> bool,
 ) -> Vec<InlineMedia> {
-    let Ok(root) = tokio::fs::canonicalize(root).await else {
+    let Ok(root) = ironclaw_host_os::file::real_path_async(root).await else {
         return Vec::new(); // silent-ok: no attachments folder means nothing was attached
     };
     let mut paths = marker_paths(text, MARKER_PREFIX);
@@ -166,7 +166,7 @@ async fn read_image(root: &Path, path: &Path) -> Option<InlineImage> {
 /// (canonical) of at most `max` bytes.
 async fn read_inside(root: &Path, path: &Path, max: u64) -> Option<(PathBuf, Vec<u8>)> {
     // Canonical paths: a `..` or a symlink cannot leave the attachments folder.
-    let real = tokio::fs::canonicalize(path).await.ok()?; // silent-ok: a vanished file stays a path line
+    let real = ironclaw_host_os::file::real_path_async(path).await.ok()?; // silent-ok: a vanished file stays a path line
     if !real.starts_with(root) {
         tracing::debug!("cli attachments: file outside the attachments folder skipped");
         return None;
@@ -233,7 +233,7 @@ mod tests {
             a = root.join("t1/a.png").display(),
             root = root.display(),
         );
-        let root = std::fs::canonicalize(&root).unwrap();
+        let root = ironclaw_host_os::file::real_path(&root).unwrap();
         let mut found = Vec::new();
         for path in image_paths(&text) {
             if let Some(image) = read_image(&root, &path).await {

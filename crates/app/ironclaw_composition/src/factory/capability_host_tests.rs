@@ -36,8 +36,7 @@ async fn local_yolo_policy_mounts_confirmed_host_home_as_host() {
     assert_eq!(host_mount.target.as_str(), "/projects/host");
     assert_eq!(host_mount.permissions, MountPermissions::read_write());
 
-    let raw_host_home_alias = host_home
-        .canonicalize()
+    let raw_host_home_alias = ironclaw_host_os::file::real_path(&host_home)
         .expect("canonical host home")
         .to_string_lossy()
         .into_owned();
@@ -128,8 +127,7 @@ async fn local_yolo_policy_keeps_symlinked_host_home_raw_alias() {
     let raw_alias_includes_original =
         raw_aliases.contains(&host_home_link.to_str().expect("utf-8 link path")); // safety: temp paths are test-owned.
     assert!(raw_alias_includes_original); // safety: test-only assertion in #[cfg(test)] module.
-    let canonical_host_home = host_home
-        .canonicalize()
+    let canonical_host_home = ironclaw_host_os::file::real_path(&host_home)
         .expect("canonical home") // safety: test setup created this path.
         .to_str()
         .expect("utf-8 canonical path") // safety: temp paths are test-owned.

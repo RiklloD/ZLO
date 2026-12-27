@@ -471,6 +471,7 @@ async fn antigravity_reads_the_cli_sign_in_and_its_expiry() {
 /// Review P3: a sign-in agy keeps only in the OS keyring reads as signed in
 /// with its quota unavailable, never as "sign in"; the keyring entry is
 /// looked up by its attributes alone, and no provider is called.
+#[cfg(unix)]
 #[tokio::test]
 async fn antigravity_keyring_sign_in_is_not_reported_signed_out() {
     use std::os::unix::fs::PermissionsExt;
@@ -598,6 +599,7 @@ fn agy_usage_json_maps_families_windows_and_epoch_zero_resets() {
 
 /// A shell script standing in for `agy`: it logs its arguments and the
 /// variables it was given to `<dir>/agy.log`, then runs `body`.
+#[cfg(unix)]
 fn fake_agy(dir: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("agy");
@@ -616,6 +618,7 @@ fn fake_agy(dir: &Path, body: &str) -> PathBuf {
 }
 
 /// A keyring tool that always reports agy's entry present (`true`) or absent.
+#[cfg(unix)]
 fn keyring_tool(dir: &Path, present: bool) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(if present { "kc-present" } else { "kc-absent" });
@@ -625,6 +628,7 @@ fn keyring_tool(dir: &Path, present: bool) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
 async fn antigravity_report(
     login: crate::antigravity::AntigravityLogin,
 ) -> ironclaw_product_contracts::usage::ProviderUsage {
@@ -635,6 +639,7 @@ async fn antigravity_report(
     answer
 }
 
+#[cfg(unix)]
 fn agy_login(
     dir: &Path,
     keyring: Option<PathBuf>,
@@ -650,14 +655,15 @@ fn agy_login(
 }
 
 /// Polls until `pid` no longer exists (the group kill reached it).
+#[cfg(unix)]
 async fn assert_gone(pid_file: &Path) {
-    let pid: i32 = std::fs::read_to_string(pid_file)
+    let pid: u32 = std::fs::read_to_string(pid_file)
         .unwrap()
         .trim()
         .parse()
         .unwrap();
     for _ in 0..50 {
-        if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+        if !ironclaw_host_os::process::is_running(pid) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -669,6 +675,7 @@ async fn assert_gone(pid_file: &Path) {
 /// touches the secret, agy runs with a cleared environment, no browser and
 /// no self-update, and a descendant left holding stdout is killed with its
 /// process group.
+#[cfg(unix)]
 #[tokio::test]
 async fn antigravity_keychain_sign_in_reads_quota_from_agy_usage_json() {
     let dir = tempfile::tempdir().unwrap();
@@ -708,6 +715,7 @@ async fn antigravity_keychain_sign_in_reads_quota_from_agy_usage_json() {
 /// A hung agy is killed at its deadline with its whole process group, and
 /// the card falls back to the keychain note; output that is not JSON, or a
 /// failed exit, does the same.
+#[cfg(unix)]
 #[tokio::test]
 async fn antigravity_agy_usage_hang_or_garbage_falls_back_to_the_keychain_note() {
     let dir = tempfile::tempdir().unwrap();
@@ -748,6 +756,7 @@ async fn antigravity_agy_usage_hang_or_garbage_falls_back_to_the_keychain_note()
 
 /// Signed out (no file sign-in, no keyring entry): agy is never started,
 /// so nothing can open a sign-in browser.
+#[cfg(unix)]
 #[tokio::test]
 async fn antigravity_signed_out_never_starts_agy() {
     let dir = tempfile::tempdir().unwrap();
@@ -768,6 +777,7 @@ async fn antigravity_signed_out_never_starts_agy() {
 
 /// An expired agy file sign-in asks agy (which renews its own sign-in) for
 /// the quota instead of reporting it expired.
+#[cfg(unix)]
 #[tokio::test]
 async fn antigravity_expired_file_sign_in_asks_agy() {
     let dir = tempfile::tempdir().unwrap();
@@ -795,6 +805,7 @@ async fn antigravity_expired_file_sign_in_asks_agy() {
 /// Claude & GPT group. agy then supplies Gemini's 5-hour and weekly
 /// windows (the per-model quotas carry the weekly one alone), and the
 /// Claude & GPT rows are dropped.
+#[cfg(unix)]
 #[tokio::test]
 async fn antigravity_summary_without_gemini_takes_both_gemini_windows_from_agy() {
     let dir = tempfile::tempdir().unwrap();

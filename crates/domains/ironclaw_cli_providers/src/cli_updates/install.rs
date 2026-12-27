@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use ironclaw_host_os::program;
 use ironclaw_product_contracts::cli_updates::CliInstall;
 
 use super::CliAgent;
@@ -133,7 +134,7 @@ pub(crate) fn classify(
             name: name.clone(),
             cask,
         };
-        if !is_executable(&brew) {
+        if !program::is_executable(&brew) {
             return Installation::manual(
                 CliInstall::Homebrew,
                 LatestSource::Unknown,
@@ -171,14 +172,11 @@ pub(crate) fn classify(
         );
     };
     let latest = LatestSource::Npm { package };
-    if let Some(prefix) = npm_prefix(&real_s, package) {
+    if let Some(prefix) = npm_prefix(&real_s, package).or_else(|| npm_launcher(real, package)) {
         let npm = {
-            let own = PathBuf::from(&prefix).join("bin/npm");
-            if is_executable(&own) {
-                Some(own)
-            } else {
-                tools.find("npm")
-            }
+            // Windows keeps an npm prefix's programs in the prefix itself.
+            let own = if cfg!(windows) { "" } else { "bin" };
+            program::in_dir(&Path::new(&prefix).join(own), "npm").or_else(|| tools.find("npm"))
         };
         return match npm {
             Some(npm) => {
@@ -293,8 +291,12 @@ fn native(
     match agent {
         // `~/.local/bin/claude` links into `~/.local/share/claude/versions`;
         // a plain file there is a wrapper `claude update` cannot see.
+        // On Windows the program is a copy, not a link.
         CliAgent::ClaudeCode
-            if real_s.contains("/.local/share/claude/") || real_s.contains("/claude/versions/") =>
+            if real_s.contains("/.local/share/claude/")
+                || real_s.contains("/claude/versions/")
+                || (cfg!(windows)
+                    && resolved(real) == resolved(&home.join(".local/bin/claude.exe"))) =>
         {
             Some(Installation {
                 install: CliInstall::Native,
@@ -332,10 +334,13 @@ fn native(
         // The standalone installer puts the binary itself in
         // `~/.local/bin/agy`; a script there is someone's wrapper.
         CliAgent::Antigravity => {
-            let standalone = home.join(".local/bin/agy");
+            let standalone = if cfg!(windows) {
+                home.join("AppData/Local/agy/bin/agy.exe")
+            } else {
+                home.join(".local/bin/agy")
+            };
             // Both resolved: a home reached through a link still matches.
-            let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()); // silent-ok: a path that does not resolve is compared as written
-            if resolve(real) != resolve(&standalone) || is_script(real) {
+            if resolved(real) != resolved(&standalone) || is_script(real) {
                 return None;
             }
             Some(Installation {
@@ -381,6 +386,7 @@ pub(crate) fn agy_target() -> Option<String> {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
         "linux" => "linux",
+        "windows" => "windows",
         _ => return None,
     };
     let arch = match std::env::consts::ARCH {
@@ -432,7 +438,9 @@ fn homebrew(real_s: &str) -> Option<(String, String, bool)> {
 /// folder other than its Node).
 fn npm_prefix(real_s: &str, package: &str) -> Option<String> {
     let lower = real_s.to_ascii_lowercase();
-    let segment = format!("/lib/node_modules/{}/", package.to_ascii_lowercase());
+    // On Windows the packages are in the prefix itself, without `lib`.
+    let lib = if cfg!(windows) { "" } else { "/lib" };
+    let segment = format!("{lib}/node_modules/{}/", package.to_ascii_lowercase());
     let at = lower.rfind(&segment)?;
     let before = &lower[..at]; // safety: `rfind` returns a char boundary
     if before.contains("/node_modules/") {
@@ -458,11 +466,24 @@ fn npm_prefix(real_s: &str, package: &str) -> Option<String> {
     })
 }
 
+/// The npm prefix a Windows launcher (`<prefix>\codex.cmd`) stands in: it is
+/// a file of its own, not a link into the package next to it.
+fn npm_launcher(real: &Path, package: &str) -> Option<String> {
+    let prefix = real.parent().filter(|_| cfg!(windows))?;
+    let own = prefix.join("node_modules").join(package).is_dir();
+    own.then(|| slash(prefix))
+}
+
 fn is_pnpm_global(real_s: &str) -> bool {
     let lower = real_s.to_ascii_lowercase();
-    ["/.local/share/pnpm/", "/library/pnpm/", "/pnpm/global/"]
-        .iter()
-        .any(|m| lower.contains(m))
+    [
+        "/.local/share/pnpm/",
+        "/library/pnpm/",
+        "/pnpm/global/",
+        "/appdata/local/pnpm/",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
 }
 
 fn is_bun_global(real_s: &str) -> bool {
@@ -478,11 +499,52 @@ fn is_script(path: &Path) -> bool {
         .is_ok_and(|()| &head == b"#!")
 }
 
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 fn slash(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// `path` with its links resolved, or as written where that fails.
+fn resolved(path: &Path) -> PathBuf {
+    ironclaw_host_os::file::real_path(path).unwrap_or_else(|_| path.to_path_buf()) // silent-ok: a path that does not resolve is compared as written
+}
+
+/// How each CLI's own Windows installers lay it out.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn put(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "MZ").unwrap();
+    }
+
+    #[test]
+    fn the_installation_is_read_from_where_windows_installers_put_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let none = |_: &str| None::<PathBuf>;
+
+        let claude = home.join(".local/bin/claude.exe");
+        put(&claude);
+        let found = classify(CliAgent::ClaudeCode, &claude, &claude, &home, &none);
+        assert_eq!(found.install, CliInstall::Native);
+        assert_eq!(found.updater.unwrap().program, claude);
+
+        let agy = home.join("AppData/Local/agy/bin/agy.exe");
+        put(&agy);
+        let found = classify(CliAgent::Antigravity, &agy, &agy, &home, &none);
+        assert_eq!(found.install, CliInstall::Native);
+
+        // npm's launcher is a file of its own beside `node_modules`.
+        let prefix = home.join("AppData/Roaming/npm");
+        let codex = prefix.join("codex.cmd");
+        put(&codex);
+        put(&prefix.join("node_modules/@openai/codex/package.json"));
+        let npm = dir.path().join("nodejs/npm.cmd");
+        put(&npm);
+        let tools = |name: &str| (name == "npm").then(|| npm.clone());
+        let found = classify(CliAgent::Codex, &codex, &codex, &home, &tools);
+        assert_eq!(found.install, CliInstall::Npm);
+        assert_eq!(found.updater.unwrap().program, npm);
+    }
 }

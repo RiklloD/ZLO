@@ -13,6 +13,11 @@
 //! use — `screencapture` writing a fresh unpredictable name — goes through an
 //! ancestry no other user can write to. A file is read only after `O_NOFOLLOW` open and an `fstat` that
 //! shows a regular file owned by us (and, for captures, with one link).
+//!
+//! On Windows the folder is private because it is in the user's profile,
+//! whose access list it takes. Links and junctions are refused at every
+//! level, and a file is read only when its opened handle is really in this
+//! folder.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,15 +33,15 @@ pub(crate) enum PrivateDirError {
     Unavailable(String),
     #[error("{0} is not a directory (or is a symlink)")]
     NotADirectory(String),
+    #[cfg(unix)]
     #[error("{0} is owned by another user")]
     NotOwned(String),
+    #[cfg(unix)]
     #[error("{0} is writable by group or others")]
     Writable(String),
+    #[cfg(unix)]
     #[error("directory permissions could not be restricted: {0}")]
     Insecure(String),
-    #[cfg(not(unix))]
-    #[error("private directories are not supported on this platform")]
-    Unsupported,
 }
 
 /// The current user's uid (0 where the platform has none).
@@ -57,6 +62,7 @@ pub(crate) struct PrivateDir {
     #[cfg(unix)]
     fd: rustix::fd::OwnedFd,
     path: PathBuf,
+    #[cfg(unix)]
     owner_uid: u32,
 }
 
@@ -266,27 +272,103 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 impl PrivateDir {
-    pub(crate) fn open(_: &Path, _: &[&str], _: u32) -> Result<Self, PrivateDirError> {
-        Err(PrivateDirError::Unsupported)
+    pub(crate) fn open(
+        zlo_home: &Path,
+        components: &[&str],
+        _owner_uid: u32,
+    ) -> Result<Self, PrivateDirError> {
+        // ZLO_HOME itself must exist; it is never created here.
+        real_folder(zlo_home, "ZLO_HOME")?;
+        let mut path = zlo_home.to_path_buf();
+        for component in components {
+            path.push(component);
+            match std::fs::create_dir(&path) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                    return Err(PrivateDirError::Unavailable(error.to_string()));
+                }
+                _ => {}
+            }
+            real_folder(&path, component)?;
+        }
+        Ok(Self { path })
     }
+
+    /// Re-check the directory: still a folder of its own.
     pub(crate) fn verify(&self) -> Result<(), PrivateDirError> {
-        Err(PrivateDirError::Unsupported)
+        real_folder(&self.path, "capture directory")
     }
-    pub(crate) fn read_owned_file(&self, _: &str, _: bool) -> io::Result<Vec<u8>> {
-        Err(io::Error::other("unsupported"))
+
+    /// Read `name` in this directory, only if it is a regular file there and
+    /// no link, and, with `single_link`, not hard-linked elsewhere.
+    pub(crate) fn read_owned_file(&self, name: &str, single_link: bool) -> io::Result<Vec<u8>> {
+        use io::Read as _;
+        use ironclaw_host_os::file as os_file;
+
+        let mut options = std::fs::OpenOptions::new();
+        let mut file = os_file::no_follow(options.read(true)).open(self.path.join(name))?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        let folder = os_file::path_of(&os_file::open_dir(&self.path)?)?;
+        if os_file::path_of(&file)?.parent() != Some(folder.as_path()) {
+            return Err(io::Error::other("not in the private directory"));
+        }
+        if single_link && os_file::links(&file)? != 1 {
+            return Err(io::Error::other("file has other links"));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
-    pub(crate) fn remove(&self, _: &str) -> io::Result<()> {
-        Err(io::Error::other("unsupported"))
+
+    /// Delete `name` in this directory (a link there is removed itself).
+    pub(crate) fn remove(&self, name: &str) -> io::Result<()> {
+        std::fs::remove_file(self.path.join(name))
     }
+
+    /// Names of regular files whose name `matches` and that were last
+    /// modified at least `older_than` ago. Links are skipped.
     pub(crate) fn stale_files(
         &self,
-        _: &dyn Fn(&str) -> bool,
-        _: std::time::Duration,
+        matches: &dyn Fn(&str) -> bool,
+        older_than: std::time::Duration,
     ) -> Vec<String> {
-        Vec::new()
+        let entries = match std::fs::read_dir(&self.path) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::debug!(%error, "computer-use private directory unreadable for sweep");
+                return Vec::new();
+            }
+        };
+        let now = std::time::SystemTime::now();
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?; // silent-ok: not a name ZLO gives
+                let meta = entry.metadata().ok()?; // silent-ok: entry vanished; nothing to delete
+                let age = now
+                    .duration_since(meta.modified().ok()?)
+                    .unwrap_or_default();
+                (matches(&name) && meta.is_file() && age >= older_than).then_some(name)
+            })
+            .collect()
     }
+}
+
+/// `path` is a folder itself, not a link or junction to one.
+#[cfg(windows)]
+fn real_folder(path: &Path, what: &str) -> Result<(), PrivateDirError> {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|error| PrivateDirError::Unavailable(error.to_string()))?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(PrivateDirError::NotADirectory(what.to_string()));
+    }
+    Ok(())
 }
 
 impl PrivateDir {
@@ -345,4 +427,12 @@ pub(crate) fn is_legacy_capture_file_name(name: &str) -> bool {
 
 #[cfg(test)]
 #[path = "private_dir_tests.rs"]
+#[cfg_attr(
+    windows,
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "the engines most of these tests start are shell scripts, which Windows does not run"
+    )
+)]
 mod tests;

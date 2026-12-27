@@ -19,7 +19,7 @@ impl Here {
     pub(super) fn of(folder: &Path) -> Self {
         let named = Some(folder.to_path_buf());
         // Agents ask the system where they are, which knows no links.
-        let real = std::fs::canonicalize(folder).ok(); // silent-ok: a folder that is not there has one name
+        let real = ironclaw_host_os::file::real_path(folder).ok(); // silent-ok: a folder that is not there has one name
         let mut names: Vec<String> = Vec::new();
         for name in [named, real].into_iter().flatten() {
             let name = name.to_string_lossy();

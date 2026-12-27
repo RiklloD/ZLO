@@ -90,11 +90,12 @@ fn stored_old_paths_canonicalize_inside_the_new_home() {
 
     let home = resolve(temp.path()).expect("migration succeeds");
 
-    let canonical_home = home.path().canonicalize().expect("canonical home");
-    let canonical_stored = stored.canonicalize().expect("old path still resolves");
+    let canonical_home = ironclaw_host_os::file::real_path(home.path()).expect("canonical home");
+    let canonical_stored =
+        ironclaw_host_os::file::real_path(&stored).expect("old path still resolves");
     assert!(canonical_stored.starts_with(&canonical_home));
     assert_eq!(
-        legacy.canonicalize().expect("canonical legacy"),
+        ironclaw_host_os::file::real_path(&legacy).expect("canonical legacy"),
         canonical_home
     );
 }

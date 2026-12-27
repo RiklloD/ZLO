@@ -5,12 +5,14 @@
 //! killed when its parent goes (`PR_SET_PDEATHSIG`; `bwrap` does the same for
 //! `--die-with-parent`). "Parent" means the *thread* that started it, and a
 //! Tokio worker may retire while the child runs, so every child is started
-//! from one thread that lives as long as the program does.
+//! from one thread that lives as long as the program does. On Windows a job
+//! object does both.
 
 use std::io;
 use std::sync::OnceLock;
 use std::sync::mpsc;
 
+use ironclaw_host_os::process::{self, GroupCommand as _};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
@@ -19,28 +21,33 @@ type Job = Box<dyn FnOnce() + Send>;
 /// Kills the whole process group when dropped.
 #[derive(Debug)]
 pub(crate) struct ProcessGroup {
-    leader: Option<u32>,
+    group: Option<i32>,
 }
 
 impl ProcessGroup {
     pub(crate) fn kill(&mut self) {
-        let Some(leader) = self.leader.take() else {
-            return;
-        };
-        #[cfg(unix)]
-        if let Ok(leader) = i32::try_from(leader)
-            && leader > 1
+        if let Some(group) = self.group.take()
+            && let Err(error) = process::kill_group(group)
         {
-            // SAFETY: `kill` takes two integers and touches no memory of ours.
-            let result = unsafe { libc::kill(-leader, libc::SIGKILL) };
-            if result != 0 {
-                // ESRCH, the usual case: everything in the group had ended.
-                let error = io::Error::last_os_error();
-                tracing::trace!(%error, "process group was gone");
-            }
+            tracing::debug!(%error, "a script's processes could not be ended");
         }
-        #[cfg(not(unix))]
-        tracing::trace!(leader, "no process groups on this system");
+    }
+
+    /// Hold the program to `timeout` of processor time and to the same
+    /// memory as on Unix, where it sets that on itself before it starts.
+    #[cfg(windows)]
+    pub(crate) fn limit(&self, timeout: std::time::Duration) -> io::Result<()> {
+        let Some(group) = self.group else {
+            return Ok(()); // silent-ok: it has ended already
+        };
+        process::limit_group(
+            group,
+            process::Limits {
+                memory: crate::sandbox::ADDRESS_SPACE_BYTES,
+                cpu: timeout,
+                processes: 1,
+            },
+        )
     }
 }
 
@@ -53,8 +60,7 @@ impl Drop for ProcessGroup {
 /// Start `command` as the leader of a new process group.
 pub(crate) async fn spawn(mut command: Command) -> io::Result<(Child, ProcessGroup)> {
     command.kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
+    command.lead_group();
     #[cfg(target_os = "linux")]
     // SAFETY: the closure only calls `prctl`, which is async-signal-safe, and
     // builds an error from `errno` without allocating.
@@ -72,7 +78,9 @@ pub(crate) async fn spawn(mut command: Command) -> io::Result<(Child, ProcessGro
     let job: Job = Box::new(move || {
         let _context = runtime.enter();
         let result = command.spawn().map(|child| {
-            let group = ProcessGroup { leader: child.id() };
+            let group = ProcessGroup {
+                group: process::group_of(&child),
+            };
             (child, group)
         });
         // When nobody waits any more, the pair comes back and is dropped,

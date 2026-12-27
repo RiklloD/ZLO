@@ -23,6 +23,7 @@ hex = { workspace = true }
 # re-encode it as a small JPEG (what Pillow did in the Hermes plugin).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 # The session layer implements the MCP lane's `McpClient` seam; the lane's own
 # runtime refuses stdio by charter, so only the client contract is shared.
 ironclaw_mcp = { path = "../ironclaw_mcp" }

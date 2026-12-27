@@ -5,7 +5,8 @@ use ironclaw_host_api::failure::categories::{
     TRANSCRIPT_WRITE_FAILED_CATEGORY,
 };
 
-const GENERIC_FAILURE_SUMMARY: &str = "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
+const GENERIC_FAILURE_SUMMARY: &str =
+    "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
 
 #[tokio::test]
 async fn product_event_stream_projects_failed_run_failure_summary() {
@@ -807,8 +808,7 @@ async fn model_failure_explainer_returns_bounded_assistant_reply() {
     let explanation = explainer
         .explain_failure(FailureExplanationInput {
             failure_category: "driver_invalid_request".to_string(),
-            fallback_summary: "The agent refused the request before it could answer."
-                .to_string(),
+            fallback_summary: "The agent refused the request before it could answer.".to_string(),
             detail: None,
         })
         .await;

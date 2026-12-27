@@ -147,10 +147,7 @@ pub(crate) fn ended_workers(dir: &Path) -> io::Result<Vec<EndedWorker>> {
 
 /// What names this very file: the computer, the path, and the file's number,
 /// which a copy does not keep. `Ok(None)` where the computer has no ID.
-#[cfg(unix)]
 fn seal(path: &Path, file: &File) -> io::Result<Option<String>> {
-    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
-
     let Some(computer) = computer_id() else {
         return Ok(None);
     };
@@ -160,15 +157,19 @@ fn seal(path: &Path, file: &File) -> io::Result<Option<String>> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(computer.as_bytes());
     hasher.update(b"\0");
-    hasher.update(dir.canonicalize()?.join(name).as_os_str().as_bytes());
+    hasher.update(
+        ironclaw_host_os::file::real_path(dir)?
+            .join(name)
+            .as_os_str()
+            .as_encoded_bytes(),
+    );
     hasher.update(b"\0");
-    hasher.update(&file.metadata()?.ino().to_le_bytes());
+    // Without the device: Linux may number the same disk anew at each start.
+    #[cfg(unix)]
+    hasher.update(&std::os::unix::fs::MetadataExt::ino(&file.metadata()?).to_le_bytes());
+    #[cfg(not(unix))]
+    hasher.update(ironclaw_host_os::file::identity(file)?.as_bytes());
     Ok(Some(hasher.finalize().to_hex().to_string()))
-}
-
-#[cfg(not(unix))]
-fn seal(_path: &Path, _file: &File) -> io::Result<Option<String>> {
-    Ok(None)
 }
 
 /// The ID the system gave this computer. It leaves this process only hashed.
@@ -198,7 +199,12 @@ fn read_computer_id() -> io::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn read_computer_id() -> io::Result<String> {
+    ironclaw_host_os::machine_guid()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn read_computer_id() -> io::Result<String> {
     Ok(String::new())
 }
@@ -232,13 +238,18 @@ fn one_kernel_only(dir: &Path) -> io::Result<bool> {
     Ok(flags.contains(MntFlags::MNT_LOCAL))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn one_kernel_only(dir: &Path) -> io::Result<bool> {
+    ironclaw_host_os::file::on_own_disk(dir)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn one_kernel_only(_dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
 /// What a worker whose process is gone leaves in `dir`.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 pub(crate) fn leave_ended_worker(dir: &Path, worker: &ProcessWorkerId) {
     let lock = WorkerLock::take(dir, worker)
         .expect("take")
@@ -246,7 +257,7 @@ pub(crate) fn leave_ended_worker(dir: &Path, worker: &ProcessWorkerId) {
     drop(ManuallyDrop::into_inner(lock.file));
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use super::*;
 
@@ -317,6 +328,7 @@ mod tests {
         assert!(ended(&first).is_empty(), "no seal");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_folder_another_kernel_could_share_proves_nothing() {
         // procfs stands in for a file system that is not on the list.

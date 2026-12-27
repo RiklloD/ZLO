@@ -181,7 +181,7 @@ async fn generate_image_lands_a_checked_png_in_the_thread_attachments() {
     assert_eq!(image["size_bytes"], bytes.len());
     assert_eq!(
         Path::new(image["path"].as_str().expect("path")),
-        std::fs::canonicalize(&landed).expect("canonical")
+        ironclaw_host_os::file::real_path(&landed).expect("canonical")
     );
 
     // The session's shell command was refused, and its files are gone.

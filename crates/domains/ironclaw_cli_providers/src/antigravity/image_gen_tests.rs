@@ -148,7 +148,7 @@ async fn image_gen_lands_a_checked_png_and_refuses_every_other_tool() {
     assert_eq!(image.filename, "fox.png");
     assert_eq!(image.mime_type, "image/png");
     assert_eq!(image.size_bytes, 12);
-    let out_dir = std::fs::canonicalize(fake.dir.path().join("out")).unwrap();
+    let out_dir = ironclaw_host_os::file::real_path(fake.dir.path().join("out")).unwrap();
     assert_eq!(image.path, out_dir.join("fox.png"));
     assert_eq!(std::fs::read(&image.path).unwrap()[..8], PNG[..8]);
     assert!(output.summary.contains("Saved"), "{output:?}");

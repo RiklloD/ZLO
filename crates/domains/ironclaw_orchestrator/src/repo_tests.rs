@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
+use ironclaw_host_os::process::{GroupCommand as _, group_of, kill_group};
+use ironclaw_host_os::shell::{self, Script as _};
 use ironclaw_product_contracts::thread_repo::*;
 use serde_json::Value;
 
@@ -27,7 +29,7 @@ pub(crate) struct ShellRunner;
 
 struct ShellProcess {
     child: tokio::process::Child,
-    pid: Option<u32>,
+    pid: Option<i32>,
     rx: tokio::sync::mpsc::Receiver<HostCommandEvent>,
     done: bool,
 }
@@ -51,9 +53,11 @@ impl HostCommandProcess for ShellProcess {
     }
     fn kill(&mut self) {
         if let Some(pid) = self.pid {
-            unsafe {
-                libc_kill(-(pid as i32), 9);
-            }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort test teardown; the group may have ended by itself"
+            )]
+            let _ = kill_group(pid);
         }
         #[expect(
             clippy::let_underscore_must_use,
@@ -69,17 +73,11 @@ impl Drop for ShellProcess {
     }
 }
 
-unsafe extern "C" {
-    #[link_name = "kill"]
-    fn libc_kill(pid: i32, sig: i32) -> i32;
-}
-
 #[async_trait]
 impl HostCommandRunner for ShellRunner {
     async fn run(&self, c: HostCommand) -> Result<HostCommandOutput, OrchestratorError> {
-        let out = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("({}) 2>&1", c.line))
+        let out = tokio::process::Command::new(shell::program().unwrap())
+            .script(format!("({}) 2>&1", c.line))
             .current_dir(&c.workdir)
             .output()
             .await
@@ -95,14 +93,13 @@ impl HostCommandRunner for ShellRunner {
         c: HostCommand,
     ) -> Result<Box<dyn HostCommandProcess>, OrchestratorError> {
         use tokio::io::AsyncReadExt;
-        let mut child = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&c.line)
+        let mut child = tokio::process::Command::new(shell::program().unwrap())
+            .script(&c.line)
             .current_dir(&c.workdir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .process_group(0)
+            .lead_group()
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| OrchestratorError::request("command_failed", e.to_string()))?;
@@ -137,7 +134,7 @@ impl HostCommandRunner for ShellRunner {
             }
         });
         Ok(Box::new(ShellProcess {
-            pid: child.id(),
+            pid: group_of(&child),
             child,
             rx,
             done: false,
@@ -242,7 +239,7 @@ pub(crate) async fn fixture(console: bool) -> Fixture {
     sh(&repo, "git init -q -b main");
     std::fs::write(repo.join("a.txt"), "one\n").unwrap();
     sh(&repo, &format!("git add -A && {GIT} commit -q -m first"));
-    let repo = std::fs::canonicalize(&repo).unwrap();
+    let repo = ironclaw_host_os::file::real_path(&repo).unwrap();
     let db = Arc::new(
         libsql::Builder::new_local(dir.path().join("o.db"))
             .build()
@@ -424,15 +421,18 @@ async fn paths_outside_the_thread_repository_are_refused_before_git_runs() {
         assert_eq!(err.code(), "path_outside_repository");
     }
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
-    // A symlink out of the repository is not followed by discard.
-    std::os::unix::fs::symlink(&outside, f.repo.join("link")).unwrap();
-    f.change(ThreadGitAction::Discard {
-        path: "link".into(),
-    })
-    .await
-    .unwrap();
-    assert!(!f.repo.join("link").exists());
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    #[cfg(unix)]
+    {
+        // A symlink out of the repository is not followed by discard.
+        std::os::unix::fs::symlink(&outside, f.repo.join("link")).unwrap();
+        f.change(ThreadGitAction::Discard {
+            path: "link".into(),
+        })
+        .await
+        .unwrap();
+        assert!(!f.repo.join("link").exists());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    }
 }
 
 #[tokio::test]

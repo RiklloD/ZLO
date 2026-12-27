@@ -93,9 +93,10 @@ pub(super) fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
         })?;
     }
     // Every link resolves inside the folder (a dangling one fails).
-    let root = std::fs::canonicalize(dest).map_err(|error| traced(&error, "io", say::STORAGE))?;
+    let root = ironclaw_host_os::file::real_path(dest)
+        .map_err(|error| traced(&error, "io", say::STORAGE))?;
     for (name, _) in &links {
-        let resolved = std::fs::canonicalize(dest.join(name))
+        let resolved = ironclaw_host_os::file::real_path(dest.join(name))
             .map_err(|error| traced(&error, "io", bad("dangling link")))?;
         if !resolved.starts_with(&root) {
             return Err(bad("link resolves outside the folder"));

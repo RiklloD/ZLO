@@ -1125,12 +1125,9 @@ async fn swappable_gateway_binds_live_provider_for_primary_authenticated() {
     use ironclaw_product_contracts::operator_llm::NativeModelRoutes as _;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let home = RebornHome::resolve_from_env_parts(
-        Some(dir.path().as_os_str().to_os_string()),
-        None,
-        None,
-    )
-    .expect("valid reborn home");
+    let home =
+        RebornHome::resolve_from_env_parts(Some(dir.path().as_os_str().to_os_string()), None, None)
+            .expect("valid reborn home");
     let boot = RebornBootConfig::new(home, RebornProfile::Standalone);
     let standalone_root = dir.path().join("standalone");
     std::fs::create_dir_all(&standalone_root).expect("standalone root");
@@ -1145,8 +1142,9 @@ async fn swappable_gateway_binds_live_provider_for_primary_authenticated() {
     let secrets = crate::factory::open_standalone_secret_store(&standalone_root)
         .await
         .expect("secret store");
-    let keys =
-        ironclaw_operator::LlmKeyStore::new(crate::RuntimeOperatorSecretValueStore::shared(secrets));
+    let keys = ironclaw_operator::LlmKeyStore::new(crate::RuntimeOperatorSecretValueStore::shared(
+        secrets,
+    ));
     let session =
         ironclaw_llm::create_session_manager(ironclaw_llm::SessionConfig::default()).await;
     let routes = Arc::new(ironclaw_operator::RebornProviderRoutes::new(

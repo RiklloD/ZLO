@@ -35,3 +35,11 @@ runner = "scripts/dev/cargo-macos-runner.sh"
 
 [target.x86_64-apple-darwin]
 runner = "scripts/dev/cargo-macos-runner.sh"
+
+# Windows: put the C runtime into the binary. A fresh Windows has no
+# `vcruntime140.dll`, and `zlo.exe` must start there without installing it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

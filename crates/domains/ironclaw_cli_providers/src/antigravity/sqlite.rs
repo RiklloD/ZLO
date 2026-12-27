@@ -96,6 +96,7 @@ async fn run(target: &std::ffi::OsStr, sql: &str) -> Result<String, QueryError> 
         .arg(target)
         .arg(sql)
         .env_clear()
+        .envs(ironclaw_host_os::program::system_env())
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();

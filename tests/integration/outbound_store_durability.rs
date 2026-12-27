@@ -32,7 +32,7 @@ async fn filesystem_outbound_state_store_persists_across_reopen() {
     // the exact on-disk path the store was opened over from this test's own
     // input path rather than reaching for a removed runtime accessor. The
     // build already created (and canonicalized) this directory.
-    let storage_root = std::fs::canonicalize(dir.path().join("local-dev"))
+    let storage_root = ironclaw_host_os::file::real_path(dir.path().join("local-dev"))
         .expect("canonicalize local-dev storage root");
 
     let tenant = ironclaw_host_api::ids::TenantId::new("w6-outbound-tenant").unwrap();

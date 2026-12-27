@@ -25,6 +25,7 @@ hex = { workspace = true }
 ironclaw_event_log = { path = "../../events/ironclaw_event_log" }
 ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem" }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 ironclaw_resources = { path = "../ironclaw_resources" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

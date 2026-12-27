@@ -425,8 +425,17 @@ fn encode_with(value: &str, slash: bool) -> String {
     out
 }
 
+/// `C:\a\b` is written `/C:/a/b`, as file URLs do.
 fn encode(path: &str) -> String {
+    if drive_path(path) {
+        return encode_with(&format!("/{}", path.replace('\\', "/")), true);
+    }
     encode_with(path, true)
+}
+
+/// Whether `path` starts with a Windows drive (`C:\` or `C:/`).
+fn drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
 }
 
 fn encode_segment(value: &str) -> String {
@@ -478,6 +487,16 @@ fn decode_path(value: &str) -> Result<String, MentionUriError> {
             .all(|segment| segment != "." && segment != "..");
     if !valid {
         return Err(MentionUriError::BadPath);
+    }
+    // The other end of `encode`: Windows takes `C:/a/b` as it is.
+    if let Some(path) = decoded.strip_prefix('/')
+        && drive_path(path)
+    {
+        return if path.contains('\\') {
+            Err(MentionUriError::BadPath)
+        } else {
+            Ok(path.to_string())
+        };
     }
     Ok(decoded)
 }
@@ -553,6 +572,21 @@ mod tests {
         assert_eq!(all()[5].to_uri(), "zlo://git-diff/repo");
         assert_eq!(all()[6].to_uri(), "zlo://selection/repo/b.rs#L3-9");
         assert_eq!(all()[9].to_uri(), "zlo://profile/research");
+    }
+
+    #[test]
+    fn a_windows_path_is_written_as_a_file_url_and_read_back() {
+        let named = MentionUri::File {
+            path: r"C:\Users\me\a b.rs".into(),
+            line_range: None,
+        };
+        assert_eq!(named.to_uri(), "file:///C%3A/Users/me/a%20b.rs");
+        let read = MentionUri::parse(&named.to_uri()).unwrap();
+        assert_eq!(read.path(), Some("C:/Users/me/a b.rs"));
+        assert_eq!(MentionUri::parse(&read.to_uri()), Ok(read));
+        for bad in ["file:///C%3A/a/../b", "file:///C%3A/a%5C..%5Cb"] {
+            assert!(MentionUri::parse(bad).is_err(), "{bad} should be rejected");
+        }
     }
 
     #[test]

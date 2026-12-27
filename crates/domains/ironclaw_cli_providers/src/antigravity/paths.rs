@@ -46,7 +46,7 @@ pub(super) async fn managed(profile: &Path, parts: &[&str], kind: Kind) -> Optio
     if parts.is_empty() || !parts.iter().all(|p| plain_component(p)) {
         return None;
     }
-    let mut path = match tokio::fs::canonicalize(profile).await {
+    let mut path = match ironclaw_host_os::file::real_path_async(profile).await {
         Ok(root) => root,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Some(Managed::Missing(parts.iter().fold(
@@ -141,7 +141,7 @@ mod tests {
         }
         // A linked parent sends nothing outside the profile.
         std::fs::create_dir_all(elsewhere.path().join("s")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), acp.join("brain")).unwrap();
+        ironclaw_host_os::file::link_dir(elsewhere.path(), &acp.join("brain")).unwrap();
         assert_eq!(
             managed(
                 profile.path(),

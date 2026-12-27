@@ -49,7 +49,7 @@ impl RebornSandboxMountSources {
             )));
         }
 
-        let host_root = std::fs::canonicalize(host_root.into()).map_err(|error| {
+        let host_root = ironclaw_host_os::file::real_path(host_root.into()).map_err(|error| {
             RuntimeProcessError::ExecutionFailed(format!(
                 "trusted sandbox mount source for {virtual_root} could not be resolved: {error}"
             ))
@@ -142,12 +142,14 @@ impl RebornSandboxMountSources {
                 ))
             })?;
         }
-        let canonical = tokio::fs::canonicalize(&joined).await.map_err(|error| {
-            RuntimeProcessError::ExecutionFailed(format!(
-                "sandbox mount target {} could not be resolved: {error}",
-                grant.target
-            ))
-        })?;
+        let canonical = ironclaw_host_os::file::real_path_async(&joined)
+            .await
+            .map_err(|error| {
+                RuntimeProcessError::ExecutionFailed(format!(
+                    "sandbox mount target {} could not be resolved: {error}",
+                    grant.target
+                ))
+            })?;
         if !canonical.starts_with(&source.host_root) {
             return Err(RuntimeProcessError::ExecutionFailed(format!(
                 "sandbox mount target {} escapes its trusted source",
@@ -348,10 +350,11 @@ mod tests {
             "the /workspace grant replaces the default bind"
         );
         let bind = binds[0].clone().into_docker_bind();
-        let expected_host_dir =
-            tokio::fs::canonicalize(source_root.join("workspace/tenants/acme/users/alice"))
-                .await
-                .expect("the read-write bind target is created on demand");
+        let expected_host_dir = ironclaw_host_os::file::real_path_async(
+            source_root.join("workspace/tenants/acme/users/alice"),
+        )
+        .await
+        .expect("the read-write bind target is created on demand");
         assert!(
             bind.starts_with(expected_host_dir.to_str().unwrap()),
             "bind should map the caller subdirectory, got {bind}"

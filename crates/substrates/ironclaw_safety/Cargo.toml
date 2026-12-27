@@ -17,6 +17,7 @@ layer = "substrates"
 dist = false
 
 [dependencies]
+ironclaw_host_os = { path = "../ironclaw_host_os" }
 aho-corasick = "1"
 regex = { workspace = true }
 serde_json = { workspace = true }

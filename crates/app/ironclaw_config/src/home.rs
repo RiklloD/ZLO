@@ -19,8 +19,12 @@ pub const LEGACY_REBORN_HOME_ENV: &str = "IRONCLAW_REBORN_HOME";
 pub const DEFAULT_HOME_DIR_NAME: &str = ".zlo";
 
 /// The desktop app's own log, relative to the user's home directory
-/// (macOS). Written by the ZLO app, read by `zlo triage`.
-pub const DESKTOP_APP_LOG_RELATIVE_PATH: &str = "Library/Logs/ZLO/zlo.log";
+/// (macOS and Windows). Written by the ZLO app, read by `zlo triage`.
+pub const DESKTOP_APP_LOG_RELATIVE_PATH: &str = if cfg!(windows) {
+    "AppData/Local/ZLO/Logs/zlo.log"
+} else {
+    "Library/Logs/ZLO/zlo.log"
+};
 
 /// File in the state root holding the pid of the backend the desktop app
 /// started (`zlo-backend serve`); present only while that backend runs.
@@ -405,7 +409,10 @@ fn paths_overlap(path: &Path, candidate: &Path) -> bool {
 }
 
 fn existing_canonical_pair(path: &Path, candidate: &Path) -> Option<(PathBuf, PathBuf)> {
-    match (path.canonicalize(), candidate.canonicalize()) {
+    match (
+        ironclaw_host_os::file::real_path(path),
+        ironclaw_host_os::file::real_path(&candidate),
+    ) {
         (Ok(path), Ok(candidate)) => Some((path, candidate)),
         (Err(error), _) | (_, Err(error)) if missing_path_error(&error) => None,
         _ => None,
@@ -414,7 +421,7 @@ fn existing_canonical_pair(path: &Path, candidate: &Path) -> Option<(PathBuf, Pa
 
 fn normalize_existing_prefix(path: &Path) -> Option<PathBuf> {
     for ancestor in path.ancestors() {
-        if let Ok(canonical_ancestor) = ancestor.canonicalize() {
+        if let Ok(canonical_ancestor) = ironclaw_host_os::file::real_path(&ancestor) {
             let suffix = path.strip_prefix(ancestor).ok()?;
             return Some(canonical_ancestor.join(suffix));
         }
@@ -704,8 +711,9 @@ mod tests {
         same(user, None);
         assert!(migrated.path().join("update/update.lock").is_file());
         assert_eq!(
-            std::fs::canonicalize(before.join("update.lock")).expect("old path"),
-            std::fs::canonicalize(migrated.path().join("update/update.lock")).expect("new path")
+            ironclaw_host_os::file::real_path(before.join("update.lock")).expect("old path"),
+            ironclaw_host_os::file::real_path(migrated.path().join("update/update.lock"))
+                .expect("new path")
         );
     }
 }

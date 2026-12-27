@@ -138,7 +138,12 @@ async fn an_update_rewrites_novas_profile() {
     store.update_profile(&owner, id, &old).await.unwrap();
     // Nothing asks for the profile again: the thread is already there.
     let restarted = open_engine(&h.db).await;
-    let now = restarted.store().profile(&owner, id, false).await.unwrap().unwrap();
+    let now = restarted
+        .store()
+        .profile(&owner, id, false)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(now.settings, shipped.settings);
 }
 

@@ -418,8 +418,7 @@ fn the_engine_source_follows_the_bundle_the_override_and_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let package = dir.path().join("pkg");
     write_package(&package, "fake", "generic", "exit 0", &[]);
-    let source =
-        |pairs, bundled: Option<PathBuf>| engine_source(env(pairs), bundled, platform);
+    let source = |pairs, bundled: Option<PathBuf>| engine_source(env(pairs), bundled, platform);
 
     assert!(matches!(
         source(vec![], None).unwrap(),

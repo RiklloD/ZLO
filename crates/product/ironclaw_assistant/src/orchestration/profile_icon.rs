@@ -177,7 +177,7 @@ fn mime_for(path: &Path) -> Option<&'static str> {
 /// logo, as t3code then falls back to the monogram.
 fn resolve(folder: &Path) -> Option<PathBuf> {
     // silent-ok: a missing or unreadable folder has no logo.
-    let root = std::fs::canonicalize(folder).ok()?;
+    let root = ironclaw_host_os::file::real_path(folder).ok()?;
     if !root.is_dir() {
         return None;
     }
@@ -205,7 +205,7 @@ fn inside(root: &Path, relative: &Path) -> Option<PathBuf> {
         return None;
     }
     // silent-ok: a candidate that does not exist is the usual miss.
-    let real = std::fs::canonicalize(root.join(relative)).ok()?;
+    let real = ironclaw_host_os::file::real_path(root.join(relative)).ok()?;
     (real.starts_with(root) && real.is_file()).then_some(real)
 }
 
@@ -508,7 +508,7 @@ mod tests {
     }
 
     fn found(dir: &tempfile::TempDir) -> Option<String> {
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = ironclaw_host_os::file::real_path(dir.path()).unwrap();
         resolve(dir.path()).map(|p| {
             p.strip_prefix(&root)
                 .unwrap()

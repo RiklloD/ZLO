@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use ironclaw_host_os::process::{self, GroupCommand as _};
+use ironclaw_host_os::program;
 use ironclaw_network::NetworkHttpEgress;
 use ironclaw_product_contracts::usage::UsageWindow;
 use secrecy::{ExposeSecret, SecretString};
@@ -355,13 +357,14 @@ impl AntigravityLogin {
             }
         }
         command
+            .envs(program::system_env())
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-            .env("BROWSER", "/usr/bin/true")
+            .env("BROWSER", program::NO_BROWSER)
             .current_dir(std::env::temp_dir())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .process_group(0)
+            .lead_group()
             .kill_on_drop(true);
         let mut child = match command.spawn() {
             Ok(child) => child,
@@ -370,7 +373,7 @@ impl AntigravityLogin {
                 return None;
             }
         };
-        let group = child.id().and_then(|id| i32::try_from(id).ok());
+        let group = process::group_of(&child);
         let stdout = child.stdout.take()?;
         // Read apart from the wait, so a full pipe never stalls agy.
         let mut reader = tokio::spawn(async move {
@@ -439,13 +442,10 @@ impl AntigravityLogin {
 /// Kills agy's whole process group: descendants included, after an exit
 /// as after a timeout.
 fn kill_group(group: Option<i32>) {
-    use nix::sys::signal::{Signal, killpg};
-    let Some(group) = group.filter(|g| *g > 0) else {
-        return;
-    };
-    match killpg(nix::unistd::Pid::from_raw(group), Signal::SIGKILL) {
-        Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-        Err(error) => tracing::debug!(%error, "agy usage group kill failed"),
+    if let Some(group) = group
+        && let Err(error) = process::kill_group(group)
+    {
+        tracing::debug!(%error, "agy usage group kill failed");
     }
 }
 

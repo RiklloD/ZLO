@@ -4,6 +4,9 @@
 //! importer. Covers what is imported and skipped, the Settled shelf, history
 //! through the drivers, idempotent reruns, growth, and a message sent to an
 //! imported thread resuming the CLI's own session from its folder.
+// The agent CLIs here are stand-ins written in `sh`, which Windows cannot
+// start as programs.
+#![cfg(unix)]
 #![deny(clippy::let_underscore_must_use)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -531,7 +534,7 @@ async fn terminal_sessions_import_settled_once_grow_and_resume_natively() {
 
     // A message sent here resumes the CLI's own session from its folder,
     // and the thread leaves the shelf like any thread.
-    let app = std::fs::canonicalize(&home.app).unwrap();
+    let app = ironclaw_host_os::file::real_path(&home.app).unwrap();
     let claude = imported_thread(&engine, CLAUDE_SESSION).await;
     engine.user_turn(&claude, "continue").await.unwrap();
     wait_for(|| read(&home.claude_log).contains("cwd ")).await;

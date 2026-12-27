@@ -23,6 +23,9 @@ chrono = { workspace = true, features = ["clock", "std"] }
 # both together, on purpose. Types only: the driver owns process handling.
 claude-codes = { version = "=2.1.329", default-features = false, features = ["types"] }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+# Stop kills the CLI's whole process tree (tool subprocesses included);
+# session import opens transcripts without following links; finding the CLIs.
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 # Approval reasons are redacted before they reach a card.
 ironclaw_safety = { path = "../../substrates/ironclaw_safety" }
 ironclaw_orchestrator = { path = "../ironclaw_orchestrator" }
@@ -38,9 +41,6 @@ ironclaw_skills = { path = "../ironclaw_skills" }
 # `ThreadAction` / `ReviewTarget`: the runtime-action vocabulary the
 # orchestrator's `TurnRuntime::thread_action` seam takes.
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts" }
-# Stop kills the CLI's whole process group (tool subprocesses included).
-# `fs`: session import opens transcripts with O_NOFOLLOW | O_NONBLOCK.
-nix = { workspace = true, features = ["signal", "fs"] }
 # Question records are stored as typed JSON.
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -59,6 +59,8 @@ ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem" }
 # The approval-record test opens the orchestrator store over a real libSQL file.
 ironclaw_libsql_runtime = { path = "../../substrates/ironclaw_libsql_runtime" }
 libsql = { workspace = true }
+# Tests make FIFOs and ask whether a process still runs.
+nix = { workspace = true, features = ["signal", "fs"] }
 tempfile = { workspace = true }
 # The Codex route test serves the loopback MCP route over a local socket.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "net", "io-util", "test-util"] }

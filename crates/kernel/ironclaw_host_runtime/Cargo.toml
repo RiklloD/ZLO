@@ -42,6 +42,7 @@ ironclaw_extractors = { path = "../../domains/ironclaw_extractors" }
 ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem" }
 ironclaw_extension_support = { path = "../../extensions/ironclaw_extension_support" }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 ironclaw_extension_contracts = { path = "../../contracts/ironclaw_extension_contracts", version = "0.1.0" }
 ironclaw_memory = { path = "../../domains/ironclaw_memory" }
 ironclaw_memory_native = { path = "../../extensions/packages/memory-native" }

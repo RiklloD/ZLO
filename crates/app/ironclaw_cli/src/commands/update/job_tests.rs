@@ -137,6 +137,7 @@ fn a_moved_or_ad_hoc_signed_app_is_rebuilt_where_it_is_and_the_same_way() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_standalone_binary_is_replaced_at_its_own_path_and_a_symlink_is_refused() {
     let dir = tempfile::tempdir().expect("dir");
@@ -185,7 +186,7 @@ fn a_standalone_binary_is_replaced_at_its_own_path_and_a_symlink_is_refused() {
     let resolved = super::super::install_path_for(cli);
     assert_eq!(
         resolved,
-        std::fs::canonicalize(macos.join("zlo-backend")).expect("canonical")
+        ironclaw_host_os::file::real_path(macos.join("zlo-backend")).expect("canonical")
     );
     assert_eq!(InstallKind::scope_of(&resolved), Scope::App);
 }
@@ -1068,6 +1069,7 @@ fn linux_install(root: &Path) -> PathBuf {
     dir
 }
 
+#[cfg(unix)]
 #[test]
 fn a_linux_desktop_install_is_detected_from_its_backend_beside_the_window() {
     let root = tempfile::tempdir().expect("root");
@@ -1116,7 +1118,7 @@ fn a_linux_desktop_install_is_detected_from_its_backend_beside_the_window() {
     assert_eq!(
         InstallKind::detect(&resolved),
         InstallKind::LinuxApp {
-            dir: std::fs::canonicalize(&dir).expect("canonical")
+            dir: ironclaw_host_os::file::real_path(&dir).expect("canonical")
         }
     );
     std::fs::remove_file(&cli).expect("unlink");
@@ -1127,6 +1129,7 @@ fn a_linux_desktop_install_is_detected_from_its_backend_beside_the_window() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_linux_desktop_install_replaces_everything_or_nothing() {
     let root = tempfile::tempdir().expect("root");

@@ -526,6 +526,49 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
         owner: "substrates/",
         decided_in: "WS6",
     },
+    // The one place that knows how the operating systems differ.
+    SameLayerEdge {
+        crate_name: "ironclaw_filesystem",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "substrates/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_safety",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "substrates/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_cli_providers",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "domains/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_usage",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "domains/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_orchestrator",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "domains/",
+        decided_in: "Windows port (2026-12-27)",
+    },
+    SameLayerEdge {
+        crate_name: "ironclaw_config",
+        dependency_name: "ironclaw_host_os",
+        layer: "substrates",
+        owner: "app/",
+        decided_in: "Windows port (2026-12-27)",
+    },
     // Embedding calls go through the policy egress, never a raw client
     // (`ironclaw_llm::embeddings`); chat providers are unaffected.
     SameLayerEdge {
@@ -917,6 +960,7 @@ const CRATE_LAYER_ORIGINS: &[(&str, &str)] = &[
     ("ironclaw_hooks", "substrates"),
     ("ironclaw_host_api", "contracts"),
     ("ironclaw_host_ingress", "products"),
+    ("ironclaw_host_os", "substrates"),
     ("ironclaw_host_runtime", "kernel"),
     ("ironclaw_libsql_runtime", "substrates"),
     ("ironclaw_llm", "substrates"),

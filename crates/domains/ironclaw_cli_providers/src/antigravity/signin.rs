@@ -460,6 +460,7 @@ mod tests {
         assert_eq!(parse_note("{}"), None);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_keyring_lookup_never_asks_for_the_secret() {
         let dir = tempfile::tempdir().unwrap();
@@ -495,6 +496,7 @@ mod tests {
 
     /// Review P3: `ironclaw_usage` looks agy's entry up on its own (the
     /// crates are peers); both tests pin the exact same lookup literal.
+    #[cfg(unix)]
     #[tokio::test]
     async fn production_lookup_matches_the_usage_monitor() {
         let dir = tempfile::tempdir().unwrap();

@@ -8,7 +8,6 @@
 //!
 //! Sessions without a record (the app's own) are not affected.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use ironclaw_orchestrator::runtime::RuntimeError;
@@ -16,9 +15,12 @@ use serde_json::{Value, json};
 
 /// The folder's identity, `None` when it is not a directory now.
 pub(crate) fn identity(dir: &Path) -> Option<String> {
-    let meta = std::fs::metadata(dir).ok()?; // silent-ok: absent means "not there"
-    meta.is_dir()
-        .then(|| format!("{}:{}", meta.dev(), meta.ino()))
+    // Through a link, to the folder itself.
+    let dir = ironclaw_host_os::file::real_path(dir).ok()?; // silent-ok: absent means "not there"
+    if !dir.is_dir() {
+        return None;
+    }
+    ironclaw_host_os::file::identity_at(&dir).ok() // silent-ok: as above
 }
 
 /// Record `cwd` (and what it is now) for a session, privately.

@@ -44,10 +44,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_host_os::process::GroupCommand as _;
 use ironclaw_orchestrator::model::{RuntimeId, ThreadRecord, ThreadScope, now_ms};
 use ironclaw_orchestrator::runtime::*;
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -518,7 +517,7 @@ impl ClaudeCliRuntime {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
+            .lead_group()
             .kill_on_drop(true);
         cmd
     }
@@ -577,13 +576,11 @@ impl ClaudeCliRuntime {
         let config_file = dir.join(format!("{run_id}.json"));
         let body = mcp_config_json(url, &token);
         let written = async {
-            use std::os::unix::fs::PermissionsExt;
             tokio::fs::create_dir_all(&dir).await?;
-            tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).await?;
-            let mut file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
+            ironclaw_host_os::file::make_dir_private(&dir)?;
+            let mut options = std::fs::OpenOptions::new();
+            ironclaw_host_os::file::private(options.write(true).create_new(true));
+            let mut file = tokio::fs::OpenOptions::from(options)
                 .open(&config_file)
                 .await?;
             file.write_all(body.as_bytes()).await?;
@@ -1099,15 +1096,14 @@ impl ClaudeCliRuntime {
         // new is written (no prompt, no steer, no gate answer); what came
         // before it is. Bounded: a write in progress has its own bound.
         input.stop(KILL_GRACE).await;
-        let group = Pid::from_raw(pgid);
-        if let Err(error) = killpg(group, Signal::SIGTERM) {
+        if let Err(error) = ironclaw_host_os::process::terminate_group(pgid) {
             tracing::debug!(%error, "claude cli: SIGTERM failed");
         }
         let finished = tokio::time::timeout(KILL_GRACE, done.wait_for(|d| *d))
             .await
             .is_ok();
         if !finished {
-            if let Err(error) = killpg(group, Signal::SIGKILL) {
+            if let Err(error) = ironclaw_host_os::process::kill_group(pgid) {
                 tracing::debug!(%error, "claude cli: SIGKILL failed");
             }
             #[expect(

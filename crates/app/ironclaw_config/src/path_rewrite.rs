@@ -36,11 +36,9 @@ impl HomePathRewrite {
             (source_data_folder, target_data_folder),
             (source_home, target_home),
         ] {
-            let from = from.trim_end_matches('/');
-            let to = to.trim_end_matches('/');
-            // A root or relative "home" would match everything.
-            if from.len() > 1 && from.starts_with('/') && from != to {
-                pairs.push((from.to_string(), to.to_string()));
+            let to = target(to);
+            for from in spellings(from).into_iter().filter(|from| *from != to) {
+                pairs.push((from, to.clone()));
             }
         }
         Self { pairs }
@@ -52,10 +50,11 @@ impl HomePathRewrite {
     pub fn to_tokens(data_folder: &str, home: &str) -> Self {
         let mut pairs = Vec::new();
         for (from, to) in [(data_folder, ZLO_HOME_TOKEN), (home, USER_HOME_TOKEN)] {
-            let from = from.trim_end_matches('/');
-            if from.len() > 1 && from.starts_with('/') {
-                pairs.push((from.to_string(), to.to_string()));
-            }
+            pairs.extend(
+                spellings(from)
+                    .into_iter()
+                    .map(|from| (from, to.to_string())),
+            );
         }
         Self { pairs }
     }
@@ -68,9 +67,9 @@ impl HomePathRewrite {
             (ZLO_HOME_TOKEN, target_data_folder),
             (USER_HOME_TOKEN, target_home),
         ] {
-            let to = to.trim_end_matches('/');
-            if to.len() > 1 && to.starts_with('/') {
-                pairs.push((from.to_string(), to.to_string()));
+            let to = target(to);
+            if !spellings(&to).is_empty() {
+                pairs.push((from.to_string(), to));
             }
         }
         Self { pairs }
@@ -92,10 +91,19 @@ impl HomePathRewrite {
             if starts_value {
                 for (from, to) in &self.pairs {
                     if let Some(after) = rest.strip_prefix(from.as_str())
-                        && (after.is_empty() || after.starts_with(['/', '"', '\'', '\n']))
+                        && (after.is_empty()
+                            || after.starts_with(['/', '"', '\'', '\n'])
+                            || (is_drive_path(from) && after.starts_with('\\')))
                     {
                         out.push_str(to);
                         rest = after;
+                        if is_drive_path(from) {
+                            // The rest is spelled as every other system does.
+                            let end = rest.find(['"', '\'', '\n', ' ']).unwrap_or(rest.len());
+                            let (path, more) = rest.split_at(end);
+                            out.push_str(&path.replace(r"\\", "/").replace('\\', "/"));
+                            rest = more;
+                        }
                         changed = true;
                         at_start = false;
                         continue 'outer;
@@ -119,9 +127,62 @@ impl HomePathRewrite {
     }
 }
 
+fn is_drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', _, ..] if letter.is_ascii_alphabetic())
+}
+
+/// How a folder is written in the files that are rewritten. None for a root
+/// or a relative folder, which would match everything. A Windows folder
+/// stands there with its backslashes doubled (JSON, TOML), as it is, or with
+/// slashes.
+fn spellings(folder: &str) -> Vec<String> {
+    let folder = folder.trim_end_matches(['/', '\\']);
+    if is_drive_path(folder) {
+        let slashes = folder.replace('\\', "/");
+        return vec![
+            slashes.replace('/', r"\\"),
+            slashes.replace('/', r"\"),
+            slashes,
+        ];
+    }
+    if folder.len() > 1 && folder.starts_with('/') {
+        return vec![folder.to_string()];
+    }
+    Vec::new()
+}
+
+/// A folder as it is written into such a file: a Windows one with slashes,
+/// which it reads as well and which no format unescapes.
+fn target(folder: &str) -> String {
+    let folder = folder.trim_end_matches(['/', '\\']);
+    if is_drive_path(folder) {
+        folder.replace('\\', "/")
+    } else {
+        folder.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_folders_travel_to_other_systems_and_back() {
+        let out = HomePathRewrite::to_tokens(r"C:\Users\ana\.zlo", r"C:\Users\ana");
+        assert_eq!(
+            out.rewrite(r#"{"a":"C:\\Users\\ana\\.zlo\\x.md","b":"C:/Users/ana/code"}"#)
+                .unwrap(),
+            r#"{"a":"$ZLO_HOME/x.md","b":"$HOME/code"}"#
+        );
+        assert_eq!(out.rewrite(r"C:\Users\ana\code").unwrap(), "$HOME/code");
+        assert_eq!(out.rewrite(r"C:\Users\anabel\code"), None);
+        let back = HomePathRewrite::from_tokens(r"C:\Users\bo\.zlo", r"C:\Users\bo");
+        assert_eq!(
+            back.rewrite(r#"{"a":"$ZLO_HOME/x.md","b":"$HOME/code"}"#)
+                .unwrap(),
+            r#"{"a":"C:/Users/bo/.zlo/x.md","b":"C:/Users/bo/code"}"#
+        );
+    }
 
     fn mac_to_linux() -> HomePathRewrite {
         HomePathRewrite::new("/Users/ana/.zlo", "/srv/zlo", "/Users/ana", "/home/ana")

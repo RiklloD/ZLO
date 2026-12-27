@@ -5,6 +5,8 @@
 //!   `~/Library/LaunchAgents/com.zlo.serve.plist`.
 //! - **Linux**: systemd user unit at
 //!   `~/.config/systemd/user/zlo.service`.
+//! - **Windows**: a program started at sign-in that keeps `serve` running
+//!   (`windows.rs`).
 //!
 //! The installed service runs `<current_exe> serve`, restarting
 //! automatically on failure. Mirrors v1's `src/service.rs` shape with
@@ -52,6 +54,8 @@ use crate::serve_invocation::serve_invocation;
 
 mod launchd;
 mod systemd;
+#[cfg(windows)]
+mod windows;
 
 /// launchd label / systemd unit name for the canonical Reborn service
 /// identity. Shared, deliberately, with `OperatorServiceLifecycle` in
@@ -89,12 +93,35 @@ pub(crate) fn service_definition() -> String {
         format!(
             "systemd user unit {SYSTEMD_UNIT} (pre-ZLO {LEGACY_SYSTEMD_UNIT}); it logs to the journal: `journalctl --user -u {SYSTEMD_UNIT}`"
         )
+    } else if cfg!(windows) {
+        format!(
+            "the sign-in entry \"ZLO backend\" (Settings > Apps > Startup), defined in {}; it logs to the backend logs above",
+            windows_definition()
+        )
     } else {
         "none on this platform".into()
     }
 }
 
-const UNSUPPORTED_OS_MESSAGE: &str = "Service management is only supported on macOS and Linux";
+#[cfg(windows)]
+fn windows_definition() -> String {
+    windows::definition_file().map_or_else(
+        |error| {
+            tracing::debug!(%error, "no folder for the service definition");
+            r"%LOCALAPPDATA%\ZLO\service.json".into()
+        },
+        |file| file.display().to_string(),
+    )
+}
+
+#[cfg(not(windows))]
+fn windows_definition() -> String {
+    String::new()
+}
+
+#[cfg(not(windows))]
+const UNSUPPORTED_OS_MESSAGE: &str =
+    "Service management is only supported on macOS, Linux and Windows";
 
 // ── Clap surface ────────────────────────────────────────────────
 
@@ -106,7 +133,8 @@ pub(crate) struct ServiceCommand {
 
 #[derive(Debug, Subcommand)]
 enum ServiceVerb {
-    /// Install the OS service (launchd on macOS, systemd on Linux).
+    /// Install the OS service (launchd on macOS, systemd on Linux, a
+    /// program that starts at sign-in on Windows).
     ///
     /// On macOS, stdout/stderr are captured to
     /// `<reborn_home>/logs/serve.std{out,err}.log`. These files are
@@ -125,12 +153,24 @@ enum ServiceVerb {
     Status,
     /// Uninstall the OS service and remove the unit file.
     Uninstall,
+    /// Keep `serve` running: what Windows starts at sign-in.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Run {
+        /// Start it on its own, without a window, and return.
+        #[arg(long)]
+        detach: bool,
+    },
 }
 
 impl ServiceCommand {
     pub(crate) fn execute(self, context: RebornCliContext) -> Result<()> {
         let platform = ServicePlatform::detect()?;
         match self.command {
+            #[cfg(windows)]
+            ServiceVerb::Run { detach: true } => windows::run_detached(),
+            #[cfg(windows)]
+            ServiceVerb::Run { detach: false } => windows::run(),
             ServiceVerb::Install => platform.install(&context).map(|_warnings| ()),
             ServiceVerb::Start => platform.start(),
             ServiceVerb::Stop => platform.stop(),
@@ -143,7 +183,7 @@ impl ServiceCommand {
 
 // ── Platform dispatch ───────────────────────────────────────────
 
-/// The two supported service-management targets. Detected once per
+/// The supported service-management targets. Detected once per
 /// invocation via [`ServicePlatform::detect`]; every verb dispatches
 /// off the resolved variant instead of re-checking `cfg!(target_os)`.
 ///
@@ -153,6 +193,8 @@ impl ServiceCommand {
 pub(super) enum ServicePlatform {
     MacOs,
     Linux,
+    #[cfg(windows)]
+    Windows,
 }
 
 impl ServicePlatform {
@@ -162,6 +204,9 @@ impl ServicePlatform {
         } else if cfg!(target_os = "linux") {
             Ok(Self::Linux)
         } else {
+            #[cfg(windows)]
+            return Ok(Self::Windows);
+            #[cfg(not(windows))]
             bail!(UNSUPPORTED_OS_MESSAGE);
         }
     }
@@ -198,6 +243,8 @@ impl ServicePlatform {
             Self::Linux => {
                 systemd::install_with_runner(context, &invocation, runner).map(|_replaced| ())?
             }
+            #[cfg(windows)]
+            Self::Windows => windows::install_with_runner(context, &invocation, runner)?,
         }
         Ok(warnings)
     }
@@ -214,6 +261,8 @@ impl ServicePlatform {
         match self {
             Self::MacOs => launchd::start_with_runner(runner),
             Self::Linux => systemd::start_with_runner(runner),
+            #[cfg(windows)]
+            Self::Windows => windows::start_with_runner(runner),
         }
     }
 
@@ -226,6 +275,8 @@ impl ServicePlatform {
         match self {
             Self::MacOs => launchd::stop_with_runner(runner),
             Self::Linux => systemd::stop_with_runner(runner),
+            #[cfg(windows)]
+            Self::Windows => windows::stop_with_runner(runner),
         }
     }
 
@@ -238,6 +289,8 @@ impl ServicePlatform {
         match self {
             Self::MacOs => launchd::restart_with_runner(runner),
             Self::Linux => systemd::restart_with_runner(runner),
+            #[cfg(windows)]
+            Self::Windows => windows::restart_with_runner(runner),
         }
     }
 
@@ -250,6 +303,8 @@ impl ServicePlatform {
         match self {
             Self::MacOs => launchd::status_with_runner(runner),
             Self::Linux => systemd::status_with_runner(runner),
+            #[cfg(windows)]
+            Self::Windows => windows::status_with_runner(runner),
         }
     }
 
@@ -262,6 +317,8 @@ impl ServicePlatform {
         match self {
             Self::MacOs => launchd::uninstall_with_runner(runner),
             Self::Linux => systemd::uninstall_with_runner(runner),
+            #[cfg(windows)]
+            Self::Windows => windows::uninstall_with_runner(runner),
         }
     }
 
@@ -280,6 +337,8 @@ impl ServicePlatform {
         match self {
             Self::MacOs => launchd::current_state_with_runner(runner),
             Self::Linux => systemd::current_state_with_runner(runner),
+            #[cfg(windows)]
+            Self::Windows => windows::current_state_with_runner(runner),
         }
     }
 }
@@ -310,8 +369,7 @@ pub(crate) fn install_and_start(context: &RebornCliContext) -> Result<()> {
 /// The OS user's real home directory (`$HOME`), used only for the
 /// service-definition file location. Distinct from the Reborn home
 /// (`IRONCLAW_REBORN_HOME`), which holds operator config/logs and may
-/// point anywhere. Windows never reaches this — `ServicePlatform::detect`
-/// bails first — so only `$HOME` (POSIX) is read.
+/// point anywhere. On Windows `main` sets `HOME`.
 fn home_dir() -> Result<PathBuf> {
     let raw = std::env::var_os("HOME").context("HOME must be set to manage an OS service")?;
     let path = PathBuf::from(raw);
@@ -785,6 +843,8 @@ mod tests {
             let before = runner.labels.len();
             let result = match parsed.verb {
                 ServiceVerb::Install => unreachable!("install is not under test here"),
+                #[cfg(windows)]
+                ServiceVerb::Run { .. } => unreachable!("run is not under test here"),
                 ServiceVerb::Start => platform.start_with_runner(&mut runner),
                 ServiceVerb::Stop => platform.stop_with_runner(&mut runner),
                 ServiceVerb::Restart => platform.restart_with_runner(&mut runner),

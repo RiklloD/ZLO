@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use ironclaw_host_os::process::GroupCommand as _;
 use ironclaw_orchestrator::runtime::RuntimeError;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -40,7 +41,7 @@ pub(super) fn spawn_app_server(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
+        .lead_group()
         .kill_on_drop(true);
     let child = rpc::start(&mut cmd)
         .map_err(|e| RuntimeError::Unavailable(format!("spawn codex: {}", e.kind())))?;

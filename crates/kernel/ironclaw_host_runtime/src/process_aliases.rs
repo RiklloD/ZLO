@@ -92,6 +92,10 @@ pub(crate) fn resolve_local_host_workdir(
             alias.host_path.join(relative)
         });
     }
+    #[cfg(windows)]
+    if let Some(folder) = from_shell_spelling(workdir) {
+        return Ok(folder);
+    }
     Ok(PathBuf::from(workdir))
 }
 
@@ -167,6 +171,10 @@ pub(crate) fn rewrite_local_host_output_aliases(
         let Some(host_path) = alias.host_path.to_str() else {
             continue;
         };
+        #[cfg(windows)]
+        for spelling in windows_spellings(host_path) {
+            result = rewrite_host_path_prefix(&result, &spelling, &alias.alias);
+        }
         result = rewrite_host_path_prefix(&result, host_path, &alias.alias);
     }
     result
@@ -190,13 +198,48 @@ fn rewrite_host_path_prefix(haystack: &str, host_path: &str, alias: &str) -> Str
         if command_alias_start_boundary(haystack, idx) && command_alias_end_boundary(haystack, end)
         {
             result.push_str(alias);
+            search_start = end;
+            // The rest of a Windows path is spelled as the alias is.
+            if cfg!(windows) && haystack[end..].starts_with('\\') {
+                let rest = &haystack[end..];
+                let length = rest
+                    .find(|ch| !command_path_char(ch) && ch != '\\')
+                    .unwrap_or(rest.len());
+                result.push_str(&rest[..length].replace('\\', "/"));
+                search_start = end + length;
+            }
         } else {
             result.push_str(host_path);
+            search_start = end;
         }
-        search_start = end;
     }
     result.push_str(&haystack[search_start..]);
     result
+}
+
+/// The other ways programs on Windows write a host path: `C:/Users/x`, and
+/// `/c/Users/x` in the shell's own tools.
+#[cfg(windows)]
+fn windows_spellings(host_path: &str) -> Vec<String> {
+    let slashes = host_path.replace('\\', "/");
+    let shells = slashes
+        .split_once(":/")
+        .map(|(drive, rest)| format!("/{}/{rest}", drive.to_ascii_lowercase()));
+    shells.into_iter().chain([slashes]).collect()
+}
+
+/// A folder the shell's own tools name `/c/Users/x`, as Windows names it.
+#[cfg(windows)]
+fn from_shell_spelling(workdir: &str) -> Option<PathBuf> {
+    let (drive, rest) = workdir.strip_prefix('/')?.split_once('/')?;
+    let letter = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    letter.then(|| {
+        PathBuf::from(format!(
+            "{}:\\{}",
+            drive.to_ascii_uppercase(),
+            rest.replace('/', "\\")
+        ))
+    })
 }
 
 fn normalize_alias(alias: String) -> Result<String, String> {
@@ -235,6 +278,10 @@ fn push_rewritten_alias(
     in_double_quote: bool,
 ) {
     let raw = alias.host_path.display().to_string();
+    // Both the shell and Windows programs read `C:/x`; a backslash that a
+    // program unescapes once more would be lost.
+    #[cfg(windows)]
+    let raw = raw.replace('\\', "/");
     if in_single_quote {
         rewritten.push_str(&escape_for_single_quote_context(&raw));
     } else if in_double_quote {
@@ -487,6 +534,30 @@ mod tests {
         assert_eq!(
             rewrite_local_host_output_aliases("/Users/alice/proj/out.pdf", &[]),
             "/Users/alice/proj/out.pdf"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_rewritten_in_every_spelling() {
+        let aliases = [alias("/workspace", r"C:\Users\al\proj")];
+        assert_eq!(
+            rewrite_local_host_command_aliases("cat /workspace/a.txt", &aliases),
+            "cat 'C:/Users/al/proj'/a.txt"
+        );
+        for printed in [
+            r"saved C:\Users\al\proj\out\a.pdf now",
+            "saved C:/Users/al/proj/out/a.pdf now",
+            "saved /c/Users/al/proj/out/a.pdf now",
+        ] {
+            assert_eq!(
+                rewrite_local_host_output_aliases(printed, &aliases),
+                "saved /workspace/out/a.pdf now"
+            );
+        }
+        assert_eq!(
+            resolve_local_host_workdir(Some("/c/Users/al"), &aliases).unwrap(),
+            PathBuf::from(r"C:\Users\al")
         );
     }
 }

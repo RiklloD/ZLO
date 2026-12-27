@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use ironclaw_host_os::process::{self, GroupCommand as _};
+use ironclaw_host_os::program;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -34,7 +36,8 @@ pub(crate) async fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        .lead_group();
     for (key, value) in env {
         match value {
             Some(value) => cmd.env(key, value),
@@ -48,6 +51,8 @@ pub(crate) async fn run(
             return None;
         }
     };
+    // A `.cmd` shim runs the real CLI as its child: both are ended together.
+    let group = process::group_of(&child);
     let mut stdin = child.stdin.take()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
     let exchange = async {
@@ -75,6 +80,11 @@ pub(crate) async fn run(
         reason = "the child may have exited already"
     )]
     let _ = child.start_kill();
+    if let Some(group) = group
+        && let Err(error) = process::kill_group(group)
+    {
+        tracing::debug!(%error, "usage probe group kill failed");
+    }
     result
 }
 
@@ -107,18 +117,21 @@ fn search_binary(
     system_dirs: &[&Path],
     app_roots: &[PathBuf],
 ) -> Option<PathBuf> {
-    let dirs = path
+    let mut dirs = path
         .map(|p| std::env::split_paths(p).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
         .chain(install_dirs(home, name, system_dirs));
-    dirs.map(|dir| dir.join(name))
-        .chain(bundled_binaries(home, name, app_roots))
-        .find(|p| is_executable(p))
+    dirs.find_map(|dir| program::in_dir(&dir, name))
+        .or_else(|| {
+            let mut copies = bundled_binaries(home, name, app_roots).into_iter();
+            copies.find(|p| program::is_executable(p))
+        })
 }
 
 fn install_dirs(home: &Path, name: &str, system_dirs: &[&Path]) -> Vec<PathBuf> {
-    let mut dirs = vec![home.join(".local/bin")];
+    let mut dirs = program::windows_tool_dirs(home);
+    dirs.push(home.join(".local/bin"));
     if name == "claude" {
         dirs.push(home.join(".claude/local"));
     }
@@ -184,21 +197,6 @@ fn version_key(path: &Path) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
-    }
-}
-
 /// Unix seconds or millis to millis.
 pub(crate) fn epoch_ms(raw: &Value) -> Option<i64> {
     let n = raw.as_f64()?;
@@ -213,19 +211,16 @@ pub(crate) fn plan_name(raw: &str) -> Option<String> {
     Some(first.to_uppercase().chain(chars).collect())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     fn make_bin(path: &Path, executable: bool) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "#!/bin/sh\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = if executable { 0o755 } else { 0o644 };
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-        }
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if executable { 0o755 } else { 0o644 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
     #[test]

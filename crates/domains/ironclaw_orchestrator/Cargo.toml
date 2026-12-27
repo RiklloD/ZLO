@@ -14,6 +14,7 @@ layer = "substrates"
 [dependencies]
 async-trait = { workspace = true }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
 # Profile settings are persisted in their wire shape (`profiles::ProfileSettings`).
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts" }
 # Hand-written SQL store on the shared admission runtime, the same shape as

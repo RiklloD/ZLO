@@ -20,6 +20,8 @@ mod triage;
 mod webui_token;
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    name_home();
     // Mirror the v1 binary's behavior so dev workflows can keep LLM
     // keys / base URLs in `.env`. Silent on missing file — production
     // hosts use shell-exported env or systemd unit env, not `.env` —
@@ -34,4 +36,18 @@ fn main() -> anyhow::Result<()> {
         eprintln!("warning: failed to load .env: {error}");
     }
     cli::run()
+}
+
+/// Windows calls the home folder `USERPROFILE`; everything ZLO reads and
+/// starts asks for `HOME`, so both are set from here on. A `HOME` somebody
+/// set is kept.
+#[cfg(windows)]
+fn name_home() {
+    if std::env::var_os("HOME").is_some_and(|home| !home.is_empty()) {
+        return;
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        // SAFETY: the first thing `main` does: no other thread runs yet.
+        unsafe { std::env::set_var("HOME", home) };
+    }
 }

@@ -594,11 +594,13 @@ impl RebornScopedSandboxCommandTransport {
                 ))
             })?;
         }
-        tokio::fs::canonicalize(&workspace).await.map_err(|error| {
-            RuntimeProcessError::ExecutionFailed(format!(
-                "sandbox workspace could not be resolved: {error}"
-            ))
-        })
+        ironclaw_host_os::file::real_path_async(&workspace)
+            .await
+            .map_err(|error| {
+                RuntimeProcessError::ExecutionFailed(format!(
+                    "sandbox workspace could not be resolved: {error}"
+                ))
+            })
     }
 
     fn resolve_container_workdir(

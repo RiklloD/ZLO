@@ -64,7 +64,7 @@ pub(super) async fn owned_by(profile: &Path, id: &str, cwd: &Path) -> bool {
 
 /// The resolved path (macOS `/var` is `/private/var`), else as given.
 async fn canonical(path: &Path) -> PathBuf {
-    tokio::fs::canonicalize(path)
+    ironclaw_host_os::file::real_path_async(path)
         .await
         .unwrap_or_else(|_| path.to_path_buf()) // silent-ok: a folder already gone compares as given
 }
@@ -204,8 +204,18 @@ pub(crate) fn file_uri_path(uri: &str) -> Option<PathBuf> {
             i += 1;
         }
     }
-    use std::os::unix::ffi::OsStringExt;
-    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+    }
+    #[cfg(windows)]
+    {
+        // `/C:/a` is `C:\a`; anything else names no local folder.
+        let path = String::from_utf8(out).ok()?;
+        let path = path.strip_prefix('/')?;
+        (path.as_bytes().get(1) == Some(&b':')).then(|| PathBuf::from(path.replace('/', "\\")))
+    }
 }
 
 pub(crate) fn unhex(hex: &str) -> Option<Vec<u8>> {

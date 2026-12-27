@@ -470,7 +470,9 @@ impl super::WorkspaceFolders for Project {
 #[tokio::test]
 async fn a_full_path_into_the_threads_folder_is_told_as_the_loop_has_it() {
     let dir = tempfile::tempdir().unwrap();
-    let garden = dir.path().canonicalize().unwrap().join("garden");
+    let garden = ironclaw_host_os::file::real_path(dir.path())
+        .unwrap()
+        .join("garden");
     std::fs::create_dir_all(garden.join("src")).unwrap();
     std::fs::write(garden.join("src/water.py"), "LITRES = 4").unwrap();
     let inner = Arc::new(Recording::default());
