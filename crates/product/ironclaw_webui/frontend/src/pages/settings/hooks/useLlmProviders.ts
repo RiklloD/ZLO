@@ -66,12 +66,10 @@ type UpsertProviderPayload = {
 };
 
 export function useLlmProviders({
-  settings: _settings,
   enabled = true,
 }: {
-  settings: Record<string, unknown>;
   enabled?: boolean;
-}) {
+} = {}) {
   const queryClient = useQueryClient();
   const providersQuery = useQuery({
     queryKey: ["llm-providers"],
@@ -109,8 +107,6 @@ export function useLlmProviders({
   // selection. Intentionally falls back to `nearai`; never used for grouping.
   const defaultProviderId = activeProviderId || "nearai";
   const selectedModel = snapshot.active?.model || "";
-  const builtinProviders = allProviders.filter((provider) => provider.builtin);
-  const customProviders = allProviders.filter((provider) => !provider.builtin);
   const providers = [...allProviders].sort((a, b) => {
     if (a.id === activeProviderId) return -1;
     if (b.id === activeProviderId) return 1;
@@ -178,8 +174,6 @@ export function useLlmProviders({
 
   return {
     providers,
-    builtinProviders,
-    customProviders,
     builtinOverrides,
     activeProviderId,
     selectedModel,

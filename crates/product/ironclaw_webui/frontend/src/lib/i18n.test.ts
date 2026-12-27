@@ -159,7 +159,6 @@ test("non-English locale packs localize exposed workflow copy", () => {
         key === "chat.downloadThreadArtifact" ||
         key === "chat.processWorking" ||
         key === "chat.workedFor" ||
-        key === "chat.reloadHistory" ||
         key === "chat.busyRejectedResend" ||
         key === "authGate.popupClosed" ||
         key.startsWith("admin.configuration.") ||

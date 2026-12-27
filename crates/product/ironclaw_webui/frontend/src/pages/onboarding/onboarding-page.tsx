@@ -194,7 +194,6 @@ function OperatorOnboardingPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const actions = useProviderManagementActions({
-    settings: {},
     searchQuery: "",
     t,
   });

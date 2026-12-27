@@ -263,8 +263,6 @@ export async function fetchSession(): Promise<SessionResponse> {
 }
 
 export interface CreateThreadOptions {
-  clientActionId?: string;
-  requestedThreadId?: string;
   projectId?: string;
 }
 
@@ -282,16 +280,12 @@ export interface CreateThreadResponse extends ApiRecord {
 }
 
 export async function createThread({
-  clientActionId: clientId,
-  requestedThreadId,
   projectId,
 }: CreateThreadOptions = {}): Promise<CreateThreadResponse> {
   const body: {
     client_action_id: string;
-    requested_thread_id?: string;
     project_id?: string;
-  } = { client_action_id: clientId || clientActionId() };
-  if (requestedThreadId) body.requested_thread_id = requestedThreadId;
+  } = { client_action_id: clientActionId() };
   // The backend authorizes the caller's access to this project before scoping
   // the new thread to it; the body only proposes it.
   if (projectId) body.project_id = projectId;
@@ -305,7 +299,6 @@ export interface ListThreadsOptions {
   limit?: number;
   cursor?: string;
   projectId?: string;
-  candidateThreadId?: string;
   signal?: AbortSignal;
 }
 
@@ -313,14 +306,12 @@ export async function listThreads({
   limit,
   cursor,
   projectId,
-  candidateThreadId,
   signal,
 }: ListThreadsOptions = {}): Promise<ThreadListResponse> {
   const url = new URL(`${V2_BASE}/threads`, window.location.origin);
   if (limit != null) url.searchParams.set("limit", String(limit));
   if (cursor) url.searchParams.set("cursor", cursor);
   if (projectId) url.searchParams.set("project_id", projectId);
-  if (candidateThreadId) url.searchParams.set("candidate_thread_id", candidateThreadId);
   return apiFetch<ThreadListResponse>(url.pathname + url.search, { signal });
 }
 
@@ -679,7 +670,6 @@ export interface SendMessageOptions {
   threadId: string;
   content: string;
   attachments?: (ProductInboundAttachment | PendingFile)[];
-  clientActionId?: string;
 }
 
 export interface SendMessageResponse extends ApiRecord {
@@ -695,7 +685,6 @@ export async function sendMessage({
   threadId,
   content,
   attachments = [],
-  clientActionId: clientId,
 }: SendMessageOptions): Promise<SendMessageResponse> {
   if (!sessionChannelExtensionId) {
     throw new Error("no session channel is configured for this deployment");
@@ -706,7 +695,7 @@ export async function sendMessage({
     content: string;
     attachments?: ProductInboundAttachment[];
   } = {
-    client_action_id: clientId || clientActionId(),
+    client_action_id: clientActionId(),
     thread_id: threadId,
     content,
   };
@@ -920,10 +909,9 @@ export async function cancelRun({
   threadId,
   runId,
   reason,
-  clientActionId: clientId,
-}: RunOptions & { reason?: string; clientActionId?: string } = {}) {
+}: RunOptions & { reason?: string } = {}) {
   const body: { client_action_id: string; reason?: string } = {
-    client_action_id: clientId || clientActionId(),
+    client_action_id: clientActionId(),
   };
   if (reason) body.reason = reason;
   return apiFetch(
@@ -947,14 +935,12 @@ export async function resolveGate({
   resolution,
   always,
   credentialRef,
-  clientActionId: clientId,
   signal,
 }: RunOptions & {
   gateRef?: string;
   resolution?: "approved" | "declined" | "credential_provided";
   always?: boolean;
   credentialRef?: string;
-  clientActionId?: string;
   signal?: AbortSignal;
 } = {}) {
   const body: {
@@ -963,7 +949,7 @@ export async function resolveGate({
     always?: boolean;
     credential_ref?: string;
   } = {
-    client_action_id: clientId || clientActionId(),
+    client_action_id: clientActionId(),
     resolution,
   };
   if (always != null) body.always = always;

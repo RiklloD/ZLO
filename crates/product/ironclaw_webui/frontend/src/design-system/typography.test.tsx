@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { test } from "vitest";
 
 import { Button } from "./button";
-import { Input, Label, Select, Textarea } from "./input";
+import { Input, Label, Textarea } from "./input";
 import { SelectMenu } from "./select-menu";
 
 type StyledElementProps = {
@@ -39,15 +39,12 @@ test("medium shared controls use one viewport-independent semantic size (#6702)"
   const button = Button({ children: "Save" }) as ReactElement<StyledElementProps>;
   const input = Input({});
   const textarea = Textarea({});
-  const selectWrapper = Select({ children: null });
   const label = Label({ children: "Name" });
 
-  const select = (selectWrapper.props.children as ReactElement<StyledElementProps>[])[0];
   const classes = [
     classNameOf(button),
     classNameOf(input),
     classNameOf(textarea),
-    classNameOf(select),
     classNameOf(label),
   ];
 

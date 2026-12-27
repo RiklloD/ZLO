@@ -9,7 +9,6 @@ import {
   isRunStoppedMessageId,
 } from "../lib/message-types";
 import {
-  carryFinalAssistantOrderFlags,
   isFinalAssistantMessage,
   isLiveAssistantMessage,
   isRunActivityMessage,
@@ -492,12 +491,9 @@ function mergeFullRefresh(
     freshSequenceWindow: rawFreshSequenceWindow = null,
     currentSequenceWindow: rawCurrentSequenceWindow = null,
   } = options;
-  const hydratedFresh = carryFinalAssistantOrderFlags(
-    hydrateFreshMessages(fresh, current, {
-      finalReplyTimestampByRun,
-    }),
-    current,
-  );
+  const hydratedFresh = hydrateFreshMessages(fresh, current, {
+    finalReplyTimestampByRun,
+  });
   const ids = new Set(hydratedFresh.map((m) => m?.id).filter(Boolean));
   const finalizedRunIds = new Set(
     hydratedFresh

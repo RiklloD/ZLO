@@ -430,23 +430,6 @@ test("custom MCP Done closes registration without opening configure", () => {
   assert.equal(componentProps(rendered, harness.ConfigureModal).length, 0);
 });
 
-test("custom MCP registration does not expose a direct setup handoff", () => {
-  const harness = renderExtensionsPage("registry");
-  const [registration] = componentProps(
-    harness.rendered,
-    harness.CustomMcpRegistrationModal,
-  );
-  assert.equal(registration.onSetup, undefined);
-  assert.equal(componentProps(harness.rendered, harness.ConfigureModal).length, 0);
-});
-
-test("templateText includes text nested inside arrays", () => {
-  assert.equal(
-    templateText(["first", { strings: ["second"], values: [["third"]] }]),
-    "first second third",
-  );
-});
-
 test("ExtensionsPage replaces a failed registry with a retryable error banner", () => {
   const refetch = () => {};
   const { CatalogErrorBanner, RegistryTab, rendered } = renderExtensionsPage("registry", {

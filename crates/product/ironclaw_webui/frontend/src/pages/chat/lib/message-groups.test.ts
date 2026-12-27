@@ -377,36 +377,6 @@ test("groupMessages: same-run activity stays before streaming assistant text", (
   );
 });
 
-test("groupMessages: final reply boundary keeps same-run activity before answer", () => {
-  const grouped = groupMessages([
-    { id: "u1", role: "user", content: "what is GPT-5.6?", turnRunId: "run-1" },
-    {
-      id: "msg-final",
-      role: "assistant",
-      content: "PRETOOL text.",
-      isFinalReply: true,
-      keepFollowingActivityAfter: true,
-      turnRunId: "run-1",
-    },
-    {
-      id: "tool-web-search",
-      role: "tool_activity",
-      toolName: "web_search",
-      turnRunId: "run-1",
-    },
-  ]);
-
-  assert.equal(grouped.length, 3);
-  assert.deepEqual(
-    grouped.map((item) => item.type === "activity-run" ? item.id : item.message.id),
-    ["u1", "activity-run-tool-web-search", "msg-final"],
-  );
-  assert.deepEqual(
-    grouped[1].activity.map((item) => item.id),
-    ["tool-web-search"],
-  );
-});
-
 test("groupMessages: delayed different-run activity stays below streaming text", () => {
   const grouped = groupMessages([
     {
@@ -499,35 +469,6 @@ test("groupMessages: no reordering when timeline has no assistant reply", () => 
   assert.equal(grouped[0].message.id, "u");
   assert.equal(grouped[1].type, "activity-run");
   assert.deepEqual(grouped[1].activity.map((item) => item.id), ["a", "b"]);
-});
-
-test("groupMessages: activity run uses projection order for tool cards", () => {
-  const grouped = groupMessages([
-    {
-      id: "tool-nearai",
-      role: "tool_activity",
-      toolName: "web_search",
-      activityOrder: 3,
-    },
-    {
-      id: "tool-web",
-      role: "tool_activity",
-      toolName: "search",
-      activityOrder: 1,
-    },
-    {
-      id: "tool-install",
-      role: "tool_activity",
-      toolName: "extension_install",
-      activityOrder: 2,
-    },
-  ]);
-
-  assert.equal(grouped.length, 1);
-  assert.deepEqual(
-    grouped[0].activity.map((item) => item.id),
-    ["tool-web", "tool-install", "tool-nearai"],
-  );
 });
 
 test("groupMessages: activity run falls back to tool update timestamps", () => {

@@ -24,24 +24,3 @@ export function matchesSearch(query, values) {
     .toLowerCase()
     .includes(normalized);
 }
-
-export function filterSettingsSections(sections, settings, searchQuery, t) {
-  const normalized = normalizeSearchQuery(searchQuery);
-  if (!normalized) return sections;
-
-  return sections
-    .map((section) => {
-      const groupLabel = section.groupKey ? t(section.groupKey) : "";
-      const fields = section.fields.filter((field) =>
-        matchesSearch(normalized, [
-          groupLabel,
-          field.key,
-          field.labelKey ? t(field.labelKey) : field.label,
-          field.descKey ? t(field.descKey) : field.description,
-          settings[field.key],
-        ])
-      );
-      return { ...section, fields };
-    })
-    .filter((section) => section.fields.length > 0);
-}

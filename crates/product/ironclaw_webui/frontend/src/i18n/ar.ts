@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("ar", {
-  // Language metadata
-  "language.name": "العربية",
-
   // Common
   "common.unknown": "غير معروف",
   "common.cancel": "إلغاء",
@@ -131,7 +128,6 @@ registerPack("ar", {
   "chat.fileDownloadFailed": "تعذّر تنزيل هذا الملف.",
   "chat.processWorking": "جارٍ العمل…",
   "chat.workedFor": "تم العمل لمدة {duration}",
-  "chat.reloadHistory": "إعادة تحميل السجل",
   "chat.busyRejectedResend": "لم تُرسل هذه الرسالة لأن IronClaw كان مشغولاً. أعد إرسالها للمحاولة مرة أخرى.",
   "chat.jumpToLatest": "انتقل إلى الأحدث",
   "chat.queued": "في قائمة الانتظار",
@@ -152,8 +148,6 @@ registerPack("ar", {
   "chat.noConversations": "لا توجد محادثات بعد. ابدأ خيطًا من اقتراحات المُحرِّر.",
 
   // Chat — connection
-  "connection.connected": "متصل",
-  "connection.reconnecting": "إعادة اتصال...",
   "connection.disconnected": "منقطع",
   "connection.connecting": "جارٍ الاتصال...",
   "connection.paused": "متوقف مؤقتًا أثناء إخفاء علامة التبويب",
@@ -285,7 +279,6 @@ registerPack("ar", {
   "traceCommons.note": "عرض محلي حتى آخر مزامنة — سجل الأرصدة المعتمد موجود على الخادم. قد يتغير الرصيد النهائي بعد مراجعة الخصوصية وإعادة التشغيل/التقييم وفحوصات التكرار وتقييم الفائدة اللاحق.",
 
   // Settings — toolbar
-  "settings.back": "العودة",
   "settings.searchPlaceholder": "إعدادات البحث...",
   "settings.clearSearch": "مسح البحث",
   "settings.noMatchingSettings": "لا توجد إعدادات تطابق \"{query}\"",
@@ -666,9 +659,6 @@ registerPack("ar", {
   "automations.runs.unknown": "غير معروفة: {count}",
   "automations.runs.showingOf": "عرض {shown} من {total} عمليات تشغيل حديثة",
 
-  // Extensions page
-  "ext.registry": "السجل",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "ابحث عن الإضافات…",
   "ext.registry.emptyTitle": "السجل فارغ",
@@ -721,9 +711,6 @@ registerPack("ar", {
   "projects.summary.projectsBadge": "المشاريع",
   "projects.status.active": "نشط",
   "projects.status.archived": "مؤرشف",
-  "projects.status.paused": "متوقف مؤقتًا",
-  "projects.status.completed": "مكتمل",
-  "projects.status.failed": "فشل",
   "projects.status.unknown": "غير معروف",
   "projects.threadState.running": "قيد التشغيل",
   "projects.threadState.done": "منجز",
@@ -908,9 +895,7 @@ registerPack("ar", {
   "logs.scope.tool": "الأداة",
   "logs.scope.source": "المصدر",
   "logs.clearScope": "مسح النطاق",
-  "logs.serverLevel": "مستوى الخادم:",
   "logs.entryCount": "{count} إدخالات",
-  "logs.pausedBadge": "● متوقف مؤقتًا",
   "logs.empty": "بانتظار إدخالات السجل…",
   "logs.loadOlder": "تحميل سجلات أقدم",
   "logs.retentionLimitReached":
@@ -1003,13 +988,7 @@ registerPack("ar", {
   "extensions.accountVendorDenied": "تم رفض التفويض — أعد الاتصال للمحاولة مجددًا.",
   "extensions.reconnectExpired": "إعادة الاتصال",
   "extensions.state.active": "نشط",
-  "extensions.state.configured": "مُهيّأ",
-  "extensions.state.disabled": "معطّل",
-  "extensions.state.unsupported": "غير مدعوم",
-  "extensions.state.auth_required": "المصادقة مطلوبة",
   "extensions.state.setup_needed": "الإعداد مطلوب",
-  "extensions.state.failed": "فشل",
-  "extensions.state.installed": "تم التثبيت",
   "extensions.state.available": "متاح",
   "extensions.loadFailed": "فشل تحميل الإعداد:",
   "extensions.noConfigRequired": "لا يلزم تكوين هذا الامتداد.",

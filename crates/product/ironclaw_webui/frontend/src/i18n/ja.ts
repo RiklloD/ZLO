@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("ja", {
-  // Language metadata
-  "language.name": "日本語",
-
   // Common
   "common.unknown": "不明",
   "common.cancel": "キャンセル",
@@ -131,7 +128,6 @@ registerPack("ja", {
   "chat.fileDownloadFailed": "そのファイルをダウンロードできませんでした。",
   "chat.processWorking": "作業中…",
   "chat.workedFor": "作業時間: {duration}",
-  "chat.reloadHistory": "履歴を再読み込み",
   "chat.busyRejectedResend": "IronClaw が処理中だったため、このメッセージは送信されませんでした。再送信してもう一度お試しください。",
   "chat.jumpToLatest": "最新にジャンプ",
   "chat.queued": "キュー待ち",
@@ -152,8 +148,6 @@ registerPack("ja", {
   "chat.noConversations": "まだ会話がありません。コンポーザーの提案からスレッドを開始してください。",
 
   // Chat — connection
-  "connection.connected": "接続済み",
-  "connection.reconnecting": "再接続中…",
   "connection.disconnected": "切断",
   "connection.connecting": "接続中…",
   "connection.paused": "タブが非表示の間一時停止",
@@ -285,7 +279,6 @@ registerPack("ja", {
   "traceCommons.note": "最終同期時点のローカル表示です — 正式なクレジット台帳はサーバー側にあります。確定クレジットはプライバシー審査、リプレイ/評価、重複チェック、後段の有用性スコアリングの後に変わる可能性があります。",
 
   // Settings — toolbar
-  "settings.back": "戻る",
   "settings.searchPlaceholder": "検索設定...",
   "settings.clearSearch": "検索をクリア",
   "settings.noMatchingSettings": "「{query}」に一致する設定はありません",
@@ -666,9 +659,6 @@ registerPack("ja", {
   "automations.runs.unknown": "不明: {count} 件",
   "automations.runs.showingOf": "直近の実行 {total} 件のうち {shown} 件を表示",
 
-  // Extensions page
-  "ext.registry": "レジストリ",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "拡張機能を検索…",
   "ext.registry.emptyTitle": "レジストリは空です",
@@ -721,9 +711,6 @@ registerPack("ja", {
   "projects.summary.projectsBadge": "プロジェクト",
   "projects.status.active": "アクティブ",
   "projects.status.archived": "アーカイブ済み",
-  "projects.status.paused": "一時停止中",
-  "projects.status.completed": "完了",
-  "projects.status.failed": "失敗",
   "projects.status.unknown": "不明",
   "projects.threadState.running": "実行中",
   "projects.threadState.done": "完了",
@@ -908,9 +895,7 @@ registerPack("ja", {
   "logs.scope.tool": "ツール",
   "logs.scope.source": "ソース",
   "logs.clearScope": "スコープをクリア",
-  "logs.serverLevel": "サーバーレベル:",
   "logs.entryCount": "{count} 件",
-  "logs.pausedBadge": "● 一時停止中",
   "logs.empty": "ログエントリを待機中…",
   "logs.loadOlder": "過去のログを読み込む",
   "logs.retentionLimitReached":
@@ -1003,13 +988,7 @@ registerPack("ja", {
   "extensions.accountVendorDenied": "認可が拒否されました——再接続してやり直してください。",
   "extensions.reconnectExpired": "再接続",
   "extensions.state.active": "アクティブ",
-  "extensions.state.configured": "設定済み",
-  "extensions.state.disabled": "無効",
-  "extensions.state.unsupported": "未対応",
-  "extensions.state.auth_required": "認証が必要",
   "extensions.state.setup_needed": "設定が必要",
-  "extensions.state.failed": "失敗",
-  "extensions.state.installed": "インストール済み",
   "extensions.state.available": "利用可能",
   "extensions.loadFailed": "設定の読み込みに失敗しました：",
   "extensions.noConfigRequired": "この拡張機能の設定は不要です。",

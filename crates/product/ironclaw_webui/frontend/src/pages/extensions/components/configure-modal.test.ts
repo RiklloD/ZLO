@@ -74,9 +74,7 @@ function renderModal({
   translate,
   setupResult,
   oauthMutationState = {},
-  hostedMcpAuthMutationState = {},
   initialState = [],
-  runEffects = false,
   blockPopup = false,
   initialConnection = null,
 }: DynamicTestOptions = {}) {
@@ -88,7 +86,6 @@ function renderModal({
   const hostedMcpAuthCalls = [];
   const hostedMcpAuthArgs = [];
   const openedPopups = [];
-  const notifications = [];
   let stateIndex = 0;
   const context: vm.Context = {
     useQueryClient: () => ({
@@ -114,13 +111,10 @@ function renderModal({
         ];
       },
       useCallback: (fn) => fn,
-      useEffect: (fn) => {
-        if (runEffects) fn();
-      },
+      useEffect: () => {},
       useRef: (value) => ({ current: value }),
       useId: () => "configure-modal-title",
     },
-    html: (strings, ...values) => ({ strings: Array.from(strings), values }),
     useT: () => translate || ((key) => key),
     useExtensionSetup: () =>
       setupResult || {
@@ -157,7 +151,6 @@ function renderModal({
         },
         isPending: false,
         error: null,
-        ...hostedMcpAuthMutationState,
       };
     },
     extensionIsActive: (extension) => extension?.installation_state === "active",
@@ -209,7 +202,6 @@ function renderModal({
     AdminSetupFieldsNotice:
       context.globalThis.__testExports.AdminSetupFieldsNotice,
     invalidations,
-    notifications,
     oauthCalls,
     oauthSetupArgs,
     hostedMcpAuthCalls,
@@ -643,22 +635,6 @@ test("ConfigureModal keeps the administrator-field notice beside the pairing pan
   assert.doesNotMatch(body, /Public webhook URL/);
 });
 
-test("ConfigureModal keeps the web-code panel for an installed (non-pairing) lifecycle state", () => {
-  const view = renderModal({
-    surfaces: webCodeSurfaces,
-    packageRef: { kind: "extension", id: "acme-messenger" },
-    channel: "acme-messenger",
-    displayName: "Acme Messenger",
-    installationState: "setup_needed",
-  });
-
-  assert.equal(
-    renderedContainsComponent(view.rendered, view.PairingWebCodePanel),
-    true,
-    "the empty-secrets fallback must not swallow the web-code panel",
-  );
-});
-
 test("ConfigureModal renders Slack OAuth without opening the popup automatically", () => {
   const slackOauthSecret = {
     name: "slack_oauth",
@@ -809,70 +785,6 @@ test("ConfigureModal leaves post-OAuth lifecycle continuation to the server", as
   );
 });
 
-test("ConfigureModal does not equate shared channel activation with personal connection", async () => {
-  const { notifications, oauthSetupArgs } = renderModal({
-    surfaces: channelSurfaces,
-    packageRef: { kind: "extension", id: "channel-a" },
-    channel: "channel-a",
-    displayName: "Channel A",
-    installationState: "active",
-    setupResult: {
-      secrets: [
-        {
-          name: "personal_oauth",
-          provider: "vendor-a",
-          provided: false,
-          setup: { kind: "oauth", invocation_id: "invocation-personal" },
-        },
-      ],
-      fields: [],
-      onboarding: null,
-      isLoading: false,
-      error: null,
-    },
-  });
-
-  await oauthSetupArgs[0][1].onConfigured();
-
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(notifications)),
-    [],
-    "an active shared package is not proof that this caller's channel identity is connected",
-  );
-});
-
-test("ConfigureModal skips the post-OAuth activation for an already-active extension", async () => {
-  const { calls, oauthSetupArgs } = renderModal({
-    surfaces: channelSurfaces,
-    packageRef: { kind: "extension", id: "slack" },
-    channel: "slack",
-    displayName: "Slack",
-    installationState: "active",
-    setupResult: {
-      secrets: [
-        {
-          name: "slack_oauth",
-          provider: "slack",
-          provided: true,
-          setup: { kind: "oauth", invocation_id: "invocation-alpha" },
-        },
-      ],
-      fields: [],
-      onboarding: null,
-      isLoading: false,
-      error: null,
-    },
-  });
-
-  await oauthSetupArgs[0][1].onConfigured();
-
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(calls)),
-    [],
-    "a reconnect on an active extension must not re-run activation",
-  );
-});
-
 test("ConfigureModal surfaces a failed OAuth flow as a retryable error", () => {
   const { rendered } = renderModal({
     surfaces: channelSurfaces,
@@ -989,18 +901,6 @@ test("ConfigureModal does not render the pairing panel for a non-channel extensi
   const { rendered } = renderModal({ surfaces: toolSurfaces });
   const body = JSON.stringify(rendered);
   assert.doesNotMatch(body, /pairing\.placeholder/);
-});
-
-test("ConfigureModal routes by manifest connection strategy, not a legacy onboarding state", () => {
-  const view = renderModal({
-    surfaces: webCodeSurfaces,
-    installationState: "setup_needed",
-  });
-
-  assert.equal(
-    renderedContainsComponent(view.rendered, view.PairingWebCodePanel),
-    true,
-  );
 });
 
 test("ConfigureModal renders a localized close label through ModalShell", () => {

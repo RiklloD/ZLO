@@ -53,7 +53,3 @@ test("MarqueeText leaves a fitting title static", async () => {
   assert.equal(marquee?.getAttribute("data-marquee-overflow"), "false");
   assert.equal(marquee?.querySelector("[aria-hidden='true']"), null);
 });
-
-test("MarqueeText tests restore the environment ResizeObserver", () => {
-  assert.equal(globalThis.ResizeObserver, originalResizeObserver);
-});

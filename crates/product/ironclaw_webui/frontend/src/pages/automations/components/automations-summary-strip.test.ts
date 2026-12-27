@@ -41,10 +41,6 @@ function sourceForTest() {
   return `${lines.join("\n")}\nglobalThis.__testExports = { AutomationsSummaryStrip };`;
 }
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -83,7 +79,6 @@ function loadComponent() {
     Panel,
     StatCard,
     cn: (...parts) => parts.filter(Boolean).join(" "),
-    html,
     useT: () => t,
   };
   vm.runInNewContext(sourceForTest(), context);

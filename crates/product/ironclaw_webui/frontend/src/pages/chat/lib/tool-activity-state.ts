@@ -95,11 +95,7 @@ function toolCardFromGate(gate, overrides: ToolCardOverrides = {}) {
     toolError: overrides.toolError || null,
     toolErrorKind: overrides.toolErrorKind || null,
     toolErrorIsBareKind: !!overrides.toolErrorKind && !overrides.toolError,
-    toolDurationMs: null,
     updatedAt: overrides.updatedAt || new Date().toISOString(),
-    resultRef: null,
-    truncated: false,
-    outputBytes: null,
     outputKind: null,
     turnRunId: gate.runId,
     gateRef: gate.gateRef,
@@ -161,9 +157,6 @@ function mergeToolActivity(current, incoming) {
     toolError: mergedToolError(current, incoming),
     toolErrorKind: incoming.toolErrorKind || current.toolErrorKind || null,
     toolErrorIsBareKind: mergedToolErrorIsBareKind(current, incoming),
-    resultRef: populatedValue(incoming.resultRef, current.resultRef),
-    truncated: Boolean(incoming.truncated || current.truncated),
-    outputBytes: incoming.outputBytes ?? current.outputBytes ?? null,
     outputKind: populatedValue(incoming.outputKind, current.outputKind),
     updatedAt: keepCurrentTerminal
       ? current.updatedAt || incoming.updatedAt

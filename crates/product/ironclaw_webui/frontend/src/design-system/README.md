@@ -26,15 +26,15 @@ Don't restate prop values here; they drift.
 |------|---------|---------|
 | `button.tsx` | `Button` | Buttons and button-styled links. |
 | `switch.tsx` | `Switch` | Controlled toggle (`role="switch"`). |
-| `input.tsx` | `Input`, `Textarea`, `Select`, `Label`, `FormField` | Form controls + labelled field wrapper with hint/error. |
-| `select-menu.tsx` | `SelectMenu` | Custom popover select (richer than native `Select`). |
-| `badge.tsx` | `Badge`, `StatusPill` | Small status chip with tone + optional dot. |
-| `card.tsx` | `Card`, `CardHeader`, `CardBody`, `CardFooter`, `CardLabel` | Panel surface + composable sections. |
+| `input.tsx` | `Input`, `Textarea`, `Label`, `FormField` | Form controls + labelled field wrapper with hint/error. |
+| `select-menu.tsx` | `SelectMenu` | Custom popover select (richer than a native `<select>`). |
+| `badge.tsx` | `Badge` | Small status chip with tone + optional dot. |
+| `card.tsx` | `Card` | Panel surface. |
 | `spinner.tsx` | `Spinner` | The single loading spinner (used by `Button loading`). |
 | `icons.tsx` | `Icon`, `iconNames` | Inline SVG icon set + its canonical name list. |
 | `modal.tsx` | `Modal`, `ModalHeader`, `ModalBody`, `ModalFooter` | Dialog/overlay. |
 | `confirm-dialog.tsx` | `ConfirmDialog` | Confirm/cancel prompt built on `Modal`. |
-| `primitives.tsx` | `Panel`, `StatCard`, `FlowList`, `EmptyPanel`, `SectionHeader`, `SubLabel`, `cx` | Higher-level composites built on `Card`/`Badge` (+ back-compat re-exports `StatusPill`, `Panel`). |
+| `primitives.tsx` | `Panel`, `StatCard`, `EmptyPanel` | Higher-level composites built on `Card`/`Badge` (+ back-compat re-exports `StatusPill`, `Panel`). |
 | `theme.ts` | `useInterfaceTheme`, `InterfaceTheme` | Light/dark theme hook (drives `data-theme` on `<html>`). |
 
 ## Conventions

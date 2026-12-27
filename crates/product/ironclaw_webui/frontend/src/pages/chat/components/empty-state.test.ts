@@ -114,15 +114,6 @@ test("EmptyState no longer renders the static below-composer suggestion list", (
   }
 });
 
-test("EmptyState always mounts the OOBE suggestion surface", () => {
-  const { tree, components } = renderEmptyState();
-
-  assert.ok(
-    findComponent(tree, components.SuggestedTaskSurface),
-    "the always-on suggestion surface must be mounted in the landing view",
-  );
-});
-
 test("EmptyState forwards onOpenThread to the suggestion surface so a started card can navigate", () => {
   // Test through the caller: EmptyState must hand the navigation callback down
   // to the surface (which wires it onto each card), exactly as it forwards the

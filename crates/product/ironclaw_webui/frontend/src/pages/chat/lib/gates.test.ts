@@ -12,7 +12,6 @@ const GATES_EXPORTS = [
   "gateFromEvent",
   "gateFromProjectionGate",
   "channelConnectionFromGate",
-  "deviceLinkFromGate",
   "gateIsDeviceLink",
   "gateBlocksComposer",
 ];
@@ -114,10 +113,6 @@ test("gateFromEvent maps approval context into readable approval card props", ()
   assert.equal(gate.toolName, "builtin.http");
   assert.equal(gate.description, "approval required for Dispatch of builtin.http");
   assert.equal(gate.destination.domain, "example.com");
-  assert.deepEqual(gate.approvalScope, {
-    label: "This request only",
-    reusable: false,
-  });
   assert.deepEqual(gate.approvalDetails, [
     { label: "Action", labelKey: "approval.detail.action", value: "Run tool" },
     { label: "Destination", labelKey: "approval.detail.destination", value: "GET https://example.com" },
@@ -261,7 +256,6 @@ test("gateFromEvent defaults, passes through challenge kinds, and carries channe
     channel: "slack",
     strategy: "web_generated_code",
     instructions: "Open the app with the generated link.",
-    inputPlaceholder: null,
     submitLabel: "Connect",
     errorMessage: "Invalid code.",
   });
@@ -345,14 +339,13 @@ test("gateFromProjectionGate normalizes the connection context from auth_context
     channel: "slack",
     strategy: "web_generated_code",
     instructions: null,
-    inputPlaceholder: null,
     submitLabel: null,
     errorMessage: null,
   });
 });
 
 test("gateFromEvent normalizes a device-link frame and gates it behind the challenge kind", () => {
-  const { gateFromEvent, deviceLinkFromGate, gateIsDeviceLink } = loadGates();
+  const { gateFromEvent, gateIsDeviceLink } = loadGates();
 
   const wire = {
     turn_run_id: "run-link",
@@ -381,7 +374,6 @@ test("gateFromEvent normalizes a device-link frame and gates it behind the chall
   assert.equal(gate.deviceLink.revision, 3);
   assert.equal(gate.deviceLink.step, "display");
   assert.equal(gate.deviceLink.terminal, false);
-  assert.equal(deviceLinkFromGate(gate), gate.deviceLink);
 
   // A device-link gate is never also a channel-connection gate: the two
   // selectors must never both claim the same gate.
@@ -391,17 +383,15 @@ test("gateFromEvent normalizes a device-link frame and gates it behind the chall
   // field existed); the card starts its own flow rather than refusing.
   const frameless = gateFromEvent("auth_required", { ...wire, device_link: undefined });
   assert.equal(gateIsDeviceLink(frameless), true);
-  assert.equal(deviceLinkFromGate(frameless), null);
+  assert.equal(frameless.deviceLink, null);
 
   // And a frame riding a NON-device-link gate is never treated as one.
   const strayFrame = gateFromEvent("auth_required", { ...wire, challenge_kind: "manual_token" });
   assert.equal(gateIsDeviceLink(strayFrame), false);
-  assert.equal(deviceLinkFromGate(strayFrame), null);
-  assert.equal(deviceLinkFromGate(null), null);
 });
 
 test("gateFromProjectionGate normalizes the device-link frame from auth_context", () => {
-  const { gateFromProjectionGate, deviceLinkFromGate } = loadGates();
+  const { gateFromProjectionGate } = loadGates();
 
   const gate = gateFromProjectionGate({
     run_id: "run-link",
@@ -424,9 +414,9 @@ test("gateFromProjectionGate normalizes the device-link frame from auth_context"
   });
 
   assert.equal(gate.challengeKind, "device_link");
-  assert.equal(deviceLinkFromGate(gate).secretLabel, "Login code");
-  assert.equal(deviceLinkFromGate(gate).inputKind, "code");
-  assert.equal(deviceLinkFromGate(gate).revision, 5);
+  assert.equal(gate.deviceLink.secretLabel, "Login code");
+  assert.equal(gate.deviceLink.inputKind, "code");
+  assert.equal(gate.deviceLink.revision, 5);
 });
 
 test("a pending approval does not block the composer; other gates do", () => {

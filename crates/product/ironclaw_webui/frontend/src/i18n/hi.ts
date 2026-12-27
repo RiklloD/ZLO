@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("hi", {
-  // Language metadata
-  "language.name": "हिन्दी",
-
   // Common
   "common.unknown": "अज्ञात",
   "common.cancel": "रद्द करें",
@@ -131,7 +128,6 @@ registerPack("hi", {
   "chat.fileDownloadFailed": "वह फ़ाइल डाउनलोड नहीं की जा सकी।",
   "chat.processWorking": "काम हो रहा है…",
   "chat.workedFor": "{duration} तक काम किया",
-  "chat.reloadHistory": "इतिहास फिर से लोड करें",
   "chat.busyRejectedResend": "IronClaw व्यस्त था, इसलिए यह संदेश नहीं भेजा गया। दोबारा कोशिश करने के लिए इसे फिर भेजें।",
   "chat.jumpToLatest": "नवीनतम पर जाएं",
   "chat.queued": "कतार में",
@@ -152,8 +148,6 @@ registerPack("hi", {
   "chat.noConversations": "अभी कोई वार्तालाप नहीं। composer सुझावों से थ्रेड शुरू करें।",
 
   // Chat — connection
-  "connection.connected": "कनेक्टेड",
-  "connection.reconnecting": "रीकनेक्ट हो रहा है...",
   "connection.disconnected": "डिस्कनेक्टेड",
   "connection.connecting": "कनेक्ट हो रहा है...",
   "connection.paused": "टैब छिपा होने पर रोका गया",
@@ -285,7 +279,6 @@ registerPack("hi", {
   "traceCommons.note": "अंतिम सिंक के समय का स्थानीय दृश्य — आधिकारिक क्रेडिट बहीखाता सर्वर-साइड है। गोपनीयता समीक्षा, रीप्ले/मूल्यांकन, डुप्लिकेट जाँच और बाद की उपयोगिता स्कोरिंग के बाद अंतिम क्रेडिट बदल सकता है।",
 
   // Settings — toolbar
-  "settings.back": "वापस",
   "settings.searchPlaceholder": "खोज सेटिंग्स...",
   "settings.clearSearch": "स्पष्ट खोज",
   "settings.noMatchingSettings": "कोई सेटिंग \"{query}\" से मेल नहीं खाती",
@@ -666,9 +659,6 @@ registerPack("hi", {
   "automations.runs.unknown": "अज्ञात: {count}",
   "automations.runs.showingOf": "{total} हाल के रन में से {shown} दिखाए जा रहे हैं",
 
-  // Extensions page
-  "ext.registry": "रजिस्ट्री",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "एक्सटेंशन खोजें…",
   "ext.registry.emptyTitle": "रजिस्ट्री खाली है",
@@ -721,9 +711,6 @@ registerPack("hi", {
   "projects.summary.projectsBadge": "प्रोजेक्ट",
   "projects.status.active": "सक्रिय",
   "projects.status.archived": "आर्काइव",
-  "projects.status.paused": "रुका हुआ",
-  "projects.status.completed": "पूर्ण",
-  "projects.status.failed": "विफल",
   "projects.status.unknown": "अज्ञात",
   "projects.threadState.running": "चल रहा है",
   "projects.threadState.done": "हो गया",
@@ -908,9 +895,7 @@ registerPack("hi", {
   "logs.scope.tool": "टूल",
   "logs.scope.source": "स्रोत",
   "logs.clearScope": "स्कोप साफ करें",
-  "logs.serverLevel": "सर्वर स्तर:",
   "logs.entryCount": "{count} प्रविष्टियां",
-  "logs.pausedBadge": "● रुका हुआ",
   "logs.empty": "लॉग प्रविष्टियों की प्रतीक्षा है…",
   "logs.loadOlder": "पुराने लॉग लोड करें",
   "logs.retentionLimitReached":
@@ -1003,13 +988,7 @@ registerPack("hi", {
   "extensions.accountVendorDenied": "प्राधिकरण अस्वीकार कर दिया गया — फिर से प्रयास करने के लिए दोबारा कनेक्ट करें।",
   "extensions.reconnectExpired": "फिर से कनेक्ट करें",
   "extensions.state.active": "सक्रिय",
-  "extensions.state.configured": "कॉन्फ़िगर किया गया",
-  "extensions.state.disabled": "अक्षम",
-  "extensions.state.unsupported": "असमर्थित",
-  "extensions.state.auth_required": "प्रमाणीकरण आवश्यक",
   "extensions.state.setup_needed": "सेटअप आवश्यक",
-  "extensions.state.failed": "विफल",
-  "extensions.state.installed": "स्थापित",
   "extensions.state.available": "उपलब्ध",
   "extensions.loadFailed": "सेटअप लोड करने में विफल:",
   "extensions.noConfigRequired": "इस एक्सटेंशन के लिए किसी कॉन्फ़िगरेशन की आवश्यकता नहीं है।",

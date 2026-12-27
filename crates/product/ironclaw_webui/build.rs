@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if webui_enabled {
         let dist_dir = build_frontend_dist(&manifest_dir, &generated_dist_dir)?;
         validate_frontend_dist(&dist_dir);
-        collect(&dist_dir, &dist_dir, "", &mut entries)?;
+        collect(&dist_dir, &dist_dir, &mut entries)?;
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -381,12 +381,7 @@ fn render_command<S: AsRef<str>>(command: &str, args: &[S]) -> String {
         .join(" ")
 }
 
-fn collect(
-    root: &Path,
-    dir: &Path,
-    url_prefix: &str,
-    out: &mut Vec<(String, PathBuf)>,
-) -> std::io::Result<()> {
+fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
     let read_dir = fs::read_dir(dir)?;
     for entry in read_dir {
         let entry = entry?;
@@ -396,7 +391,7 @@ fn collect(
             if path.file_name().and_then(|name| name.to_str()) == Some(".vite") {
                 continue;
             }
-            collect(root, &path, url_prefix, out)?;
+            collect(root, &path, out)?;
         } else if file_type.is_file() {
             let rel = path.strip_prefix(root).expect("strip prefix"); // safety: build script — strip_prefix only fails on a logic bug
             // Force forward slashes in the URL key even on Windows hosts.
@@ -405,11 +400,6 @@ fn collect(
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join("/");
-            let url = if url_prefix.is_empty() {
-                url
-            } else {
-                format!("{url_prefix}/{url}")
-            };
             out.push((url, path));
         }
     }

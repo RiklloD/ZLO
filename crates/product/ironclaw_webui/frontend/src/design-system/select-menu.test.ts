@@ -4,10 +4,6 @@ import { test } from "vitest";
 import { runVmModuleForTest } from "../test-support/vm-module-harness";
 import type { DynamicTestValue } from "../test-support/dynamic-test-types";
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function cn(...classes) {
   return classes.flat().filter(Boolean).join(" ");
 }
@@ -195,7 +191,6 @@ function createHarness() {
         if (state.listeners[type] === listener) delete state.listeners[type];
       },
     },
-    html,
     cn,
     Icon,
   };

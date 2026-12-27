@@ -151,7 +151,7 @@ pub(super) async fn extension_oauth_start_handler(
     Extension(caller): Extension<ProductSurfaceCaller>,
     Path(package_id): Path<String>,
     Json(request): Json<ExtensionOAuthStartRequest>,
-) -> Result<Json<ProductOAuthStartResponse>, ProductAuthRouteFailure> {
+) -> Result<Json<OAuthStartResponse>, ProductAuthRouteFailure> {
     let requester_extension =
         ExtensionId::new(package_id).map_err(|_| ProductAuthRouteFailure::invalid_request())?;
     // Fail closed before any flow work: an extension absent from the
@@ -232,7 +232,7 @@ pub(super) async fn extension_oauth_start_handler(
     // `start_setup_oauth_flow` is the source of truth across restarts.
     state.store_pkce_verifier(flow.id, prepared.pkce_verifier.clone(), flow.expires_at)?;
 
-    let response = ProductOAuthStartResponse {
+    let response = OAuthStartResponse {
         flow_id: flow.id,
         status: flow.status,
         provider,
@@ -472,8 +472,8 @@ async fn vendor_oauth_callback_attempt(
             },
             None,
         )
-        .await;
-        return oauth_callback_route_result_response(headers, response);
+        .await?;
+        return Ok(oauth_callback_response(headers, response));
     }
 
     let Some(code) = query.code.as_ref() else {
@@ -571,15 +571,8 @@ async fn complete_oauth_callback_resilient(
     }
 }
 
-// Formats the success shape only; `Err` propagates so the handler wrapper
+// Formats the success shape only; callers propagate `Err` so the handler wrapper
 // renders the (signal-emitting, flow-id-aware) failure page for browser popups.
-fn oauth_callback_route_result_response(
-    headers: &HeaderMap,
-    response: Result<RebornOAuthCallbackResponse, ProductAuthRouteFailure>,
-) -> Result<Response, ProductAuthRouteFailure> {
-    response.map(|response| oauth_callback_response(headers, response))
-}
-
 fn oauth_callback_response(headers: &HeaderMap, response: RebornOAuthCallbackResponse) -> Response {
     if wants_oauth_callback_html(headers) {
         return oauth_callback_completion_html(&response);

@@ -119,11 +119,7 @@ ironclaw_turns = { path = "../../kernel/ironclaw_turns" }
 # Generate test RSA keypairs at test time so the OIDC e2e test can
 # mint real signed JWTs without relying on a checked-in private key.
 rsa = { version = "0.9", features = ["sha2"] }
-rand = { workspace = true }
 rand_core = { version = "0.6", features = ["getrandom"] }
-base64 = { workspace = true }
-reqwest = { workspace = true, features = ["json", "rustls"] }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "time", "io-util", "sync", "test-util"] }
 
 # Deliberately opts out of `[workspace.lints]` due to rustc `unreachable_pub`
