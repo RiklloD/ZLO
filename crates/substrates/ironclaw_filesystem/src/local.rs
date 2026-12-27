@@ -19,6 +19,21 @@ use crate::{
 
 static LOCAL_WRITE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Build a `std::fs::OpenOptions` hardened against symlink TOCTOU
+/// races on Unix. Adds `O_NOFOLLOW` so the final path component cannot
+/// be a symlink — a symlink swapped in between `ensure_contained` and
+/// `open()` fails with `ELOOP` instead of being followed outside the
+/// mount. On non-Unix platforms this is a no-op.
+fn hardened_open_options() -> std::fs::OpenOptions {
+    let mut opts = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts
+}
+
 /// The on-disk `RootFilesystem` backend, mounted into the virtual namespace.
 ///
 /// The name states the **storage medium** — disk, a peer of `InMemoryBackend`,
@@ -466,9 +481,16 @@ impl RootFilesystem for DiskFilesystem {
         let resolved = self
             .resolve_existing(path, FilesystemOperation::ReadFile)
             .await?;
-        tokio::fs::read(resolved)
+        let std_file = hardened_open_options()
+            .read(true)
+            .open(&resolved)
+            .map_err(|error| io_error(path.clone(), FilesystemOperation::ReadFile, error))?;
+        let mut file = tokio::fs::File::from_std(std_file);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
             .await
-            .map_err(|error| io_error(path.clone(), FilesystemOperation::ReadFile, error))
+            .map_err(|error| io_error(path.clone(), FilesystemOperation::ReadFile, error))?;
+        Ok(bytes)
     }
 
     async fn read_file_bounded(
@@ -479,9 +501,11 @@ impl RootFilesystem for DiskFilesystem {
         let resolved = self
             .resolve_existing(path, FilesystemOperation::ReadFile)
             .await?;
-        let file = tokio::fs::File::open(&resolved)
-            .await
+        let std_file = hardened_open_options()
+            .read(true)
+            .open(&resolved)
             .map_err(|error| io_error(path.clone(), FilesystemOperation::ReadFile, error))?;
+        let file = tokio::fs::File::from_std(std_file);
         let metadata = file
             .metadata()
             .await
@@ -517,13 +541,12 @@ impl RootFilesystem for DiskFilesystem {
         let resolved = self
             .resolve_for_write(path, FilesystemOperation::AppendFile)
             .await?;
-        let mut file = tokio::fs::OpenOptions::new()
+        let std_file = hardened_open_options()
             .create(true)
             .append(true)
-            .write(true)
             .open(resolved)
-            .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::AppendFile, error))?;
+        let mut file = tokio::fs::File::from_std(std_file);
         file.write_all(bytes)
             .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::AppendFile, error))?;
@@ -739,12 +762,12 @@ async fn atomic_write_file(
             path: virtual_path.clone(),
         })?;
     let temp = unique_temp_path(virtual_path, parent, target)?;
-    let mut file = tokio::fs::OpenOptions::new()
+    let std_file = hardened_open_options()
         .write(true)
         .create_new(true)
         .open(&temp)
-        .await
         .map_err(|error| io_error(virtual_path.clone(), FilesystemOperation::WriteFile, error))?;
+    let mut file = tokio::fs::File::from_std(std_file);
     file.write_all(bytes)
         .await
         .map_err(|error| io_error(virtual_path.clone(), FilesystemOperation::WriteFile, error))?;
@@ -999,11 +1022,10 @@ async fn materialize_local_atomic_subtree(
                 error,
             )
         })?;
-        let mut file = tokio::fs::OpenOptions::new()
+        let std_file = hardened_open_options()
             .write(true)
             .create_new(true)
             .open(&target)
-            .await
             .map_err(|error| {
                 io_error(
                     item.path.clone(),
@@ -1011,6 +1033,7 @@ async fn materialize_local_atomic_subtree(
                     error,
                 )
             })?;
+        let mut file = tokio::fs::File::from_std(std_file);
         file.write_all(&item.entry.body).await.map_err(|error| {
             io_error(
                 item.path.clone(),
@@ -1475,5 +1498,45 @@ mod tests {
             "expected SymlinkEscape, got: {error:?}"
         );
         assert!(!leaf_b.join("planted.txt").exists());
+    }
+
+    /// O_NOFOLLOW regression test: on Unix, the hardened open options
+    /// must refuse to open a symlink at the final path component.
+    /// This verifies the `O_NOFOLLOW` flag is correctly set, which
+    /// closes the TOCTOU window between `ensure_contained` (canonicalize
+    /// and check) and `open()`. If an attacker swaps a symlink in at the
+    /// canonical path between those two syscalls, the open fails with
+    /// `ELOOP` instead of following the symlink outside the mount.
+    #[cfg(unix)]
+    #[test]
+    fn hardened_open_options_refuses_symlink() {
+        let storage = tempdir().unwrap();
+        let host_root = storage.path();
+
+        // Create a real file and a symlink pointing to it.
+        let real_file = host_root.join("real.txt");
+        std::fs::write(&real_file, b"secret").unwrap();
+        let symlink = host_root.join("link.txt");
+        std::os::unix::fs::symlink("real.txt", &symlink).unwrap();
+
+        // Opening the symlink with hardened options must fail with ELOOP.
+        let result = hardened_open_options().read(true).open(&symlink);
+        assert!(
+            result.is_err(),
+            "hardened_open_options must refuse to open a symlink, got: {result:?}"
+        );
+        let err = result.unwrap_err();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(libc::ELOOP),
+            "expected ELOOP error, got: {err:?}"
+        );
+
+        // Opening the real file directly must succeed.
+        let result = hardened_open_options().read(true).open(&real_file);
+        assert!(
+            result.is_ok(),
+            "hardened_open_options must allow opening a regular file, got: {result:?}"
+        );
     }
 }

@@ -24,7 +24,9 @@
 //! surfaces to keep host auth host-owned and route/body/CORS security
 //! in gateway-owned code; the Reborn binary owns this stack itself.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use crate::webui_v2::{
     DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER, StaticRouterConfig, StaticRouterConfigError,
@@ -38,7 +40,7 @@ use axum::{
     http::{HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
 use ironclaw_host_api::ingress::IngressRouteDescriptor;
@@ -48,6 +50,8 @@ use ironclaw_host_ingress::{
 use ironclaw_product_contracts::environment_access::DeviceId;
 use ironclaw_product_contracts::product_wire::RebornOperatorStatusResponse;
 use ironclaw_product_contracts::surface::ProductSurface;
+use parking_lot::RwLock;
+use rand::RngExt as _;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::{AllowHeaders, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
@@ -63,6 +67,101 @@ use ironclaw_host_api::product_adapter::auth::{
 };
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde::Serialize;
+
+/// TTL for a minted SSE ticket. Short enough that a leaked URL is useless
+/// after 30 seconds; long enough for the browser to connect.
+const SSE_TICKET_TTL: Duration = Duration::from_secs(30);
+
+/// Maximum number of live SSE tickets held in memory. When the cap is
+/// reached, expired tickets are swept first; if still full, the oldest
+/// ticket is evicted.
+const MAX_SSE_TICKETS: usize = 4096;
+
+/// A minted SSE ticket bound to an authenticated user.
+#[derive(Debug, Clone)]
+struct SseTicket {
+    user_id: UserId,
+    capabilities: WebUiV2Capabilities,
+    device_id: Option<DeviceId>,
+    device_grant: Option<ironclaw_product_contracts::environment_access::DeviceGrant>,
+    expires_at: SystemTime,
+}
+
+/// Bounded in-memory store for short-lived, single-use SSE tickets.
+///
+/// Tickets are minted by an authenticated `POST /api/webchat/v2/sse-ticket`
+/// call and consumed exactly once by the SSE stream endpoint via `?ticket=`.
+/// This keeps the long-lived bearer token out of browser URLs and logs.
+#[derive(Clone)]
+pub struct SseTicketStore {
+    tickets: Arc<RwLock<HashMap<String, SseTicket>>>,
+}
+
+impl Default for SseTicketStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SseTicketStore {
+    pub fn new() -> Self {
+        Self {
+            tickets: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Mint a new single-use ticket for the authenticated caller.
+    pub fn mint(&self, auth: &WebuiAuthentication) -> String {
+        let mut bytes = [0u8; 32];
+        rand::rng().fill(&mut bytes);
+        let ticket = hex::encode(bytes);
+        let expires_at = SystemTime::now() + SSE_TICKET_TTL;
+        let entry = SseTicket {
+            user_id: auth.user_id.clone(),
+            capabilities: auth.capabilities,
+            device_id: auth.device_id.clone(),
+            device_grant: auth.device_grant.clone(),
+            expires_at,
+        };
+        let mut guard = self.tickets.write();
+        let now = SystemTime::now();
+        // Sweep expired entries before enforcing the cap.
+        if guard.len() >= MAX_SSE_TICKETS {
+            guard.retain(|_, t| t.expires_at > now);
+            // Still at cap with all-live entries: evict the one expiring soonest.
+            if guard.len() >= MAX_SSE_TICKETS
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, t)| t.expires_at)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(ticket.clone(), entry);
+        ticket
+    }
+
+    /// Consume a ticket exactly once. Returns the bound authentication on
+    /// success; `None` for unknown, expired, or already-used tickets.
+    pub fn consume(&self, ticket: &str) -> Option<WebuiAuthentication> {
+        let mut guard = self.tickets.write();
+        let now = SystemTime::now();
+        // Single-use: always remove on lookup attempt.
+        let entry = guard.remove(ticket)?;
+        if entry.expires_at <= now {
+            return None;
+        }
+        let mut auth = WebuiAuthentication::new(entry.user_id, entry.capabilities);
+        if let Some(device_id) = entry.device_id {
+            auth = auth.with_device(device_id);
+        }
+        if let Some(grant) = entry.device_grant {
+            auth = auth.with_device_grant(grant);
+        }
+        Some(auth)
+    }
+}
 
 /// Default per-request body limit (14 MiB) — sized to cover ~10 MiB of
 /// decoded attachments plus base64/JSON overhead. Mirrors the existing
@@ -665,6 +764,7 @@ pub fn webui_v2_app_with_lifecycle(
         default_project_id: config.default_project_id.clone(),
         authenticator: config.authenticator.clone(),
         operator_routes,
+        sse_tickets: SseTicketStore::new(),
     };
 
     // Inner: the v2 route surface, retagged to `Router<()>` so it can
@@ -683,7 +783,13 @@ pub fn webui_v2_app_with_lifecycle(
         .with_admin_thread_scrape_enabled(admin_thread_scrape_enabled);
     let v2_inner: Router<()> = webui_v2_router_with_options(v2_state, route_options).with_state(());
 
-    let mut protected_inner = Router::new().merge(v2_inner);
+    let mut protected_inner = Router::new()
+        .merge(v2_inner)
+        // POST /api/webchat/v2/sse-ticket — authenticated minting of a
+        // short-lived, single-use ticket for the SSE stream endpoint.
+        // The auth middleware runs first (via route_layer below) and
+        // inserts the authenticated caller + ticket store as extensions.
+        .route("/api/webchat/v2/sse-ticket", post(sse_ticket_handler));
     for mount in protected_mounts {
         protected_inner = protected_inner.merge(mount.router);
     }
@@ -821,6 +927,7 @@ struct AuthLayerState {
     default_project_id: Option<ProjectId>,
     authenticator: Arc<dyn WebuiAuthenticator>,
     operator_routes: OperatorWebuiConfigRouteState,
+    sse_tickets: SseTicketStore,
 }
 
 /// This crate is the host transport that performs bearer/session authentication
@@ -837,18 +944,31 @@ struct AuthLayerState {
 /// vacuous — see `ironclaw_host_api::product_adapter::auth`.
 impl HostProtocolAuthenticator for AuthLayerState {}
 
-/// Resolve `Authorization: Bearer <token>` for any v2 route, OR the
-/// `?token=…` query parameter only on the v2 SSE stream endpoint
-/// (mirrors the browser's `EventSource` limitation — it cannot set
-/// custom headers). On success, insert a [`ProductSurfaceCaller`]
+/// Resolve authentication for any v2 route:
+/// - `Authorization: Bearer <token>` header (preferred, all routes)
+/// - `?ticket=<opaque>` query parameter (ONLY on SSE routes, single-use,
+///   short-lived — minted via `POST /api/webchat/v2/sse-ticket`)
+/// - `?token=<bearer>` query parameter (ONLY on SSE routes, legacy
+///   fallback for backward compatibility)
+///
+/// On success, insert a [`ProductSurfaceCaller`]
 /// extension built from the host-installation tenant + the
 /// authenticated user. On failure, return 401 before the v2 handler
 /// runs, or a retryable 503 when the bearer could not be checked.
 async fn authenticate_request(
     State(state): State<AuthLayerState>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
+    // First, check for a single-use SSE ticket on SSE routes.
+    if is_v2_sse_event_request(&request)
+        && let Some(ticket) = query_ticket(&request)
+        && let Some(auth) = state.sse_tickets.consume(&ticket)
+    {
+        return authenticate_and_continue(state, request, next, auth).await;
+    }
+    // If the ticket was invalid/expired/used, fall through to bearer.
+
     let token = match extract_bearer_token(&request) {
         Some(token) => token,
         None => return unauthorized(),
@@ -859,6 +979,18 @@ async fn authenticate_request(
         Ok(None) => return unauthorized(),
         Err(WebuiAuthUnavailable) => return authentication_unavailable(),
     };
+
+    authenticate_and_continue(state, request, next, auth).await
+}
+
+/// Shared continuation after authentication succeeds: operator checks,
+/// device scope checks, and extension stamping.
+async fn authenticate_and_continue(
+    state: AuthLayerState,
+    mut request: Request,
+    next: Next,
+    auth: WebuiAuthentication,
+) -> Response {
     if state
         .operator_routes
         .requires_operator_webui_config(&request)
@@ -901,6 +1033,9 @@ async fn authenticate_request(
     request
         .extensions_mut()
         .insert(crate::device_scopes::CallerGrant(auth.device_grant.clone()));
+    // Make the SSE ticket store available to the sse-ticket handler
+    // via request extensions.
+    request.extensions_mut().insert(state.sse_tickets.clone());
     {
         let scope = ironclaw_openai_compat::OpenAiCompatActorScope::new(
             state.tenant_id.clone(),
@@ -926,6 +1061,52 @@ async fn authenticate_request(
         request.extensions_mut().insert(caller);
     }
     next.run(request).await
+}
+
+#[derive(Serialize)]
+struct SseTicketResponse {
+    ticket: String,
+    expires_in_secs: u64,
+}
+
+/// `POST /api/webchat/v2/sse-ticket` — mint a short-lived, single-use
+/// ticket for the SSE stream endpoint. Requires a valid bearer token
+/// (set by the auth middleware); the ticket is bound to the
+/// authenticated user and can be used exactly once via `?ticket=` on
+/// the SSE route.
+async fn sse_ticket_handler(request: Request) -> Response {
+    // The auth middleware inserts these extensions before the handler
+    // runs. If any are missing, the request was not authenticated.
+    let tickets = request.extensions().get::<SseTicketStore>().cloned();
+    let caller = request.extensions().get::<ProductSurfaceCaller>();
+    let capabilities = request.extensions().get::<WebUiV2Capabilities>();
+    let device = request
+        .extensions()
+        .get::<crate::environment_access::AuthenticatedDevice>();
+    let grant = request
+        .extensions()
+        .get::<crate::device_scopes::CallerGrant>();
+
+    let (Some(tickets), Some(caller), Some(capabilities)) = (tickets, caller, capabilities) else {
+        return unauthorized();
+    };
+
+    let mut auth = WebuiAuthentication::new(caller.user_id.clone(), *capabilities);
+    if let Some(device) = device {
+        auth = auth.with_device(device.0.clone());
+    }
+    if let Some(grant) = grant
+        && let Some(g) = &grant.0
+    {
+        auth = auth.with_device_grant(g.clone());
+    }
+
+    let ticket = tickets.mint(&auth);
+    Json(SseTicketResponse {
+        ticket,
+        expires_in_secs: SSE_TICKET_TTL.as_secs(),
+    })
+    .into_response()
 }
 
 fn unauthorized() -> Response {
@@ -965,7 +1146,7 @@ fn extract_bearer_token(request: &Request) -> Option<String> {
         // boundary.
         return Some(text[7..].to_string());
     }
-    // `?token=` shim — only honored on the v2 SSE stream endpoint
+    // `?token=` legacy shim — only honored on the v2 SSE stream endpoint
     // because `EventSource` cannot set request headers. Mutations and
     // timeline reads stay bearer-only so a query-token leak in a
     // referer chain cannot authenticate a state change.
@@ -981,10 +1162,21 @@ fn extract_bearer_token(request: &Request) -> Option<String> {
     // The acceptance check is narrowed to GET on the exact
     // `…/threads/{id}/events` path by `is_v2_sse_event_request` so
     // the leak surface is one route, not the whole gateway.
+    //
+    // New clients should use `?ticket=` (minted via
+    // `POST /api/webchat/v2/sse-ticket`) instead, which is
+    // single-use and short-lived.
     if is_v2_sse_event_request(request) {
         return query_token(request);
     }
     None
+}
+
+/// Extract a `?ticket=` query parameter from the request. Only valid
+/// on SSE routes; the ticket is single-use and short-lived.
+fn query_ticket(request: &Request) -> Option<String> {
+    let query = request.uri().query()?;
+    url_query_value(query, "ticket")
 }
 
 /// Returns `true` if the request is `GET /api/webchat/v2/threads/{id}/events`
