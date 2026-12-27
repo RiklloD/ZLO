@@ -144,7 +144,8 @@ static int64_t judge_certificate(Wire *w, char *err, size_t cap) {
   DWORD e = verdict(w, cert, NULL);
   HCERTSTORE more = e && certificate_fault(e) == UNKNOWN_CA ? zlo_tls_test_anchors() : NULL;
   if (more) {
-    CERT_CHAIN_ENGINE_CONFIG own = {.cbSize = sizeof own, .hExclusiveRoot = more};
+    // As Windows 7 had it: Wine knows no longer one, and nothing after it is used.
+    CERT_CHAIN_ENGINE_CONFIG own = {.cbSize = offsetof(CERT_CHAIN_ENGINE_CONFIG, dwExclusiveFlags), .hExclusiveRoot = more};
     HCERTCHAINENGINE engine = NULL;
     if (CertCreateCertificateChainEngine(&own, &engine)) { e = verdict(w, cert, engine); CertFreeCertificateChainEngine(engine); }
     CertCloseStore(more, 0);

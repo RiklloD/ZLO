@@ -97,6 +97,14 @@ jobs:
         run: |
           $env:ZLO_KEEP_SNAP = "$env:RUNNER_TEMP\window.png"
           ./tools/ironclaw_blood/build-windows.ps1 -Stage "$env:RUNNER_TEMP\stage"
+      # Against real servers: a bad certificate is refused, a good one works.
+      - name: Check its TLS
+        shell: pwsh
+        working-directory: tools/ironclaw_blood
+        run: |
+          & "$env:USERPROFILE\.local\blood-0.0.23\bin\blood.exe" build zlo.probe.main -o build/zlo-probe.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python dev/tls-check
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
