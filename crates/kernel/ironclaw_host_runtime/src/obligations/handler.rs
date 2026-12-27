@@ -64,15 +64,6 @@ impl BuiltinObligationHandler {
         Self::default()
     }
 
-    pub fn with_audit_sink<T>(mut self, sink: Arc<T>) -> Self
-    where
-        T: AuditSink + 'static,
-    {
-        let sink: Arc<dyn AuditSink> = sink;
-        self.audit_sink = Some(sink);
-        self
-    }
-
     pub fn with_audit_sink_dyn(mut self, sink: Arc<dyn AuditSink>) -> Self {
         self.audit_sink = Some(sink);
         self
@@ -97,15 +88,6 @@ impl BuiltinObligationHandler {
         self
     }
 
-    pub fn with_secret_store<T>(mut self, store: Arc<T>) -> Self
-    where
-        T: SecretStorePort + 'static,
-    {
-        let store: Arc<dyn SecretStorePort> = store;
-        self.secret_store = Some(store);
-        self
-    }
-
     pub fn with_secret_store_dyn(mut self, store: Arc<dyn SecretStorePort>) -> Self {
         self.secret_store = Some(store);
         self
@@ -119,26 +101,8 @@ impl BuiltinObligationHandler {
         self
     }
 
-    pub fn with_resource_governor<T>(mut self, governor: Arc<T>) -> Self
-    where
-        T: ResourceGovernor + 'static,
-    {
-        let governor: Arc<dyn ResourceGovernor> = governor;
-        self.resource_governor = Some(governor);
-        self
-    }
-
     pub fn with_resource_governor_dyn(mut self, governor: Arc<dyn ResourceGovernor>) -> Self {
         self.resource_governor = Some(governor);
-        self
-    }
-
-    pub fn with_credential_account_resolver<T>(mut self, resolver: Arc<T>) -> Self
-    where
-        T: RuntimeCredentialAccountResolver + 'static,
-    {
-        let resolver: Arc<dyn RuntimeCredentialAccountResolver> = resolver;
-        self.credential_account_resolver = Some(resolver);
         self
     }
 
@@ -702,16 +666,10 @@ fn unsupported_completion_obligations(
 
 /// Whether the host can honour `obligation` at `phase`.
 ///
-/// One predicate, deliberately. This was two — `obligation_supported_before_dispatch`
-/// and `obligation_supported_after_dispatch` — with byte-identical bodies: every arm
-/// and every phase condition matched. The names asserted a pre-dispatch/post-dispatch
-/// distinction that the code never implemented, and the pair gates *admission* of
-/// `RedactOutput`, `EnforceOutputLimit` and `EnforceResourceCeiling`. A later edit to
-/// one copy would have left the other stage silently accepting an obligation it cannot
-/// honour, which is a fail-open. Collapsed rather than resynchronised: if a real
-/// pre/post difference is ever needed, reintroduce it as an explicit parameter here so
-/// the distinction lives in one place instead of in two bodies that must be kept equal
-/// by hand.
+/// One predicate, deliberately: it gates admission of `RedactOutput`,
+/// `EnforceOutputLimit` and `EnforceResourceCeiling`, and diverging per-stage copies
+/// would let one stage accept an obligation it cannot honour, which is a fail-open. A
+/// pre/post-dispatch difference must be an explicit parameter here.
 fn obligation_supported(phase: CapabilityObligationPhase, obligation: &Obligation) -> bool {
     match obligation {
         Obligation::AuditBefore

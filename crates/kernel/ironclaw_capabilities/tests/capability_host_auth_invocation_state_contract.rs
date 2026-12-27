@@ -145,15 +145,6 @@ impl CapabilityObligationHandler for AuthRequiredObligationHandler {
             credential_requirements: Vec::new(),
         })
     }
-
-    async fn prepare(
-        &self,
-        _request: CapabilityObligationRequest<'_>,
-    ) -> Result<CapabilityObligationOutcome, CapabilityObligationError> {
-        Err(CapabilityObligationError::AuthRequired {
-            credential_requirements: Vec::new(),
-        })
-    }
 }
 
 struct PostDispatchAuthRequiredObligationHandler;
@@ -165,13 +156,6 @@ impl CapabilityObligationHandler for PostDispatchAuthRequiredObligationHandler {
         _request: CapabilityObligationRequest<'_>,
     ) -> Result<(), CapabilityObligationError> {
         Ok(())
-    }
-
-    async fn prepare(
-        &self,
-        _request: CapabilityObligationRequest<'_>,
-    ) -> Result<CapabilityObligationOutcome, CapabilityObligationError> {
-        Ok(CapabilityObligationOutcome::default())
     }
 
     async fn complete_dispatch(

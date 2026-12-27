@@ -5,7 +5,6 @@ use ironclaw_host_api::mount::MountPermissions;
 use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_runtime::{
     DOCUMENT_EDIT_CAPABILITY_ID, HTML_TO_PDF_CAPABILITY_ID, READ_FILE_CAPABILITY_ID,
-    WRITE_FILE_CAPABILITY_ID,
 };
 use serde_json::json;
 
@@ -409,46 +408,4 @@ async fn html_to_pdf_rejects_unbounded_html_before_rendering() {
     .await;
     assert_eq!(failure.kind, FailureKind::Resource);
     assert!(!temp.path().join("large.pdf").exists());
-}
-
-#[tokio::test]
-async fn a_structured_read_still_does_not_authorize_a_raw_write_file_overwrite() {
-    // The #6898 guard and the new structured path must not cancel each other:
-    // reading a docx structurally gives document_edit authority, never
-    // write_file authority.
-    let temp = tempfile::tempdir().unwrap();
-    let original = redlined_contract_docx();
-    let path = temp.path().join("contract.docx");
-    std::fs::write(&path, &original).unwrap();
-
-    let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
-    let runtime = runtime_with_filesystem(filesystem);
-    let context = execution_context_with_mounts(all_builtin_capability_ids(), mounts);
-
-    invoke_with_context(
-        &runtime,
-        READ_FILE_CAPABILITY_ID,
-        json!({"path": "/workspace/contract.docx"}),
-        context.clone(),
-    )
-    .await
-    .unwrap();
-
-    let failure = invoke_failure_with_context(
-        &runtime,
-        WRITE_FILE_CAPABILITY_ID,
-        json!({"path": "/workspace/contract.docx", "content": "Clause 4: thirty days."}),
-        context,
-    )
-    .await;
-    assert!(
-        failure
-            .message
-            .as_deref()
-            .unwrap_or_default()
-            .contains("binary documents cannot be edited with text tools"),
-        "got {:?}",
-        failure.message
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), original);
 }

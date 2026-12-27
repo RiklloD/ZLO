@@ -430,14 +430,6 @@ impl PersistentApprovalPolicyStorePort for FailingPersistentApprovalPolicyStore 
     ) -> Result<PersistentApprovalPolicy, PersistentApprovalPolicyError> {
         Err(PersistentApprovalPolicyError::UnknownPolicy)
     }
-
-    async fn revoke_if_source_approval_request(
-        &self,
-        _key: &PersistentApprovalPolicyKey,
-        _source_approval_request_id: ApprovalRequestId,
-    ) -> Result<Option<PersistentApprovalPolicy>, PersistentApprovalPolicyError> {
-        Ok(None)
-    }
 }
 
 fn resolver_failure() -> ironclaw_assistant::ProductSurfaceFailure {

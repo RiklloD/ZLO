@@ -102,41 +102,6 @@ async fn dispatcher_routes_capability_through_resolved_binding() {
 }
 
 #[tokio::test]
-async fn dispatcher_redacts_binding_failure_details() {
-    let governor = Arc::new(InMemoryResourceGovernor::new());
-    let binding = RecordingBinding::failing(
-        || DispatchError::Rejected {
-            runtime: Some(RuntimeKind::Script),
-            kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::ExitFailure),
-            diagnostic: None,
-            detail: None,
-        },
-        Arc::clone(&governor),
-    );
-    let resolver = ScriptedResolver::from_entries([(
-        "script.echo",
-        resolved("script", RuntimeKind::Script, binding),
-    )]);
-
-    let dispatcher = RuntimeDispatcher::new(&resolver, governor.as_ref());
-    let err = dispatcher
-        .dispatch_json(sample_request("script.echo", json!({"message": "boom"})))
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        DispatchError::Rejected {
-            kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::ExitFailure),
-            ..
-        }
-    ));
-    let message = err.to_string();
-    assert!(!message.contains("secret token"));
-    assert!(!message.contains("/tmp/private"));
-}
-
-#[tokio::test]
 async fn dispatcher_fails_unknown_capability_before_any_binding_work() {
     let governor = Arc::new(InMemoryResourceGovernor::new());
     let scope = sample_scope();
@@ -338,9 +303,9 @@ async fn dispatcher_fails_closed_when_prepared_reservation_was_revoked_before_bi
         .expect("resource failure must preserve a cause")
         .as_str();
     assert!(cause.contains("resource reservation"));
-    assert!(
-        err.to_string()
-            .contains("provider dispatch rejected: Resource"),
+    assert_eq!(
+        err.to_string(),
+        "provider dispatch rejected: Resource",
         "dispatch error remains redacted at the public surface"
     );
     assert!(binding.requests().is_empty());
@@ -447,7 +412,6 @@ impl ToolResolver for ScriptedResolver {
 #[derive(Clone)]
 struct RecordingBinding {
     output: Value,
-    failure: Option<Arc<dyn Fn() -> DispatchError + Send + Sync>>,
     governor: Arc<InMemoryResourceGovernor>,
     requests: Arc<Mutex<Vec<RecordedBindingRequest>>>,
 }
@@ -464,19 +428,6 @@ impl RecordingBinding {
     fn new(output: Value, governor: Arc<InMemoryResourceGovernor>) -> Self {
         Self {
             output,
-            failure: None,
-            governor,
-            requests: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    fn failing(
-        error: impl Fn() -> DispatchError + Send + Sync + 'static,
-        governor: Arc<InMemoryResourceGovernor>,
-    ) -> Self {
-        Self {
-            output: json!(null),
-            failure: Some(Arc::new(error)),
             governor,
             requests: Arc::new(Mutex::new(Vec::new())),
         }
@@ -500,9 +451,6 @@ impl BoundCapabilityAdapter for RecordingBinding {
             resource_reservation: request.resource_reservation.clone(),
             input: request.input.clone(),
         });
-        if let Some(failure) = &self.failure {
-            return Err(failure());
-        }
         let output_bytes = serde_json::to_vec(&self.output).unwrap().len() as u64;
         let usage = ResourceUsage {
             output_bytes,

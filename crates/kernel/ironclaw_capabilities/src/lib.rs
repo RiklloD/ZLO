@@ -12,7 +12,6 @@ mod host;
 mod obligations;
 mod ports;
 mod process_authorization;
-mod registry;
 mod replay_payload;
 mod requests;
 mod trust;
@@ -41,7 +40,6 @@ pub use process_authorization::{
     ProcessAuthorizationRemintError, ProcessAuthorizationRemintPort,
     process_authorization_remint_port,
 };
-pub use registry::{CapabilityDispatchRegistry, CapabilityRegistrationError};
 pub use replay_payload::{
     ReplayPayload, ReplayPayloadStore, ReplayPayloadStoreError, ReplayPayloadStorePort,
 };

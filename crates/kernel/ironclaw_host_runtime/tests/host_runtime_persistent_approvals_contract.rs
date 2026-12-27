@@ -26,10 +26,7 @@ use ironclaw_host_api::{
     capability::{CapabilitySet, EffectKind, GrantConstraints},
     dispatch::CapabilityDispatchResult,
     host_port::HostPortCatalog,
-    ids::{
-        ApprovalRequestId, CapabilityId, ExtensionId, PackageId, ResourceReservationId, RunId,
-        ThreadId, UserId,
-    },
+    ids::{CapabilityId, ExtensionId, PackageId, ResourceReservationId, RunId, ThreadId, UserId},
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
     resource::{
@@ -881,14 +878,6 @@ impl PersistentApprovalPolicyStorePort for FailingLookupPersistentApprovalPolicy
         _key: &PersistentApprovalPolicyKey,
     ) -> Result<PersistentApprovalPolicy, PersistentApprovalPolicyError> {
         Err(PersistentApprovalPolicyError::UnknownPolicy)
-    }
-
-    async fn revoke_if_source_approval_request(
-        &self,
-        _key: &PersistentApprovalPolicyKey,
-        _source_approval_request_id: ApprovalRequestId,
-    ) -> Result<Option<PersistentApprovalPolicy>, PersistentApprovalPolicyError> {
-        Ok(None)
     }
 }
 

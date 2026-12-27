@@ -213,15 +213,6 @@ pub trait PersistentApprovalPolicyStorePort: Send + Sync {
         &self,
         key: &PersistentApprovalPolicyKey,
     ) -> Result<PersistentApprovalPolicy, PersistentApprovalPolicyError>;
-
-    /// Revokes only when the current policy came from the provided approval
-    /// request. Returns `Ok(None)` when the policy is absent or has a different
-    /// source request.
-    async fn revoke_if_source_approval_request(
-        &self,
-        key: &PersistentApprovalPolicyKey,
-        source_approval_request_id: ApprovalRequestId,
-    ) -> Result<Option<PersistentApprovalPolicy>, PersistentApprovalPolicyError>;
 }
 
 pub struct PersistentApprovalPolicyStore<F>
@@ -367,37 +358,6 @@ where
                 .await
             {
                 Ok(()) => return Ok(policy),
-                Err(PersistentApprovalPolicyError::CasConflict) => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        Err(PersistentApprovalPolicyError::CasConflict)
-    }
-
-    async fn revoke_if_source_approval_request(
-        &self,
-        key: &PersistentApprovalPolicyKey,
-        source_approval_request_id: ApprovalRequestId,
-    ) -> Result<Option<PersistentApprovalPolicy>, PersistentApprovalPolicyError> {
-        let scope = resource_scope_for_policy_key(key);
-        let path = self.cached_policy_path(key)?;
-        let lock = self.records.mutation_lock(key);
-        let _guard = lock.lock().await;
-        for _ in 0..POLICY_CAS_RETRY_ATTEMPTS {
-            let Some((mut policy, version)) = self.lookup_versioned(key).await? else {
-                return Ok(None);
-            };
-            if policy.source_approval_request_id != Some(source_approval_request_id) {
-                return Ok(None);
-            }
-            let now = Utc::now();
-            policy.revoked_at = Some(now);
-            policy.updated_at = now;
-            match self
-                .write_policy_raw(&scope, &path, &policy, CasExpectation::Version(version))
-                .await
-            {
-                Ok(()) => return Ok(Some(policy)),
                 Err(PersistentApprovalPolicyError::CasConflict) => continue,
                 Err(error) => return Err(error),
             }
@@ -584,9 +544,6 @@ mod tests {
 
     use super::*;
 
-    // The single production store, exercised over the in-memory filesystem
-    // backend — the seam that replaced the deleted
-    // `InMemoryPersistentApprovalPolicyStore`.
     fn memory_store() -> PersistentApprovalPolicyStore<InMemoryBackend> {
         PersistentApprovalPolicyStore::new(scoped_fs(
             Arc::new(InMemoryBackend::new()),
@@ -734,78 +691,6 @@ mod tests {
             .expect("allow second policy");
 
         assert!(store.records.mutation_lock_count() <= 1);
-    }
-
-    #[tokio::test]
-    async fn revoke_if_source_approval_request_preserves_newer_policy() {
-        let store = memory_store();
-        let scope = scope(None, Some("thread-a"));
-        let key = key_for(&scope);
-        let first_source = ApprovalRequestId::new();
-        let second_source = ApprovalRequestId::new();
-
-        let mut first = input(scope.clone());
-        first.source_approval_request_id = Some(first_source);
-        store.allow(first).await.expect("allow first policy");
-        let mut second = input(scope);
-        second.source_approval_request_id = Some(second_source);
-        store.allow(second).await.expect("allow second policy");
-
-        let revoked = store
-            .revoke_if_source_approval_request(&key, first_source)
-            .await
-            .expect("conditional revoke");
-
-        assert!(revoked.is_none());
-        let current = store.lookup(&key).await.expect("lookup").expect("policy");
-        assert_eq!(current.source_approval_request_id, Some(second_source));
-        assert!(current.active_grant().is_some());
-    }
-
-    #[tokio::test]
-    async fn revoke_if_source_approval_request_returns_none_for_absent_policy() {
-        let scope = scope(None, Some("thread-a"));
-        let key = key_for(&scope);
-        let source = ApprovalRequestId::new();
-
-        let store = memory_store();
-        assert!(
-            store
-                .revoke_if_source_approval_request(&key, source)
-                .await
-                .expect("conditional revoke")
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn filesystem_revoke_if_source_approval_request_revokes_matching_source() {
-        let backend = Arc::new(InMemoryBackend::new());
-        let scoped = scoped_fs(backend, "tenant-a", "alice");
-        let store = PersistentApprovalPolicyStore::new(scoped);
-        let scope = scope(None, Some("thread-a"));
-        let key = key_for(&scope);
-        let source = ApprovalRequestId::new();
-        let mut input = input(scope);
-        input.source_approval_request_id = Some(source);
-
-        store.allow(input).await.expect("allow policy");
-        let revoked = store
-            .revoke_if_source_approval_request(&key, source)
-            .await
-            .expect("conditional revoke")
-            .expect("revoked policy");
-
-        assert!(revoked.active_grant().is_none());
-        assert!(
-            store
-                .lookup(&key)
-                .await
-                .expect("lookup revoked policy")
-                .expect("policy")
-                .active_grant()
-                .is_none()
-        );
     }
 
     #[test]

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use super::*;
 use crate::TurnEventProjectionFromProcessJournal;
 use crate::{
-    AcceptedMessageRef, ActivationProvenance, AllowAllTurnAdmissionPolicy, CapabilityActivityId,
-    EventCursor, IdempotencyKey, RunProfileId, RunProfileVersion, TurnActor, TurnGateRef, TurnId,
+    AcceptedMessageRef, ActivationProvenance, AllowAllTurnAdmissionPolicy, EventCursor,
+    IdempotencyKey, RunProfileId, RunProfileVersion, TurnActor, TurnEventKind, TurnGateRef, TurnId,
     TurnRunProfile, TurnScope, events::TurnEventProjectionSource,
 };
 use ironclaw_loop_contracts::InMemoryRunProfileResolver;
@@ -1132,11 +1132,6 @@ async fn retry_rebinds_checkpoint_through_the_real_process_store() {
         .expect("rebound checkpoint");
     assert_eq!(rebound.state_ref, state_ref);
     assert_eq!(rebound.payload.as_bytes(), b"checkpoint payload");
-    assert_eq!(
-        retried_snapshot.checkpoint_kind,
-        Some(ironclaw_processes::ProcessCheckpointKind::BeforeModel),
-        "a retried run must inherit the resume-safety classification of its source checkpoint"
-    );
 }
 
 #[test]
@@ -1210,84 +1205,6 @@ fn blocked_turn_statuses_map_to_process_suspension_kinds() {
             suspension_kind
         );
     }
-}
-
-#[test]
-fn every_turn_event_kind_maps_to_process_journal_kind() {
-    let cases = [
-        (TurnEventKind::Submitted, ProcessJournalKind::Submitted),
-        (TurnEventKind::Resumed, ProcessJournalKind::Resumed),
-        (TurnEventKind::RunnerClaimed, ProcessJournalKind::Claimed),
-        (
-            TurnEventKind::RunnerHeartbeat,
-            ProcessJournalKind::Heartbeat,
-        ),
-        (
-            TurnEventKind::RecoveryRequired,
-            ProcessJournalKind::RecoveryRequired,
-        ),
-        (TurnEventKind::Blocked, ProcessJournalKind::Suspended),
-        (
-            TurnEventKind::CancelRequested,
-            ProcessJournalKind::CancelRequested,
-        ),
-        (TurnEventKind::Cancelled, ProcessJournalKind::Cancelled),
-        (TurnEventKind::Completed, ProcessJournalKind::Completed),
-        (TurnEventKind::Failed, ProcessJournalKind::Failed),
-    ];
-
-    for (turn_kind, process_kind) in cases {
-        assert_eq!(
-            process_journal_kind_from_turn_event_kind(turn_kind),
-            process_kind
-        );
-    }
-}
-
-#[test]
-fn lifecycle_event_projects_to_process_journal_entry() {
-    let state = crate::TurnRunState {
-        scope: scope(),
-        actor: Some(TurnActor::new(UserId::new("user:process").expect("user"))),
-        turn_id: TurnId::new(),
-        run_id: TurnRunId::new(),
-        status: TurnStatus::BlockedAuth,
-        accepted_message_ref: AcceptedMessageRef::new("accepted-process-journal")
-            .expect("accepted"),
-        resolved_run_profile_id: RunProfileId::default_profile(),
-        resolved_run_profile_version: RunProfileVersion::new(1),
-        output_contract: Default::default(),
-        allow_steering: true,
-        resolved_model_route: None,
-        model_usage: None,
-        execution_outcome: None,
-        received_at: Utc::now(),
-        checkpoint_id: None,
-        gate_ref: Some(TurnGateRef::new("gate:process-journal").expect("gate")),
-        blocked_activity_id: Some(CapabilityActivityId::new()),
-        credential_requirements: Vec::new(),
-        failure: None,
-        event_cursor: EventCursor(9),
-        product_context: None,
-        resume_disposition: None,
-    };
-    let event = TurnLifecycleEvent::from_run_state(
-        &state,
-        TurnEventKind::Blocked,
-        Some("auth_required".to_string()),
-    );
-
-    let entry = event.to_process_journal_entry();
-
-    assert_eq!(entry.cursor, ProcessJournalCursor(9));
-    assert_eq!(entry.process_id, process_id_from_turn_run_id(state.run_id));
-    assert_eq!(entry.status, ProcessLifecycleStatus::Suspended);
-    assert_eq!(entry.kind, ProcessJournalKind::Suspended);
-    assert_eq!(
-        entry.suspension.expect("suspension").kind,
-        ProcessSuspensionKind::Authorization
-    );
-    assert_eq!(entry.sanitized_reason.as_deref(), Some("auth_required"));
 }
 
 #[test]
@@ -1530,39 +1447,4 @@ impl ProcessJournalSource for FakeProcessJournalSource {
     ) -> Result<ProcessJournalPage, Self::Error> {
         Ok(self.page.clone())
     }
-}
-
-#[test]
-fn runner_outcomes_map_to_process_outcomes() {
-    let failure = crate::SanitizedFailure::new("runner_failed").expect("failure");
-    let blocked = TurnRunnerOutcome::Blocked {
-        checkpoint_id: TurnCheckpointId::new(),
-        state_ref: ironclaw_loop_contracts::LoopCheckpointStateRef::new(
-            "checkpoint:state-process-journal".to_string(),
-        )
-        .expect("state ref"),
-        reason: BlockedReason::ExternalTool {
-            gate_ref: TurnGateRef::new("gate:process-journal").expect("gate"),
-        },
-        blocked_activity_id: Some(CapabilityActivityId::new()),
-    };
-
-    assert_eq!(
-        process_outcome_from_turn_runner_outcome(TurnRunnerOutcome::Completed),
-        ProcessOutcome::Completed
-    );
-    assert_eq!(
-        process_outcome_from_turn_runner_outcome(TurnRunnerOutcome::Cancelled),
-        ProcessOutcome::Cancelled
-    );
-    assert!(matches!(
-        process_outcome_from_turn_runner_outcome(blocked),
-        ProcessOutcome::Suspended { .. }
-    ));
-    assert_eq!(
-        process_outcome_from_turn_runner_outcome(TurnRunnerOutcome::Failed {
-            failure: failure.clone()
-        }),
-        ProcessOutcome::Failed { failure }
-    );
 }

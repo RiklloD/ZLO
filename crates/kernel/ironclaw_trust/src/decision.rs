@@ -191,10 +191,6 @@ impl AuthorityCeiling {
         }
     }
 
-    pub fn allows_effect(&self, effect: &EffectKind) -> bool {
-        self.allowed_effects.contains(effect)
-    }
-
     /// Returns true when `self` is a stricter ceiling than `previous`.
     ///
     /// This is the invalidation-relevant direction: grants issued under

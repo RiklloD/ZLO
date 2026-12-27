@@ -439,8 +439,7 @@ pub fn turn_error_from_process_journal_store_error(error: ProcessJournalStoreErr
         | ProcessJournalStoreError::Filesystem(_)
         | ProcessJournalStoreError::Serialization(_)
         | ProcessJournalStoreError::Deserialization(_)
-        | ProcessJournalStoreError::Observer(_)
-        | ProcessJournalStoreError::MigrationRequired => TurnError::Unavailable {
+        | ProcessJournalStoreError::Observer(_) => TurnError::Unavailable {
             reason: error.to_string(),
         },
     }

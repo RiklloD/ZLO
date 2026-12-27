@@ -179,31 +179,12 @@ impl AgentTurnSpawnTreeRuntimePort for LeaseRuntime {
         Ok((scope == &self.scope && run_id == self.run_id).then(|| self.record()))
     }
 
-    async fn reserve_tree_descendants(
-        &self,
-        _scope: &TurnScope,
-        _root_run_id: TurnRunId,
-        _delta: u32,
-        _cap: u32,
-    ) -> Result<ironclaw_turns::SpawnTreeReservation, TurnError> {
-        unreachable!("coordinator test runtime does not reserve descendants")
-    }
-
     async fn release_tree_descendants(
         &self,
         _scope: &TurnScope,
         _root_run_id: TurnRunId,
         _delta: u32,
         _idempotency_key: TurnRunId,
-    ) -> Result<(), TurnError> {
-        Ok(())
-    }
-
-    async fn prune_released_child(
-        &self,
-        _scope: &TurnScope,
-        _root_run_id: TurnRunId,
-        _child_run_id: TurnRunId,
     ) -> Result<(), TurnError> {
         Ok(())
     }

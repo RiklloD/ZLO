@@ -164,15 +164,6 @@ impl ExternalToolCatalog for AskUserToolCatalog {
         self.inner.call_id_for_input_ref(run_id, input_ref).await
     }
 
-    async fn submit_output(
-        &self,
-        run_id: TurnRunId,
-        call_id: String,
-        output: Value,
-    ) -> Result<(), ExternalToolCatalogError> {
-        self.inner.submit_output(run_id, call_id, output).await
-    }
-
     async fn submit_output_for_pending_call(
         &self,
         run_id: TurnRunId,
@@ -200,24 +191,6 @@ impl ExternalToolCatalog for AskUserToolCatalog {
         self.inner.output_for_input_ref(run_id, input_ref).await
     }
 
-    async fn take_output(
-        &self,
-        run_id: TurnRunId,
-        call_id: &str,
-    ) -> Result<Option<Value>, ExternalToolCatalogError> {
-        self.inner.take_output(run_id, call_id).await
-    }
-
-    async fn take_output_for_input_ref(
-        &self,
-        run_id: TurnRunId,
-        input_ref: &str,
-    ) -> Result<Option<Value>, ExternalToolCatalogError> {
-        self.inner
-            .take_output_for_input_ref(run_id, input_ref)
-            .await
-    }
-
     async fn complete_call_for_input_ref(
         &self,
         run_id: TurnRunId,
@@ -241,14 +214,6 @@ impl ExternalToolCatalog for AskUserToolCatalog {
         run_id: TurnRunId,
     ) -> Result<Vec<PendingExternalCall>, ExternalToolCatalogError> {
         self.inner.pending_calls(run_id).await
-    }
-
-    async fn clear_pending_call(
-        &self,
-        run_id: TurnRunId,
-        call_id: &str,
-    ) -> Result<(), ExternalToolCatalogError> {
-        self.inner.clear_pending_call(run_id, call_id).await
     }
 
     async fn clear(&self, run_id: TurnRunId) -> Result<(), ExternalToolCatalogError> {

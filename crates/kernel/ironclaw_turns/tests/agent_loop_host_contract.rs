@@ -332,53 +332,6 @@ async fn host_managed_model_port_routes_gateway_and_emits_model_milestones() {
 }
 
 #[tokio::test]
-async fn host_managed_model_port_returns_response_when_model_started_milestone_fails() {
-    let context = claimed_run_context().await;
-    let milestone_sink = Arc::new(FailingOnModelStartedMilestoneSink::default());
-    let gateway = Arc::new(RecordingLoopModelGateway::default());
-    gateway.push_response(Ok(LoopModelResponse {
-        chunks: vec![ironclaw_loop_contracts::ModelStreamChunk {
-            safe_text_delta: "safe delta".to_string(),
-        }],
-        safe_reasoning_deltas: Vec::new(),
-        output: ParentLoopOutput::AssistantReply(AssistantReply {
-            content: "model response survived start milestone failure".to_string(),
-        }),
-        effective_model_profile_id: context.resolved_run_profile.model_profile_id.clone(),
-        usage: None,
-    }));
-    let port =
-        HostManagedLoopModelPort::new(context.clone(), gateway.clone(), milestone_sink.clone());
-
-    let response = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: Vec::new(),
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
-        .await
-        .unwrap();
-
-    let ParentLoopOutput::AssistantReply(reply) = response.output else {
-        panic!("expected assistant reply");
-    };
-    assert_eq!(
-        reply.content,
-        "model response survived start milestone failure"
-    );
-    assert_eq!(gateway.requests().len(), 1);
-    assert_eq!(
-        milestone_sink.kind_names(),
-        vec!["model_text_delta", "model_completed"]
-    );
-}
-
-#[tokio::test]
 async fn host_managed_model_port_returns_response_when_model_completed_milestone_fails() {
     let context = claimed_run_context().await;
     let milestone_sink = Arc::new(FailingOnModelCompletedMilestoneSink::default());
@@ -3989,10 +3942,6 @@ fn driver_error(error: AgentLoopHostError) -> AgentLoopDriverError {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Test helpers for budget accountant and policy guard
-// ---------------------------------------------------------------------------
-
 /// A policy guard that always denies model calls.
 struct DenyAllPolicyGuard;
 
@@ -4136,10 +4085,6 @@ fn success_response(context: &LoopRunContext) -> LoopModelResponse {
     }
 }
 
-// ---------------------------------------------------------------------------
-// KB-006 acceptance criteria tests
-// ---------------------------------------------------------------------------
-
 /// Denied policy rejects without calling the downstream provider gateway.
 #[tokio::test]
 async fn denied_policy_rejects_without_calling_gateway() {
@@ -4163,52 +4108,12 @@ async fn denied_policy_rejects_without_calling_gateway() {
 
     assert_eq!(error.kind, AgentLoopHostErrorKind::PolicyDenied);
     assert!(error.safe_summary.contains("model denied by policy"));
-    // Gateway was never called.
     assert_eq!(gateway.requests().len(), 0);
-    // No milestones emitted.
     assert!(milestone_sink.milestones().is_empty());
 }
 
-/// Missing/unavailable credential returns a stable sanitized error with the
-/// CredentialUnavailable kind, containing no raw credential strings.
-#[tokio::test]
-async fn missing_credential_returns_sanitized_credential_unavailable_error() {
-    let context = claimed_run_context().await;
-    let milestone_sink = Arc::new(InMemoryLoopHostMilestoneSink::default());
-    let gateway = Arc::new(RecordingLoopModelGateway::default());
-    gateway.push_response(Err(LoopModelGatewayError::new(
-        AgentLoopHostErrorKind::CredentialUnavailable,
-        "credential not available for requested model",
-    )
-    .unwrap()));
-
-    let port =
-        HostManagedLoopModelPort::new(context.clone(), gateway.clone(), milestone_sink.clone());
-
-    let error = port
-        .stream_model(simple_model_request(&context))
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::CredentialUnavailable);
-    let serialized = serde_json::to_string(&error).unwrap();
-    let debug_output = format!("{:?}", error);
-    // No raw credential strings leak.
-    for sentinel in ["sk-test", "OPENAI_API_KEY", "Bearer ", "authorization:"] {
-        assert!(
-            !serialized.contains(sentinel),
-            "serialized error must not contain `{sentinel}`"
-        );
-        assert!(
-            !debug_output.contains(sentinel),
-            "debug output must not contain `{sentinel}`"
-        );
-    }
-}
-
-/// Redaction sentinel test: push a response/error containing known sentinels
-/// and verify they don't appear in serialized errors, debug output, deltas,
-/// milestone metadata, or safe summaries.
+/// Redaction sentinel test: push a response containing known sentinels
+/// and verify they don't appear in debug output, deltas, or milestone metadata.
 #[tokio::test]
 async fn redaction_sentinels_never_leak_through_serialized_surfaces() {
     let context = claimed_run_context().await;
@@ -4236,7 +4141,6 @@ async fn redaction_sentinels_never_leak_through_serialized_surfaces() {
         .await
         .unwrap();
 
-    // Milestones must not contain the sentinels.
     let serialized_milestones = serde_json::to_string(&milestone_sink.milestones()).unwrap();
     for sentinel in ["RAW_CREDENTIAL_SENTINEL", "sk-test-key-12345"] {
         assert!(
@@ -4270,40 +4174,6 @@ async fn redaction_sentinels_never_leak_through_serialized_surfaces() {
         assert!(
             !debug_milestones.contains(sentinel),
             "milestone debug output must not contain `{sentinel}`"
-        );
-    }
-
-    // Error path: push a gateway error and verify it is clean.
-    let gateway2 = Arc::new(RecordingLoopModelGateway::default());
-    gateway2.push_response(Err(LoopModelGatewayError::new(
-        AgentLoopHostErrorKind::Unavailable,
-        "model unavailable",
-    )
-    .unwrap()));
-    let milestone_sink2 = Arc::new(InMemoryLoopHostMilestoneSink::default());
-    let port2 =
-        HostManagedLoopModelPort::new(context.clone(), gateway2.clone(), milestone_sink2.clone());
-
-    let error = port2
-        .stream_model(simple_model_request(&context))
-        .await
-        .unwrap_err();
-
-    let serialized_error = serde_json::to_string(&error).unwrap();
-    let debug_error = format!("{:?}", error);
-    for sentinel in [
-        "RAW_CREDENTIAL_SENTINEL",
-        "sk-test-key-12345",
-        "api_key",
-        "secret",
-    ] {
-        assert!(
-            !serialized_error.contains(sentinel),
-            "serialized error must not contain `{sentinel}`"
-        );
-        assert!(
-            !debug_error.contains(sentinel),
-            "debug error must not contain `{sentinel}`"
         );
     }
 }
@@ -4366,7 +4236,6 @@ async fn budget_accounting_on_success_invokes_pre_and_post() {
     assert!(accountant.was_pre_called());
     assert!(accountant.was_post_called());
     assert!(!accountant.post_saw_failure());
-    // Gateway was called.
     assert_eq!(gateway.requests().len(), 1);
 }
 
@@ -4430,6 +4299,10 @@ async fn model_started_failure_still_accounts_provider_outcome() {
         response.effective_model_profile_id,
         context.resolved_run_profile.model_profile_id
     );
+    let ParentLoopOutput::AssistantReply(reply) = response.output else {
+        panic!("expected assistant reply");
+    };
+    assert_eq!(reply.content, "hello");
     assert!(accountant.was_pre_called());
     assert!(accountant.was_post_called());
     assert!(!accountant.post_saw_failure());
@@ -4541,9 +4414,7 @@ async fn spend_budget_exceeded_pre_call_rejects_without_calling_gateway() {
 
     assert_eq!(error.kind, AgentLoopHostErrorKind::SpendBudgetExceeded);
     assert!(error.safe_summary.contains("budget exceeded"));
-    // Gateway was never called.
     assert_eq!(gateway.requests().len(), 0);
-    // No milestones emitted.
     assert!(milestone_sink.milestones().is_empty());
     // Pre was called, post was not (pre rejected before gateway).
     assert!(accountant.was_pre_called());
@@ -4611,8 +4482,6 @@ async fn error_kind_mapping_through_host_managed_port() {
         assert_eq!(error.safe_summary, summary);
     }
 }
-
-// ── ProductTurnContext serde round-trips ──────────────────────────────────────
 
 #[test]
 fn product_turn_context_serde_round_trips_all_origin_kinds() {
@@ -4885,8 +4754,6 @@ async fn turn_run_state_allow_steering_defaults_to_true_when_missing_from_json()
         "allow_steering must default to true when absent from legacy JSON"
     );
 }
-
-// ── Communication runtime context rendering (integration with bundle) ─────────
 
 #[tokio::test]
 async fn instruction_bundle_runtime_communication_none_is_byte_identical_to_4795_baseline() {

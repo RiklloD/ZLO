@@ -25,8 +25,8 @@ use ironclaw_host_api::{
 use ironclaw_processes::{
     ProcessError, ProcessJournalCommit, ProcessJournalCommitObserver, ProcessJournalKind,
     ProcessKind, ProcessRecord, ProcessRuntimePort, ProcessStart, ProcessSubmissionLifecycle,
-    capability_process_record, complete_capability_process, fail_capability_process,
-    process_record_from_snapshot, submit_capability_process,
+    capability_process_record, complete_capability_process, process_record_from_snapshot,
+    submit_capability_process,
 };
 use ironclaw_resources::{ResourceError, ResourceGovernor};
 
@@ -522,18 +522,6 @@ impl ProcessObligationLifecycleStore {
         Ok(record)
     }
 
-    pub async fn fail(
-        &self,
-        scope: &ResourceScope,
-        process_id: ProcessId,
-        error_kind: String,
-    ) -> Result<ProcessRecord, ProcessError> {
-        let record =
-            fail_capability_process(self.processes.as_ref(), scope, process_id, error_kind).await?;
-        self.cleanup_terminal(&record, false)?;
-        Ok(record)
-    }
-
     pub async fn kill(
         &self,
         scope: &ResourceScope,
@@ -562,22 +550,6 @@ impl ProcessObligationLifecycleStore {
         process_id: ProcessId,
     ) -> Result<Option<ProcessRecord>, ProcessError> {
         capability_process_record(self.processes.as_ref(), scope, process_id).await
-    }
-
-    pub async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessRecord>, ProcessError> {
-        self.processes
-            .process_snapshots(scope)
-            .await
-            .map_err(|error| ProcessError::InvalidStoredRecord {
-                reason: error.to_string(),
-            })?
-            .into_iter()
-            .filter(|snapshot| snapshot.process_kind == ProcessKind::CapabilityInvocation)
-            .map(process_record_from_snapshot)
-            .collect()
     }
 }
 

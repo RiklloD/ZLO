@@ -1213,20 +1213,8 @@ impl<S> ironclaw_turns::TurnCommittedEventObserver for AwaitEdgeResolver<S>
 where
     S: SessionThreadService + ?Sized,
 {
-    fn observes_state(&self, state: &ironclaw_turns::TurnRunState) -> bool {
-        state.status.is_terminal()
-    }
-
     fn observes_event(&self, event: &TurnLifecycleEvent) -> bool {
         event.status.is_terminal()
-    }
-
-    async fn observe_committed_state(
-        &self,
-        state: ironclaw_turns::TurnRunState,
-    ) -> Result<(), TurnError> {
-        let event = terminal_event_from_state(&state)?;
-        self.handle_child_terminal_inner(&event).await.map(|_| ())
     }
 
     async fn observe_committed_event(&self, event: TurnLifecycleEvent) -> Result<(), TurnError> {
@@ -1305,43 +1293,6 @@ fn parent_result_summary(
     };
     summary = sanitize_tool_result_summary(summary);
     ToolResultSafeSummary::new(summary).map_err(|reason| TurnError::InvalidRequest { reason })
-}
-
-fn terminal_event_from_state(
-    state: &ironclaw_turns::TurnRunState,
-) -> Result<TurnLifecycleEvent, TurnError> {
-    let kind = event_kind_from_terminal_status(state.status)?;
-    Ok(TurnLifecycleEvent {
-        cursor: state.event_cursor,
-        scope: state.scope.clone(),
-        occurred_at: None,
-        owner_user_id: state.actor.clone().map(|actor| actor.user_id),
-        run_id: state.run_id,
-        status: state.status,
-        kind,
-        blocked_gate: None,
-        sanitized_reason: state
-            .failure
-            .as_ref()
-            .map(|failure| failure.category().to_string()),
-        retryable: None,
-        detail: None,
-    })
-}
-
-fn event_kind_from_terminal_status(
-    status: TurnStatus,
-) -> Result<ironclaw_turns::TurnEventKind, TurnError> {
-    use ironclaw_turns::TurnEventKind;
-    match status {
-        TurnStatus::Completed => Ok(TurnEventKind::Completed),
-        TurnStatus::Failed => Ok(TurnEventKind::Failed),
-        TurnStatus::Cancelled => Ok(TurnEventKind::Cancelled),
-        TurnStatus::RecoveryRequired => Ok(TurnEventKind::RecoveryRequired),
-        other => Err(TurnError::InvalidRequest {
-            reason: format!("await-edge resolver received non-terminal status {other:?}"),
-        }),
-    }
 }
 
 fn payload_spawn_status(status: TurnStatus) -> Result<PayloadSpawnStatus, TurnError> {

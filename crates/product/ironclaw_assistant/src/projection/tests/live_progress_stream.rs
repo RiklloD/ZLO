@@ -493,14 +493,6 @@ impl TurnEventProjectionSource for CountingTurnEventSource {
             .read_turn_events_after(scope, owner_user_id, after, limit)
             .await
     }
-
-    async fn read_turn_event_log_after(
-        &self,
-        after: Option<TurnEventCursor>,
-        limit: usize,
-    ) -> Result<TurnEventPage, TurnError> {
-        self.source.read_turn_event_log_after(after, limit).await
-    }
 }
 
 /// Words come some thirty times a second and say nothing about the run: they

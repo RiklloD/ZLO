@@ -74,10 +74,6 @@ async fn memory_capabilities_write_read_tree_and_search_native_reborn_memory() {
         json!([{"projects/": [{"alpha/": ["notes.md"]}]}]),
         "tree should preserve dynamic directory names: {tree}"
     );
-    assert!(
-        tree.to_string().contains("alpha/"),
-        "tree should include project directory: {tree}"
-    );
 
     let search = invoke_with_context(
         &runtime,

@@ -44,10 +44,6 @@ const MAX_EXTRACTED_TEXT_CHARS: usize = 100_000;
 const MAX_BASE64_INPUT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Capabilities whose output may carry a base64 document payload to extract.
-/// Keep this explicit so the transform is opt-in per capability, not a global
-/// rewrite of every result that happens to contain `content_base64`.
-/// Transitional: when large-file download moves to the per-project sandbox
-/// (#4999) this host-side seam is removed.
 const DOCUMENT_OUTPUT_CAPABILITIES: &[&str] =
     &["google-drive.download_file", "onedrive.download_file"];
 
@@ -56,20 +52,11 @@ const DOCUMENT_OUTPUT_CAPABILITIES: &[&str] =
 /// `content_base64` with an extracted-text `content` field. Any other output
 /// passes through unchanged.
 ///
-/// **Capability-gated:** the transform only runs for capabilities listed in
-/// [`DOCUMENT_OUTPUT_CAPABILITIES`]. Results from any other capability pass
-/// through untouched even if they happen to contain a `content_base64` field —
-/// the rewrite is opt-in per capability, never a global protocol. This gate is
-/// transitional and removed once large-file download moves to the per-project
-/// sandbox (#4999).
-///
 /// Once `content_base64` is present (for a gated capability) it is **always**
 /// removed — on a missing `mime_type`, a non-string payload, an oversize
 /// payload, or an extraction failure the field is dropped and a short marker is
 /// placed in `content` instead, so raw base64 can never reach the model.
 pub(crate) fn extract_documents_in_output(capability_id: &str, mut output: Value) -> Value {
-    // Opt-in per capability: a result from any non-listed capability passes
-    // through unchanged, even if it contains a `content_base64` field.
     if !DOCUMENT_OUTPUT_CAPABILITIES.contains(&capability_id) {
         return output;
     }

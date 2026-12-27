@@ -28,10 +28,7 @@ pub use activation_streak::{
     SYSTEM_WAKE_STREAK_CAP, SYSTEM_WAKE_WINDOW_OVERFETCH, system_wake_admitted,
 };
 pub use admission::TurnAdmissionClass;
-pub use agent_turn_runtime::{
-    AgentTurnRuntimePort, AgentTurnSpawnTreeRuntimePort, SpawnTreeReservation, TurnRunRecord,
-    active_run_ref_state,
-};
+pub use agent_turn_runtime::{AgentTurnRuntimePort, AgentTurnSpawnTreeRuntimePort, TurnRunRecord};
 pub use checkpoint_state::{
     GetLoopCheckpointRequest, LoopCheckpointRecord, LoopCheckpointStore, PutLoopCheckpointRequest,
 };
@@ -75,8 +72,8 @@ pub use loop_exit::{
     LoopExitValidationDecision, LoopExitViolation, LoopExitViolationKind,
 };
 pub use process_projection::{
-    AGENT_TURN_PROCESS_KIND, AgentTurnProcessCommitObserver, AgentTurnProcessRuntime,
-    AgentTurnProcessStateMetadata, ProcessJournalStoreTurnAdapter, ProcessLoopCheckpointStore,
+    AgentTurnProcessCommitObserver, AgentTurnProcessRuntime, AgentTurnProcessStateMetadata,
+    ProcessJournalStoreTurnAdapter, ProcessLoopCheckpointStore,
     TurnEventProjectionFromProcessJournal, claimed_turn_run_from_process_claim,
     turn_run_state_from_process_snapshot,
 };
@@ -86,6 +83,6 @@ pub use request::{
 };
 pub use response::{CancelRunResponse, ResumeTurnResponse, RetryTurnResponse, ThreadBusy};
 pub use status::{
-    AdmissionRejection, AdmissionRejectionReason, TurnActiveRunRefState, TurnCapacityResource,
-    TurnError, TurnErrorCategory, TurnRunProfile, TurnRunState, is_recoverability_critical,
+    AdmissionRejection, AdmissionRejectionReason, TurnCapacityResource, TurnError,
+    TurnErrorCategory, TurnRunProfile, TurnRunState,
 };

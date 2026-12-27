@@ -239,16 +239,6 @@ impl ironclaw_approvals::PersistentApprovalPolicyStorePort
     ) -> Result<PersistentApprovalPolicy, PersistentApprovalPolicyError> {
         self.inner.revoke(key).await
     }
-
-    async fn revoke_if_source_approval_request(
-        &self,
-        key: &PersistentApprovalPolicyKey,
-        source_approval_request_id: ironclaw_host_api::ids::ApprovalRequestId,
-    ) -> Result<Option<PersistentApprovalPolicy>, PersistentApprovalPolicyError> {
-        self.inner
-            .revoke_if_source_approval_request(key, source_approval_request_id)
-            .await
-    }
 }
 
 #[async_trait::async_trait]

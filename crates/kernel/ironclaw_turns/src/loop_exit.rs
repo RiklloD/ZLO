@@ -184,15 +184,6 @@ impl LoopExitApplier {
         ))
     }
 
-    pub async fn record_runner_failure(
-        &self,
-        claimed: &ClaimedTurnRun,
-        failure: SanitizedFailure,
-    ) -> Result<TurnRunState, TurnError> {
-        self.record_runner_failure_with_model_usage(claimed, failure, None)
-            .await
-    }
-
     pub async fn record_runner_failure_with_model_usage(
         &self,
         claimed: &ClaimedTurnRun,

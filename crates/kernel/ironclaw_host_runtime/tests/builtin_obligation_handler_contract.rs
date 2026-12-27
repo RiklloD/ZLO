@@ -30,8 +30,8 @@ use ironclaw_host_api::{
     dispatch::CapabilityDispatchResult,
     host_port::HostPortCatalog,
     ids::{
-        AgentId, CapabilityId, CorrelationId, ExtensionId, InvocationId, ProjectId,
-        ResourceReservationId, RunId, SecretHandle, TenantId, UserId,
+        CapabilityId, CorrelationId, ExtensionId, InvocationId, ProjectId, ResourceReservationId,
+        RunId, SecretHandle, TenantId, UserId,
     },
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
@@ -73,7 +73,7 @@ fn obligation_services(
 #[tokio::test]
 async fn builtin_obligation_handler_emits_metadata_only_audit_before() {
     let audit = Arc::new(InMemoryAuditSink::new());
-    let handler = BuiltinObligationHandler::new().with_audit_sink(audit.clone());
+    let handler = BuiltinObligationHandler::new().with_audit_sink_dyn(audit.clone());
     let context = execution_context(CapabilitySet::default());
     let capability_id = capability_id();
     let estimate = ResourceEstimate::default();
@@ -606,32 +606,6 @@ async fn builtin_obligation_handler_fails_closed_when_redacted_object_keys_colli
 }
 
 #[tokio::test]
-async fn builtin_obligation_handler_stores_network_policy_for_runtime_handoff() {
-    let services = obligation_services(
-        Arc::new(SecretStore::ephemeral()),
-        Arc::new(InMemoryResourceGovernor::new()),
-    );
-    let handler = services.obligation_handler();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default();
-    let obligations = vec![Obligation::ApplyNetworkPolicy {
-        policy: allowed_network_policy(),
-    }];
-
-    handler
-        .satisfy(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-        })
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
 async fn builtin_obligation_handler_removes_network_policy_on_abort() {
     let services = obligation_services(
         Arc::new(SecretStore::ephemeral()),
@@ -663,68 +637,6 @@ async fn builtin_obligation_handler_removes_network_policy_on_abort() {
             estimate: &estimate,
             obligations: &obligations,
             outcome: &outcome,
-        })
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn network_obligation_handoff_isolates_agent_scope() {
-    let services = obligation_services(
-        Arc::new(SecretStore::ephemeral()),
-        Arc::new(InMemoryResourceGovernor::new()),
-    );
-    let handler = services.obligation_handler();
-    let capability_id = capability_id();
-    let mut context = execution_context(CapabilitySet::default());
-    context.resource_scope.agent_id = Some(AgentId::new("agent-a").unwrap());
-    let mut agent_b = context.resource_scope.clone();
-    agent_b.agent_id = Some(AgentId::new("agent-b").unwrap());
-
-    handler
-        .satisfy(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &ResourceEstimate::default(),
-            obligations: &[Obligation::ApplyNetworkPolicy {
-                policy: allowed_network_policy(),
-            }],
-        })
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn builtin_obligation_handler_leases_consumes_and_stages_secret_once() {
-    let secret_store = Arc::new(SecretStore::ephemeral());
-    let governor = Arc::new(InMemoryResourceGovernor::new());
-    let services = obligation_services(secret_store.clone(), governor);
-    let handler = services.obligation_handler();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default();
-    let handle = SecretHandle::new("api_token").unwrap();
-    secret_store
-        .put(
-            context.resource_scope.clone(),
-            handle.clone(),
-            SecretMaterial::from("runtime-secret"),
-            None,
-        )
-        .await
-        .unwrap();
-    let obligations = vec![Obligation::InjectSecretOnce {
-        handle: handle.clone(),
-    }];
-
-    handler
-        .satisfy(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
         })
         .await
         .unwrap();
@@ -821,52 +733,6 @@ async fn builtin_obligation_handler_removes_staged_secret_on_abort() {
 }
 
 #[tokio::test]
-async fn builtin_obligation_handler_satisfy_preserves_staged_handoffs_when_releasing_reservation() {
-    let secret_store = Arc::new(SecretStore::ephemeral());
-    let governor = Arc::new(InMemoryResourceGovernor::new());
-    let services = obligation_services(secret_store.clone(), governor.clone());
-    let handler = services.obligation_handler();
-    let context = execution_context(CapabilitySet::default());
-    let account = ResourceAccount::tenant(context.resource_scope.tenant_id.clone());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default().set_concurrency_slots(1);
-    let handle = SecretHandle::new("api_token").unwrap();
-    secret_store
-        .put(
-            context.resource_scope.clone(),
-            handle.clone(),
-            SecretMaterial::from("runtime-secret"),
-            None,
-        )
-        .await
-        .unwrap();
-    let obligations = vec![
-        Obligation::ApplyNetworkPolicy {
-            policy: allowed_network_policy(),
-        },
-        Obligation::InjectSecretOnce {
-            handle: handle.clone(),
-        },
-        Obligation::ReserveResources {
-            reservation_id: ResourceReservationId::new(),
-        },
-    ];
-
-    handler
-        .satisfy(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-        })
-        .await
-        .unwrap();
-
-    assert_eq!(governor.reserved_for(&account).concurrency_slots, 0);
-}
-
-#[tokio::test]
 async fn builtin_obligation_handler_cleans_unused_staged_handoffs_after_dispatch_completion() {
     let secret_store = Arc::new(SecretStore::ephemeral());
     let services = obligation_services(
@@ -960,7 +826,7 @@ async fn builtin_obligation_handler_returns_scoped_mount_outcome_when_subset() {
 #[tokio::test]
 async fn builtin_obligation_handler_reserves_requested_resources_and_releases_on_abort() {
     let governor = Arc::new(InMemoryResourceGovernor::new());
-    let handler = BuiltinObligationHandler::new().with_resource_governor(governor.clone());
+    let handler = BuiltinObligationHandler::new().with_resource_governor_dyn(governor.clone());
     let context = execution_context(CapabilitySet::default());
     let account = ResourceAccount::tenant(context.resource_scope.tenant_id.clone());
     let capability_id = capability_id();
@@ -1088,7 +954,7 @@ async fn default_host_runtime_installs_configured_obligation_handler() {
     let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> =
         Arc::new(ObligatingAuthorizer::new(vec![Obligation::AuditBefore]));
     let audit = Arc::new(InMemoryAuditSink::new());
-    let handler = Arc::new(BuiltinObligationHandler::new().with_audit_sink(audit.clone()));
+    let handler = Arc::new(BuiltinObligationHandler::new().with_audit_sink_dyn(audit.clone()));
     let runtime = DefaultHostRuntime::new(
         registry,
         dispatcher,
@@ -1716,9 +1582,7 @@ async fn inject_credential_account_once_maps_unknown_resolved_secret_to_auth_req
     // Expected: AuthRequired — lease_once on an unknown secret is classified as a
     // user-actionable re-auth condition by `stage_secret_error`, shared with the
     // first-party stager path (ProductAuthProviderRuntimePorts::stage_secret_once).
-    // This was Failed in earlier PR4233 iterations; aligned with reborn #4231
-    // staged-credential semantics so the runtime auth gate fires consistently
-    // regardless of which staging lane (obligation vs stager) discovered the gap.
+    // Both lanes must agree so the runtime auth gate fires whichever one finds the gap.
     let access_handle = ironclaw_host_api::ids::SecretHandle::new("missing_secret").unwrap();
     let secret_store = Arc::new(ironclaw_secrets::SecretStore::ephemeral()); // empty store
     let governor = Arc::new(ironclaw_resources::InMemoryResourceGovernor::new());

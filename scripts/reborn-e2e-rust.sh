@@ -142,7 +142,6 @@ run_architecture_runtime() {
   run_test_module ironclaw_host_runtime integration_suite builtin_obligation_handler_contract
   run_test_module ironclaw_host_runtime integration_suite obligation_services_composition_contract
   run_test_module ironclaw_host_runtime integration_suite production_trust_contract
-  run_test ironclaw_capabilities capability_boundary_contract
   run_test ironclaw_capabilities capability_host_contract
   run_test ironclaw_capabilities capability_host_dispatcher_integration
   run_test ironclaw_capabilities capability_host_process_integration
@@ -202,7 +201,6 @@ run_substrates() {
   run_test ironclaw_resources resource_governor_contract
   run_test ironclaw_approvals approval_store_contract
   run_test ironclaw_approvals approval_resolution_contract
-  run_test ironclaw_approvals boundary_contract
   run_test ironclaw_authorization boundary_contract
   run_test ironclaw_authorization capability_access_contract
   run_test ironclaw_authorization capability_lease_contract

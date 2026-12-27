@@ -377,7 +377,6 @@ fn group_commit_failure_category(error: &ProcessJournalStoreError) -> &'static s
         ProcessJournalStoreError::Deserialization(_) => "deserialization",
         ProcessJournalStoreError::Observer(_) => "observer",
         ProcessJournalStoreError::GroupCommitFailed { .. } => "group_commit_failed",
-        ProcessJournalStoreError::MigrationRequired => "migration_required",
     }
 }
 

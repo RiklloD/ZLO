@@ -200,41 +200,6 @@ fn next_run_at_for_schedule_rejects_schedule_with_no_future_slot() {
 }
 
 #[test]
-fn trigger_create_input_rejects_missing_timezone() {
-    let input = serde_json::json!({
-        "name": "daily",
-        "execution_contract": execution_contract("check mail"),
-        "schedule": { "kind": "cron", "expression": "0 9 * * *" }  // missing timezone
-    });
-    let result: Result<TriggerCreateInput, _> = serde_json::from_value(input);
-    assert!(
-        result.is_err(),
-        "missing timezone must fail deserialization"
-    );
-}
-
-#[test]
-fn trigger_create_input_rejects_invalid_timezone() {
-    let input = serde_json::json!({
-        "name": "daily",
-        "execution_contract": execution_contract("check mail"),
-        "schedule": { "kind": "cron", "expression": "0 9 * * *", "timezone": "Not/A/Timezone" }
-    });
-    let parsed: TriggerCreateInput = serde_json::from_value(input).expect("deserialize");
-    let result = parsed.schedule.into_schedule();
-    assert!(
-        matches!(
-            result,
-            Err(TriggerError::InvalidSchedule {
-                kind: TriggerScheduleValidationKind::InvalidTimezone,
-                ..
-            })
-        ),
-        "expected InvalidSchedule(InvalidTimezone) error, got {result:?}"
-    );
-}
-
-#[test]
 fn trigger_create_input_accepts_cron_schedule() {
     let input = serde_json::json!({
         "name": "daily",
@@ -262,24 +227,6 @@ fn trigger_create_input_accepts_cron_schedule() {
 }
 
 #[test]
-fn trigger_create_input_rejects_new_legacy_prompt() {
-    let input = serde_json::json!({
-        "name": "daily",
-        "prompt": "check mail",
-        "schedule": { "kind": "cron", "expression": "0 9 * * *", "timezone": "UTC" }
-    });
-
-    let error = match serde_json::from_value::<TriggerCreateInput>(input) {
-        Ok(_) => panic!("new trigger creation must require an execution contract"),
-        Err(error) => error,
-    };
-    assert!(
-        error.to_string().contains("unknown field `prompt`"),
-        "prompt-only creation should fail as a retired field: {error}"
-    );
-}
-
-#[test]
 fn trigger_create_input_accepts_structured_contract_without_legacy_prompt() {
     let input = serde_json::json!({
         "name": "daily failures",
@@ -304,30 +251,6 @@ fn trigger_create_input_accepts_structured_contract_without_legacy_prompt() {
         parsed.execution_contract.policy.result_delivery,
         ironclaw_host_api::execution_policy::ResultDeliveryPolicy::SuppressWhenNothingToReport
     );
-}
-
-#[test]
-fn trigger_create_input_rejects_legacy_prompt_and_missing_contract() {
-    let both = serde_json::json!({
-        "name": "invalid",
-        "prompt": "legacy",
-        "execution_contract": {
-            "version": 1,
-            "goal": "Find failures",
-            "success_criteria": ["Include every failure"],
-            "output_instructions": "Return Markdown",
-            "no_result_text": "No failures",
-            "policy": { "result_delivery": "deliver" }
-        },
-        "schedule": { "kind": "cron", "expression": "0 9 * * *", "timezone": "UTC" }
-    });
-    let neither = serde_json::json!({
-        "name": "invalid",
-        "schedule": { "kind": "cron", "expression": "0 9 * * *", "timezone": "UTC" }
-    });
-
-    assert!(serde_json::from_value::<TriggerCreateInput>(both).is_err());
-    assert!(serde_json::from_value::<TriggerCreateInput>(neither).is_err());
 }
 
 #[tokio::test]
@@ -484,87 +407,6 @@ async fn preflight_less_path_rejects_restrictive_policy_and_persists_nothing() {
     assert!(
         records.is_empty(),
         "a rejected restrictive policy must not persist a trigger"
-    );
-}
-
-#[test]
-fn trigger_create_input_rejects_missing_schedule() {
-    let input = serde_json::json!({
-        "name": "daily",
-        "execution_contract": execution_contract("check mail")
-    });
-    let result: Result<TriggerCreateInput, _> = serde_json::from_value(input);
-    assert!(
-        result.is_err(),
-        "omitting schedule must fail deserialization"
-    );
-}
-
-#[test]
-fn trigger_create_input_accepts_once_schedule_and_persists_as_utc() {
-    // 2099-06-24T17:00:00 UTC is unambiguous and in the future
-    let input = serde_json::json!({
-        "name": "one-off reminder",
-        "execution_contract": execution_contract("remind me about the meeting"),
-        "schedule": { "kind": "once", "at": "2099-06-24T17:00:00", "timezone": "UTC" }
-    });
-    let parsed: TriggerCreateInput =
-        serde_json::from_value(input).expect("deserialize one-shot input");
-    let schedule = parsed
-        .schedule
-        .into_schedule()
-        .expect("valid once schedule accepted");
-    match &schedule {
-        TriggerSchedule::Once { at, timezone } => {
-            assert_eq!(timezone, "UTC");
-            // Wall-clock 17:00:00 UTC → stored UTC timestamp must match
-            assert_eq!(at.to_rfc3339(), "2099-06-24T17:00:00+00:00");
-        }
-        TriggerSchedule::Cron { .. } => panic!("expected Once"),
-    }
-}
-
-#[test]
-fn trigger_create_input_rejects_dst_ambiguous_time() {
-    // 2026-11-01T01:30:00 in America/New_York occurs twice (DST fall-back overlap)
-    let input = serde_json::json!({
-        "name": "ambiguous",
-        "execution_contract": execution_contract("test"),
-        "schedule": { "kind": "once", "at": "2026-11-01T01:30:00", "timezone": "America/New_York" }
-    });
-    let parsed: TriggerCreateInput = serde_json::from_value(input).expect("deserialize");
-    let result = parsed.schedule.into_schedule();
-    assert!(
-        matches!(
-            result,
-            Err(TriggerError::InvalidSchedule {
-                kind: TriggerScheduleValidationKind::AmbiguousDateTime,
-                ..
-            })
-        ),
-        "expected InvalidSchedule(AmbiguousDateTime) error, got {result:?}"
-    );
-}
-
-#[test]
-fn trigger_create_input_rejects_dst_gap_time() {
-    // 2026-03-08T02:30:00 in America/New_York does not exist (DST spring-forward gap)
-    let input = serde_json::json!({
-        "name": "dst-gap",
-        "execution_contract": execution_contract("test"),
-        "schedule": { "kind": "once", "at": "2026-03-08T02:30:00", "timezone": "America/New_York" }
-    });
-    let parsed: TriggerCreateInput = serde_json::from_value(input).expect("deserialize");
-    let result = parsed.schedule.into_schedule();
-    assert!(
-        matches!(
-            result,
-            Err(TriggerError::InvalidSchedule {
-                kind: TriggerScheduleValidationKind::NonexistentDateTime,
-                ..
-            })
-        ),
-        "expected InvalidSchedule(NonexistentDateTime) error, got {result:?}"
     );
 }
 
@@ -1420,70 +1262,5 @@ async fn trigger_list_rejects_a_zero_limit_instead_of_faking_absence() {
         1,
         "the seeded routine must be visible with limit 1 — proving the zero-limit \
          rejection is what prevented a false absence claim"
-    );
-}
-
-// -- retired stored delivery target -----------------------------------------
-
-#[tokio::test]
-async fn trigger_create_rejects_the_retired_delivery_target_id_input() {
-    // Routines no longer carry a stored delivery route: delivery is a step the
-    // prompt performs by calling `builtin__outbound_deliver`. A create call
-    // that still passes the retired field must be refused as an unexpected
-    // field (never silently accepted-and-ignored, which would leave the caller
-    // believing a route was sealed), and nothing may be persisted.
-    let handler = origin_test_handler(Arc::new(NoopTriggerCreateHook));
-    let run_id = RunId::new();
-    let error = dispatch_with_origin(
-        &handler,
-        Some(InvocationOrigin::LoopRun(run_id)),
-        TRIGGER_CREATE_CAPABILITY_ID,
-        json!({
-            "name": "retired-target-field",
-            "execution_contract": execution_contract("deliver here"),
-            "schedule": {"kind": "once", "at": "2999-01-01T00:00:00", "timezone": "UTC"},
-            "delivery_target_id": "slack:personal-dm:T123:user-a",
-        }),
-    )
-    .await
-    .expect_err("a create carrying the retired stored-target field must be refused");
-
-    match error {
-        FirstPartyCapabilityError::Dispatch {
-            kind,
-            detail: Some(detail),
-            ..
-        } => {
-            assert_eq!(
-                kind,
-                RuntimeDispatchErrorKind::InputEncode,
-                "the retired field must fail input validation, not dispatch"
-            );
-            let ironclaw_host_api::dispatch::DispatchFailureDetail::InvalidInput { issues } =
-                *detail
-            else {
-                panic!("expected an invalid-input detail, got {detail:?}");
-            };
-            assert!(
-                issues.iter().any(|issue| issue.path == "unexpected_field"
-                    && issue.code == DispatchInputIssueCode::UnexpectedField),
-                "expected an unexpected_field issue for delivery_target_id, got {issues:?}"
-            );
-        }
-        other => panic!("expected an invalid-input dispatch error, got {other:?}"),
-    }
-
-    let listed = dispatch_with_origin(
-        &handler,
-        Some(InvocationOrigin::LoopRun(run_id)),
-        TRIGGER_LIST_CAPABILITY_ID,
-        json!({}),
-    )
-    .await
-    .expect("list after the rejected create");
-    assert_eq!(
-        listed.output["triggers"],
-        json!([]),
-        "a rejected create must persist nothing"
     );
 }

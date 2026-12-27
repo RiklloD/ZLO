@@ -100,8 +100,7 @@ use ironclaw_sandbox::{
 };
 use ironclaw_secrets::{SecretMaterial, SecretStore, SecretStorePort};
 use ironclaw_trust::{
-    AdminConfig, AdminEntry, AuthorityCeiling, EffectiveTrustClass, HostTrustAssignment,
-    HostTrustPolicy, TrustDecision, TrustProvenance,
+    AdminConfig, AdminEntry, HostTrustAssignment, HostTrustPolicy, TrustDecision,
 };
 use ironclaw_turns::{
     AcceptedMessageRef, IdempotencyKey, RunProfileRequest, SubmitTurnRequest, TurnActor, TurnScope,
@@ -1077,8 +1076,8 @@ pub(crate) struct SpawnObligationFixture {
 impl SpawnObligationFixture {
     pub(crate) async fn spawn(&self) -> ironclaw_processes::ProcessRecord {
         // Kernel now computes trust + runtime-policy in-fold (§5.3.2/§9); supply
-        // a trust policy that mirrors the former `trust_decision_with_dispatch_authority`
-        // ceiling and a runtime policy that permits the script process backend.
+        // a trust policy whose ceiling allows dispatch
+        // and a runtime policy that permits the script process backend.
         let trust_policy = local_manifest_trust_policy(
             "script",
             vec![EffectKind::DispatchCapability, EffectKind::Network],
@@ -1900,22 +1899,6 @@ pub(crate) fn local_manifest_trust_policy(
     .unwrap()
 }
 
-pub(crate) fn trust_decision_with_dispatch_authority() -> TrustDecision {
-    trust_decision_with_authority(vec![EffectKind::DispatchCapability, EffectKind::Network])
-}
-
-pub(crate) fn trust_decision_with_authority(allowed_effects: Vec<EffectKind>) -> TrustDecision {
-    TrustDecision {
-        effective_trust: EffectiveTrustClass::user_trusted(),
-        authority_ceiling: AuthorityCeiling {
-            allowed_effects,
-            max_resource_ceiling: None,
-        },
-        provenance: TrustProvenance::Default,
-        evaluated_at: Utc::now(),
-    }
-}
-
 pub(crate) fn network_denied_runtime_policy() -> EffectiveRuntimePolicy {
     EffectiveRuntimePolicy {
         deployment: DeploymentMode::LocalSingleUser,
@@ -2042,26 +2025,6 @@ pub(crate) fn process_start(
     }
 }
 
-pub(crate) fn process_sandbox_start(process_id: ProcessId, scope: ResourceScope) -> ProcessStart {
-    let invocation_id = scope.invocation_id;
-    ProcessStart {
-        process_id,
-        parent_process_id: None,
-        invocation_id,
-        scope,
-        authenticated_actor_user_id: None,
-        extension_id: ExtensionId::new("system.process_sandbox").unwrap(),
-        capability_id: process_sandbox_capability_id(),
-        runtime: RuntimeKind::System,
-        grants: CapabilitySet::default(),
-        mounts: MountView::default(),
-        estimated_resources: ResourceEstimate::default(),
-        resource_reservation_id: None,
-        authorized_continuation: None,
-        input: process_sandbox_input(),
-    }
-}
-
 pub(crate) fn process_sandbox_runtime_request_for_scope(scope: ResourceScope) -> RuntimeInvocation {
     (
         execution_context_with_effect_grants_for_scope(
@@ -2091,10 +2054,6 @@ pub(crate) fn invalid_process_sandbox_input() -> serde_json::Value {
 
 pub(crate) fn process_sandbox_authority_effects() -> Vec<EffectKind> {
     vec![EffectKind::ExecuteCode, EffectKind::SpawnProcess]
-}
-
-pub(crate) fn process_sandbox_trust_decision() -> TrustDecision {
-    trust_decision_with_authority(process_sandbox_authority_effects())
 }
 
 pub(crate) fn script_extension_id() -> ExtensionId {
@@ -2359,18 +2318,6 @@ pub(crate) fn submit_turn_request(thread: &str, idempotency_key: &str) -> Submit
         product_context: None,
     }
 }
-
-// ─── Fix B: credential pre-flight ordering tests ─────────────────────────────
-//
-// These tests verify that `invoke_capability` surfaces `AuthRequired` BEFORE
-// the approval gate fires when a required credential is absent. The canonical
-// set of credential requirements is derived from the capability manifest via
-// `capability_credential_requirements` — a single source of truth consumed by
-// both the pre-flight check (ordering) and the dispatch-time obligation check
-// (enforcement backstop).
-//
-// arch-exempt: large_file, credential preflight contract coverage,
-// plan docs/internal/plans/2026-06-12-approval-invocation-identity.md
 
 /// Manifest for a script capability that declares a required runtime credential.
 /// The `required = true` field (default) tells both the pre-flight check and

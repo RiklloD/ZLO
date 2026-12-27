@@ -136,33 +136,8 @@ pub enum ProcessError {
         from: ProcessStatus,
         to: ProcessStatus,
     },
-    #[error("process {process_id} returned reservation {actual:?}, expected {expected}")]
-    ResourceReservationMismatch {
-        process_id: ProcessId,
-        expected: ResourceReservationId,
-        actual: Option<ResourceReservationId>,
-    },
-    #[error(
-        "process {process_id} start cannot supply pre-existing resource reservation {reservation_id}"
-    )]
-    ResourceReservationAlreadyAssigned {
-        process_id: ProcessId,
-        reservation_id: ResourceReservationId,
-    },
-    #[error(
-        "process {process_id} resource reservation {reservation_id:?} is not owned by this store"
-    )]
-    ResourceReservationNotOwned {
-        process_id: ProcessId,
-        reservation_id: Option<ResourceReservationId>,
-    },
     #[error("resource lifecycle error: {0}")]
     Resource(ResourceError),
-    #[error("resource cleanup failed after process error: original={original}; cleanup={cleanup}")]
-    ResourceCleanupFailed {
-        original: Box<ProcessError>,
-        cleanup: ResourceError,
-    },
     #[error("process result is unavailable for {process_id}")]
     ProcessResultUnavailable { process_id: ProcessId },
     #[error("invalid stored process record: {reason}")]
@@ -187,17 +162,6 @@ pub enum ProcessError {
 /// shape is in fact a path/identifier validation failure.
 pub(crate) fn invalid_path(error: HostApiError) -> ProcessError {
     ProcessError::InvalidPath(error.to_string())
-}
-
-impl ProcessError {
-    /// Returns true when the process failure wraps a typed filesystem NotFound.
-    pub fn is_filesystem_not_found(&self) -> bool {
-        match self {
-            Self::Filesystem(FilesystemError::NotFound { .. }) => true,
-            Self::ResourceCleanupFailed { original, .. } => original.is_filesystem_not_found(),
-            _ => false,
-        }
-    }
 }
 
 impl From<ResourceError> for ProcessError {

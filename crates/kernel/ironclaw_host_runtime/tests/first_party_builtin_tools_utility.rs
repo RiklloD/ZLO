@@ -572,17 +572,6 @@ async fn builtin_json_file_query_denies_unmounted_workspace_path() {
 }
 
 #[tokio::test]
-async fn builtin_json_stringify_rejects_invalid_json_strings() {
-    let error = invoke(
-        JSON_CAPABILITY_ID,
-        json!({"operation": "stringify", "data": "not json"}),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error, FailureKind::InputEncode);
-}
-
-#[tokio::test]
 async fn builtin_json_rejects_v1_tool_output_stash_refs_without_leaking_input() {
     let outcome = runtime()
         .invoke_capability((

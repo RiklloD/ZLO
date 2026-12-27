@@ -459,33 +459,6 @@ fn local_resolver_rejects_hosted_raw_host_filesystem_backends() {
     }
 }
 
-#[test]
-fn local_resolver_accepts_hosted_scoped_virtual_filesystem_with_mounts() {
-    let resolver = resolver_without_http();
-    let mut plan = plan(
-        ProcessBackendKind::None,
-        false,
-        false,
-        NetworkMode::Deny,
-        false,
-    );
-    plan.deployment = DeploymentMode::HostedMultiTenant;
-    plan.resolved_profile = RuntimeProfile::SecureDefault;
-    plan.requires_filesystem = true;
-    plan.filesystem_backend = FilesystemBackendKind::ScopedVirtual;
-    let mounts = scoped_mount_view();
-
-    let services = resolver
-        .resolve(InvocationServicesResolutionRequest {
-            plan: &plan,
-            scope: &ResourceScope::system(),
-            mounts: Some(&mounts),
-        })
-        .expect("hosted scoped virtual filesystem should resolve with explicit mounts");
-
-    assert!(services.runtime_http_egress.is_none());
-}
-
 #[tokio::test]
 async fn hosted_scoped_virtual_filesystem_services_enforce_mount_targets() {
     let backing: Arc<dyn RootFilesystem> = Arc::new(InMemoryBackend::new());
@@ -730,27 +703,6 @@ fn local_resolver_rejects_hosted_scoped_virtual_filesystem_without_mounts() {
             backend: FilesystemBackendKind::ScopedVirtual
         }
     ));
-}
-
-#[test]
-fn local_resolver_ignores_unsupported_filesystem_backend_when_not_required() {
-    let resolver = resolver_without_http();
-    let mut plan = plan(
-        ProcessBackendKind::None,
-        false,
-        false,
-        NetworkMode::Deny,
-        false,
-    );
-    plan.filesystem_backend = FilesystemBackendKind::TenantWorkspace;
-
-    resolver
-        .resolve(InvocationServicesResolutionRequest {
-            plan: &plan,
-            scope: &ResourceScope::system(),
-            mounts: None,
-        })
-        .expect("unused filesystem backend must not block pure invocations");
 }
 
 #[tokio::test]

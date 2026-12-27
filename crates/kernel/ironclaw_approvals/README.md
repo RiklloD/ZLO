@@ -22,7 +22,7 @@ apply" with "did a human agree to this".
 
 ## Public surface
 
-- `ApprovalResolver` (`src/lib.rs:86`) — the fail-closed resolver — and
+- `ApprovalResolver` (`src/lib.rs:77`) — the fail-closed resolver — and
   `ApprovalResolutionError`; outcomes `LeaseApproval` (scoped lease issued)
   and `DenyApproval` (no lease).
 - Durable stores: `ApprovalRequestStore` and `GateRecordStore`
@@ -52,7 +52,7 @@ apply" with "did a human agree to this".
 ## Invariants
 
 - Fail-closed ordering: the `approve` authority record is persisted **before**
-  the lease is issued (`src/lib.rs:240`). If the lease store fails after the
+  the lease is issued (`src/lib.rs:231`). If the lease store fails after the
   approval is persisted, the request stays `Approved` and the caller surfaces
   the lease error — no rollback to `Pending`; re-issuance against an
   already-decided request is recoverable.

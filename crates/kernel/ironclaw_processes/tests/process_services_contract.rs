@@ -119,31 +119,6 @@ async fn process_services_share_cancellation_registry_between_host_and_manager()
 }
 
 #[tokio::test]
-async fn filesystem_process_services_store_output_refs() {
-    let services = in_mem_process_services();
-    let manager = services.background_manager(Arc::new(SuccessExecutor));
-    let invocation_id = InvocationId::new();
-    let process_id = ProcessId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-
-    manager
-        .spawn(process_start(process_id, invocation_id, scope.clone()))
-        .await
-        .unwrap();
-
-    let host = services.host().with_poll_interval(Duration::from_millis(5));
-    let result = host.await_result(&scope, process_id).await.unwrap();
-
-    assert_eq!(result.status, ProcessStatus::Completed);
-    assert_eq!(result.output, None);
-    assert!(result.output_ref.is_some());
-    assert_eq!(
-        host.output(&scope, process_id).await.unwrap(),
-        Some(json!({"ok": true}))
-    );
-}
-
-#[tokio::test]
 async fn background_manager_passes_spawn_mounts_and_reservation_to_executor() {
     let services = in_mem_process_services();
     let executor = Arc::new(RecordingHandoffExecutor::default());

@@ -22,7 +22,6 @@ ironclaw_extension_registry = { path = "../../extensions/ironclaw_extension_regi
 # ScopedFilesystem over the shared CAS lane (mirrors run_state's Filesystem*Store).
 ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem" }
 ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
-ironclaw_extension_contracts = { path = "../../contracts/ironclaw_extension_contracts", version = "0.1.0" }
 ironclaw_approvals = { path = "../ironclaw_approvals" }
 ironclaw_processes = { path = "../ironclaw_processes" }
 ironclaw_resources = { path = "../ironclaw_resources" }

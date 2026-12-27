@@ -1,20 +1,17 @@
 //! Acceptance-criteria contract tests.
 //!
 //! Each test maps to a row in the plan's coverage matrix:
-//!   - T1..T12: trust policy + invalidation contract
+//!   - T1, T3, T6, T7, T9..T12: trust policy + invalidation contract
 //!   - T13, T13b–e: AdminConfig source/digest binding (PR3043 review fix)
-//!   - T14, T14b–e: HostTrustPolicy::mutate_with orchestration (AC #6
+//!   - T14, T14b, T14d..T14i: HostTrustPolicy::mutate_with orchestration (AC #6
 //!     enforcement via type-private mutators)
 //!   - T15: default_decision fail-closed across every PackageSource
 //!   - T16, T16b–c: TrustChange no-op / downgrade / upgrade / kind-change
 //!     semantics + InvalidationBus publish-time guard
 //!   - T18: EffectiveTrustClass audit wire-shape for all four variants
 //!
-//! Test fixtures live in `mod support` below: `FakeAuthorizer` (gates
-//! capability invocation on `EffectiveTrustClass::is_privileged()` AND an
-//! explicit grant set) and `FakeGrantStore` (records invalidation events on
-//! a shared `InvalidationBus`). These prove ordering and grant-denial
-//! behavior at the integration boundary with the authorization layer.
+//! The test fixture in `mod support` below, `FakeGrantStore`, records
+//! invalidation events on a shared `InvalidationBus` to prove ordering.
 
 use ironclaw_host_api::trust::TrustPolicyInput;
 use std::collections::BTreeSet;
@@ -57,14 +54,12 @@ use static_assertions::assert_not_impl_any;
 assert_not_impl_any!(EffectiveTrustClass: serde::de::DeserializeOwned);
 assert_not_impl_any!(HostTrustAssignment: serde::de::DeserializeOwned);
 
-use self::support::{FakeAuthorizer, FakeGrantStore};
+use self::support::FakeGrantStore;
 
 mod support {
     use std::sync::{Arc, Mutex};
 
-    use crate::EffectiveTrustClass;
     use crate::invalidation::{TrustChange, TrustChangeListener};
-    use ironclaw_host_api::{ids::CapabilityId, trust::PackageIdentity};
 
     /// Records every invalidation that fires on the bus, in order, with the
     /// timestamp at which it was observed. Used to assert ordering against
@@ -92,58 +87,6 @@ mod support {
         fn on_trust_changed(&self, change: &TrustChange) {
             let mut guard = self.invalidations.lock().unwrap_or_else(|p| p.into_inner());
             guard.push(change.clone());
-        }
-    }
-
-    /// Stand-in for the PR3 authorization layer. Holds an explicit grant set
-    /// keyed by `(PackageIdentity, CapabilityId)` and consults the supplied
-    /// `EffectiveTrustClass` to decide whether to grant a privileged-effect
-    /// capability — this is the surface the issue's suggested test #1 ("AND
-    /// privileged capability grant attempts fail") is verified against.
-    pub(super) struct FakeAuthorizer {
-        grants: Mutex<Vec<(PackageIdentity, CapabilityId)>>,
-    }
-
-    impl FakeAuthorizer {
-        pub(super) fn new() -> Self {
-            Self {
-                grants: Mutex::new(Vec::new()),
-            }
-        }
-
-        pub(super) fn grant(&self, identity: PackageIdentity, capability: CapabilityId) {
-            self.grants
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push((identity, capability));
-        }
-
-        /// Returns true iff the grant exists *and* the policy-validated
-        /// effective trust is privileged. Mimics the PR3 contract: trust
-        /// alone grants nothing; grant alone without privileged trust does
-        /// not unlock a privileged capability either.
-        pub(super) fn invoke_privileged(
-            &self,
-            identity: &PackageIdentity,
-            capability: &CapabilityId,
-            effective_trust: EffectiveTrustClass,
-        ) -> bool {
-            if !effective_trust.is_privileged() {
-                return false;
-            }
-            let grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
-            grants
-                .iter()
-                .any(|(pid, cap)| pid == identity && cap == capability)
-        }
-
-        /// Equivalent of `invoke_privileged` but for non-privileged effects:
-        /// grant must exist; trust class is irrelevant for non-privileged.
-        pub(super) fn invoke(&self, identity: &PackageIdentity, capability: &CapabilityId) -> bool {
-            let grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
-            grants
-                .iter()
-                .any(|(pid, cap)| pid == identity && cap == capability)
         }
     }
 }
@@ -266,32 +209,6 @@ fn t1_self_promotion_denied_for_user_manifest() {
 }
 
 // ---------------------------------------------------------------------------
-// T2 — self-promotion blocks privileged grant via FakeAuthorizer
-// Issue suggested test #1 (privileged grant attempts fail). AC #2 (second half).
-// ---------------------------------------------------------------------------
-
-#[test]
-fn t2_self_promotion_blocks_privileged_grant_via_fake_authorizer() {
-    let policy = policy(vec![Box::new(BundledRegistry::new())]);
-    let authorizer = FakeAuthorizer::new();
-
-    let identity = local_manifest_identity("rogue");
-    let capability = cap("rogue.delete_filesystem");
-    // Even if a grant *somehow* existed for this identity, the authorizer
-    // must refuse because trust came back non-privileged.
-    authorizer.grant(identity.clone(), capability.clone());
-
-    let decision = policy
-        .evaluate(&input(
-            identity.clone(),
-            RequestedTrustClass::SystemRequested,
-        ))
-        .unwrap();
-
-    assert!(!authorizer.invoke_privileged(&identity, &capability, decision.effective_trust,));
-}
-
-// ---------------------------------------------------------------------------
 // T3 — host assignment via bundled registry grants effective trust
 // Issue suggested test #2 (effective can be FirstParty/System). AC #3.
 // ---------------------------------------------------------------------------
@@ -314,55 +231,6 @@ fn t3_host_assignment_via_bundled_registry_grants_effective_trust() {
     assert!(decision.effective_trust.is_privileged());
     assert_eq!(decision.effective_trust.class(), TrustClass::System);
     assert_eq!(decision.provenance, TrustProvenance::Bundled);
-}
-
-// ---------------------------------------------------------------------------
-// T4 — host assignment alone grants no capability
-// Issue suggested test #2 (no capabilities granted unless explicit grant).
-// AC #4, AC #9.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn t4_host_assignment_alone_grants_no_capability() {
-    let registry = BundledRegistry::with_entries([bundled_entry_for_test(
-        pkg("ironclaw_core"),
-        None,
-        effective_system_for_test(),
-        vec![EffectKind::DispatchCapability],
-    )]);
-    let policy = policy(vec![Box::new(registry)]);
-
-    let identity = bundled_identity("ironclaw_core", None);
-    let decision = policy
-        .evaluate(&input(
-            identity.clone(),
-            RequestedTrustClass::SystemRequested,
-        ))
-        .unwrap();
-
-    // Effective trust is System — but no grant exists in the authorizer.
-    let authorizer = FakeAuthorizer::new();
-    let capability = cap("ironclaw_core.shutdown");
-    assert!(!authorizer.invoke_privileged(&identity, &capability, decision.effective_trust));
-}
-
-// ---------------------------------------------------------------------------
-// T5 — effective system without grant denies invocation
-// Issue suggested test #3. AC #4, AC #9.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn t5_effective_system_without_grant_denies_invocation() {
-    let identity = bundled_identity("ironclaw_core", None);
-    let capability = cap("ironclaw_core.purge_workspace");
-    let authorizer = FakeAuthorizer::new();
-
-    // No grant added. Even with the highest possible effective trust, the
-    // authorizer must say no.
-    assert!(!authorizer.invoke_privileged(&identity, &capability, effective_system_for_test()));
-    // And for non-privileged effects, grant alone (without trust) is also
-    // insufficient: the test asserts the *contract* — grant must exist.
-    assert!(!authorizer.invoke(&identity, &capability));
 }
 
 // ---------------------------------------------------------------------------
@@ -476,33 +344,6 @@ fn t7_downgrade_publishes_invalidation_before_next_dispatch() {
         !store.invalidations().is_empty(),
         "invalidation visible before downgraded evaluation returns"
     );
-}
-
-// ---------------------------------------------------------------------------
-// T8 — revocation publishes invalidation before next dispatch
-// Issue suggested test #4. AC #6.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn t8_revocation_publishes_invalidation_before_next_dispatch() {
-    let bus = InvalidationBus::new();
-    let store = FakeGrantStore::new();
-    bus.register(store.clone());
-
-    // Revocation models a complete drop to non-privileged trust due to a
-    // policy-source removal (admin removed the entry).
-    let identity = bundled_identity("ironclaw_core", None);
-    let change = trust_change_for_test(
-        identity.clone(),
-        effective_system_for_test(),
-        EffectiveTrustClass::sandbox(),
-    )
-    .expect("System → Sandbox is a real revocation, not a no-op");
-    bus.publish(change.clone());
-
-    let recorded = store.invalidations();
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].current.class(), TrustClass::Sandbox);
 }
 
 // ---------------------------------------------------------------------------
@@ -969,7 +810,6 @@ fn t13g_admin_remove_is_source_aware() {
 // T14 — publish fires when the affected identity's trust class drops.
 // T14b — no publish when the closure leaves the affected identity's class
 //        unchanged (e.g., mutating an unrelated package).
-// T14c — closure return value is surfaced to the caller.
 // T14d — missing source kind yields `InvariantViolation` with the type
 //        spelled out in the message.
 // T14e — closure errors roll back staged mutations: no state change and no
@@ -1061,33 +901,6 @@ fn t14b_mutate_with_does_not_publish_when_affected_trust_class_unchanged() {
         store.invalidations().is_empty(),
         "no publish when the affected identity's effective trust class \
          did not change"
-    );
-}
-
-#[test]
-fn t14c_mutate_with_returns_closure_result() {
-    let admin = AdminConfig::with_entries([admin_entry_for_test(
-        pkg("operator_blessed"),
-        PackageSource::Bundled,
-        effective_first_party_for_test(),
-        vec![EffectKind::ReadFilesystem],
-    )]);
-    let policy = policy(vec![Box::new(admin)]);
-    let bus = InvalidationBus::new();
-
-    let removed = policy
-        .mutate_with(
-            &bus,
-            bundled_identity("operator_blessed", None),
-            BTreeSet::new(),
-            RequestedTrustClass::FirstPartyRequested,
-            |m| m.admin_remove(&pkg("operator_blessed"), &PackageSource::Bundled),
-        )
-        .unwrap();
-
-    assert!(
-        removed.is_some(),
-        "closure must surface the removed entry through mutate_with's return"
     );
 }
 

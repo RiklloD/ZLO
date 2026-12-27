@@ -99,7 +99,7 @@ rationale = "The schema makes encrypted an explicit unreadable state and exposes
 [[boundary]]
 path = "crates/kernel/ironclaw_host_runtime/src/document_output.rs"
 indicator = "content_base64"
-occurrences = 15
+occurrences = 12
 classification = "host_mediated_decode"
 exposure = "removed before runtime completion"
 owner = "host document-output obligation"

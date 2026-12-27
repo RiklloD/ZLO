@@ -160,7 +160,7 @@ impl ProcessServices {
     {
         Self::new(
             Arc::new(ProcessJournalStore::new(Arc::clone(&filesystem))),
-            Arc::new(ProcessResultStore::from_arc(filesystem)),
+            Arc::new(ProcessResultStore::new(filesystem)),
         )
     }
 }

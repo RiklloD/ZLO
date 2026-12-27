@@ -569,9 +569,6 @@ mod tests {
         Arc::new(ScopedFilesystem::with_fixed_view(backend, mounts))
     }
 
-    // The single production store, exercised over the in-memory filesystem
-    // backend — the seam that replaced the deleted
-    // `InMemoryCapabilityPermissionOverrideStore`.
     fn memory_store() -> CapabilityPermissionOverrideStore<InMemoryBackend> {
         CapabilityPermissionOverrideStore::new(scoped_fs(
             Arc::new(InMemoryBackend::new()),

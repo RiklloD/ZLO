@@ -348,8 +348,6 @@ mod tests {
         Arc::new(ScopedFilesystem::with_fixed_view(backend, mounts))
     }
 
-    // The single production store, exercised over the in-memory filesystem
-    // backend — the seam that replaced the deleted `InMemoryAutoApproveSettingStore`.
     fn memory_store() -> AutoApproveSettingStore<InMemoryBackend> {
         AutoApproveSettingStore::new(scoped_fs(
             Arc::new(InMemoryBackend::new()),

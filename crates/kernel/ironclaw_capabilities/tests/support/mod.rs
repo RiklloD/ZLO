@@ -1,10 +1,5 @@
 #![allow(dead_code)]
 
-use std::sync::{
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
-
 use std::sync::LazyLock;
 
 use async_trait::async_trait;
@@ -20,13 +15,12 @@ use ironclaw_host_api::trust::TrustPolicyInput;
 use ironclaw_host_api::{
     action::{Action, NetworkPolicy},
     approval::{ApprovalRequest, InvocationFingerprint},
-    authorized::Authorized,
     capability::{
         CapabilityDescriptor, CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints,
         RuntimeCredentialAccountSetup,
     },
     decision::{Decision, Obligation, Obligations, RuntimeCredentialAuthRequirement},
-    dispatch::{CapabilityDispatchResult, CapabilityDispatcher, DispatchError},
+    dispatch::{CapabilityDispatchResult, CapabilityDispatcher},
     host_port::HostPortCatalog,
     ids::{
         ApprovalRequestId, CapabilityGrantId, CapabilityId, ExtensionId, InvocationId, ProductKind,
@@ -263,89 +257,6 @@ where
         &DEFAULT_RUNTIME_POLICY,
         &*DEFAULT_POLICY_FACTS,
     )
-}
-
-#[derive(Default)]
-pub(crate) struct RecordingDispatcher {
-    request: Mutex<Option<ironclaw_host_api::dispatch_test_support::AuthorizedDispatchRecord>>,
-    dispatch_count: AtomicUsize,
-}
-
-impl RecordingDispatcher {
-    pub(crate) fn take_request(
-        &self,
-    ) -> ironclaw_host_api::dispatch_test_support::AuthorizedDispatchRecord {
-        self.request
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-            .unwrap()
-    }
-
-    pub(crate) fn has_request(&self) -> bool {
-        self.request
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
-    }
-
-    pub(crate) fn dispatch_count(&self) -> usize {
-        self.dispatch_count.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait]
-impl CapabilityDispatcher for RecordingDispatcher {
-    async fn dispatch_json(
-        &self,
-        authorized: Authorized,
-    ) -> Result<CapabilityDispatchResult, DispatchError> {
-        let deadline = authorized.deadline();
-        let (invocation, descriptor, lane, mounts, resource_reservation) = authorized
-            .into_parts(chrono::Utc::now())
-            .map_err(|authorized| {
-                let capability = authorized.invocation().capability.clone();
-                let _ = authorized.abort();
-                DispatchError::AuthorizationExpired { capability }
-            })?;
-        let request = ironclaw_host_api::dispatch_test_support::AuthorizedDispatchRecord {
-            authenticated_actor_user_id: invocation.actor.user_id().cloned(),
-            run_id: match &invocation.origin {
-                InvocationOrigin::LoopRun(run_id) | InvocationOrigin::ScheduledLoopRun(run_id)
-                    if invocation.process_id.is_none() =>
-                {
-                    Some(*run_id)
-                }
-                _ => None,
-            },
-            mounts,
-            descriptor,
-            invocation,
-            lane,
-            resource_reservation,
-            deadline,
-        };
-        self.dispatch_count.fetch_add(1, Ordering::SeqCst);
-        *self
-            .request
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(request.clone());
-        Ok(CapabilityDispatchResult {
-            capability_id: request.invocation.capability.clone(),
-            provider: extension_id(),
-            runtime: RuntimeKind::Wasm,
-            output: json!({"ok": true}),
-            display_preview: None,
-            usage: ResourceUsage::default(),
-            receipt: ResourceReceipt {
-                id: ResourceReservationId::new(),
-                scope: request.invocation.scope,
-                status: ReservationStatus::Reconciled,
-                estimate: request.invocation.estimate,
-                actual: Some(ResourceUsage::default()),
-            },
-        })
-    }
 }
 
 // The shared `CapabilityDispatcher` double. Re-exported so every test file that
