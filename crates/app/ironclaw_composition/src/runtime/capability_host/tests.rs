@@ -4951,8 +4951,8 @@ mod tests {
         let expected_provider_caller =
             expected_outbound_delivery_caller(&run_context, actor_user_id.clone());
         slack_provider.expect_caller(expected_provider_caller.clone());
-        // Local-dev defaults global auto-approve ON, which would bypass the
-        // gate. Disable it for the run user (whom the settings-scope derivation
+        // Global auto-approve defaults OFF (KERN-01 fail-safe), but set it
+        // explicitly for the run user (whom the settings-scope derivation
         // follows) and the unrelated `other_user_id`, so the gate raises and
         // the isolation check below is not confounded by a stray auto-approve.
         for settings_user in [&owner_user_id, &other_user_id] {

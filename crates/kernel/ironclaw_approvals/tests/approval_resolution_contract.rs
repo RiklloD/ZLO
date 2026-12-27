@@ -348,6 +348,7 @@ async fn approving_pending_request_issues_no_lease_when_status_was_resolved_conc
             scope: scope.clone(),
             request: approval,
             status: ApprovalStatus::Pending,
+            approved_constraints: None,
         },
         resolved_status: ApprovalStatus::Denied,
     };

@@ -19,6 +19,7 @@ use ironclaw_filesystem::{
 };
 use ironclaw_host_api::{
     approval::ApprovalRequest,
+    capability::GrantConstraints,
     error::HostApiError,
     gate_record::GateRecord,
     ids::{ApprovalRequestId, GateRef},
@@ -45,6 +46,12 @@ pub struct ApprovalRecord {
     pub scope: ResourceScope,
     pub request: ApprovalRequest,
     pub status: ApprovalStatus,
+    /// The exact `GrantConstraints` that were approved when the record
+    /// transitioned to `Approved`. Persisted so a lease-retry can never
+    /// widen constraints beyond what was originally approved. `None` for
+    /// records approved before this field existed (backward compatible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_constraints: Option<GrantConstraints>,
 }
 
 /// Approval and gate persistence errors.
@@ -102,6 +109,21 @@ pub trait ApprovalRequestStorePort: Send + Sync {
         scope: &ResourceScope,
         request_id: ApprovalRequestId,
     ) -> Result<ApprovalRecord, ApprovalStoreError>;
+
+    /// Marks a pending approval request approved and persists the exact
+    /// `GrantConstraints` that were approved, so a later lease-retry can
+    /// verify the retry does not widen them. Default implementation falls
+    /// back to [`ApprovalRequestStorePort::approve`] (backward compatible
+    /// for stores that do not persist constraints).
+    async fn approve_with_constraints(
+        &self,
+        scope: &ResourceScope,
+        request_id: ApprovalRequestId,
+        constraints: GrantConstraints,
+    ) -> Result<ApprovalRecord, ApprovalStoreError> {
+        let _ = constraints;
+        self.approve(scope, request_id).await
+    }
 
     /// Marks a pending approval request denied only within the matching scope.
     async fn deny(
@@ -235,6 +257,19 @@ where
         request_id: ApprovalRequestId,
         status: ApprovalStatus,
     ) -> Result<ApprovalRecord, ApprovalStoreError> {
+        self.update_status_inner(scope, request_id, status, None)
+            .await
+    }
+
+    /// Read-modify-write an approval record, optionally persisting the exact
+    /// approved `GrantConstraints` alongside the status flip.
+    async fn update_status_inner(
+        &self,
+        scope: &ResourceScope,
+        request_id: ApprovalRequestId,
+        status: ApprovalStatus,
+        approved_constraints: Option<GrantConstraints>,
+    ) -> Result<ApprovalRecord, ApprovalStoreError> {
         let path = approval_record_path(scope, request_id)?;
         let scope_clone = scope.clone();
         cas_update(
@@ -260,6 +295,9 @@ where
                         });
                     }
                     record.status = status;
+                    if approved_constraints.is_some() {
+                        record.approved_constraints = approved_constraints.clone();
+                    }
                     Ok(CasApply::new(record.clone(), record))
                 })();
                 async move { outcome }
@@ -286,6 +324,7 @@ where
             scope: scope.clone(),
             request,
             status: ApprovalStatus::Pending,
+            approved_constraints: None,
         };
         cas_update(
             self.filesystem.as_ref(),
@@ -326,6 +365,21 @@ where
     ) -> Result<ApprovalRecord, ApprovalStoreError> {
         self.update_status(scope, request_id, ApprovalStatus::Approved)
             .await
+    }
+
+    async fn approve_with_constraints(
+        &self,
+        scope: &ResourceScope,
+        request_id: ApprovalRequestId,
+        constraints: GrantConstraints,
+    ) -> Result<ApprovalRecord, ApprovalStoreError> {
+        self.update_status_inner(
+            scope,
+            request_id,
+            ApprovalStatus::Approved,
+            Some(constraints),
+        )
+        .await
     }
 
     async fn deny(

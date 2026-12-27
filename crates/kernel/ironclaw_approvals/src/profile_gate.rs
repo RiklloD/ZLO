@@ -45,8 +45,8 @@ pub enum OriginGateRequirement {
     /// stored auto-approve/always-allow grant can bypass it — only a genuine
     /// one-shot approval lease satisfies it. Mirrors `effects_force_approval`:
     /// composed at the hard-floor step and NOT suppressed by the Minimal (yolo)
-    /// bypass. A "Full access" thread never reaches this step (see
-    /// [`ApprovalSettingsProvider::full_access`]).
+    /// bypass or by "Full access" — the gate checks the floor before the
+    /// Full-access shortcut.
     GateHardFloor,
     /// Soft gate (`GatedUnlessGranted`, §5.2.7): contributes an intrinsic
     /// approval gate whose "unless granted" is satisfied by the same class-B
@@ -76,9 +76,10 @@ pub trait ProfileApprovalGatePolicy: Send + Sync {
     /// gate and can never be auto-approved or satisfied by a stored
     /// always-allow grant, regardless of `ApprovalPolicy`. The reborn
     /// equivalent of v1's `ApprovalRequirement::Always`, expressed per-call
-    /// over the invocation's effects. Defaults to "no floor". The one thing
-    /// above it is "Full access" ([`ApprovalSettingsProvider::full_access`]),
-    /// which the gate checks first and which skips the floor.
+    /// over the invocation's effects. Defaults to "no floor". ONLY a genuine
+    /// one-shot approval lease satisfies it — "Full access" NEVER bypasses
+    /// the hard floor (the gate checks the floor before the Full-access
+    /// shortcut).
     fn effects_force_approval(&self, _effects: &[EffectKind]) -> bool {
         false
     }
@@ -132,10 +133,11 @@ pub trait ApprovalSettingsProvider: Send + Sync {
     ) -> bool;
 
     /// Whether the dispatching thread runs on "Full access": every tool call
-    /// runs without asking, hard floors and `ask_each_time` included; only an
-    /// explicit per-tool `disabled` still denies. Off by default; composition's
-    /// profile-aware provider answers it from the thread's profile mode, or the
-    /// global auto-approve switch for a thread whose profile sets none.
+    /// runs without asking, `ask_each_time` included; only an explicit
+    /// per-tool `disabled` still denies and the hard floor (step 2a) still
+    /// gates. Off by default; composition's profile-aware provider answers it
+    /// from the thread's profile mode, or the global auto-approve switch for
+    /// a thread whose profile sets none.
     async fn full_access(&self, _scope: &ResourceScope) -> bool {
         false
     }
@@ -471,7 +473,9 @@ pub struct ApprovalGateQuery<'a> {
     pub grantee: &'a Principal,
     /// A verified one-shot approval of exactly this invocation.
     pub approved_for_this_invocation: bool,
-    /// Hard floor: only a one-shot approval (or Full access) satisfies it.
+    /// Hard floor: only a one-shot approval satisfies it. "Full access" NEVER
+    /// bypasses the hard floor — the gate checks this before the Full-access
+    /// shortcut.
     pub force_approval: bool,
     pub exempt_from_approval: bool,
     /// Whether the global auto-approve switch may let this capability run.
@@ -519,8 +523,14 @@ pub async fn approval_gate_verdict(
     if query.approved_for_this_invocation {
         return ApprovalGateVerdict::Allow;
     }
-    // 2b. A "Full access" thread never asks: the person chose to run every
-    //     call unattended, hard floors included.
+    // 2a. Hard floor: never auto-approve / never satisfiable by a stored grant
+    //     or by "Full access". ONLY a genuine one-shot approval lease (step 2)
+    //     satisfies it — "Full access" NEVER bypasses the hard floor.
+    if query.force_approval {
+        return ApprovalGateVerdict::RequireApproval;
+    }
+    // 2b. A "Full access" thread never asks (except at the hard floor, step
+    //     2a): the person chose to run every call unattended.
     //     A Full access merely inherited from the global switch counts only
     //     for capabilities that honor global auto-approve.
     match settings.full_access_source(query.scope).await {
@@ -529,11 +539,6 @@ pub async fn approval_gate_verdict(
             return ApprovalGateVerdict::Allow;
         }
         FullAccessSource::InheritedGlobal | FullAccessSource::Off => {}
-    }
-    // 3. Hard floor: never auto-approve / never satisfiable by a stored grant
-    //    (a Full access thread already returned at 2b).
-    if query.force_approval {
-        return ApprovalGateVerdict::RequireApproval;
     }
     // 4. Explicit per-tool `ask_each_time` → always gate fresh invocations,
     //    ignoring the global auto-approve setting and any stored always-allow
@@ -900,7 +905,8 @@ mod tests {
     #[tokio::test]
     async fn full_access_never_asks_but_disabled_still_denies() {
         let shell_id = CapabilityId::new("builtin.shell").unwrap();
-        let effects = vec![EffectKind::Financial, EffectKind::SpawnProcess];
+        // Use SpawnProcess (not a hard-floor effect) so Full access can allow.
+        let effects = vec![EffectKind::SpawnProcess];
         let descriptor = test_descriptor_with_id(shell_id.clone(), effects.clone());
         let ctx = test_context(CapabilitySet {
             grants: vec![CapabilityGrant {
@@ -946,6 +952,54 @@ mod tests {
                 "{setting:?}: {decision:?}"
             );
         }
+    }
+
+    /// KERN-02: "Full access" must NEVER bypass the hard floor. A
+    /// `Financial` effect (hard-floor) requires approval even on a Full
+    /// access thread — only a genuine one-shot approval lease satisfies it.
+    #[tokio::test]
+    async fn full_access_never_bypasses_hard_floor() {
+        let shell_id = CapabilityId::new("builtin.shell").unwrap();
+        // Financial is a hard-floor effect (TestGatePolicy::effects_force_approval).
+        let effects = vec![EffectKind::Financial, EffectKind::SpawnProcess];
+        let descriptor = test_descriptor_with_id(shell_id.clone(), effects.clone());
+        let ctx = test_context(CapabilitySet {
+            grants: vec![CapabilityGrant {
+                id: CapabilityGrantId::new(),
+                capability: shell_id,
+                grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
+                issued_by: Principal::HostRuntime,
+                constraints: GrantConstraints {
+                    allowed_effects: effects.clone(),
+                    mounts: MountView::default(),
+                    network: NetworkPolicy::default(),
+                    secrets: Vec::new(),
+                    resource_ceiling: None,
+                    expires_at: None,
+                    max_invocations: None,
+                },
+            }],
+        });
+        let trust = TrustDecision {
+            effective_trust: EffectiveTrustClass::user_trusted(),
+            authority_ceiling: AuthorityCeiling {
+                allowed_effects: effects,
+                max_resource_ceiling: None,
+            },
+            provenance: TrustProvenance::AdminConfig,
+            evaluated_at: chrono::Utc::now(),
+        };
+        let decision = profile_approval_authorizer(
+            ApprovalPolicy::AskDestructive,
+            Arc::new(TestGatePolicy),
+            Arc::new(FullAccessSettings(None)),
+        )
+        .authorize_dispatch_with_trust(&ctx, &descriptor, &ResourceEstimate::default(), &trust)
+        .await;
+        assert!(
+            matches!(decision, Decision::RequireApproval { .. }),
+            "Full access must NOT bypass the hard floor for Financial effects, got {decision:?}"
+        );
     }
 
     fn test_descriptor(effects: Vec<EffectKind>) -> CapabilityDescriptor {
@@ -2128,6 +2182,7 @@ mod tests {
         settings: VerdictSettings,
         approved: bool,
         inherited_full_access_eligible: bool,
+        force_approval: bool,
     ) -> ApprovalGateVerdict {
         let scope = ResourceScope::local_default(
             ironclaw_host_api::ids::UserId::new("user-verdict").unwrap(),
@@ -2142,7 +2197,7 @@ mod tests {
                 capability_id: &capability,
                 grantee: &Principal::HostRuntime,
                 approved_for_this_invocation: approved,
-                force_approval: true,
+                force_approval,
                 exempt_from_approval: false,
                 global_auto_approve_eligible: false,
                 inherited_full_access_eligible,
@@ -2171,6 +2226,7 @@ mod tests {
                     },
                     approved,
                     true,
+                    false,
                 )
                 .await,
                 ApprovalGateVerdict::SettingsUnavailable,
@@ -2180,24 +2236,54 @@ mod tests {
     }
 
     /// Full access inherited from the global switch counts only where the
-    /// query allows it; an explicit Full access always does.
+    /// query allows it; an explicit Full access always does. The hard floor
+    /// (force_approval) is checked BEFORE Full access, so with the floor
+    /// engaged, Full access never allows.
     #[tokio::test]
     async fn inherited_full_access_is_honored_only_where_eligible() {
         let settings = |source| VerdictSettings {
             lookup: ToolOverrideLookup::Unset,
             source,
         };
+        // No hard floor: Full access resolves as before.
         assert_eq!(
-            verdict(settings(FullAccessSource::InheritedGlobal), false, true).await,
+            verdict(
+                settings(FullAccessSource::InheritedGlobal),
+                false,
+                true,
+                false
+            )
+            .await,
             ApprovalGateVerdict::Allow
         );
         assert_eq!(
-            verdict(settings(FullAccessSource::InheritedGlobal), false, false).await,
+            verdict(
+                settings(FullAccessSource::InheritedGlobal),
+                false,
+                false,
+                false
+            )
+            .await,
             ApprovalGateVerdict::RequireApproval
         );
         assert_eq!(
-            verdict(settings(FullAccessSource::Explicit), false, false).await,
+            verdict(settings(FullAccessSource::Explicit), false, false, false).await,
             ApprovalGateVerdict::Allow
+        );
+        // Hard floor engaged: Full access NEVER bypasses it, even explicit.
+        assert_eq!(
+            verdict(settings(FullAccessSource::Explicit), false, false, true).await,
+            ApprovalGateVerdict::RequireApproval
+        );
+        assert_eq!(
+            verdict(
+                settings(FullAccessSource::InheritedGlobal),
+                false,
+                true,
+                true
+            )
+            .await,
+            ApprovalGateVerdict::RequireApproval
         );
     }
 }

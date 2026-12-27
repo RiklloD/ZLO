@@ -201,14 +201,14 @@ async fn standalone_auto_approve_setting_update_skips_next_shell_gate() {
 }
 
 #[tokio::test]
-async fn standalone_default_allow_echo_auto_approves_when_global_unset() {
-    // Caller-level proof of the PR's promise: a fresh user (auto-approve setting
-    // never written → defaults ON) has an eligible tool auto-approved at
-    // dispatch, with no approval gate. No disable call — the default must carry.
+async fn standalone_default_allow_echo_asks_when_global_unset() {
+    // KERN-01: a fresh user (auto-approve setting never written → defaults OFF)
+    // gets an approval gate for an eligible tool at dispatch. No auto-approve
+    // call — the fail-safe default must carry.
     let dir = tempfile::tempdir().expect("tempdir"); // safety: test-only fixture setup.
     let services = build_runtime_substrate(
         crate::deployment::local_filesystem_build_input(
-            "standalone-echo-default-on",
+            "standalone-echo-default-off",
             dir.path().join("standalone"),
         )
         .with_runtime_policy(local_host_policy()),
@@ -221,7 +221,7 @@ async fn standalone_default_allow_echo_auto_approves_when_global_unset() {
     let host_runtime = services.host_runtime.as_ref(); // safety: test-only service fixture invariant.
     let capability_id = CapabilityId::new(ECHO_CAPABILITY_ID).expect("echo capability"); // safety: constant capability id.
     let context =
-        echo_spawn_execution_context("standalone-echo-default-on", "thread-echo-default-on");
+        echo_spawn_execution_context("standalone-echo-default-off", "thread-echo-default-off");
 
     let outcome = host_runtime
         .invoke_capability((
@@ -233,14 +233,14 @@ async fn standalone_default_allow_echo_auto_approves_when_global_unset() {
         .await
         .expect("echo invocation resolves"); // safety: test-only capability invocation assertion.
 
-    if !matches!(outcome, RuntimeCapabilityOutcome::Completed(_)) {
+    if !matches!(outcome, RuntimeCapabilityOutcome::ApprovalRequired(_)) {
         panic!(
-            "unset global auto-approve defaults ON, so eligible echo must auto-approve, got {outcome:?}"
+            "unset global auto-approve defaults OFF, so eligible echo must gate, got {outcome:?}"
         );
     }
     let pending_count = pending_approval_count(runtime_surfaces, &context).await;
-    if pending_count != 0 {
-        panic!("default-on auto-approve must not create a pending approval");
+    if pending_count != 1 {
+        panic!("default-off must create exactly one pending approval, got {pending_count}");
     }
 }
 

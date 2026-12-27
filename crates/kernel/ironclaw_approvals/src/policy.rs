@@ -29,6 +29,18 @@ const POLICY_PATH_CACHE_MAX_ENTRIES: usize = 1024;
 const POLICY_CAS_RETRY_ATTEMPTS: usize = 3;
 const PERSISTENT_APPROVAL_GRANT_ISSUER: &str = "persistent-approval";
 
+/// Default invocation cap for a persistent approval policy when the caller
+/// does not specify one. Persistent policies are never unlimited.
+pub const DEFAULT_PERSISTENT_APPROVAL_MAX_INVOCATIONS: u64 = 100;
+
+/// Hard ceiling for `max_invocations` on a persistent approval policy.
+/// Caller-provided values above this are clamped down.
+pub const MAX_PERSISTENT_APPROVAL_MAX_INVOCATIONS: u64 = 1000;
+
+/// Default TTL for a persistent approval policy when the caller does not
+/// specify `expires_at`: 30 days.
+pub const DEFAULT_PERSISTENT_APPROVAL_TTL_SECS: i64 = 30 * 24 * 3600;
+
 /// Returns whether an extension manifest permission mode may be upgraded by an
 /// explicit "always allow" user decision.
 ///
@@ -185,8 +197,11 @@ pub struct PersistentApprovalPolicyInput {
 pub trait PersistentApprovalPolicyStorePort: Send + Sync {
     /// Creates or refreshes a reusable persistent approval policy.
     ///
-    /// `max_invocations` is always cleared; persistent policies are
-    /// unlimited-use by design.
+    /// Persistent policies are bounded: `max_invocations` defaults to
+    /// [`DEFAULT_PERSISTENT_APPROVAL_MAX_INVOCATIONS`] when unset and is
+    /// clamped to [`MAX_PERSISTENT_APPROVAL_MAX_INVOCATIONS`]; `expires_at`
+    /// defaults to now + [`DEFAULT_PERSISTENT_APPROVAL_TTL_SECS`] when unset.
+    /// A persistent policy is never unlimited-use.
     async fn allow(
         &self,
         input: PersistentApprovalPolicyInput,
@@ -242,7 +257,19 @@ where
         &self,
         mut input: PersistentApprovalPolicyInput,
     ) -> Result<PersistentApprovalPolicy, PersistentApprovalPolicyError> {
-        input.constraints.max_invocations = None;
+        // Bound the persistent policy: never unlimited invocations, never
+        // unbounded TTL. Caller-provided values are preserved but clamped.
+        input.constraints.max_invocations = Some(
+            input
+                .constraints
+                .max_invocations
+                .unwrap_or(DEFAULT_PERSISTENT_APPROVAL_MAX_INVOCATIONS)
+                .min(MAX_PERSISTENT_APPROVAL_MAX_INVOCATIONS),
+        );
+        if input.constraints.expires_at.is_none() {
+            input.constraints.expires_at =
+                Some(Utc::now() + chrono::Duration::seconds(DEFAULT_PERSISTENT_APPROVAL_TTL_SECS));
+        }
         let scope = input.scope.clone();
         let key = PersistentApprovalPolicyKey::new(
             &scope,

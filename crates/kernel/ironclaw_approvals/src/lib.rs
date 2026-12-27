@@ -51,9 +51,10 @@ pub use capability_permission::{
     CapabilityPermissionState, CapabilityPermissionStoreError,
 };
 pub use policy::{
-    PersistentApprovalAction, PersistentApprovalPolicy, PersistentApprovalPolicyError,
-    PersistentApprovalPolicyInput, PersistentApprovalPolicyKey, PersistentApprovalPolicyStore,
-    PersistentApprovalPolicyStorePort, PersistentApprovalScope,
+    DEFAULT_PERSISTENT_APPROVAL_MAX_INVOCATIONS, DEFAULT_PERSISTENT_APPROVAL_TTL_SECS,
+    MAX_PERSISTENT_APPROVAL_MAX_INVOCATIONS, PersistentApprovalAction, PersistentApprovalPolicy,
+    PersistentApprovalPolicyError, PersistentApprovalPolicyInput, PersistentApprovalPolicyKey,
+    PersistentApprovalPolicyStore, PersistentApprovalPolicyStorePort, PersistentApprovalScope,
     permission_mode_allows_persistent_approval, persistent_approval_grant_issuer,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -188,6 +189,14 @@ where
                 status: record.status,
             });
         }
+        // KERN-06: never let a retry widen constraints beyond what was
+        // originally approved. If the record persisted the approved
+        // constraints, the retry must present exactly the same ones.
+        if let Some(approved) = &record.approved_constraints
+            && approved != &approval.constraints
+        {
+            return Err(ApprovalResolutionError::ConstraintsMismatch);
+        }
         let capability = capability_for_action(record.request.action.as_ref(), expected_action)
             .ok_or(ApprovalResolutionError::UnsupportedAction)?
             .clone();
@@ -242,7 +251,11 @@ where
         // succeeded: callers can invoke [`retry_lease_issue_for_dispatch`]
         // / [`retry_lease_issue_for_spawn`] against the now-Approved
         // record.
-        let approved_record = match self.approvals.approve(scope, request_id).await {
+        let approved_record = match self
+            .approvals
+            .approve_with_constraints(scope, request_id, approval.constraints.clone())
+            .await
+        {
             Ok(record) => record,
             Err(ApprovalStoreError::ApprovalNotPending { status, .. }) => {
                 return Err(ApprovalResolutionError::NotPending { status });
@@ -435,6 +448,10 @@ pub enum ApprovalResolutionError {
     MissingInvocationFingerprint,
     #[error("approval action cannot issue a dispatch lease")]
     UnsupportedAction,
+    /// A lease retry presented constraints that differ from what was
+    /// originally approved. The retry must never widen constraints.
+    #[error("retry constraints differ from the originally approved constraints")]
+    ConstraintsMismatch,
     #[error("capability lease failed: {0}")]
     Lease(#[from] CapabilityLeaseError),
 }

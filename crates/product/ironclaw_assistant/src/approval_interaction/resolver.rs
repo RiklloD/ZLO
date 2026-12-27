@@ -260,6 +260,9 @@ fn map_approval_resolution_error(error: ApprovalResolutionError) -> ProductSurfa
         ApprovalResolutionError::MissingInvocationFingerprint => {
             approval_rejected(ApprovalInteractionRejectionKind::StaleGate)
         }
+        ApprovalResolutionError::ConstraintsMismatch => {
+            approval_rejected(ApprovalInteractionRejectionKind::StaleGate)
+        }
         ApprovalResolutionError::ApprovalStore(_) | ApprovalResolutionError::Lease(_) => {
             ProductSurfaceFailure::Transient {
                 reason: "approval resolver unavailable".to_string(),

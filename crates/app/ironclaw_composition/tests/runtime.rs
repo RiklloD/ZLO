@@ -1019,10 +1019,11 @@ async fn standalone_test_support_interaction_services_use_supplied_turn_coordina
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
 
-    // `AUTO_APPROVE_DEFAULT_ENABLED` is `true` for a never-configured user
-    // (ironclaw_approvals::auto_approve), so a fresh runtime auto-dispatches
-    // `write_filesystem` capabilities instead of gating them. Disable it here
-    // so the scripted write actually parks on `BlockedApproval`.
+    // `AUTO_APPROVE_DEFAULT_ENABLED` is `false` for a never-configured user
+    // (ironclaw_approvals::auto_approve, KERN-01 fail-safe default), so a fresh
+    // runtime already gates `write_filesystem` capabilities. Set it explicitly
+    // to `false` anyway so the test's intent is clear and robust against
+    // future default changes.
     runtime
         .standalone_auto_approve_settings_for_test()
         .expect("standalone exposes auto-approve settings for test")
