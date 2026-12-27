@@ -9,13 +9,12 @@ and the native Agent reply surface the stream reply transport drives —
 message), and the `conversations.replies` read-back of a stream's
 accumulated text.
 
-Control endpoints (/__mock/*) let tests inspect sent messages and streams,
-configure failure modes, and reset state between scenarios.
+Control endpoints (/__mock/*) let tests inspect sent messages and API calls,
+and reset state between scenarios.
 """
 
 import argparse
 import asyncio
-import json
 import time
 
 from aiohttp import web
@@ -30,17 +29,9 @@ class FakeSlackState:
     def reset(self):
         self.sent_messages: list[dict] = []
         self.api_calls: list[dict] = []
-        self.rate_limit_count = 0
-        self.fail_post_message = False
-        self.fail_file_downloads = False
-        # Native Agent surface: streaming messages keyed by ts, session
-        # status calls in order, and the failure modes a scenario can arm.
+        # Native Agent surface: streaming messages keyed by ts.
         self.streams: dict[str, dict] = {}
-        self.sessions: list[dict] = []
         self.stream_seq = 0
-        # Answer `feature_disabled` to the session/streaming methods, as a
-        # workspace whose app lacks the Agents feature does.
-        self.agent_feature_disabled = False
         # Identity returned by the OAuth v2 token endpoint (user-token flow).
         self.oauth_authed_user_id = "U42OWNER"
         self.oauth_team_id = "T0001"
@@ -107,22 +98,6 @@ async def chat_post_message(request: web.Request) -> web.Response:
     body = await request.json()
     _record(state, "chat.postMessage", body)
 
-    # Simulate Slack 429 rate limiting
-    if state.rate_limit_count > 0:
-        state.rate_limit_count -= 1
-        return web.json_response(
-            {"ok": False, "error": "rate_limited"},
-            status=429,
-            headers={"Retry-After": "1"},
-        )
-
-    # Simulate forced 500 errors
-    if state.fail_post_message:
-        return web.json_response(
-            {"ok": False, "error": "internal_error"},
-            status=500,
-        )
-
     state.sent_messages.append(body)
     ts = f"{time.time():.6f}"
     return web.json_response(
@@ -144,20 +119,9 @@ async def agents_sessions_set_status(request: web.Request) -> web.Response:
     state: FakeSlackState = request.app["state"]
     body = await _json_body(request)
     _record(state, "agents.sessions.setStatus", body)
-    if state.agent_feature_disabled:
-        return _slack_error("feature_disabled")
     status = body.get("status")
     if status not in ("processing", "active", "suspended", "closed"):
         return _slack_error("invalid_status")
-    state.sessions.append(
-        {
-            "channel_id": body.get("channel_id"),
-            "thread_ts": body.get("thread_ts"),
-            "status": status,
-            "title": body.get("title"),
-            "time": time.time(),
-        }
-    )
     return web.json_response(
         {"ok": True, "status": status, "agent_status": status, "title": body.get("title")}
     )
@@ -167,19 +131,9 @@ async def agents_sessions_rename(request: web.Request) -> web.Response:
     state: FakeSlackState = request.app["state"]
     body = await _json_body(request)
     _record(state, "agents.sessions.rename", body)
-    if state.agent_feature_disabled:
-        return _slack_error("feature_disabled")
     title = body.get("title")
     if not isinstance(title, str) or not 1 <= len(title) <= 200:
         return _slack_error("invalid_arguments")
-    state.sessions.append(
-        {
-            "channel_id": body.get("channel_id"),
-            "thread_ts": body.get("thread_ts"),
-            "rename": title,
-            "time": time.time(),
-        }
-    )
     return web.json_response({"ok": True, "title": title})
 
 
@@ -188,8 +142,6 @@ async def chat_start_stream(request: web.Request) -> web.Response:
     state: FakeSlackState = request.app["state"]
     body = await _json_body(request)
     _record(state, "chat.startStream", body)
-    if state.agent_feature_disabled:
-        return _slack_error("feature_disabled")
     channel = body.get("channel")
     if not isinstance(channel, str) or not channel:
         return _slack_error("channel_not_found")
@@ -227,13 +179,9 @@ async def chat_append_stream(request: web.Request) -> web.Response:
     state: FakeSlackState = request.app["state"]
     body = await _json_body(request)
     _record(state, "chat.appendStream", body)
-    if state.agent_feature_disabled:
-        return _slack_error("feature_disabled")
     stream = state.streams.get(body.get("ts"))
     if stream is None:
         return _slack_error("message_not_found")
-    if stream["state"] == "stopped_by_user":
-        return _slack_error("stopped_by_user")
     if stream["state"] != "streaming":
         return _slack_error("message_not_in_streaming_state")
     if body.get("markdown_text") is None and body.get("chunks") is None:
@@ -250,8 +198,6 @@ async def chat_stop_stream(request: web.Request) -> web.Response:
     state: FakeSlackState = request.app["state"]
     body = await _json_body(request)
     _record(state, "chat.stopStream", body)
-    if state.agent_feature_disabled:
-        return _slack_error("feature_disabled")
     ts = body.get("ts")
     stream = state.streams.get(ts)
     if stream is None:
@@ -266,15 +212,6 @@ async def chat_stop_stream(request: web.Request) -> web.Response:
         return _slack_error("invalid_arguments")
     stream["state"] = "stopped"
     stream["session_status"] = session_status
-    state.sessions.append(
-        {
-            "channel_id": stream["channel"],
-            "thread_ts": stream["thread_ts"],
-            "status": session_status,
-            "via": "chat.stopStream",
-            "time": time.time(),
-        }
-    )
     # The finished stream is a sent message too, so scenarios that count
     # replies through /__mock/sent_messages see it.
     state.sent_messages.append(
@@ -315,17 +252,6 @@ async def conversations_replies(request: web.Request) -> web.Response:
                 "has_more": False,
             }
         )
-    for message in state.sent_messages:
-        if message.get("ts") == ts:
-            return web.json_response(
-                {
-                    "ok": True,
-                    "messages": [
-                        {"type": "message", "ts": ts, "text": message.get("text", "")}
-                    ],
-                    "has_more": False,
-                }
-            )
     return _slack_error("thread_not_found")
 
 
@@ -336,9 +262,6 @@ async def download_file(request: web.Request) -> web.Response:
     state.api_calls.append(
         {"method": "file_download", "file_path": file_path, "time": time.time()}
     )
-
-    if state.fail_file_downloads:
-        return web.Response(status=500, text="Internal Server Error")
 
     return web.Response(
         body=b"fake slack file content",
@@ -390,12 +313,6 @@ async def mock_sent_messages(request: web.Request) -> web.Response:
     return web.json_response({"messages": state.sent_messages})
 
 
-async def mock_streams(request: web.Request) -> web.Response:
-    """Every streaming message (by ts) and every session status call."""
-    state: FakeSlackState = request.app["state"]
-    return web.json_response({"streams": state.streams, "sessions": state.sessions})
-
-
 async def mock_api_calls(request: web.Request) -> web.Response:
     state: FakeSlackState = request.app["state"]
     return web.json_response({"calls": state.api_calls})
@@ -404,52 +321,6 @@ async def mock_api_calls(request: web.Request) -> web.Response:
 async def mock_reset(request: web.Request) -> web.Response:
     state: FakeSlackState = request.app["state"]
     state.reset()
-    return web.json_response({"ok": True})
-
-
-async def mock_set_rate_limit(request: web.Request) -> web.Response:
-    state: FakeSlackState = request.app["state"]
-    body = await request.json()
-    state.rate_limit_count = int(body.get("count", 0))
-    return web.json_response({"ok": True, "rate_limit_count": state.rate_limit_count})
-
-
-async def mock_set_fail_post_message(request: web.Request) -> web.Response:
-    state: FakeSlackState = request.app["state"]
-    body = await request.json()
-    state.fail_post_message = bool(body.get("fail", False))
-    return web.json_response(
-        {"ok": True, "fail_post_message": state.fail_post_message}
-    )
-
-
-async def mock_set_fail_downloads(request: web.Request) -> web.Response:
-    state: FakeSlackState = request.app["state"]
-    body = await request.json()
-    state.fail_file_downloads = bool(body.get("fail", False))
-    return web.json_response(
-        {"ok": True, "fail_file_downloads": state.fail_file_downloads}
-    )
-
-
-async def mock_set_agent_feature_disabled(request: web.Request) -> web.Response:
-    """Arm `feature_disabled` on the session/streaming methods."""
-    state: FakeSlackState = request.app["state"]
-    body = await request.json()
-    state.agent_feature_disabled = bool(body.get("disabled", False))
-    return web.json_response(
-        {"ok": True, "agent_feature_disabled": state.agent_feature_disabled}
-    )
-
-
-async def mock_stop_stream_by_user(request: web.Request) -> web.Response:
-    """Slack's stop button: the stream stops accepting appends."""
-    state: FakeSlackState = request.app["state"]
-    body = await request.json()
-    stream = state.streams.get(body.get("ts"))
-    if stream is None:
-        return web.json_response({"ok": False, "error": "message_not_found"}, status=404)
-    stream["state"] = "stopped_by_user"
     return web.json_response({"ok": True})
 
 
@@ -481,16 +352,8 @@ def main():
 
     # Control endpoints
     app.router.add_get("/__mock/sent_messages", mock_sent_messages)
-    app.router.add_get("/__mock/streams", mock_streams)
     app.router.add_get("/__mock/api_calls", mock_api_calls)
     app.router.add_post("/__mock/reset", mock_reset)
-    app.router.add_post("/__mock/set_rate_limit", mock_set_rate_limit)
-    app.router.add_post("/__mock/set_fail_post_message", mock_set_fail_post_message)
-    app.router.add_post("/__mock/set_fail_downloads", mock_set_fail_downloads)
-    app.router.add_post(
-        "/__mock/set_agent_feature_disabled", mock_set_agent_feature_disabled
-    )
-    app.router.add_post("/__mock/stop_stream_by_user", mock_stop_stream_by_user)
 
     async def start():
         runner = web.AppRunner(app)

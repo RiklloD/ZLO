@@ -8995,7 +8995,7 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
         )
         workflow = workflow_path.read_text(encoding="utf-8")
         match = re.search(
-            r"(?ms)^  reborn-webui-v2-live-qa:\n(?P<body>.*?)^  persona-rotating:",
+            r"(?ms)^  reborn-webui-v2-live-qa:\n(?P<body>.*?)^  canary-report:",
             workflow,
         )
         self.assertIsNotNone(match, "Reborn WebUI v2 live QA job missing")

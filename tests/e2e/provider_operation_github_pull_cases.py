@@ -52,10 +52,6 @@ async def _seeded_branch(emulate_url: str) -> None:
     assert pulls == [], pulls
 
 
-async def _seeded_pull(emulate_url: str) -> None:
-    await seed_pull_request(emulate_url)
-
-
 async def _seeded_review(emulate_url: str) -> None:
     await seed_pull_request(emulate_url)
     await github_request(
@@ -276,7 +272,7 @@ GITHUB_PULL_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.get_pull_request",
         arguments={**BASE_ARGS, "pr_number": 1},
-        assert_baseline=_seeded_pull,
+        assert_baseline=seed_pull_request,
         assert_outcome=_seeded_pull_outcome,
     ),
     ProviderOperationCase(
@@ -284,7 +280,7 @@ GITHUB_PULL_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.list_pull_requests",
         arguments={**BASE_ARGS, "state": "open"},
-        assert_baseline=_seeded_pull,
+        assert_baseline=seed_pull_request,
         assert_outcome=_seeded_pull_outcome,
     ),
     ProviderOperationCase(
@@ -292,7 +288,7 @@ GITHUB_PULL_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.update_pull_request",
         arguments={**BASE_ARGS, "pr_number": 1, "title": UPDATED_PR},
-        assert_baseline=_seeded_pull,
+        assert_baseline=seed_pull_request,
         assert_outcome=_updated_pull_outcome,
     ),
     ProviderOperationCase(
@@ -300,7 +296,7 @@ GITHUB_PULL_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.get_pull_request_files",
         arguments={**BASE_ARGS, "pr_number": 1},
-        assert_baseline=_seeded_pull,
+        assert_baseline=seed_pull_request,
         assert_outcome=_pull_files_outcome,
     ),
     ProviderOperationCase(
@@ -313,7 +309,7 @@ GITHUB_PULL_PROVIDER_OPERATION_CASES = (
             "body": REVIEW_BODY,
             "event": "COMMENT",
         },
-        assert_baseline=_seeded_pull,
+        assert_baseline=seed_pull_request,
         assert_outcome=_create_review_outcome,
     ),
     ProviderOperationCase(
@@ -342,7 +338,7 @@ GITHUB_PULL_PROVIDER_OPERATION_CASES = (
             "merge_method": "squash",
             "commit_title": "Merge provider operation case",
         },
-        assert_baseline=_seeded_pull,
+        assert_baseline=seed_pull_request,
         assert_outcome=_merge_outcome,
     ),
     ProviderOperationCase(

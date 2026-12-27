@@ -2,9 +2,9 @@
 """Unit tests for notify_slack.py helpers.
 
 Focus is on `parse_summary_status` — the `summary.md` → exit-code
-fallback that classifies lane status when neither JUnit XML nor
-``results.json`` is present (summary-only lanes like private-oauth,
-or any lane whose detailed results are unavailable after artifact scrub).
+fallback that classifies lane status when no ``results.json`` is
+present (summary-only lanes, or any lane whose detailed
+results are unavailable after artifact scrub).
 This path is part of the status-classification surface, so
 parser drift would silently mislabel lanes.
 
@@ -30,7 +30,7 @@ from unittest import mock
 from pathlib import Path
 
 
-# Mirror test_emit_results_json.py's loader so this file also runs
+# Load notify_slack.py by path so this file also runs
 # standalone without a package layout. notify_slack.py uses
 # ``@dataclass``, which introspects ``sys.modules`` for the owning
 # module, so we have to register the module before executing it —
@@ -176,7 +176,7 @@ class GoogleOauthPreflightReportTests(unittest.TestCase):
         )
 
     def test_missing_status_row_returns_none(self):
-        # Workflow-canary summary.md (different writer) doesn't carry a
+        # A summary.md from a different writer may not carry a
         # `| Status | \`N\` |` row — caller falls through to log-tail
         # heuristic. Must return None, not raise.
         no_status = (
