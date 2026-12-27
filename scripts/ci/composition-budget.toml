@@ -140,5 +140,9 @@ loc_nudge_slack = 200
 # 15-site working tolerance is live; the WS0 record in
 # reborn_restructure_baselines.rs stays below the ceiling.
 # ✎ 2026-12-26 (unslop): 656 -> 651, observed 666, zero hidden headroom.
-arc_dyn_ceiling = 651
+# ✎ 2026-12-27 (games): 651 -> 653, observed 668. Two sites are the signature of
+# the hook every vertical implements (`decorate_product_surface`), one is the
+# handle `serve` takes the `GameBridge` port from: composition may not name the
+# routes, and webui may not name the lane that implements the port.
+arc_dyn_ceiling = 653
 arc_dyn_tolerance = 15

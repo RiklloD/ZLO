@@ -69,6 +69,7 @@ If a task needs to change one of those answers, it is not implementation work; i
 - [`wasm.md`](wasm.md)
 - [`scripts.md`](scripts.md)
 - [`blood-scripts.md`](blood-scripts.md)
+- [`game-bridge.md`](game-bridge.md)
 - [`mcp.md`](mcp.md)
 - [`processes.md`](processes.md)
 - [`filesystem.md`](filesystem.md)

@@ -5,7 +5,7 @@ namespace zlo.tool_words
 pub struct Word { pub tool: str, pub name: str, pub line: str }
 
 /// By a tool's id without `builtin.` or `ironclaw.`.
-pub const WORDS: [Word; 66] = [
+pub const WORDS: [Word; 67] = [
     Word { tool: "read_file", name: "Read files", line: "Open a file, a document or a spreadsheet." },
     Word { tool: "write_file", name: "Write files", line: "Make a file, or replace what is in one." },
     Word { tool: "list_dir", name: "List folders", line: "See what a folder holds." },
@@ -31,6 +31,7 @@ pub const WORDS: [Word; 66] = [
     Word { tool: "t3_queue", name: "Queue messages", line: "Line up messages for a thread that is still working." },
     Word { tool: "t3_schedule", name: "Schedules", line: "Make, change, run and delete schedules and webhooks." },
     Word { tool: "t3_files", name: "Files on other computers", line: "Copy files between this computer and your others." },
+    Word { tool: "zlo_game", name: "Build and play games", line: "Start your game, look into it, play it and change it with you." },
     Word { tool: "t3_request_secret", name: "Ask for a secret", line: "Ask you for a password or key in a private card." },
     Word { tool: "t3_environment_link", name: "Link a computer", line: "Ask you to link another computer." },
     Word { tool: "project_create", name: "Start a project", line: "Start a new project." },

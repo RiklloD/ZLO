@@ -190,6 +190,7 @@ jobs:
           -p ironclaw_host_runtime
           -p ironclaw_sandbox
           -p ironclaw_script
+          -p ironclaw_game
           -p ironclaw_computer_use
           -p ironclaw_extension_host
           -p ironclaw_skills

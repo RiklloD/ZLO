@@ -804,6 +804,13 @@ impl ServeCommand {
             serve_config = serve_config.with_protected_route_mount(
                 crate::triage::service::route_mount(boot_config.home(), boot_config.profile()),
             );
+            // Games under development: the app's routes, and the loopback link
+            // a launched game talks over.
+            if let Some(games) = runtime.game_bridge() {
+                let port = listener.announced_addr(listen_addr).port();
+                serve_config = serve_config
+                    .with_split_route_mount(ironclaw_webui::game_route_mount(games, port));
+            }
             // Operator observability: the public `/api/ready` probe reports the
             // composed readiness; `/api/operator/metrics` is the operator-only
             // Prometheus scrape over the process-wide metrics registry the

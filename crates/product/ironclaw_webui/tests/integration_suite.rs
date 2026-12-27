@@ -17,6 +17,7 @@ mod harness;
 mod auth_route_contract;
 mod cli_token_login_route;
 mod empty_providers_mount;
+mod games_routes;
 #[cfg(feature = "test-support")]
 mod github_oauth_routes;
 #[cfg(feature = "test-support")]

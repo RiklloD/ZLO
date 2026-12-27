@@ -284,6 +284,7 @@ crates/
 │   ├── ironclaw_mcp                  ▣ [runtimes]               MCP lane (host-mediated HTTP only)
 │   ├── ironclaw_computer_use         ▣ [runtimes]               Open Computer Use over stdio MCP: per-thread sessions, Stop, take over, frames (v2 stage 5)
 │   ├── ironclaw_script               ▣ [runtimes]               Blood scripts: compile, program cache, boxed run, line protocol, the `zlo` SDK (plan 2026-12-25)
+│   ├── ironclaw_game                 ▣ [runtimes]               Game Bridge: launches, links, holds, records and simulates a game under development (plan 2026-12-27)
 │   └── ironclaw_sandbox              ▣ [runtimes] (NEW, by merge)
 │                                                                sandbox/process lane: plan contract (ex process_sandbox)
 │                                                                + Docker/broker/CA machinery (ex host_runtime/sandbox_process)

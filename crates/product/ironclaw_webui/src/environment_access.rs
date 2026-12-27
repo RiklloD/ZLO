@@ -130,6 +130,12 @@ struct TailnetCaller {
     login: Option<String>,
 }
 
+/// Whether another computer sent this through the `tailscale serve` target:
+/// that proxy runs here, so its peer address says nothing.
+pub(crate) fn came_through_the_tailnet(extensions: &axum::http::Extensions) -> bool {
+    extensions.get::<TailnetCaller>().is_some()
+}
+
 /// Build the split mount: the descriptor and both pair routes public, the
 /// pairing-code and device routes behind bearer auth.
 pub fn environment_access_route_mount(config: EnvironmentAccessRouteConfig) -> SplitRouteMount {

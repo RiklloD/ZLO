@@ -51,6 +51,7 @@ pub mod descriptors;
 pub mod environment_access;
 pub mod error;
 pub mod extension_settings;
+pub mod games;
 pub mod history;
 pub mod hooks_catalog;
 pub mod inbound;

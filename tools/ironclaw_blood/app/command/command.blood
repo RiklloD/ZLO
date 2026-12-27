@@ -37,6 +37,9 @@ pub enum Cmd {
     Tune
     Keys
     Browser
+    /// To the game sky and back, and straight into one game.
+    Games
+    Game { id: str }
     /// A coding agent in a terminal that looks into what went wrong.
     Triage
     /// Nothing interrupts until then, or no longer nothing.
@@ -53,7 +56,7 @@ pub fn Cmd.key(c: Cmd) -> str {
         .Page { page } => "page:$page"
         .Setting { page, name } => "setting:$page:$name"
         .Scheme { value } => "scheme:$value"
-        .StatusBar => "status-bar", .ToggleScheme => "toggle-scheme", .Tune => "tune", .Keys => "keys", .Browser => "browser", .Triage => "triage"
+        .StatusBar => "status-bar", .ToggleScheme => "toggle-scheme", .Tune => "tune", .Keys => "keys", .Browser => "browser", .Triage => "triage", .Games => "games", .Game { id } => "game:$id"
         .Quiet { until } => "quiet:$until", .QuietOver => "quiet-over"
     }
 }
@@ -156,6 +159,8 @@ priv fn pick(mut s: zlo.State, move cmd: Cmd) {
         .ToggleScheme => zlo.frame.on(mut s, .ToggleScheme)
         .Tune => zlo.tune.on(mut s, .Toggle)
         .Keys => zlo.mission.show_keys(mut s)
+        .Games => zlo.games.toggle(mut s)
+        .Game { id } => { if !(s.page is .Games) { zlo.frame.show(mut s, .Games) }; zlo.games.studio.open(mut s, id) }
         .Browser => if !s.link.url.is_empty() { s.acts.push(.OpenUrl { url: s.link.url.clone() }) }
         .Triage => zlo.link.on(mut s, .Triage)
         .Quiet { until } => zlo.mission.quiet.begin(mut s, until)
@@ -195,6 +200,8 @@ fn entries(s: zlo.State) -> Vec<Entry> {
     out.push(entry(.StatusBar, zlo.kit.glyphs.PANEL_BOTTOM, "Toggle status bar", zlo.client.os_words.mac_or("⇧⌘S", "Ctrl+Shift+S")))
     out.push(entry(.ToggleScheme, zlo.kit.glyphs.PALETTE, "Toggle light and dark", zlo.client.os_words.mac_or("⇧⌘Y", "Ctrl+Shift+Y")))
     out.push(entry(.Tune, zlo.kit.glyphs.SLIDERS_HORIZONTAL, "Tune motion", zlo.client.os_words.mac_or("⌃⌥⌘K", "Ctrl+Alt+Shift+K")))
+    out.push(entry(.Games, zlo.kit.glyphs.GAMEPAD_2, if s.page is .Games { "Back to the garden" } else { "Games" }, zlo.client.os_words.mac_or("⌘G", "Ctrl+G")))
+    for g in s.games.list { out.push(entry(.Game { id: g.id.clone() }, zlo.kit.glyphs.GAMEPAD_2, g.name, "Game")) }
     out.push(entry(.Keys, zlo.kit.glyphs.KEYBOARD, "Show every key of Mission Control", "?"))
     out.push(entry(.Browser, zlo.kit.glyphs.GLOBE, "Open the web UI in the browser", "Action"))
     // In a terminal, where a coding agent looks into it: that works on this computer's own engine.

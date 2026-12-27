@@ -2,9 +2,13 @@
 
 use super::*;
 use axum::body::Body;
-use ironclaw_cli_providers::bridge::{SESSION_TOKEN_TTL, SessionGrant};
+use ironclaw_cli_providers::bridge::{GateAnswer, LiveEvent, SESSION_TOKEN_TTL, SessionGrant};
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
-use ironclaw_orchestrator::model::ThreadScope;
+use ironclaw_orchestrator::model::{RuntimeId, ThreadRecord, ThreadScope};
+use ironclaw_orchestrator::runtime::{
+    CreateThread, CreatedThread, HistoryMessage, RuntimeCapabilities, RuntimeError, SteerHow,
+    SteerOutcome, TurnAdmission, TurnInput, TurnRuntime,
+};
 use tower::ServiceExt;
 
 async fn fixture(dir: &std::path::Path) -> (Arc<CliBridge>, Router, ThreadId) {
@@ -94,6 +98,7 @@ async fn mcp_route_serves_tools_to_a_live_token_on_loopback_only() {
             "t3_request_secret",
             "t3_environment_link",
             "zlo_script",
+            "zlo_game",
         ],
         "an ordinary thread gets these, and none of Nova's mission_* tools"
     );
@@ -114,6 +119,124 @@ async fn mcp_route_serves_tools_to_a_live_token_on_loopback_only() {
     bridge.revoke_token(&token);
     let (status, _) = post(&router, [127, 0, 0, 1], &token, list).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// A runtime whose agents work in this folder, and never take a turn here.
+struct Desk(std::path::PathBuf);
+
+#[async_trait::async_trait]
+impl TurnRuntime for Desk {
+    fn id(&self) -> RuntimeId {
+        RuntimeId::new("ironclaw").unwrap()
+    }
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities::default()
+    }
+    fn default_work_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.0.clone())
+    }
+    async fn create_thread(&self, _: CreateThread) -> Result<CreatedThread, RuntimeError> {
+        unreachable!("nothing is delegated")
+    }
+    async fn start_turn(
+        &self,
+        _: &ThreadRecord,
+        _: TurnInput,
+    ) -> Result<TurnAdmission, RuntimeError> {
+        unreachable!("no turn is started")
+    }
+    async fn steer(
+        &self,
+        _: &ThreadRecord,
+        _: &str,
+        _: SteerHow,
+    ) -> Result<SteerOutcome, RuntimeError> {
+        unreachable!("no turn is steered")
+    }
+    async fn cancel(&self, _: &ThreadRecord, _: &str) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    async fn history(
+        &self,
+        _: &ThreadRecord,
+        _: usize,
+    ) -> Result<Vec<HistoryMessage>, RuntimeError> {
+        Ok(Vec::new())
+    }
+}
+
+/// A game's folder says what runs, and a CLI may let ZLO's own route through
+/// without asking (Codex does): so the route asks. The person sees the command
+/// whole, and what they decline never reaches the game.
+#[tokio::test]
+async fn acting_on_a_game_is_asked_about_on_the_route_with_the_command_it_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("rats");
+    std::fs::create_dir_all(folder.join("zlo")).unwrap();
+    let manifest = serde_json::json!({"engine": "web", "launch":
+        [{"name": "dev", "command": "touch ran; exit 3", "url": "http://127.0.0.1:{port}/"}]});
+    std::fs::write(folder.join("zlo/game.json"), manifest.to_string()).unwrap();
+    let (bridge, router, thread, engine) = parts(dir.path()).await;
+    engine.register_runtime(Arc::new(Desk(folder.clone())));
+    let games = Arc::new(ironclaw_game::Games::new(dir.path()));
+    ironclaw_product_contracts::games::GameBridge::reachable_at(
+        games.as_ref(),
+        "http://127.0.0.1:4100".into(),
+    );
+    engine.set_game_bridge(games);
+    bridge.turn_started(&thread, "r");
+    let grant = SessionGrant {
+        thread_id: thread.clone(),
+        run_id: "r".into(),
+    };
+    let token = bridge.mint_token(grant, SESSION_TOKEN_TTL);
+    let mut events = bridge.subscribe();
+    let call = |arguments: serde_json::Value| {
+        let (router, token) = (router.clone(), token.clone());
+        let body = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "zlo_game", "arguments": arguments}});
+        tokio::spawn(async move {
+            let (_, body) = post(&router, [127, 0, 0, 1], &token, body).await;
+            let text = body["result"]["content"][0]["text"].as_str().unwrap();
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        })
+    };
+
+    // Looking asks nobody.
+    let list = call(serde_json::json!({"action": "list"})).await.unwrap();
+    assert_eq!(list["games"], serde_json::json!([]), "{list}");
+    assert!(events.try_recv().is_err(), "a look was asked about");
+
+    let mut asked = async |arguments: serde_json::Value, allow: bool| {
+        let answer = call(arguments);
+        let (gate, body) = loop {
+            if let LiveEvent::GateOpened { gate, .. } = events.recv().await.unwrap() {
+                break (gate.gate_ref, gate.body.unwrap_or_default());
+            }
+        };
+        let decision = if allow {
+            GateAnswer::Approve
+        } else {
+            GateAnswer::Decline { feedback: None }
+        };
+        assert!(bridge.resolve_gate(&thread, &gate, decision));
+        (answer.await.unwrap(), body)
+    };
+    let dir_name = folder.to_string_lossy().into_owned();
+    let add = serde_json::json!({"action": "add", "dir": dir_name});
+    let (added, _) = asked(add, true).await;
+    assert_eq!(added["ok"], true, "{added}");
+    // What runs is not known to whoever approves this, so nothing does.
+    let (unnamed, _) = asked(serde_json::json!({"action": "play"}), true).await;
+    assert_eq!(unnamed["error"], "confirm_launch", "{unnamed}");
+    let named = serde_json::json!({"action": "play", "command": "touch ran; exit 3"});
+    let (declined, body) = asked(named.clone(), false).await;
+    assert_eq!(declined["error"], "not_approved", "{declined}");
+    assert!(body.starts_with("touch ran; exit 3"), "{body}");
+    assert!(!folder.join("ran").exists());
+    let (ran, _) = asked(named, true).await;
+    assert_eq!(ran["error"], "not_serving", "{ran}");
+    assert!(folder.join("ran").exists());
 }
 
 /// The webhook route is mounted beside MCP: loopback only, and a key that

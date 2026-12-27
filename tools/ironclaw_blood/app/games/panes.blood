@@ -1,0 +1,167 @@
+/// The right column of the studio: one pane at a time, its name at the top, which is also the way to the others.
+namespace zlo.games.panes
+
+/// Playtesters that can be sent: what they are called, and how they play.
+pub const TESTERS: [(str, str); 5] = [
+    ("Somebody new", "somebody who has never played it and reads nothing: note every place where they do not know what to do")
+    ("A stubborn beginner", "a beginner who tries the same thing again and again: note what feels unfair and what never tells them why they lost")
+    ("A speedrunner", "somebody who wants through as fast as it goes: look for skips, for waits that cannot be shortened, and for input the game loses")
+    ("Somebody who breaks things", "somebody who does what nobody should: corners, two keys at once, pausing in the middle, input during changes of scene")
+    ("A strategist", "somebody who looks for the one way that always wins: compare with action=simulate, and say what makes every other choice pointless")
+]
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32, h: f32) {
+    let _ = h
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 } }) { mut v => zlo.games.clock.word(s, mut v, "pane", x.pane.name(), "Shows", .Pane) }
+    v.scroll("body-${x.pane}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 14.0, pad: ui.Insets { left: 20.0, right: 20.0, top: 4.0, bottom: 28.0 } }) { mut v =>
+            let room = w - 40.0
+            match x.pane {
+                .Point => point(s, mut v, x, room)
+                .Feel => zlo.games.feel.draw(s, mut v, x, room)
+                .Variants => zlo.games.kept.variants(s, mut v, x, room)
+                .Moments => zlo.games.kept.moments(s, mut v, x, room)
+                .Findings => zlo.games.kept.findings(s, mut v, x, room)
+                .Lab => zlo.games.lab.draw(s, mut v, x, room)
+                .Design => zlo.games.book.design(s, mut v, x, room)
+                .Art => zlo.games.book.art(s, mut v, x, room)
+                .Speed => zlo.games.gauges.speed(s, mut v, x, room)
+                .Players => zlo.games.gauges.players(s, mut v, x, room)
+                .About => zlo.games.gauges.about(s, mut v, x, room)
+            }
+        }
+    }
+}
+
+// ── the pieces ───────────────────────────────────────────────────────────
+
+/// What a pane is for, while it has nothing to show.
+pub fn quiet(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str) { zlo.kit.para(mut v, s.l, key, words, zlo.mission.optics.line(s.l.p).tint(s.l.p.muted)) }
+
+/// The name of a group of lines.
+pub fn heading(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str) { zlo.kit.line(mut v, s.l, key, words, zlo.mission.optics.name(s.l.p)) }
+
+/// A fact: what it is at the left, what it says at the right.
+pub fn fact(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, value: str, ink: Option<ui.Color> = .None) {
+    let p = s.l.p
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 12.0, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, s.l, "n", name, zlo.mission.optics.line(p).tint(p.muted))
+        zlo.kit.push(mut v, "room")
+        zlo.kit.line(mut v, s.l, "v", value, zlo.mission.optics.line(p).tint(ink ?? p.text))
+    }
+}
+
+pub fn press(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move send: zlo.Msg, main: bool = false, can: bool = true, busy: bool = false, icon: str = "") {
+    zlo.pages.button(mut v, s.l, key, zlo.pages.Press { label: label.clone(), look: if main { .Primary } else { .Secondary }, disabled: !can, loading: busy, icon: icon.clone(), on: .Some(s.l.p.bg) }, move send)
+}
+
+/// A quiet word that does something, on the bare ground.
+pub fn soft(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move send: zlo.Msg) {
+    zlo.pages.button(mut v, s.l, key, zlo.pages.Press { label: label.clone(), look: .Quiet, on: .Some(s.l.p.bg) }, move send)
+}
+
+/// A line to write on, sent with Enter.
+pub fn note(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, label: str, move send: zlo.Msg) {
+    zlo.kit.field_enter(mut v, s.l, "note", zlo.kit.Field { label: label.clone() }, x.note, .Some(move send), { move text => msg(.Note { text: move text }) })
+}
+
+// ── point and ask ────────────────────────────────────────────────────────
+
+/// One value of the game's own state, short enough for a line.
+fn short(v: zlo.client.Json) -> str {
+    if v.is_null() { return "none" }
+    if v.read<str>() is .Some(t) { return t.clone() }
+    if v.read<bool>() is .Some(b) { return if b { "yes" } else { "no" } }
+    if v.read<f64>() is .Some(n) { return zlo.games.words.number(n) }
+    if v.read<Vec<f64>>() is .Some(all) { return std.text.join([zlo.games.words.number(n) for n in all], ", ") }
+    "…"
+}
+
+fn point(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let _ = w
+    let sel: Option<zlo.client.games.Selection> = if x.player() is .Some(c) { c.selection.clone() } else { .None }
+    let all: Vec<zlo.client.games.Entity> = if sel is .Some(k) { k.entities.clone() } else { [] }
+    if all.is_empty() {
+        quiet(s, mut v, "why", "Hold the game and point at what you mean, mark a region, or draw where something should go. Then say what should be different: the agent gets the thing, its state, its code, and the last seconds of play.")
+        if x.runs() { press(s, mut v, "go", "Point at something", msg(.Tool { tool: .Point }), true, true, false, zlo.kit.glyphs.MOUSE_POINTER) }
+    }
+    for i in 0..std.num.min<u64>(all.len(), 12) {
+        let e = all[i]
+        v.col("e$i", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+            v.row("name", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", e.name, zlo.mission.optics.name(p))
+                if e.kind != e.name { zlo.kit.line(mut v, l, "k", e.kind, zlo.mission.optics.small(p).tint(p.faint)) }
+            }
+            if e.source is .Some(src) { zlo.kit.line_fill(mut v, l, "src", src, l.mono().sized(11.5).tint(p.muted)) }
+            else if !e.likely_files.is_empty() { zlo.kit.line_fill(mut v, l, "src", std.text.join(e.likely_files, ", "), l.mono().sized(11.5).tint(p.muted)) }
+            if all.len() > 3 { return }
+            if e.texture is .Some(t) { fact(s, mut v, "tex", "Picture", t) }
+            if e.animation is .Some(t) { fact(s, mut v, "ani", "Animation", t) }
+            let .Some(fields) = e.state.read<Map<str, zlo.client.Json>>() else { return }
+            let n: u64 = 0
+            for key in fields.keys() { if n < 14 { if fields.lookup(key) is .Some(value) { fact(s, mut v, "f-$key", key.replace("_", " "), short(value)); n += 1 } } }
+        }
+    }
+    asks(s, mut v, x)
+}
+
+/// What was asked before: the conversation with the agent that works on this game.
+fn asks(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio) {
+    let l = s.l
+    let p = l.p
+    let .Some(g) = zlo.games.game(s, x.id) else { return }
+    let who = zlo.games.crew.profile_name(s, zlo.games.crew.profile_of(s, x.id))
+    v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(p.border.on(p.bg)) }), w: .Fill, h: .Fixed { pt: 1.0 } })
+    v.row("who", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, l, "t", "Works on it", zlo.mission.optics.line(p).tint(p.muted))
+        zlo.kit.push(mut v, "room")
+        zlo.games.clock.word(s, mut v, "agent", who, "Who works on this game", .Agent)
+    }
+    if g.thread is .Some(id) { v.row("talk", ui.Box { h: .Hug }) { mut v => press(s, mut v, "b", "Open the conversation", msg(.Talk { thread: id.clone() })) } }
+}
+
+// ── menus ────────────────────────────────────────────────────────────────
+
+pub fn items(s: zlo.State, m: zlo.games.Menu) -> Vec<zlo.kit.Item> {
+    match m {
+        .Pane => [zlo.kit.Item { checked: if s.games.open is .Some(x) { x.pane == p.0 } else { false }, ..zlo.kit.Item.new(p.1, p.0.glyph()) } for p in zlo.games.studio.PANES]
+        .Speed => [zlo.kit.Item.new(k.1) for k in zlo.games.studio.SPEEDS]
+        .Size => { let out: Vec<zlo.kit.Item> = []; for i in 0..zlo.games.studio.SIZES.len() { out.push(zlo.kit.Item { checked: if s.games.open is .Some(x) { x.size == i } else { false }, ..zlo.kit.Item.new(zlo.games.studio.SIZES[i].2) }) }; out }
+        .Agent => [zlo.kit.Item.new(f.display_name) for f in s.mission.store.map.profiles]
+        .Tester => {
+            let out: Vec<zlo.kit.Item> = [zlo.kit.Item.new(t.0) for t in TESTERS]
+            out.push(zlo.kit.Item.rule())
+            out.push(zlo.kit.Item.new("All of them, every night at three", zlo.kit.glyphs.MOON))
+            out
+        }
+        .Launch => { let out: Vec<zlo.kit.Item> = []; if s.games.open is .Some(x) && x.project is .Some(p) && p.manifest is .Some(f) { for k in f.launch { out.push(zlo.kit.Item.new(k.name)) } }; out }
+        .Maker(k) => zlo.games.maker.items(s, k)
+    }
+}
+
+pub fn picked(mut s: zlo.State, m: zlo.games.Menu, ix: u64) {
+    match m {
+        .Pane => if ix < zlo.games.studio.PANES.len() { zlo.games.studio.on(mut s, .Show { pane: zlo.games.studio.PANES[ix].0 }) }
+        .Speed => zlo.games.studio.on(mut s, .Speed { ix })
+        .Size => {
+            zlo.games.studio.change(mut s) { mut x => x.size = ix }
+            // The window of a game that runs is what it was opened with.
+            if s.games.open is .Some(x) && x.runs() { zlo.games.studio.on(mut s, .Play { apart: false }) }
+        }
+        .Agent => if ix < s.mission.store.map.profiles.len() {
+            let id = s.mission.store.map.profiles[ix].profile_id.clone()
+            s.games.agent = id.clone()
+            let game = if s.games.open is .Some(x) { x.id.clone() } else { return }
+            // Another agent has its own conversation.
+            for i in 0..s.games.list.len() { if s.games.list[i].id == game { s.games.list[i].profile = .Some(id.clone()); s.games.list[i].thread = .None } }
+            zlo.games.act(mut s, game, "update", "${zlo.client.games.word("profile", id)},\"thread\":null")
+        }
+        .Tester => zlo.games.kept.send_tester(mut s, ix)
+        .Launch => {}
+        .Maker(k) => zlo.games.maker.picked(mut s, k, ix)
+    }
+}

@@ -59,6 +59,7 @@ members = [
     "crates/kernel/ironclaw_turns",
     # lanes
     "crates/lanes/ironclaw_computer_use",
+    "crates/lanes/ironclaw_game",
     "crates/lanes/ironclaw_mcp",
     "crates/lanes/ironclaw_sandbox",
     "crates/lanes/ironclaw_script",

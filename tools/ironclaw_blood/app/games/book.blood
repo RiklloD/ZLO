@@ -1,0 +1,109 @@
+/// What a game is meant to be: the design, tied to the code that holds it, and how it is meant to look and sound, with
+/// where every picture and sound is from.
+namespace zlo.games.book
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+pub fn design(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let _ = w
+    let .Some(d) = (if x.project is .Some(k) { k.design.clone() } else { Option<zlo.client.games.Design>.None }) else { zlo.games.panes.quiet(s, mut v, "none", "The design is being read."); return }
+    let doubts = d.rules.count({ r => r.in_doubt })
+    if doubts > 0 { zlo.kit.para(mut v, l, "doubts", "The code of ${zlo.games.words.count(doubts, "rule")} has changed since anybody looked whether it still holds.", zlo.mission.optics.line(p).tint(p.warning)) }
+    for k in d.sections {
+        if k.text.trim().is_empty() { continue }
+        v.col("s-${k.name}", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+            zlo.games.panes.heading(s, mut v, "t", k.name)
+            zlo.kit.para(mut v, l, "x", k.text, zlo.mission.optics.line(p).tint(p.muted))
+        }
+    }
+    zlo.games.panes.heading(s, mut v, "rules", "Rules")
+    for i in 0..d.rules.len() {
+        let r = d.rules[i]
+        v.col("r$i", ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+            zlo.kit.para(mut v, l, "t", r.text, zlo.mission.optics.line(p))
+            v.row("how", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let ink = if r.in_doubt { p.warning } else if r.status == "implemented" { p.success } else { p.muted }
+                v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), ..ui.Box.fixed(7.0, 7.0) })
+                zlo.kit.line(mut v, l, "s", if r.in_doubt { "In doubt" } else { zlo.games.lab.capital(r.status) }, zlo.mission.optics.small(p).tint(p.muted))
+                if r.in_doubt { zlo.kit.line_fill(mut v, l, "f", std.text.join(r.changed, ", "), l.mono().sized(11.0).tint(p.faint)) } else if !r.files.is_empty() { zlo.kit.line_fill(mut v, l, "f", std.text.join(r.files, ", "), l.mono().sized(11.0).tint(p.faint)) } else { zlo.kit.push(mut v, "room") }
+                if r.in_doubt {
+                    zlo.games.panes.soft(s, mut v, "ask", "Look into it", msg(.Tell { words: "In the game `${x.id}`, the code behind a rule of the design has changed: \"${r.text}\" (${std.text.join(r.changed, ", ")}). Does it still hold? Confirm it with action=rule_confirm id=${r.id}, or say what is different now and leave the rule to me." }))
+                    zlo.games.panes.press(s, mut v, "sure", "Still true", msg(.Sure { rule: r.id.clone() }))
+                } else if r.status == "intended" { zlo.games.panes.soft(s, mut v, "make", "Build it", msg(.Tell { words: "In the game `${x.id}`, build this rule of the design: \"${r.text}\". Mark it with action=rule_set id=${r.id} status=implemented and its files once it holds, and say what you changed with action=ready." })) }
+            }
+        }
+    }
+    zlo.games.panes.note(s, mut v, x, "A rule: nobody is hit twice within half a second", msg(.AddRule))
+    if !d.decisions.is_empty() {
+        zlo.games.panes.heading(s, mut v, "why", "Decided")
+        for i in 0..d.decisions.len() {
+            let k = d.decisions[d.decisions.len() - 1 - i]
+            v.col("d$i", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                zlo.kit.para(mut v, l, "t", k.text, zlo.mission.optics.line(p))
+                if !k.why.is_empty() { zlo.kit.para(mut v, l, "w", k.why, zlo.mission.optics.small(p).tint(p.muted)) }
+            }
+        }
+    }
+}
+
+pub fn color_of(hex: str) -> Option<ui.Color> {
+    if hex.len() != 7 || !hex.starts_with("#") { return .None }
+    let n: u32 = 0
+    // By bytes: seven of them need not be seven characters.
+    for i in 1u64..7 {
+        let b = hex.byte(i)
+        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { return .None }
+        n = n * 16 + d
+    }
+    .Some(zlo.kit.rgb(n))
+}
+
+pub fn art(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    if x.project is .Some(k) && k.art is .Some(a) {
+        for i in 0..a.palettes.len() {
+            v.col("p$i", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+                zlo.games.panes.heading(s, mut v, "t", if a.palettes[i].name.is_empty() { "Colours" } else { a.palettes[i].name })
+                v.row("c", ui.Box { h: .Hug }) { mut v =>
+                    let colors = a.palettes[i].colors
+                    let each = std.f32.floor(w / std.num.max<u64>(colors.len(), 1).to_f32())
+                    for j in 0..colors.len() { if color_of(colors[j]) is .Some(c) { v.rect("c$j", ui.Box { style: v.style(ui.Style { bg: .Some(c) }), ..ui.Box.fixed(each, 34.0) }); v.describe(0, colors[j]) } }
+                }
+            }
+        }
+        for (name, text) in [("Shapes", a.proportions.clone()), ("Light", a.lighting.clone()), ("Movement", a.animation.clone()), ("Type", a.typography.clone()), ("Sound", a.sound.clone()), ("Never", a.avoid.clone())] {
+            if text.is_empty() { continue }
+            v.col("a-$name", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                zlo.kit.line(mut v, l, "t", name, zlo.mission.optics.line(p).tint(p.muted))
+                zlo.kit.para(mut v, l, "x", text, zlo.mission.optics.line(p))
+            }
+        }
+    }
+    let .Some(all) = x.assets else { zlo.games.panes.quiet(s, mut v, "wait", "Pictures and sounds are being read."); return }
+    v.row("files", ui.Box { h: .Hug, align: .Center }) { mut v =>
+        zlo.games.panes.heading(s, mut v, "t", if all.is_empty() { "No pictures or sounds yet" } else { zlo.games.words.count(all.len(), "file") })
+        zlo.kit.push(mut v, "room")
+        zlo.games.panes.soft(s, mut v, "again", "Look again", msg(.Assets))
+    }
+    let unknown = all.count({ a => a.origin.origin.is_empty() })
+    if unknown > 0 { zlo.kit.para(mut v, l, "unknown", "Nobody wrote down where ${if unknown == 1 { "one of them is" } else { "$unknown of them are" }} from. Before a release that has to be known.", zlo.mission.optics.line(p).tint(p.warning)) }
+    for i in 0..std.num.min<u64>(all.len(), 80) {
+        let a = all[i]
+        v.row("f$i", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            if a.kind == "picture" { zlo.games.kept.still(s, mut v, "i", zlo.games.picture_key(x.id, a.path), 52.0) }
+            else { v.row("i", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.tint(p.bg, p.text, 0.07)), radius: 6.0 }), align: .Center, justify: .Center, ..ui.Box.fixed(52.0, 30.0) }) { mut v => zlo.kit.icon(mut v, "g", if a.kind == "sound" { zlo.kit.glyphs.AUDIO_LINES } else if a.kind == "model" { zlo.kit.glyphs.PUZZLE } else { zlo.kit.glyphs.FILE_CODE }, 16.0, p.muted) } }
+            v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", std.path.file_name(a.path) ?? a.path, zlo.mission.optics.line(p))
+                let said: Vec<str> = [zlo.words.size(a.bytes)]
+                if a.w is .Some(iw) && a.h is .Some(ih) { said.push("$iw × $ih") }
+                if a.seconds is .Some(t) { said.push("${zlo.games.words.number(t)} s") }
+                said.push(if a.origin.origin.is_empty() { "origin unknown" } else if a.origin.license.is_empty() { a.origin.origin.clone() } else { "${a.origin.origin}, ${a.origin.license}" })
+                if a.used_by.is_empty() { said.push("not used") }
+                zlo.kit.line_fill(mut v, l, "s", std.text.join(said, ", "), zlo.mission.optics.small(p).tint(p.muted))
+            }
+        }
+    }
+}

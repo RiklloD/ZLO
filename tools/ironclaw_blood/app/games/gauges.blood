@@ -1,0 +1,149 @@
+/// How fast a game runs and what that costs, who plays it at once and over what network, and what is known of its
+/// folder.
+namespace zlo.games.gauges
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+// ── speed ────────────────────────────────────────────────────────────────
+
+pub fn speed(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let _ = w
+    if x.player() is .Some(c) && x.runs() {
+        v.col("now", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+            let worst: f32 = 0.0
+            let sum: f32 = 0.0
+            for ms in c.frames { worst = std.f32.max(worst, ms); sum += ms }
+            zlo.games.panes.fact(s, mut v, "fps", "Frames a second", zlo.games.words.number(std.f64.round(c.fps)))
+            zlo.games.panes.fact(s, mut v, "ms", "A frame takes", "${zlo.games.words.number((sum / std.num.max<u64>(c.frames.len(), 1).to_f32()).to_f64())} ms", .None)
+            zlo.games.panes.fact(s, mut v, "worst", "The slowest of the last ${c.frames.len()}", "${zlo.games.words.number(worst.to_f64())} ms", if worst > 33.4 { .Some(zlo.mission.optics.ember(p)) } else { .None })
+            if c.entities is .Some(n) { zlo.games.panes.fact(s, mut v, "ent", "Things in the game", zlo.games.words.number(n)) }
+            if c.draws is .Some(n) { zlo.games.panes.fact(s, mut v, "draws", "Draw calls", zlo.games.words.number(n)) }
+            if c.triangles is .Some(n) { zlo.games.panes.fact(s, mut v, "tri", "Triangles", zlo.games.words.number(n)) }
+            if c.memory_mb is .Some(n) { zlo.games.panes.fact(s, mut v, "mem", "Memory", "${zlo.games.words.number(n)} MB") }
+        }
+    } else { zlo.games.panes.quiet(s, mut v, "none", "Play the game, and what each frame costs is measured here.") }
+    v.row("do", ui.Box { h: .Hug, gap: 8.0 }) { mut v => zlo.games.panes.press(s, mut v, "go", "Measure four seconds", msg(.Measure), true, x.runs() && !x.held() && !x.measuring, x.measuring) }
+    let .Some(m) = x.measured else { return }
+    let r = m.profile
+    v.col("parts", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+        zlo.games.panes.heading(s, mut v, "t", "Measured over ${zlo.games.words.count(r.frames, "frame")}")
+        zlo.games.panes.fact(s, mut v, "p95", "95 of 100 frames take at most", "${zlo.games.words.number(r.frame_ms.p95)} ms")
+        zlo.games.panes.fact(s, mut v, "worst", "The slowest", "${zlo.games.words.number(r.frame_ms.worst)} ms")
+        for i in 0..std.num.min<u64>(r.parts.len(), 8) { zlo.games.panes.fact(s, mut v, "part$i", "Of that, ${r.parts[i].name}", "${zlo.games.words.number(r.parts[i].ms)} ms") }
+        if r.memory_grew_mb is .Some(n) && n > 1.0 { zlo.games.panes.fact(s, mut v, "grew", "Memory grew by", "${zlo.games.words.number(n)} MB", .Some(zlo.mission.optics.ember(p))) }
+    }
+    if !m.budgets.is_empty() { v.col("budgets", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+        zlo.games.panes.heading(s, mut v, "t", "What it should keep to")
+        for i in 0..m.budgets.len() {
+            let b = m.budgets[i]
+            let said = if b.is is .Some(n) { "${zlo.games.words.number(n)} of ${zlo.games.words.number(b.most)}" } else { "not measured" }
+            zlo.games.panes.fact(s, mut v, "b$i", zlo.games.lab.capital(b.name.replace("_", " ")), said, if b.holds is .Some(false) { .Some(zlo.mission.optics.crimson(p)) } else { .None })
+        }
+    } }
+    if !r.spikes.is_empty() { v.col("spikes", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+        zlo.games.panes.heading(s, mut v, "t", "Slow frames")
+        for i in 0..std.num.min<u64>(r.spikes.len(), 8) {
+            let k = r.spikes[i]
+            let why = if k.events.is_empty() { "nothing in particular happened" } else { std.text.join([e.text.clone() for e in k.events], ", ") }
+            zlo.kit.row(mut v, l, "s$i", zlo.kit.Row { label: "${zlo.games.words.number(k.ms)} ms at ${zlo.games.words.clock(k.at)}: go there", h: 44.0, on: .Some(p.bg) }, msg(.Go { at: k.at })) { mut v =>
+                v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", "${zlo.games.words.number(k.ms)} ms at ${zlo.games.words.clock(k.at)}", zlo.mission.optics.word(p))
+                    zlo.kit.line_fill(mut v, l, "s", why, zlo.mission.optics.small(p).tint(p.muted))
+                }
+            }
+        }
+        zlo.games.panes.press(s, mut v, "ask", "Ask to make it faster", msg(.Tell { words: "The game `${x.id}` has frames that take too long: the slowest took ${zlo.games.words.number(r.frame_ms.worst)} ms, 95 of 100 at most ${zlo.games.words.number(r.frame_ms.p95)} ms. Find out why with zlo_game action=profile and ZLO.time around what you suspect, make it faster without changing how it plays, and show the same scene measured before and after. Say what you changed with action=ready." }))
+    } }
+}
+
+// ── players ──────────────────────────────────────────────────────────────
+
+/// A slider for one thing of the network, in the numbers a person says.
+fn knob(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, value: f64, most: f64, unit: str, w: f32, set: |f64| -> zlo.client.games.Network) {
+    let l = s.l
+    let p = l.p
+    v.col(key, ui.Box { h: .Hug, gap: 3.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        v.row("n", ui.Box { h: .Hug }) { mut v =>
+            zlo.kit.line(mut v, l, "l", name, zlo.mission.optics.line(p).tint(p.muted))
+            zlo.kit.push(mut v, "room")
+            zlo.kit.line(mut v, l, "v", "${zlo.games.words.number(value)} $unit", l.mono().sized(12.5).tint(if value > 0.0 { zlo.mission.optics.ember(p) } else { p.text }))
+        }
+        v.row("steps", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            for part in [0.0f64, 0.1, 0.25, 0.5, 1.0] {
+                let to = std.f64.round(most * part)
+                zlo.kit.chip(mut v, l, "c${to.to_i64()}", zlo.games.words.number(to), std.f64.abs(to - value) < 0.5, msg(.Net { net: set(to) }))
+            }
+        }
+    }
+    let _ = w
+}
+
+pub fn players(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let all: Vec<zlo.client.games.Player> = if x.live is .Some(k) { k.clients.filter({ c => c.state != "gone" }) } else { [] }
+    v.row("do", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v => for n in [2u64, 3, 4] { zlo.games.panes.press(s, mut v, "p$n", "$n players", msg(.Players { n }), n == 2 && all.len() < 2) } }
+    if all.is_empty() { zlo.games.panes.quiet(s, mut v, "why", "Several copies of the game run side by side, with the server it names. Go from one player to the other, make the network bad, and see where their worlds come apart."); return }
+    if x.live is .Some(k) && k.diverged is .Some(d) { zlo.kit.para(mut v, l, "apart", "${std.text.join(d.clients, " and ")} no longer see the same world${if d.frame is .Some(f) { " since frame $f" } else { "" }}.", zlo.mission.optics.line(p).tint(zlo.mission.optics.crimson(p))) }
+    let front = if x.player() is .Some(c) { c.id.clone() } else { "" }
+    v.col("list", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+        for c in all {
+            zlo.kit.row(mut v, l, "c-${c.id}", zlo.kit.Row { label: "Look at ${c.id}", h: 44.0, active: c.id == front, on: .Some(p.bg) }, msg(.Eye { id: c.id.clone() })) { mut v =>
+                v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(if c.state == "playing" { p.success } else { p.faint }), corners: .Circle }), ..ui.Box.fixed(8.0, 8.0) })
+                v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", "${c.id.replace("p", "Player ")}${if c.variant is .Some(k) { ", $k" } else { "" }}", zlo.mission.optics.word(p))
+                    zlo.kit.line_fill(mut v, l, "s", "${c.state}, ${c.scene}${if c.network is .Some(n) && n.latency_ms > 0.0 { ", ${zlo.games.words.number(n.latency_ms)} ms late" } else { "" }}", zlo.mission.optics.small(p).tint(p.muted))
+                }
+                zlo.kit.line(mut v, l, "f", "${std.f64.round(c.fps).to_i64()} fps", zlo.mission.optics.small(p).tint(p.faint))
+            }
+        }
+    }
+    zlo.games.panes.heading(s, mut v, "net", "The network between them")
+    let n = x.net
+    knob(s, mut v, "late", "Late by", n.latency_ms, 400.0, "ms", w, { to => zlo.client.games.Network { latency_ms: to, ..n } })
+    knob(s, mut v, "jitter", "Uneven by", n.jitter_ms, 200.0, "ms", w, { to => zlo.client.games.Network { jitter_ms: to, ..n } })
+    knob(s, mut v, "loss", "Lost", std.f64.round(n.loss * 100.0), 20.0, "%", w, { to => zlo.client.games.Network { loss: to / 100.0, ..n } })
+    v.row("off", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, l, "n", "Cut off", zlo.mission.optics.line(p).tint(p.muted))
+        zlo.kit.push(mut v, "room")
+        zlo.pages.toggle(mut v, l, "sw", "Cut off", n.offline, msg(.Net { net: zlo.client.games.Network { offline: !n.offline, ..n } }))
+    }
+}
+
+// ── this game ────────────────────────────────────────────────────────────
+
+pub fn about(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let _ = w
+    let .Some(g) = zlo.games.game(s, x.id) else { return }
+    if x.project is .Some(k) && k.problem is .Some(why) { zlo.kit.para(mut v, l, "problem", "zlo/game.json cannot be read: $why", zlo.mission.optics.line(p).tint(p.warning)) }
+    v.col("facts", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+        zlo.games.panes.fact(s, mut v, "engine", "Made with", zlo.games.words.engine(g.engine))
+        if x.project is .Some(k) && k.manifest is .Some(m) {
+            if !m.launch.is_empty() { if m.launch[0].command is .Some(c) { zlo.games.panes.fact(s, mut v, "run", "Started with", c) } }
+            zlo.games.panes.fact(s, mut v, "back", "Recording", "the last ${m.record_seconds} seconds")
+        }
+    }
+    zlo.kit.para(mut v, l, "dir", g.dir, l.mono().sized(11.5).tint(p.muted))
+    if zlo.games.screen.web(s, x) {
+        v.row("size", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line(mut v, l, "t", "Its window", zlo.mission.optics.line(p).tint(p.muted))
+            zlo.kit.push(mut v, "room")
+            zlo.games.clock.word(s, mut v, "w", zlo.games.studio.SIZES[std.num.min<u64>(x.size, zlo.games.studio.SIZES.len() - 1)].2, "The window it is tried in", .Size)
+        }
+    }
+    v.row("agent", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, l, "t", "Works on it", zlo.mission.optics.line(p).tint(p.muted))
+        zlo.kit.push(mut v, "room")
+        zlo.games.clock.word(s, mut v, "a", zlo.games.crew.profile_name(s, zlo.games.crew.profile_of(s, x.id)), "Who works on this game", .Agent)
+    }
+    v.row("do", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        zlo.games.panes.press(s, mut v, "setup", "Link it again", msg(.Setup))
+        if !zlo.computers.focus.remote(s) { zlo.games.panes.press(s, mut v, "folder", "Open its folder", .Games(.Maker(.Folder { dir: g.dir.clone() }))) }
+    }
+    zlo.kit.para(mut v, l, "bridge", "ZLO sees into a game through a small plugin in its folder. It does nothing unless ZLO started the game, and a release leaves it out.", zlo.mission.optics.small(p).tint(p.faint))
+    v.row("gone", ui.Box { h: .Hug }) { mut v => zlo.games.panes.press(s, mut v, "remove", "Take it out of the sky", msg(.Remove)) }
+}

@@ -178,6 +178,7 @@ pub fn show(mut s: zlo.State, page: zlo.Page) {
     if zlo.profiles.asks_before(mut s, page) { return }
     // Settings open on the whole list, never on an old search.
     if page.is_settings() && !s.page.is_settings() { s.frame.search = "" }
+    if s.page is .Games && !(page is .Games) { zlo.games.left(mut s) }
     s.page = page
     s.frame.seek = .None
     s.over.pop = .None

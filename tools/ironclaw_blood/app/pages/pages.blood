@@ -29,6 +29,7 @@ priv fn page_of(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         .Operator => zlo.operator.draw(s, mut v, w, h)
         .Computers => zlo.computers.draw(s, mut v, w, h)
         .Mission => zlo.mission.draw(s, mut v, w, h)
+        .Games => zlo.games.draw(s, mut v, w, h)
         .Voice => zlo.voice.draw(s, mut v, w, h)
     }
 }
@@ -51,6 +52,7 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
         .Operator => zlo.operator.opened(mut s, page)
         .Computers => zlo.computers.opened(mut s, page)
         .Mission => zlo.mission.opened(mut s, page)
+        .Games => zlo.games.opened(mut s, page)
         .Voice => zlo.voice.opened(mut s, page)
     }
 }
@@ -94,6 +96,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if zlo.operator.settle(mut s, scene) { again = true }
     if zlo.computers.settle(mut s, scene) { again = true }
     if zlo.mission.settle(mut s, scene) { again = true }
+    if zlo.games.settle(mut s, scene) { again = true }
     if zlo.command.settle(mut s, scene) { again = true }
     if zlo.welcome.settle(mut s, scene) { again = true }
     if zlo.voice.settle(mut s, scene) { again = true }

@@ -1,0 +1,7 @@
+{
+    "name": "ZLO.Bridge",
+    "references": [],
+    "includePlatforms": ["Editor", "LinuxStandalone64", "macOSStandalone", "WindowsStandalone64"],
+    "defineConstraints": ["UNITY_EDITOR || DEVELOPMENT_BUILD"],
+    "autoReferenced": true
+}

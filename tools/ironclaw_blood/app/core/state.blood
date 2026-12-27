@@ -2,14 +2,14 @@
 /// jobs in its own folder and namespace; this file only names them.
 namespace zlo
 
-/// Which page fills the window: Mission Control, or a settings page opened from it.
+/// Which page fills the window: Mission Control, the game sky beside it, or a settings page opened from either.
 @derive(Copy, Eq, Hash, Show)
 pub enum Page {
-    Mission, Notifications, Automations, Files, Projects, Profiles, Extensions, Skills, Settings, Threads,
+    Mission, Games, Notifications, Automations, Files, Projects, Profiles, Extensions, Skills, Settings, Threads,
     Appearance, Permissions, Traces, Voice, Providers, Operator, Usage, Memory, Keys, Hooks, Computers,
 }
 
-pub fn Page.is_settings(p: Page) -> bool { !(p is .Mission) }
+pub fn Page.is_settings(p: Page) -> bool { !(p is .Mission | .Games) }
 
 @derive(Show)
 pub enum Conn {
@@ -210,6 +210,7 @@ pub struct State {
     pub operator: zlo.operator.Part = zlo.operator.Part {}
     pub computers: zlo.computers.Part = zlo.computers.Part {}
     pub mission: zlo.mission.Part = zlo.mission.Part {}
+    pub games: zlo.games.Part = zlo.games.Part {}
     pub command: zlo.command.Part = zlo.command.Part {}
     pub welcome: zlo.welcome.Part = zlo.welcome.Part {}
     pub engine: zlo.engine.Part = zlo.engine.Part {}
@@ -346,6 +347,7 @@ pub enum Msg {
     Operator(zlo.operator.Msg)
     Computers(zlo.computers.Msg)
     Mission(zlo.mission.Msg)
+    Games(zlo.games.Msg)
     Command(zlo.command.Msg)
     Welcome(zlo.welcome.Msg)
     Engine(zlo.engine.Msg)
@@ -382,6 +384,7 @@ pub enum Job {
     Operator(zlo.operator.Job)
     Computers(zlo.computers.Job)
     Mission(zlo.mission.Job)
+    Games(zlo.games.Job)
     Command(zlo.command.Job)
     Welcome(zlo.welcome.Job)
     Engine(zlo.engine.Job)
@@ -417,6 +420,7 @@ pub fn on(mut s: State, move msg: Msg) {
             if turned && active { zlo.chat.awake(mut s); zlo.welcome.front(mut s) }
             if turned { zlo.voice.window_turned(mut s) }
             if turned && !active && s.page is .Mission { zlo.mission.herald.turned_away(mut s) }
+            if turned && !active { zlo.games.hands.rest(mut s) }
         }
         .Pasted { to, text } => match to {
             .Composer => zlo.compose.pasted(mut s, text)
@@ -453,6 +457,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Operator(m) => zlo.operator.on(mut s, move m)
         .Computers(m) => zlo.computers.on(mut s, move m)
         .Mission(m) => zlo.mission.on(mut s, move m)
+        .Games(m) => zlo.games.on(mut s, move m)
         .Command(m) => zlo.command.on(mut s, move m)
         .Welcome(m) => zlo.welcome.on(mut s, move m)
         .Engine(m) => zlo.engine.on(mut s, move m)

@@ -1,0 +1,360 @@
+//! ZLO Game Bridge for Bevy 0.16. A plugin behind the cargo feature `zlo`, so a release has none of it.
+//!
+//! ```toml
+//! [features]
+//! zlo = ["dep:serde_json"]
+//! [dependencies]
+//! serde_json = { version = "1", optional = true }
+//! ```
+//! ```ignore
+//! #[cfg(feature = "zlo")] mod zlo_bridge;
+//! #[cfg(feature = "zlo")] app.add_plugins(zlo_bridge::ZloBridge);
+//! ```
+//!
+//! Entities are those with a `Name` and a place on screen. `Tunes::get("Jump/height", 12.0)` answers a number to turn
+//! while playing. State to go back to is what the game registers: `app.insert_resource(ZloState { save, load })`.
+//! It links only when ZLO started the game (`ZLO_GAME_KEY`), over plain HTTP on this computer.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use bevy::diagnostic::{DiagnosticsStore, EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin};
+use bevy::prelude::*;
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use serde_json::{Value, json};
+
+pub struct ZloBridge;
+
+/// How the game's state is written down and taken up again.
+#[derive(Resource)]
+pub struct ZloState {
+    pub save: fn(&mut World) -> Value,
+    pub load: fn(&mut World, &Value),
+}
+
+struct Tune { value: f64, first: f64, min: f64, max: f64 }
+
+/// Numbers to turn while the game runs. Read them every frame.
+pub struct Tunes;
+static TUNES: OnceLock<Mutex<BTreeMap<String, Tune>>> = OnceLock::new();
+
+impl Tunes {
+    pub fn get(name: &str, value: f64) -> f64 {
+        let mut all = TUNES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = all.get(name) { return t.value; }
+        let size = if value == 0.0 { 1.0 } else { value.abs() };
+        all.insert(name.into(), Tune { value, first: value, min: if value < 0.0 { -size * 3.0 } else { 0.0 }, max: size * 3.0 });
+        value
+    }
+    fn list() -> Value {
+        let all = TUNES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().map(|(name, t)| {
+            let (group, label) = name.rsplit_once(['/', '.']).unwrap_or(("Game", name));
+            json!({"name": name, "group": group, "label": label, "kind": "number", "value": t.value, "default": t.first,
+                "min": t.min, "max": t.max, "step": (t.max - t.min) / 200.0, "unit": ""})
+        }).collect()
+    }
+    fn order(args: &Value) {
+        let mut all = TUNES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        for (name, value) in args["values"].as_object().into_iter().flatten() {
+            if let (Some(t), Some(v)) = (all.get_mut(name), value.as_f64()) { t.value = v; }
+        }
+        if args.get("reset").is_some() {
+            let only = args["reset"].as_array();
+            for (name, t) in all.iter_mut() { if only.is_none_or(|o| o.iter().any(|n| n == name.as_str())) { t.value = t.first; } }
+        }
+        for name in args["settled"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(t) = all.get_mut(name) { t.first = t.value; }
+        }
+    }
+}
+
+enum Out { Say(Value), Picture(Vec<u8>, u32, u32) }
+
+#[derive(Resource)]
+struct Link { out: Sender<Out>, orders: Mutex<Receiver<Value>>, key: String }
+
+#[derive(Resource, Default)]
+struct Play {
+    frame: u64, steps: u64, costs: Vec<f64>, measured: f32, kept: f32, filmed: f32, stream_until: f32, fps: f32, wide: u32,
+    shots: Vec<Value>, waiting: VecDeque<(u64, Value, bool)>, filming: bool, tunes: usize,
+}
+
+/// Something that happened, for the timeline.
+pub fn event(world: &World, kind: &str, text: &str) {
+    if let (Some(link), Some(play)) = (world.get_resource::<Link>(), world.get_resource::<Play>()) {
+        link.say(json!({"t": "event", "at": at(play.frame), "kind": kind, "text": text, "level": "info"}));
+    }
+}
+
+fn at(frame: u64) -> f64 { frame as f64 * 1000.0 / 60.0 }
+
+impl Link { fn say(&self, message: Value) { let _ = self.out.send(Out::Say(message)); } }
+
+/// One request on a connection of its own: `127.0.0.1` answers in well under a millisecond.
+fn post(url: &str, body: &[u8]) -> std::io::Result<(u16, Vec<u8>)> {
+    let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
+    let rest = url.strip_prefix("http://").ok_or_else(|| bad("the link is no http address"))?;
+    let (host, path) = rest.split_once('/').ok_or_else(|| bad("the link has no path"))?;
+    let mut stream = TcpStream::connect(host)?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    write!(stream, "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
+    stream.write_all(body)?;
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer)?;
+    let head = answer.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| bad("no answer"))?;
+    let words = String::from_utf8_lossy(&answer[..head]).into_owned();
+    let status = words.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut body = answer[head + 4..].to_vec();
+    if words.to_ascii_lowercase().contains("transfer-encoding: chunked") { body = unchunk(&body); }
+    Ok((status, body))
+}
+
+fn unchunk(mut b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(end) = b.windows(2).position(|w| w == b"\r\n") {
+        let size = std::str::from_utf8(&b[..end]).ok().and_then(|s| usize::from_str_radix(s.split(';').next()?.trim(), 16).ok()).unwrap_or(0);
+        if size == 0 || b.len() < end + 2 + size { break; }
+        out.extend_from_slice(&b[end + 2..end + 2 + size]);
+        b = b.get(end + 4 + size..).unwrap_or_default();
+    }
+    out
+}
+
+impl Plugin for ZloBridge {
+    fn build(&self, app: &mut App) {
+        let (Ok(url), Ok(key)) = (std::env::var("ZLO_GAME_LINK"), std::env::var("ZLO_GAME_KEY")) else { return };
+        if key.is_empty() || !url.starts_with("http://127.0.0.1:") { return; }
+        let (out, sent) = channel::<Out>();
+        let (order, orders) = channel::<Value>();
+        let (own, to) = (key.clone(), url.clone());
+        std::thread::spawn(move || {
+            while let Ok(first) = sent.recv() {
+                let mut up = Vec::new();
+                for one in std::iter::once(first).chain(std::iter::from_fn(|| sent.try_recv().ok())) {
+                    match one {
+                        Out::Say(v) => up.push(v),
+                        Out::Picture(jpg, w, h) => {
+                            let mut body = format!("{}\n", json!({"key": own, "w": w, "h": h})).into_bytes();
+                            body.extend(jpg);
+                            let _ = post(&format!("{to}/frame"), &body);
+                        }
+                    }
+                }
+                if !up.is_empty() && matches!(post(&to, json!({"key": own, "up": up}).to_string().as_bytes()), Ok((410, _))) { return; }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let own = key.clone();
+        std::thread::spawn(move || loop {
+            match post(&url, json!({"key": own, "wait_ms": 18000}).to_string().as_bytes()) {
+                Ok((410, _)) => return,
+                Ok((_, body)) => for d in serde_json::from_slice::<Value>(&body).unwrap_or_default()["down"].as_array().into_iter().flatten() { if order.send(d.clone()).is_err() { return; } },
+                Err(_) => std::thread::sleep(Duration::from_secs(1)),
+            }
+        });
+        if !app.is_plugin_added::<FrameTimeDiagnosticsPlugin>() { app.add_plugins(FrameTimeDiagnosticsPlugin::default()); }
+        if !app.is_plugin_added::<EntityCountDiagnosticsPlugin>() { app.add_plugins(EntityCountDiagnosticsPlugin); }
+        app.insert_resource(Link { out, orders: Mutex::new(orders), key })
+            .insert_resource(Play { fps: 1.0, wide: 480, ..default() })
+            .add_systems(Startup, hello)
+            .add_systems(FixedUpdate, |mut play: ResMut<Play>| play.frame += 1)
+            .add_systems(Last, (obey, tell).chain());
+    }
+}
+
+fn hello(link: Res<Link>, windows: Query<&Window>, state: Option<Res<ZloState>>) {
+    let (w, h) = windows.iter().next().map_or((1280, 720), |w| (w.physical_width(), w.physical_height()));
+    let mut caps = vec!["pause", "step", "input", "pick", "entities", "tune"];
+    if state.is_some() { caps.extend(["snapshot", "restore"]); }
+    link.say(json!({"t": "hello", "engine": "bevy", "name": env!("CARGO_PKG_NAME"), "scene": "game", "caps": caps, "w": w, "h": h, "schema": env!("CARGO_PKG_VERSION")}));
+}
+
+fn there(world: &mut World) -> Vec<Value> {
+    let mut cameras = world.query::<(&Camera, &GlobalTransform)>();
+    let Some((camera, view)) = cameras.iter(world).find(|(c, _)| c.is_active).map(|(c, t)| (c.clone(), *t)) else { return Vec::new() };
+    let Some(size) = camera.logical_viewport_size() else { return Vec::new() };
+    let mut named = world.query::<(Entity, &Name, &GlobalTransform, Option<&ViewVisibility>)>();
+    let list: Vec<(Entity, String, GlobalTransform)> = named.iter(world).filter(|(.., v)| v.is_none_or(|v| v.get())).map(|(e, n, t, _)| (e, n.to_string(), *t)).take(800).collect();
+    list.into_iter().filter_map(|(entity, name, place)| {
+        let mid = camera.world_to_viewport(&view, place.translation()).ok()?;
+        let edge = camera.world_to_viewport(&view, place.translation() + view.right() * 0.5 * place.compute_transform().scale.max_element()).ok()?;
+        let r = (edge - mid).length().max(12.0);
+        let parts: Vec<String> = world.inspect_entity(entity).ok()?.map(|c| c.name().rsplit("::").next().unwrap_or_default().to_string()).collect();
+        let kind = parts.iter().find(|p| !matches!(p.as_str(), "Name" | "Transform" | "GlobalTransform" | "Visibility" | "InheritedVisibility" | "ViewVisibility" | "Sprite" | "Children" | "ChildOf")).cloned().unwrap_or_default();
+        Some(json!({"id": entity.to_bits().to_string(), "type": kind, "name": name,
+            "box": [(mid.x - r) / size.x, (mid.y - r) / size.y, 2.0 * r / size.x, 2.0 * r / size.y],
+            "state": {"position": place.translation().to_array(), "components": parts}}))
+    }).collect()
+}
+
+fn snapshot(world: &mut World) -> Option<Value> {
+    let save = world.get_resource::<ZloState>()?.save;
+    let state = save(world);
+    let frame = world.resource::<Play>().frame;
+    let text = state.to_string();
+    let hash = text.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    Some(json!({"at": at(frame), "frame": frame, "state": {"game": state}, "hash": format!("{hash:x}")}))
+}
+
+fn now(world: &World) -> Value {
+    let frame = world.resource::<Play>().frame;
+    let time = world.resource::<Time<Virtual>>();
+    json!({"paused": time.is_paused(), "at": at(frame), "frame": frame, "speed": time.relative_speed(), "scene": "game"})
+}
+
+fn key(code: &str) -> Option<KeyCode> {
+    use KeyCode::*;
+    let letters = [KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ];
+    let digits = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
+    let short = code.strip_prefix("Key").or_else(|| code.strip_prefix("Digit")).unwrap_or(code);
+    if let [c] = short.as_bytes() {
+        if c.is_ascii_alphabetic() { return letters.get(usize::from(c.to_ascii_uppercase() - b'A')).copied(); }
+        if c.is_ascii_digit() { return digits.get(usize::from(c - b'0')).copied(); }
+    }
+    Some(match code.to_ascii_lowercase().as_str() { "space" => Space, "enter" => Enter, "escape" => Escape, "tab" => Tab, "left" | "arrowleft" => ArrowLeft, "right" | "arrowright" => ArrowRight, "up" | "arrowup" => ArrowUp, "down" | "arrowdown" => ArrowDown, "shift" | "shiftleft" => ShiftLeft, "ctrl" | "controlleft" => ControlLeft, _ => return None })
+}
+
+/// Holds or lets go of keys now; what a press takes is played by the frames that follow.
+fn press(world: &mut World, events: &[Value]) -> u64 {
+    let mut frames = 0u64;
+    for e in events {
+        let n = (e["ms"].as_f64().unwrap_or(if e["kind"] == "tap" { 80.0 } else { 400.0 }) * 60.0 / 1000.0).round().max(1.0) as u64;
+        let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+        match (e["kind"].as_str().unwrap_or_default(), e["key"].as_str().and_then(key)) {
+            ("down" | "tap" | "hold", Some(k)) => { keys.press(k); if e["kind"] != "down" { world.commands().spawn(LetGo { what: Held::Key(k), after: frames + n }); frames += n; } }
+            ("up", Some(k)) => keys.release(k),
+            ("click", _) => { world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left); world.commands().spawn(LetGo { what: Held::Left, after: frames + 4 }); frames += 4; }
+            _ => frames += n,
+        }
+    }
+    world.flush();
+    frames.max(1)
+}
+
+#[derive(Component)]
+struct LetGo { what: Held, after: u64 }
+
+#[derive(Clone, Copy)]
+enum Held { Key(KeyCode), Left }
+
+fn hold(world: &mut World, on: bool) {
+    let mut time = world.resource_mut::<Time<Virtual>>();
+    if on { time.pause() } else { time.unpause() }
+    let mut say = now(world);
+    say["t"] = json!("status");
+    world.resource::<Link>().say(say);
+}
+
+fn obey(world: &mut World) {
+    let orders: Vec<Value> = world.resource::<Link>().orders.lock().map(|r| r.try_iter().collect()).unwrap_or_default();
+    for d in orders {
+        let (id, a) = (d["id"].clone(), d["args"].clone());
+        let answer = |world: &World, value: Result<Value, String>| {
+            if !id.is_null() { let (ok, value, error) = match value { Ok(v) => (true, v, Value::Null), Err(e) => (false, Value::Null, json!(e)) }; world.resource::<Link>().say(json!({"t": "reply", "id": id, "ok": ok, "value": value, "error": error})); }
+        };
+        match d["op"].as_str().unwrap_or_default() {
+            "pause" => { hold(world, true); let v = now(world); answer(world, Ok(v)); }
+            "resume" => { hold(world, false); let v = now(world); answer(world, Ok(v)); }
+            "step" => { let n = a["frames"].as_u64().unwrap_or(1).max(1); wait(world, n, id.clone(), false); }
+            "speed" => { world.resource_mut::<Time<Virtual>>().set_relative_speed(a["x"].as_f64().unwrap_or(1.0) as f32); let v = now(world); answer(world, Ok(v)); }
+            "entities" => {
+                let q = a["query"].as_str().unwrap_or_default().to_lowercase();
+                let all: Vec<Value> = there(world).into_iter().filter(|e| q.is_empty() || e.to_string().to_lowercase().contains(&q)).collect();
+                let v = json!({"count": all.len(), "entities": all.iter().take(a["limit"].as_u64().unwrap_or(100) as usize).collect::<Vec<_>>()});
+                answer(world, Ok(v));
+            }
+            "inspect" => { let one = there(world).into_iter().find(|e| e["id"] == a["entity"] || e["name"] == a["entity"]); answer(world, one.ok_or_else(|| format!("nothing is called {}", a["entity"]))); }
+            "pick" => {
+                let get = |v: &Value| v.as_f64().unwrap_or(0.0);
+                let r = a["region"].as_array().map(|r| [get(&r[0]), get(&r[1]), get(&r[2]), get(&r[3])]).unwrap_or([get(&a["x"]), get(&a["y"]), 0.0, 0.0]);
+                let mut hit: Vec<Value> = there(world).into_iter().filter(|e| { let b = &e["box"]; get(&b[0]) <= r[0] + r[2] && get(&b[0]) + get(&b[2]) >= r[0] && get(&b[1]) <= r[1] + r[3] && get(&b[1]) + get(&b[3]) >= r[1] }).collect();
+                if !a["region"].is_array() { hit.sort_by(|x, y| get(&x["box"][2]).total_cmp(&get(&y["box"][2]))); hit.truncate(1); }
+                let v = if hit.is_empty() { Value::Null } else { json!({"kind": "entity", "at": now(world)["at"], "entities": hit}) };
+                answer(world, Ok(v));
+            }
+            "snapshot" => { let v = snapshot(world); answer(world, v.ok_or_else(|| "the game keeps no state: insert a ZloState resource".into())); }
+            "restore" | "replay" | "restart" | "reload" => {
+                if let (Some(load), true) = (world.get_resource::<ZloState>().map(|s| s.load), a["state"]["game"].is_object() || a["state"]["game"].is_array()) {
+                    load(world, &a["state"]["game"]);
+                    if let Some(f) = a["frame"].as_u64() { world.resource_mut::<Play>().frame = f; }
+                    let last = (a["until"].as_f64().unwrap_or(0.0) * 60.0 / 1000.0).round() as u64;
+                    let left = last.saturating_sub(world.resource::<Play>().frame).max(1);
+                    wait(world, left, id.clone(), d["op"] == "replay");
+                } else { answer(world, Err("the game keeps no state: insert a ZloState resource".into())); }
+            }
+            "input" => { let n = press(world, a["events"].as_array().map(Vec::as_slice).unwrap_or_default()); wait(world, n, id.clone(), false); }
+            "tune" => { Tunes::order(&a); let v = Tunes::list(); world.resource::<Link>().say(json!({"t": "params", "list": v})); answer(world, Ok(v)); }
+            "shot" => { let mut play = world.resource_mut::<Play>(); play.shots.push(id.clone()); play.wide = 1280; }
+            "stream" => { let t = world.resource::<Time<Real>>().elapsed_secs(); let mut play = world.resource_mut::<Play>(); play.stream_until = t + a["for_ms"].as_f64().unwrap_or(7000.0) as f32 / 1000.0; play.fps = a["fps"].as_f64().unwrap_or(30.0) as f32; play.wide = a["width"].as_u64().unwrap_or(1280) as u32; }
+            "say" => info!("ZLO: {}", a["note"].as_str().unwrap_or_default()),
+            "highlight" => answer(world, Ok(json!(true))),
+            other => answer(world, Err(format!("this plugin does not know {other}"))),
+        }
+    }
+}
+
+/// Goes on for `frames`, holds again if it was held, and then answers.
+fn wait(world: &mut World, frames: u64, id: Value, state: bool) {
+    let was = world.resource::<Time<Virtual>>().is_paused();
+    let mut play = world.resource_mut::<Play>();
+    let due = play.frame + frames;
+    play.waiting.push_back((due, id, state));
+    if was || state { play.steps = due; hold(world, false); }
+}
+
+fn tell(world: &mut World) {
+    let real = world.resource::<Time<Real>>();
+    let (t, dt) = (real.elapsed_secs(), f64::from(real.delta_secs()) * 1000.0);
+    let frame = world.resource::<Play>().frame;
+    let mut held = world.query::<(Entity, &mut LetGo)>();
+    let gone: Vec<(Entity, Held)> = held.iter_mut(world).filter_map(|(e, mut l)| { l.after = l.after.saturating_sub(1); (l.after == 0).then_some((e, l.what)) }).collect();
+    for (e, what) in gone {
+        match what { Held::Key(k) => world.resource_mut::<ButtonInput<KeyCode>>().release(k), Held::Left => world.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left) }
+        world.despawn(e);
+    }
+    if world.resource::<Play>().steps != 0 && frame >= world.resource::<Play>().steps { world.resource_mut::<Play>().steps = 0; hold(world, true); }
+    while world.resource::<Play>().waiting.front().is_some_and(|w| frame >= w.0) {
+        let Some((_, id, state)) = world.resource_mut::<Play>().waiting.pop_front() else { break };
+        let value = if state { snapshot(world) } else { None }.unwrap_or_else(|| now(world));
+        if !id.is_null() { world.resource::<Link>().say(json!({"t": "reply", "id": id, "ok": true, "value": value})); }
+    }
+    let mut play = world.resource_mut::<Play>();
+    play.costs.push((dt * 100.0).round() / 100.0);
+    if t - play.measured > 0.25 {
+        let (costs, over) = (std::mem::take(&mut play.costs), t - play.measured);
+        play.measured = t;
+        let tunes = TUNES.get().and_then(|t| t.lock().ok().map(|t| t.len())).unwrap_or(0);
+        let fresh = std::mem::replace(&mut play.tunes, tunes) != tunes;
+        let entities = world.resource::<DiagnosticsStore>().get(&EntityCountDiagnosticsPlugin::ENTITY_COUNT).and_then(|d| d.value());
+        world.resource::<Link>().say(json!({"t": "perf", "at": at(frame), "fps": costs.len() as f32 / over.max(0.001), "ms": costs, "entities": entities}));
+        if fresh { world.resource::<Link>().say(json!({"t": "params", "list": Tunes::list()})); }
+    }
+    if t - world.resource::<Play>().kept > 1.0 && !world.resource::<Time<Virtual>>().is_paused() {
+        world.resource_mut::<Play>().kept = t;
+        if let Some(mut snap) = snapshot(world) { snap["t"] = json!("snap"); world.resource::<Link>().say(snap); }
+    }
+    let mut play = world.resource_mut::<Play>();
+    let live = t < play.stream_until || !play.shots.is_empty();
+    let every = if live { 1.0 / play.fps.max(1.0) } else { 1.0 };
+    if !play.filming && (t - play.filmed >= every || !play.shots.is_empty()) {
+        play.filmed = t; play.filming = true;
+        let wide = if live { play.wide.max(480) } else { 480 };
+        let shots = std::mem::take(&mut play.shots);
+        world.commands().spawn(Screenshot::primary_window()).observe(move |shot: Trigger<ScreenshotCaptured>, link: Res<Link>, mut play: ResMut<Play>| {
+            play.filming = false;
+            let _ = &link.key;
+            if let Ok(picture) = shot.0.clone().try_into_dynamic() {
+                let picture = picture.resize(wide, wide, image::imageops::FilterType::Triangle).to_rgb8();
+                let mut jpg = std::io::Cursor::new(Vec::new());
+                if picture.write_to(&mut jpg, image::ImageFormat::Jpeg).is_ok() { let _ = link.out.send(Out::Picture(jpg.into_inner(), picture.width(), picture.height())); }
+            }
+            for id in &shots { link.say(json!({"t": "reply", "id": id, "ok": true, "value": true})); }
+        });
+        world.flush();
+    }
+}

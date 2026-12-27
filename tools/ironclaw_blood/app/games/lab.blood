@@ -1,0 +1,151 @@
+/// The laboratory: a game's rules played thousands of times by bots, and what comes of it. Candidates stand beside the
+/// game as it is, played over the same seeds, so what differs is the change and not the luck.
+namespace zlo.games.lab
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let turned = if x.player() is .Some(c) { c.params.any({ q => zlo.games.feel.now(x, q) != q.default }) } else { false }
+    let can = if x.project is .Some(k) && k.manifest is .Some(m) { m.simulate is .Some(_) || !k.labs.is_empty() || zlo.games.screen.web(s, x) } else { false }
+    v.row("do", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.games.panes.press(s, mut v, "run", if turned { "Try your numbers" } else { "Play 1,000 matches" }, msg(.Simulate { runs: 1_000 }), true, can && !x.simulating, x.simulating)
+        zlo.games.panes.soft(s, mut v, "more", "10,000", msg(.Simulate { runs: 10_000 }))
+    }
+    if x.lab is .Some(one) { report(s, mut v, one, w) }
+    let labs: Vec<zlo.client.games.LabHead> = if x.project is .Some(k) { k.labs.clone() } else { [] }
+    if labs.is_empty() && x.lab is .None {
+        zlo.games.panes.quiet(s, mut v, "why", "Bots play your rules without a picture, thousands of times. You see what wins too often, what nobody needs, and what a change would do before you make it. Turn a number under Feel and try it here.")
+        return
+    }
+    if labs.is_empty() { return }
+    zlo.games.panes.heading(s, mut v, "before", "Before")
+    v.col("labs", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+        for k in labs {
+            let on = if x.lab is .Some(one) { one.id == k.id } else { false }
+            zlo.kit.row(mut v, l, "l-${k.id}", zlo.kit.Row { label: "${k.title}: ${k.headline}", h: 46.0, active: on, on: .Some(p.bg) }, msg(.Lab { id: k.id.clone() })) { mut v =>
+                v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", k.title, zlo.mission.optics.word(p))
+                    zlo.kit.line_fill(mut v, l, "s", k.headline, zlo.mission.optics.small(p).tint(p.muted))
+                }
+            }
+        }
+    }
+}
+
+/// The ink of the `i`th candidate: the game as it is in grey, what is tried beside it in colour.
+fn ink_of(p: zlo.kit.Palette, i: u64) -> ui.Color {
+    match i { 0 => zlo.kit.tint(p.bg, p.text, 0.45), 1 => zlo.mission.optics.ember(p), 2 => if p.light { zlo.kit.rgb(0x2f7f79) } else { zlo.kit.rgb(0x6cc3bb) }, _ => if p.light { zlo.kit.rgb(0x6a5aa8) } else { zlo.kit.rgb(0xa99be0) } }
+}
+
+fn report(s: zlo.State, mut v: ui.View<zlo.Msg>, one: zlo.client.games.Lab, w: f32) {
+    let l = s.l
+    let p = l.p
+    let n = std.num.min<u64>(one.results.len(), 4)
+    if n == 0 { return }
+    v.col("said", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        zlo.kit.para(mut v, l, "h", one.headline, zlo.mission.optics.lead(p).sized(16.0))
+        zlo.kit.line(mut v, l, "n", "${one.runs} matches each", zlo.mission.optics.small(p).tint(p.faint))
+    }
+    if n > 1 { v.col("legend", ui.Box { h: .Hug, gap: 3.0 }) { mut v => for i in 0..n {
+        v.row("k$i", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(ink_of(p, i)), corners: .Circle }), ..ui.Box.fixed(8.0, 8.0) })
+            zlo.kit.line(mut v, l, "t", if i == 0 { "The game as it is" } else { one.results[i].name }, zlo.mission.optics.small(p).tint(p.muted))
+        }
+    } } }
+    let base = one.results[0]
+    if !base.picks.is_empty() {
+        zlo.games.panes.heading(s, mut v, "wins", "How often each choice wins")
+        for q in base.picks {
+            v.col("p-${q.name}", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+                v.row("n", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                    zlo.kit.line(mut v, l, "t", q.name, zlo.mission.optics.line(p))
+                    zlo.kit.push(mut v, "room")
+                    let said: Vec<str> = []
+                    for i in 0..n { for r in one.results[i].picks { if r.name == q.name { said.push(zlo.games.words.percent(r.win_rate)) } } }
+                    zlo.kit.line(mut v, l, "v", std.text.join(said, "  "), l.mono().sized(12.0).tint(p.muted))
+                }
+                let tall = n.to_f32() * 10.0 + 4.0
+                v.canvas_static("c", ui.Size { w, h: tall }) { mut c =>
+                    // The even line: half of the matches of two sides.
+                    c.line(ui.canvas.Pt { x: w / 2.0, y: 0.0 }, ui.canvas.Pt { x: w / 2.0, y: tall }, ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(p.bg, p.text, 0.18) })
+                    for i in 0..n {
+                        let y = i.to_f32() * 10.0 + 7.0
+                        for r in one.results[i].picks {
+                            if r.name != q.name { continue }
+                            let ink = ink_of(p, i)
+                            c.line(ui.canvas.Pt { x: 2.0, y }, ui.canvas.Pt { x: std.f32.max(r.win_rate.to_f32() * w - 2.0, 3.0), y }, ui.canvas.StrokeStyle { width: 5.0, ink, caps: ui.CAP_ROUND })
+                            // What chance alone could have made of it.
+                            c.line(ui.canvas.Pt { x: r.low.to_f32() * w, y }, ui.canvas.Pt { x: r.high.to_f32() * w, y }, ui.canvas.StrokeStyle { width: 1.0, ink: p.text })
+                        }
+                    }
+                }
+                v.decorative()
+            }
+        }
+    }
+    for key in base.numbers.keys() {
+        let .Some(.Some(first)) = base.numbers.lookup(key) else { continue }
+        if first.bars.len() < 3 { continue }
+        v.col("n-$key", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            v.row("n", ui.Box { h: .Hug }) { mut v =>
+                zlo.kit.line(mut v, l, "t", capital(key.replace("_", " ")), zlo.mission.optics.line(p))
+                zlo.kit.push(mut v, "room")
+                let said: Vec<str> = []
+                for i in 0..n { if one.results[i].numbers.lookup(key) is .Some(.Some(d)) { said.push(zlo.games.words.number(d.p50)) } }
+                zlo.kit.line(mut v, l, "v", std.text.join(said, "  "), l.mono().sized(12.0).tint(p.muted))
+            }
+            spread(s, mut v, one, key, n, w)
+        }
+    }
+    for i in 0..n {
+        for k in 0..one.results[i].warnings.len() {
+            if n > 1 && i == 0 { continue }
+            zlo.kit.para(mut v, l, "w$i-$k", if i == 0 { "${one.results[i].warnings[k].text}." } else { "${one.results[i].name}: ${one.results[i].warnings[k].text}." }, zlo.mission.optics.line(p).tint(zlo.mission.optics.ember(p)))
+        }
+    }
+    if !one.caution.is_empty() { zlo.kit.para(mut v, l, "caution", one.caution, zlo.mission.optics.small(p).tint(p.faint)) }
+}
+
+pub fn capital(t: str) -> str {
+    let .Some(at) = zlo.client.words.char_start(t, 1) else { return std.text.upper(t) }
+    "${std.text.upper(t[..at].clone())}${t[at..]}"
+}
+
+/// How one number lay over all matches, a line for each candidate.
+fn spread(s: zlo.State, mut v: ui.View<zlo.Msg>, one: zlo.client.games.Lab, key: str, n: u64, w: f32) {
+    let p = s.l.p
+    let (lo, hi, most) = (0.0f64, 0.0f64, 0.0f64)
+    let begun = false
+    for i in 0..n {
+        let .Some(.Some(d)) = one.results[i].numbers.lookup(key) else { continue }
+        lo = if begun { std.f64.min(lo, d.min) } else { d.min }
+        hi = if begun { std.f64.max(hi, d.max) } else { d.max }
+        begun = true
+        for b in d.bars { most = std.f64.max(most, b.to_f64() / std.num.max<u64>(d.n, 1).to_f64() / std.f64.max(d.max - d.min, 0.0001)) }
+    }
+    if hi <= lo || most <= 0.0 { return }
+    let tall: f32 = 46.0
+    v.canvas_static("c", ui.Size { w, h: tall }) { mut c =>
+        c.line(ui.canvas.Pt { x: 0.0, y: tall - 1.0 }, ui.canvas.Pt { x: w, y: tall - 1.0 }, ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(p.bg, p.text, 0.14) })
+        for i in 0..n {
+            let .Some(.Some(d)) = one.results[i].numbers.lookup(key) else { continue }
+            let wide = (d.max - d.min) / d.bars.len().to_f64()
+            let was: Option<ui.canvas.Pt> = .None
+            for b in 0..d.bars.len() {
+                let at = ((d.min + wide * (b.to_f64() + 0.5) - lo) / (hi - lo)).to_f32() * w
+                let up = (d.bars[b].to_f64() / std.num.max<u64>(d.n, 1).to_f64() / std.f64.max(d.max - d.min, 0.0001) / most).to_f32() * (tall - 6.0)
+                let now = ui.canvas.Pt { x: at, y: tall - 2.0 - up }
+                if was is .Some(a) { c.line(a, now, ui.canvas.StrokeStyle { width: 2.0, ink: ink_of(p, i), caps: ui.CAP_ROUND }) }
+                was = .Some(now)
+            }
+        }
+    }
+    v.decorative()
+    v.row("ends", ui.Box { h: .Hug }) { mut v =>
+        zlo.kit.line(mut v, s.l, "a", zlo.games.words.number(lo), zlo.mission.optics.small(p).tint(p.faint))
+        zlo.kit.push(mut v, "room")
+        zlo.kit.line(mut v, s.l, "b", zlo.games.words.number(hi), zlo.mission.optics.small(p).tint(p.faint))
+    }
+}

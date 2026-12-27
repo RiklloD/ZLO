@@ -96,6 +96,7 @@ test "every key on the sheet does what the sheet says" {
             }
             "The timeline, and put it away" => { types(mut s, "t"); zlo.mission.driving.pass(mut s, 200); zlo.mission.ledger.shown(s) }
             "Along the timeline" => { zlo.mission.on(mut s, .Timeline); press(mut s, .Down); zlo.mission.ledger.chosen(s) is .Some(_) }
+            "Your games, and back" => { zlo.games.toggle(mut s); let there = s.page is .Games; zlo.games.toggle(mut s); there && s.page is .Mission }
             "These keys" => { types(mut s, "?"); s.mission.keys }
             _ => false
         }

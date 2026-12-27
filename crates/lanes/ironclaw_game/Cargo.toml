@@ -1,0 +1,37 @@
+[package]
+name = "ironclaw_game"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "The Game Bridge: launches a game under development, links to it while it runs, and gives agents and the app its state, time, feel, balance, performance, variants, design and assets"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.ironclaw]
+layer = "runtimes"
+
+[dependencies]
+async-trait = { workspace = true }
+# Asset previews and tools: atlas packing, cut-outs, palette checks.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
+ironclaw_host_os = { path = "../../substrates/ironclaw_host_os" }
+# Declares the `GameBridge` port this crate implements.
+ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+# Which files a design rule was last confirmed against.
+sha2 = { workspace = true }
+hex = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "process", "io-util", "net"] }
+tracing = { workspace = true }
+# The key of a launch.
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

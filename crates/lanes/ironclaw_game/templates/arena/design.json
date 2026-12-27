@@ -1,0 +1,13 @@
+{
+  "sections": [
+    { "name": "Vision", "text": "A short, sharp fight in one room. Every blow is felt, every loss is understood." },
+    { "name": "Core gameplay loop", "text": "Read what the horde is about to do, slip past it, strike while it recovers. Five waves, about three minutes." },
+    { "name": "Combat", "text": "Two weapons with one trade: the sword is quick and lets the player leave, the hammer breaks off what the other was about to do." }
+  ],
+  "rules": [
+    { "id": "rule-telegraph", "section": "Combat", "text": "Every enemy shows a blow before it lands, for at least 300 ms.", "status": "intended", "files": ["src/rules.js", "src/draw.js"], "proofs": [] },
+    { "id": "rule-mercy", "section": "Combat", "text": "Nobody loses health twice within 400 ms: the player always gets a chance to answer.", "status": "intended", "files": ["src/rules.js"], "proofs": [] },
+    { "id": "rule-dodge", "section": "Mechanics", "text": "Nothing hurts the player during a dodge.", "status": "intended", "files": ["src/rules.js"], "proofs": [] }
+  ],
+  "decisions": []
+}

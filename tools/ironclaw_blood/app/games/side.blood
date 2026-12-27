@@ -1,0 +1,76 @@
+/// The left column beside the games: every game, and under the open one what it holds. It is the way from one part of a
+/// game to the other, as a tree of files is in an editor.
+namespace zlo.games.side
+
+priv const ROW: f32 = 32.0
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let on = p.surface
+    v.scroll("games-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("in", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets { left: zlo.frame.INSET, right: zlo.frame.INSET, top: 4.0, bottom: 16.0 } }) { mut v =>
+            zlo.kit.row(mut v, l, "back", zlo.kit.Row { label: "Back to Mission control", h: ROW, on: .Some(on) }, .Games(.Toggle)) { mut v =>
+                zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ORBIT, 16.0, p.muted)
+                zlo.kit.line_fill(mut v, l, "t", "Mission control", zlo.mission.optics.word(p).tint(p.muted))
+            }
+            v.row("head", ui.Box { h: .Fixed { pt: 34.0 }, align: .End, pad: ui.Insets { left: 8.0, bottom: 6.0 } }) { mut v => zlo.kit.line(mut v, l, "t", "Games", zlo.mission.optics.small(p).tint(p.faint)) }
+            for g in s.games.list {
+                let open = if s.games.open is .Some(x) { x.id == g.id } else { false }
+                zlo.kit.row(mut v, l, "g-${g.id}", zlo.kit.Row { label: if open { "${g.name}, open" } else { "Open ${g.name}" }, h: ROW, gap: 10.0, active: open || s.games.open is .None && s.games.sky.focus == .Some(g.id.clone()), on: .Some(on) }, to(s, g.id)) { mut v =>
+                    ball(mut v, g.name, 14.0)
+                    zlo.kit.line_fill(mut v, l, "t", g.name, zlo.mission.optics.word(p))
+                    let sign = zlo.games.sky.sign_of(g)
+                    if !(sign is .Still) { v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.words.sign_ink(p, sign)), corners: .Circle }), ..ui.Box.fixed(7.0, 7.0) }) }
+                }
+                if open { if s.games.open is .Some(x) { holds(s, mut v, x) } }
+            }
+            zlo.kit.row(mut v, l, "new", zlo.kit.Row { label: "New game", h: ROW, gap: 10.0, on: .Some(on) }, .Games(.Maker(.Open))) { mut v =>
+                zlo.kit.icon(mut v, "i", zlo.kit.glyphs.PLUS, 14.0, p.muted)
+                zlo.kit.line_fill(mut v, l, "t", "New game", zlo.mission.optics.word(p).tint(p.muted))
+            }
+        }
+    }
+}
+
+/// What a press on a game's name does: from the sky the camera goes to it first, from a studio straight into its own.
+pub fn to(s: zlo.State, id: str) -> zlo.Msg { if s.games.open is .Some(x) { msg(if x.id == id { .Show { pane: x.pane } } else { .Other { id: id.clone() } }) } else { .Games(.Sky(.Press { id: .Profile(id.clone()) })) } }
+
+/// A game's planet, small.
+pub fn ball(mut v: ui.View<zlo.Msg>, name: str, d: f32) {
+    let (hue, much) = zlo.mission.optics.profile_hue(name)
+    let tint = zlo.mission.optics.tint(hue, much)
+    v.rect("ball", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: zlo.kit.mix(tint, zlo.kit.WHITE, 0.22), to: zlo.kit.mix(tint, zlo.kit.BLACK, 0.42), vertical: true }), corners: .Circle }), ..ui.Box.fixed(d, d) })
+    v.decorative()
+}
+
+/// How many of a thing a pane has to show; nothing for one that counts nothing.
+fn many(x: zlo.games.studio.Studio, pane: zlo.games.studio.Pane) -> u64 {
+    match pane {
+        .Variants => x.variants().len()
+        .Moments => x.moments().count({ m => m.status == "open" })
+        .Findings => x.findings().count({ f => f.status == "open" })
+        .Lab => if x.project is .Some(p) { p.labs.len() } else { 0 }
+        .Design => if x.project is .Some(p) && p.design is .Some(d) { d.rules.count({ r => r.in_doubt }) } else { 0 }
+        .Players => if x.live is .Some(k) { let n = k.clients.count({ c => c.state != "gone" }); if n > 1 { n } else { 0 } } else { 0 }
+        _ => 0
+    }
+}
+
+fn holds(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio) {
+    let l = s.l
+    let p = l.p
+    v.col("holds", ui.Box { h: .Hug, gap: 1.0, pad: ui.Insets { left: 14.0, top: 2.0, bottom: 10.0 } }) { mut v =>
+        for (pane, name) in zlo.games.studio.PANES {
+            let on = x.pane == pane && !x.wide
+            zlo.kit.row(mut v, l, "p-$pane", zlo.kit.Row { label: name.clone(), h: 29.0, gap: 10.0, active: on, glides: "games-pane", on: .Some(p.surface) }, msg(.Show { pane })) { mut v =>
+                zlo.kit.icon(mut v, "i", pane.glyph(), 15.0, if on { p.text } else { p.muted })
+                zlo.kit.line_fill(mut v, l, "t", name, zlo.mission.optics.line(p).tint(if on { p.text } else { p.muted }))
+                let n = many(x, pane)
+                if n > 0 { zlo.kit.line(mut v, l, "n", "$n", zlo.mission.optics.small(p).tint(if pane is .Design { p.warning } else { p.faint })) }
+            }
+        }
+    }
+}

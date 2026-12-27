@@ -1,0 +1,134 @@
+ui: a key that is let go is heard on Linux too
+
+The Mac and Windows hosts send `UI_EV_KEY_UP`; the X11 and Wayland ones dropped every release, so an `on_input` area never
+heard `KeyUp` and a game played through one could not tell a tap from a held key. A release is named by its key without
+modifiers, as on macOS. X11 repeats a held key as a release with its next press right behind it: that pair is no release,
+also when the two come in different reads (the host waits up to 2 ms for the press while a release is undecided).
+Used by `app/games/hands.blood`; checked live with `dev/live` (`key:` and `keydown:`).
+
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -753,6 +753,31 @@
+     key_down_repeat(s, key, false);
+ }
+ 
++// One released key, named as the Mac host names it: by its place without any modifier, lowercase,
++// so the release matches the press whatever Shift did in between. Repeats are no releases.
++UI_LINUX_INTERNAL void key_up(LinuxShell *s, uint32_t key) {
++    if (!s->xkb_st) return;
++    struct xkb_keymap *map = xkb_state_get_keymap(s->xkb_st);
++    xkb_layout_index_t layout = xkb_state_key_get_layout(s->xkb_st, key);
++    const xkb_keysym_t *syms = NULL;
++    if (!map || layout == XKB_LAYOUT_INVALID) return;
++    if (xkb_keymap_key_get_syms_by_level(map, key, layout, 0, &syms) < 1) return;
++    // Num Lock is no modifier a key is held with: it says what the keypad's keys are.
++    xkb_keysym_t sym = syms[0];
++    const xkb_keysym_t *num = NULL;
++    if (sym >= XKB_KEY_KP_Home && sym <= XKB_KEY_KP_Delete
++        && xkb_state_mod_name_is_active(s->xkb_st, XKB_MOD_NAME_NUM, XKB_STATE_MODS_EFFECTIVE) > 0
++        && xkb_keymap_key_get_syms_by_level(map, key, layout, 1, &num) >= 1) sym = num[0];
++    int32_t code = named_key_code(sym);
++    if (code == 0) {
++        uint32_t ch = xkb_keysym_to_utf32(sym);
++        if (ch >= 'A' && ch <= 'Z') ch += 32u;
++        if (ch < 32u || ch == 127u || (ch >= 0xF700u && ch <= 0xF8FFu)) return;
++        code = (int32_t)ch;
++    }
++    push(s, (HostEvent){ .kind = UI_EV_KEY_UP, .mods = xkb_mods(s->xkb_st), .a = code, .b = (int32_t)key - 8, .t_ns = mono_ns() });
++}
++
+ #ifdef UI_LINUX_SHELL_UNITY
+ #include "glide_linux.c"
+ #include "drop_linux.c"
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -300,6 +300,9 @@
+     XiAxis            xi_axis[2];      // across, and up and down
+     X11Drop           drop;
+     bool              x11_has_rel;
++    // A key that was let go and may only be repeating (an xcb keycode; 0 for none), and when.
++    uint8_t           x11_up;
++    uint32_t          x11_up_time;
+     // Latched by X11 expose/map and Wayland frame_done on skipped frames; drained as EV_RESIZE
+     // with the current dimensions.
+     bool              repaint_pending;
+@@ -430,6 +433,7 @@
+ UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
+ UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
+ UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
++UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
+ UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
+ UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
+ UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts);
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -539,8 +539,9 @@
+             s->rep_key = kc;
+             s->rep_next_ns = mono_ns() + (uint64_t)s->rep_delay_ms * 1000000uLL;
+         }
+-    } else if (s->rep_active && s->rep_key == kc) {
+-        s->rep_active = false;
++    } else {
++        if (s->rep_active && s->rep_key == kc) s->rep_active = false;
++        key_up(s, kc);
+     }
+ }
+ static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp) {
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1540,13 +1540,28 @@
+     ui_linux_request_repaint(s);
+ }
+ 
++// The press that makes a release a repeat may be one read behind it: waits a moment for it, only
++// while a release is undecided.
++static bool x11_more(LinuxShell *s) {
++    if (s->x11_up == 0u) return false;
++    struct pollfd at = { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN };
++    return poll(&at, 1, 2) > 0;
++}
++
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+     X11ClipState *cs = x11_clip_find(s);
+     xcb_generic_event_t *ev;
+     bool exposed = false;
+-    while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
++    while ((ev = xcb_poll_for_event(s->xcb)) != NULL || (x11_more(s) && (ev = xcb_poll_for_event(s->xcb)) != NULL)) {
+         uint8_t type = ev->response_type & 0x7Fu;
+         bool synthetic = (ev->response_type & 0x80u) != 0u;
++        // The server repeats a held key as a release with its next press right behind it.
++        if (s->x11_up != 0u) {
++            const xcb_key_press_event_t *next = (const xcb_key_press_event_t *)ev;
++            bool repeats = type == XCB_KEY_PRESS && next->detail == s->x11_up && (uint32_t)next->time - s->x11_up_time <= 1u;
++            if (!repeats) key_up(s, s->x11_up);
++            s->x11_up = 0u;
++        }
+         if (type == XCB_CLIENT_MESSAGE) {
+             const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
+             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
+@@ -1596,6 +1611,10 @@
+             x11_repeat_record_release(
+                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
+                 s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
++            if (!s->no_key && !synthetic) {
++                s->x11_up = (uint8_t)kr->detail;
++                s->x11_up_time = (uint32_t)kr->time;
++            }
+             if (!s->no_key && s->xkb_st && s->ime_on) (void)ui_linux_ime_key(s, xkb_state_key_get_one_sym(s->xkb_st, kr->detail), (uint32_t)kr->detail - 8u, kr->state & 0xFFu, true);
+         } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
+             s->x11_has_rel = false;
+@@ -1735,6 +1754,10 @@
+         }
+         free(ev);
+     }
++    if (s->x11_up != 0u) {
++        key_up(s, s->x11_up);
++        s->x11_up = 0u;
++    }
+     if (exposed) ui_linux_request_repaint(s);
+ }
+ 

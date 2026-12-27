@@ -1,6 +1,6 @@
 # `crates/lanes/` — execution mechanisms: the kernel decides, the lane executes
 
-**Layer(s):** `runtimes` · **Crates:** 6 · **May depend on:** contracts
+**Layer(s):** `runtimes` · **Crates:** 7 · **May depend on:** contracts
 (`ironclaw_host_api`, `ironclaw_extension_contracts`) plus the sibling
 `ironclaw_wasm_limiter` · **Depended on by:** the kernel's
 `ironclaw_host_runtime` (the closed lane executor; the relationship inverts —
@@ -22,6 +22,7 @@ an unconfigured lane fails closed, never open.
 
 | Crate | Charter (one line) | Go here when |
 | --- | --- | --- |
+| [`ironclaw_game`](./ironclaw_game) | The Game Bridge: launches a game under development, answers its loopback link, and holds, records, replays, tunes, measures and simulates it; implements the `GameBridge` port of `ironclaw_product_contracts`; carries the plugins a game loads (`sdk/`) | An agent or the person must act on a game that runs on this computer |
 | [`ironclaw_mcp`](./ironclaw_mcp) | The MCP lane: JSON-RPC over host-mediated HTTP only — no HTTP client dependency in the crate at all | An MCP server's tools must execute behind the egress port |
 | [`ironclaw_computer_use`](./ironclaw_computer_use) | A computer-use engine package (`ENGINE_PACKAGE.md`; Open Computer Use, Cua Driver) run as a stdio MCP server, one process per thread, plus sessions, Stop, take over and the live view; installs, switches and removes engines as Computer Use plugins without a restart; implements the `McpClient` seam and product's `ComputerUseSessions` port | An approved computer-use action must run on the backend's machine |
 | [`ironclaw_sandbox`](./ironclaw_sandbox) | The sandboxed-process lane: typed `SandboxProcessPlan` contract + Docker/broker/managed-egress/CA machinery + the script backend; sole owner of the `bollard`/`rcgen` cone | An OS process must run inside a validated, containerized plan |
@@ -73,6 +74,9 @@ source):
 - `ironclaw_script` holds a normal dep on `ironclaw_network` for
   `HttpScriptOps`: the crate has no HTTP client of its own, and each request
   goes through the policy egress with a policy for its one host.
+- `ironclaw_game` holds normal deps on `ironclaw_host_os` and `ironclaw_product_contracts`, and starts
+  processes itself: a game needs a window, a graphics card and its own toolchain, so there is no sandbox around
+  it. The person confirms its command instead (`play::allowed`; `docs/internal/reborn/contracts/game-bridge.md`).
 - `ironclaw_sandbox/src/script.rs` still shells out directly
   (`Command::new("docker")`) instead of routing through
   `SandboxCommandTransport` — carried as **Known debt** in

@@ -900,6 +900,7 @@ const CRATE_LAYER_ORIGINS: &[(&str, &str)] = &[
     ("ironclaw_wasm", "runtimes"),
     ("ironclaw_wasm_limiter", "runtimes"),
     ("ironclaw_computer_use", "runtimes"),
+    ("ironclaw_game", "runtimes"),
     ("ironclaw_script", "runtimes"),
     ("ironclaw_webui", "products"),
 ];

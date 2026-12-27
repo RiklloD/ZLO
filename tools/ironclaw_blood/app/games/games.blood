@@ -1,0 +1,307 @@
+/// Games: a sky of their own beside Mission Control's, and a studio for each of them, where a game is directed by
+/// playing it.
+///
+/// | File | Job |
+/// |---|---|
+/// | `games` | the area: what it remembers, what is asked of the engine, the page |
+/// | `sky`, `card` | the second solar system, and the card of the game the camera is at |
+/// | `maker` | beginning a game, or adding one that is there |
+/// | `studio` | one open game: what is known of it, and every message about it |
+/// | `screen`, `hands` | its live picture, what is pointed at on it, and what is pressed into it |
+/// | `clock` | the transport and the timeline under it: events, console, frames |
+/// | `side` | the left column: the games, and what one of them holds |
+/// | `panes` | the right column, with `feel`, `kept`, `lab`, `design`, `art`, `speed`, `players`, `about` |
+/// | `crew` | handing what the person said to the agent that works on the game |
+///
+/// The engine owns every fact (`crates/lanes/ironclaw_game`). Its two documents wait for something new
+/// (`zlo.client.games`), so this area never asks on a clock, and it asks nothing while its page is out of sight.
+namespace zlo.games
+
+/// How long after a failed read the next one comes.
+priv const AGAIN_MS: u64 = 3_000
+
+pub struct Part {
+    pub list: Vec<zlo.client.games.Game> = []
+    pub rev: u64 = 0
+    /// The list was read once.
+    pub read: bool = false
+    pub error: str = ""
+    /// Counts the visits to the page: an answer to an earlier one says nothing.
+    pub turn: u64 = 0
+    pub sky: zlo.games.sky.Part = zlo.games.sky.Part {}
+    pub maker: zlo.games.maker.Part = zlo.games.maker.Part {}
+    pub open: Option<zlo.games.studio.Studio> = .None
+    /// What is pressed, on its way into the games.
+    pub line: zlo.games.hands.Line = zlo.games.hands.Line {}
+    /// The profile whose agent was last given a game.
+    pub agent: str = ""
+}
+
+/// What an action answers with, read on the worker.
+pub enum Answer {
+    Nothing
+    Started(zlo.client.games.Started)
+    Lab(zlo.client.games.Lab)
+    Measured(zlo.client.games.Measured)
+    Assets(Vec<zlo.client.games.Asset>)
+    Ask(zlo.client.games.Ask)
+    /// A game that was made or taken in.
+    Made { id: str }
+    /// Numbers written into the source, each with its place there, and those that no plain number stands for.
+    Applied { written: Vec<str>, left: Vec<str> }
+    Kept(zlo.client.games.Moment)
+}
+
+/// What an action's answer is read as.
+@derive(Copy, Eq, Show)
+pub enum Reads { Nothing, Started, Lab, Measured, Assets, Ask, Made, Applied, Kept }
+
+pub enum Msg {
+    /// To this sky, or back to the garden.
+    Toggle
+    Listed { turn: u64, got: Result<zlo.client.games.GameList, zlo.client.Failure> }
+    Again { turn: u64 }
+    Sky(zlo.games.sky.Msg)
+    Maker(zlo.games.maker.Msg)
+    Studio(zlo.games.studio.Msg)
+    Acted { game: str, action: str, fields: str, reads: Reads, got: Result<Answer, zlo.client.Failure> }
+    /// The person allowed this command, and no other one that may stand there by now.
+    Confirmed { game: str, action: str, fields: str, reads: Reads, command: str }
+    Handed { game: str, got: Result<str, zlo.client.Failure> }
+    Escape
+}
+
+pub enum Job {
+    List { turn: u64, after: u64 }
+    One { turn: u64, id: str, after: u64 }
+    Picture { turn: u64, id: str, client: str, after: u64 }
+    File { game: str, path: str, key: str }
+    Act { game: str, action: str, fields: str, reads: Reads }
+    Hand(zlo.games.crew.Order)
+}
+
+@derive(Eq, Show)
+pub enum Menu { Pane, Speed, Size, Agent, Tester, Launch, Maker(zlo.games.maker.Pick) }
+
+fn msg(move m: Msg) -> zlo.Msg { .Games(move m) }
+
+// ── the page ─────────────────────────────────────────────────────────────
+
+pub fn opened(mut s: zlo.State, page: zlo.Page) {
+    let _ = page
+    s.games.turn += 1
+    s.games.sky.rig.light_up()
+    s.focus = .Some(if s.games.open is .Some(_) { zlo.games.screen.viewport() } else { zlo.games.sky.viewport() })
+    ask_list(mut s, 0)
+    if s.games.open is .Some(_) { zlo.games.studio.resume(mut s) }
+}
+
+/// The page went out of sight: nothing is asked for it any more.
+pub fn left(mut s: zlo.State) {
+    s.games.turn += 1
+    s.stop("games-list")
+    s.stop("games-one")
+    s.stop("games-picture")
+    zlo.games.hands.rest(mut s)
+}
+
+fn ask_list(mut s: zlo.State, after: u64) { s.run("games-list", .Games(.List { turn: s.games.turn, after })) }
+
+pub fn toggle(mut s: zlo.State) { zlo.frame.show(mut s, if s.page is .Games { .Mission } else { .Games }) }
+
+/// Asks the engine to do `action` to `game`.
+pub fn act(mut s: zlo.State, game: str, action: str, fields: str, reads: Reads = .Nothing) {
+    s.run("", .Games(.Act { game: game.clone(), action: action.clone(), fields: fields.clone(), reads }))
+}
+
+pub fn game(s: zlo.State, id: str) -> Option<view zlo.client.games.Game> from { s } {
+    for i in 0..s.games.list.len() { if s.games.list[i].id == id { return .Some(s.games.list[i]) } }
+    .None
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Toggle => toggle(mut s)
+        .Listed { turn, got } => {
+            if turn != s.games.turn { return }
+            match move got {
+                .Ok(list) => {
+                    s.games.error = ""
+                    s.games.read = true
+                    if !list.same { s.games.rev = list.rev; s.games.list = move list.games; zlo.games.sky.changed(mut s) }
+                    ask_list(mut s, s.games.rev)
+                }
+                .Err(f) => {
+                    s.games.read = true
+                    // An engine from before the game sky has no such route.
+                    s.games.error = if f.status == 404u16 { "This computer's engine knows no games yet. Update ZLO there." } else { f.message.clone() }
+                    if f.status != 404u16 && f.status != 403u16 { s.later("games-list", AGAIN_MS, .Games(.Again { turn })) }
+                }
+            }
+        }
+        .Again { turn } => if turn == s.games.turn { ask_list(mut s, s.games.rev) }
+        .Sky(x) => zlo.games.sky.on(mut s, move x)
+        .Maker(x) => zlo.games.maker.on(mut s, move x)
+        .Studio(x) => zlo.games.studio.on(mut s, move x)
+        .Acted { game, action, fields, reads, got } => {
+            if action == "input" { zlo.games.hands.landed(mut s) }
+            match move got {
+                .Ok(a) => zlo.games.studio.acted(mut s, game, action, fields, move a)
+                .Err(f) => refused(mut s, game, action, fields, reads, f)
+            }
+        }
+        .Confirmed { game, action, fields, reads, command } => {
+            zlo.games.studio.goes_on(mut s, game, action)
+            act(mut s, game, action, joined(fields, zlo.client.games.word("command", command)), reads)
+        }
+        .Handed { game, got } => zlo.games.crew.handed(mut s, game, move got)
+        .Escape => escape(mut s)
+    }
+}
+
+/// Two parts of a request, as one.
+pub fn joined(a: str, b: str) -> str { if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "$a,$b" } }
+
+fn refused(mut s: zlo.State, game: str, action: str, fields: str, reads: Reads, f: zlo.client.Failure) {
+    zlo.games.studio.gave_up(mut s, action)
+    if f.code == "confirm_launch" {
+        // A game's folder says what "Play" and "Simulate" run. The person sees that command before it runs the first time.
+        zlo.pop.ask(mut s, zlo.pop.Confirm {
+            title: match action { "play" => "Run this game?", "simulate" => "Run its simulation?", _ => "Run its tests?" }
+            words: "This runs in the game's folder:\n\n${f.message}\n\nZLO asks again if it changes."
+            yes: "Run it", danger: false, then: .Games(.Confirmed { game: game.clone(), action: action.clone(), fields: fields.clone(), reads, command: f.message.clone() })
+        })
+        return
+    }
+    if s.games.maker.busy && action is "new" | "add" | "setup" { s.games.maker.busy = false; s.games.maker.error = f.message.clone(); return }
+    zlo.pop.tell(mut s, zlo.pop.Toast { name: "games", text: zlo.games.words.failed(action), detail: f.message.clone(), tone: .Bad })
+}
+
+/// One place back: what is held open, the studio, the game in the sky, the garden.
+fn escape(mut s: zlo.State) {
+    if s.games.maker.open { s.games.maker.open = false; return }
+    if s.games.open is .Some(_) { zlo.games.studio.escape(mut s); return }
+    if !zlo.games.sky.out(mut s) { zlo.frame.show(mut s, .Mission) }
+}
+
+// ── the engine ───────────────────────────────────────────────────────────
+
+fn read_as(bytes: [u8], reads: Reads) -> Answer fails { zlo.client.Failure } {
+    match reads {
+        .Nothing => .Nothing
+        .Started => .Started(zlo.client.decode<zlo.client.games.Started>(bytes)?)
+        .Lab => .Lab(zlo.client.decode<LabIn>(bytes)?.lab.clone())
+        .Measured => .Measured(zlo.client.decode<zlo.client.games.Measured>(bytes)?)
+        .Assets => .Assets(zlo.client.decode<AssetsIn>(bytes)?.assets.clone())
+        .Ask => .Ask(zlo.client.decode<AskIn>(bytes)?.ask.clone())
+        .Made => .Made { id: zlo.client.decode<MadeIn>(bytes)?.game.clone() }
+        .Applied => { let a = zlo.client.decode<AppliedIn>(bytes)?; .Applied { written: ["${x.name} in ${x.file}, line ${x.line}" for x in a.written], left: [x.name.clone() for x in a.left] } }
+        .Kept => .Kept(zlo.client.decode<KeptIn>(bytes)?.moment.clone())
+    }
+}
+
+@derive(std.Json) priv struct LabIn { lab: zlo.client.games.Lab }
+@derive(std.Json) priv struct AssetsIn { assets: Vec<zlo.client.games.Asset> = [] }
+@derive(std.Json) priv struct AskIn { ask: zlo.client.games.Ask }
+@derive(std.Json) priv struct MadeIn { game: str = "" }
+@derive(std.Json) priv struct KeptIn { moment: zlo.client.games.Moment }
+@derive(std.Json) priv struct NameIn { name: str = "", file: str = "", line: u64 = 0 }
+@derive(std.Json) priv struct AppliedIn { written: Vec<NameIn> = [], left: Vec<NameIn> = [] }
+
+/// Runs on a worker; answers with messages.
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let .Some(on_it) = c else { return }
+    let told: zlo.Msg = match move job {
+        .List { turn, after } => { let got: Result<zlo.client.games.GameList, zlo.client.Failure> = try { .Ok(zlo.client.games.games(on_it, after)?) } catch { f => .Err(f) }; .Games(.Listed { turn, got }) }
+        .One { turn, id, after } => { let got: Result<zlo.client.games.GameDocument, zlo.client.Failure> = try { .Ok(zlo.client.games.game(on_it, id, after)?) } catch { f => .Err(f) }; .Games(.Studio(.Read { turn, got })) }
+        .Picture { turn, id, client, after } => {
+            let got: Result<Option<zlo.client.games.Frame>, zlo.client.Failure> = try { .Ok(zlo.client.games.frame(on_it, id, client, after)?) } catch { f => .Err(f) }
+            let shown: Result<zlo.games.screen.Came, zlo.client.Failure> = match move got {
+                .Ok(.Some(f)) => .Ok(.Picture { seq: f.seq, w: f.w, h: f.h, picture: zlo.images.read(f.bytes, 1_920) })
+                .Ok(.None) => .Ok(.Same)
+                .Err(f) => .Err(f)
+            }
+            .Games(.Studio(.Pictured { turn, client, got: move shown }))
+        }
+        .File { game, path, key } => {
+            let data = try { zlo.client.games.file(on_it, game, path)? } catch { zlo.client.Failure { .. } => [] }
+            .Images(.Decoded { key, got: zlo.images.read_any(data, 900) })
+        }
+        .Act { game, action, fields, reads } => {
+            let long = action is "simulate" | "play" | "check" | "replay" | "asset_make"
+            let got: Result<Answer, zlo.client.Failure> = try { .Ok(read_as(zlo.client.games.act(on_it, game, action, fields, long)?, reads)?) } catch { f => .Err(f) }
+            .Games(.Acted { game, action, fields, reads, got })
+        }
+        .Hand(o) => { let game = o.game.clone(); let got: Result<str, zlo.client.Failure> = try { .Ok(zlo.games.crew.hand(on_it, o)?) } catch { f => .Err(f) }; .Games(.Handed { game, got }) }
+    }
+    if cancel.is_cancelled() { return }
+    let _ = zlo.crew.tell(msgs, wake, move told)
+}
+
+/// A picture out of a game's folder, under a key of its own.
+pub fn picture_key(game: str, path: str) -> str { "game:$game:$path" }
+
+pub fn want_picture(mut s: zlo.State, game: str, path: str) {
+    let key = picture_key(game, path)
+    if zlo.images.kept(s, key) { return }
+    zlo.images.expect(mut s, key)
+    s.run("", .Games(.File { game: game.clone(), path: path.clone(), key }))
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────
+
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if !(s.page is .Games) || !(s.conn is .Ready) { return false }
+    if s.games.open is .Some(_) { zlo.games.studio.settle(mut s, scene) } else { zlo.games.sky.settle(mut s, scene) }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let p = s.l.p
+    let ground = v.style(ui.Style { bg: .Some(if s.games.open is .Some(_) { p.over_shell(p.bg) } else { zlo.games.sky.floor(p) }), clip_children: true })
+    v.stack("games", ui.Box { style: ground, w: .Fill, h: .Fill }) { mut v =>
+        if s.over.pop is .None && !s.command.open && s.over.confirm is .None { v.key(.Escape, ui.Mods {}, .Games(.Escape)) }
+        zlo.games.studio.bind(s, mut v)
+        if s.games.open is .Some(x) { zlo.games.studio.draw(s, mut v, x, w, h) }
+        else {
+            zlo.games.sky.draw(s, mut v, w, h)
+            zlo.games.card.draw(s, mut v, w, h)
+            zlo.games.maker.draw(s, mut v, w, h)
+            if !s.games.error.is_empty() {
+                v.row("trouble", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: zlo.frame.BAND + 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", s.games.error, zlo.mission.optics.line(p).tint(p.warning)) }
+            }
+        }
+        band(s, mut v, w)
+    }
+}
+
+/// The title bar: where the person is, and the way back.
+fn band(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let p = s.l.p
+    let left = std.f32.max(12.0, zlo.frame.PAST_CLUSTER - 4.0 - (s.window.w - w))
+    v.row("band", ui.Box { w: .Fill, h: .Fixed { pt: zlo.frame.BAND }, gap: 3.0, align: .Center, pad: ui.Insets { left, right: 12.0 } }) { mut v =>
+        let faint = zlo.mission.optics.line(p).tint(p.faint)
+        let home = zlo.mission.titlebar.step_w(s, mut v, "Mission control")
+        zlo.mission.titlebar.step(s, mut v, "home", "Mission control", home, .Some(.Games(.Toggle)))
+        zlo.kit.line(mut v, s.l, "slash", "/", faint)
+        let at: Option<str> = if s.games.open is .Some(x) { .Some(x.name(s)) } else if s.games.sky.focus is .Some(id) { if game(s, id) is .Some(g) { .Some(g.name.clone()) } else { .None } } else { .None }
+        let all = zlo.mission.titlebar.step_w(s, mut v, "Games")
+        zlo.mission.titlebar.step(s, mut v, "games", "Games", all, if at is .Some(_) { .Some(.Games(.Studio(.Leave))) } else { .None })
+        if at is .Some(name) {
+            zlo.kit.line(mut v, s.l, "slash2", "/", faint)
+            let wide = zlo.mission.titlebar.step_w(s, mut v, name)
+            zlo.mission.titlebar.step(s, mut v, "game", name, wide, .None)
+        }
+        zlo.kit.push(mut v, "bare")
+        if s.games.open is .Some(x) { zlo.games.studio.signs(s, mut v, x) }
+        zlo.mission.pane.sign_button(s, mut v, "garden", zlo.kit.glyphs.ORBIT, "Back to the garden  ${zlo.client.os_words.mac_or("⌘G", "Ctrl+G")}", p.bg, .Games(.Toggle))
+    }
+    zlo.frame.grab(s, mut v)
+}
+
+pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.games.side.draw(s, mut v) }
+
+// ── menus ────────────────────────────────────────────────────────────────
+
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> { zlo.games.panes.items(s, m) }
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) { zlo.games.panes.picked(mut s, m, ix) }
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) { let _ = s.page; let _ = v.vp(); let _ = m }

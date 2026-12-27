@@ -1,0 +1,45 @@
+/// How numbers and states of a game are said.
+namespace zlo.games.words
+
+/// "1 finding", "3 findings".
+pub fn count(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+/// The game's own clock: "0:07.4", "12:30.0".
+pub fn clock(ms: f64) -> str {
+    let tenths = std.f64.max(ms / 100.0, 0.0).to_u64()
+    let (m, s, t) = (tenths / 600, tenths / 10 % 60, tenths % 10)
+    "$m:${if s < 10 { "0" } else { "" }}$s.$t"
+}
+
+/// A number with as many digits as it needs: "760", "0.35", "12.5".
+pub fn number(x: f64) -> str {
+    let size = std.f64.abs(x)
+    let out = if x < 0.0 && size >= 0.0005 { "-" } else { "" }
+    std.text.push_f64_trimmed(mut out, size, if size >= 100.0 { 1 } else if size >= 1.0 { 2 } else { 3 })
+    out
+}
+
+/// "74 %".
+pub fn percent(part: f64) -> str { "${std.f64.round(part * 100.0).to_i64()} %" }
+
+pub fn engine(id: str) -> str {
+    match id { "godot" => "Godot", "bevy" => "Bevy", "unity" => "Unity", "unreal" => "Unreal", "phaser" => "Phaser", "pixi" => "PixiJS", "three" => "three.js", _ => "Browser" }
+}
+
+/// A command the engine refused, as the head of a notice.
+pub fn failed(action: str) -> str {
+    match action {
+        "play" => "The game did not start"
+        "new" => "The game was not made"
+        "add" | "setup" => "The game was not added"
+        "simulate" => "The simulation stopped"
+        "ask_taken" => "It was not put away"
+        "capture" => "That moment was not kept"
+        "replay" => "The moment did not play again"
+        "restore" => "The game could not go back"
+        "tune_apply" => "Nothing was written"
+        "ask" => "Your words were not taken"
+        "profile" => "It was not measured"
+        _ => "The game did not do that"
+    }
+}

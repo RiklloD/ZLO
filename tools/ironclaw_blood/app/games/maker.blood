@@ -1,0 +1,143 @@
+/// The light in the middle of the sky: beginning a game, or taking one in that is there already. A new one starts from a
+/// small arena that can be played at once, and the words the person writes go to an agent that makes their game of it.
+namespace zlo.games.maker
+
+priv const WIDTH: f32 = 380.0
+
+@derive(Eq, Show, Copy) pub enum Pick { Agent }
+
+pub struct Part {
+    pub open: bool = false
+    /// Adding a game that is there, instead of beginning one.
+    pub add: bool = false
+    pub name: str = ""
+    pub dir: str = ""
+    pub idea: str = ""
+    pub busy: bool = false
+    pub error: str = ""
+}
+
+pub enum Msg {
+    Open
+    Close
+    Add { on: bool }
+    Name { text: str }
+    Dir { text: str }
+    Idea { text: str }
+    Make
+    /// Straight into the game, from its card.
+    Play { id: str }
+    Folder { dir: str }
+}
+
+fn msg(move m: Msg) -> zlo.Msg { .Games(.Maker(move m)) }
+
+fn show(mut s: zlo.State) {
+    if s.games.open is .Some(_) { zlo.games.studio.on(mut s, .Leave) }
+    s.games.sky.focus = .None
+    s.games.maker = Part { open: true, dir: home(s) }
+    s.focus = .Some(zlo.games.sky.page().child("maker-at").child("maker").child("fields").child("name").child("in"))
+}
+
+pub fn toggle(mut s: zlo.State) { if s.games.maker.open { s.games.maker.open = false } else { show(mut s) } }
+
+/// Where games are kept: beside the last one, else in the person's own folder on this computer.
+fn home(s: zlo.State) -> str {
+    let n = s.games.list.len()
+    if n > 0 { return std.path.parent(s.games.list[n - 1].dir) ?? "" }
+    if zlo.computers.focus.remote(s) || s.places.user.is_empty() { "" } else { "${s.places.user}/Games" }
+}
+
+/// A folder's name made of a game's: "Ember Keep" is `ember-keep`.
+pub fn slug(name: str) -> str {
+    let out = ""
+    for c in std.text.lower(name.trim()).chars() {
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' { out.push(std.text.from_scalar(c)) }
+        else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+    }
+    while out.ends_with("-") { out = out[..out.len() - 1].clone() }
+    if out.is_empty() { "game" } else { out }
+}
+
+/// The whole folder a new game goes into.
+fn target(m: Part) -> str { if m.add { m.dir.trim() } else { "${m.dir.trim()}/${slug(m.name)}" } }
+
+fn can(m: Part) -> bool { !m.busy && !m.dir.trim().is_empty() && (m.add || !m.name.trim().is_empty()) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Open => show(mut s)
+        .Close => s.games.maker.open = false
+        .Add { on } => { s.games.maker.add = on; s.games.maker.error = "" }
+        .Name { text } => s.games.maker.name = text
+        .Dir { text } => s.games.maker.dir = text
+        .Idea { text } => s.games.maker.idea = text
+        .Make => {
+            if !can(s.games.maker) { return }
+            let dir = target(s.games.maker)
+            let fields = zlo.client.games.word("dir", dir)
+            if !s.games.maker.name.trim().is_empty() { fields = zlo.games.joined(fields, zlo.client.games.word("name", s.games.maker.name.trim())) }
+            s.games.maker.busy = true
+            s.games.maker.error = ""
+            // An added game gets its plugin with it: without that nothing of it is seen.
+            zlo.games.act(mut s, "", if s.games.maker.add { "setup" } else { "new" }, fields, .Made)
+        }
+        .Play { id } => { zlo.games.studio.open(mut s, id); zlo.games.studio.on(mut s, .Play { apart: false }) }
+        .Folder { dir } => s.acts.push(.OpenFile { path: dir })
+    }
+}
+
+/// The game is there: its studio opens, and what the person wrote goes to an agent.
+pub fn made(mut s: zlo.State, id: str) {
+    let (idea, added) = (s.games.maker.idea.trim(), s.games.maker.add)
+    s.games.maker.open = false
+    s.games.maker.busy = false
+    if !s.games.list.any({ g => g.id == id }) { s.games.list.push(zlo.client.games.Game { id: id.clone(), name: s.games.maker.name.clone() }) }
+    zlo.games.sky.changed(mut s)
+    zlo.games.studio.open(mut s, id)
+    if idea.is_empty() { return }
+    zlo.games.crew.send(mut s, id, if added {
+        "I added the game `$id` to ZLO. $idea\n\nRead zlo_game action=guide first. Link what the game knows (its state, its entities, its numbers) so I can point at things, turn how it feels and go back in time, then say it is ready with action=ready."
+    } else {
+        "I began the game `$id`. This is what it should be:\n\n$idea\n\nRead zlo_game action=guide first. It starts as a small arena that is already linked with ZLO: keep what helps and replace the rest. Write what it is meant to be with action=design_set and action=rule_set, then make the first version I can play, and say so with action=ready."
+    })
+}
+
+pub fn items(s: zlo.State, _k: Pick) -> Vec<zlo.kit.Item> { [zlo.kit.Item.new(f.display_name) for f in s.mission.store.map.profiles] }
+pub fn picked(mut s: zlo.State, _k: Pick, ix: u64) { if ix < s.mission.store.map.profiles.len() { s.games.agent = s.mission.store.map.profiles[ix].profile_id.clone() } }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let m = s.games.maker
+    if !m.open { return }
+    let l = s.l
+    let p = l.p
+    let _ = h
+    let on = zlo.mission.optics.glass_ink(p)
+    let wide = std.f32.min(WIDTH, w - 32.0)
+    v.col("maker-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - wide - 16.0, top: zlo.frame.BAND + 10.0 } }) { mut v =>
+        v.col("maker", ui.Box { style: v.style(l.pop(zlo.mission.optics.glass(p), 0.97)), w: .Fixed { pt: wide }, h: .Hug, gap: 16.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.row("head", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", if m.add { "Add your game" } else { "New game" }, zlo.mission.optics.title(p).sized(21.0))
+                zlo.kit.push(mut v, "room")
+                zlo.mission.pane.sign_button(s, mut v, "close", zlo.kit.glyphs.CLOSE, "Close  Esc", on, msg(.Close))
+            }
+            zlo.pages.segments(mut v, l, "which", ["Begin one", "Add one"], if m.add { 1 } else { 0 }, false, { ix => msg(.Add { on: ix == 1 }) }, .Some(on))
+            v.col("fields", ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+                zlo.kit.field_enter(mut v, l, "name", zlo.kit.Field { label: if m.add { "Name (its folder's, if you leave this empty)" } else { "What is it called?" } }, m.name, .Some(msg(.Make)), { move text => msg(.Name { text: move text }) })
+                if m.add { zlo.kit.para(mut v, l, "what", "A game in a browser (canvas, PixiJS, Phaser, three.js), Godot, Bevy, Unity or Unreal. ZLO puts its plugin into the folder; it does nothing unless ZLO starts the game.", zlo.mission.optics.small(p).tint(p.muted)) }
+                else { zlo.kit.field_enter(mut v, l, "idea", zlo.kit.Field { label: "What do you do in it? An agent makes it with you" }, m.idea, .Some(msg(.Make)), { move text => msg(.Idea { text: move text }) }) }
+                zlo.kit.field_enter(mut v, l, "dir", zlo.kit.Field { label: if m.add { "Its folder" } else { "The folder it goes into" }, icon: zlo.kit.glyphs.FOLDER }, m.dir, .Some(msg(.Make)), { move text => msg(.Dir { text: move text }) })
+                if !m.add && can(m) { zlo.kit.line_fill(mut v, l, "to", target(m), l.mono().sized(11.5).tint(p.faint)) }
+            }
+            if !m.error.is_empty() { zlo.kit.para(mut v, l, "error", m.error, zlo.mission.optics.line(p).tint(p.danger)) }
+            v.row("do", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.pages.button(mut v, l, "make", zlo.pages.Press { label: if m.add { "Add it" } else { "Begin" }, look: .Primary, disabled: !can(m), loading: m.busy, on: .Some(on) }, msg(.Make))
+                if !m.add {
+                    zlo.kit.push(mut v, "room")
+                    zlo.games.clock.word(s, mut v, "agent", zlo.games.crew.profile_name(s, zlo.games.crew.profile_of(s, "")), "Who works on it", .Maker(.Agent))
+                }
+            }
+        }
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+}

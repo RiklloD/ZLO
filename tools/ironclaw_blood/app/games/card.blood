@@ -1,0 +1,59 @@
+/// The card of the game the camera is at: how it stands, and the two ways on, playing it at once or opening its studio.
+namespace zlo.games.card
+
+pub const WIDTH: f32 = 316.0
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let _ = h
+    let .Some(id) = s.games.sky.focus else { return }
+    if s.games.maker.open || w < WIDTH + 200.0 { return }
+    let .Some(g) = zlo.games.game(s, id) else { return }
+    let l = s.l
+    let p = l.p
+    let on = zlo.mission.optics.glass_ink(p)
+    v.col("card-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - WIDTH - 16.0, top: zlo.frame.BAND + 10.0 } }) { mut v =>
+        let far = v.style(ui.Style { enter_dx: 40.0, exit_dx: 40.0, exit_solid: true, transition: .Curve(l.reveal().enter), exit: .Curve(l.reveal().exit) })
+        v.stack("from", ui.Box { style: far, w: .Hug, h: .Hug }) { mut v =>
+            v.col("card", ui.Box { style: v.style(zlo.mission.optics.glass(p)), w: .Fixed { pt: WIDTH }, h: .Hug, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                v.col("name", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+                    zlo.kit.para(mut v, l, "t", g.name, zlo.mission.optics.title(p).sized(21.0))
+                    zlo.kit.line_fill(mut v, l, "s", "${zlo.games.words.engine(g.engine)}${if g.last_played is .Some(at) { ", played ${zlo.words.ago(at, s.wall_ms, s.zone.at(at))}" } else { "" }}", zlo.mission.optics.line(p).tint(p.muted))
+                }
+                if g.live is .Some(k) && k.ready is .Some(r) {
+                    v.col("ready", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                        zlo.kit.line(mut v, l, "t", "A change to try", zlo.mission.optics.name(p).tint(zlo.mission.optics.orange(p)))
+                        zlo.kit.para(mut v, l, "n", r.note, zlo.mission.optics.line(p).tint(p.muted))
+                    }
+                }
+                if g.live is .Some(k) && !k.asks.is_empty() {
+                    v.col("said", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                        zlo.kit.line(mut v, l, "t", "Said in the game", zlo.mission.optics.name(p).tint(zlo.mission.optics.orange(p)))
+                        zlo.kit.para(mut v, l, "n", zlo.mission.words.clip(k.asks[0].text, 160), zlo.mission.optics.line(p).tint(p.muted))
+                    }
+                }
+                v.col("facts", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                    fact(s, mut v, "v", "Variants", g.counts.variants, false)
+                    fact(s, mut v, "m", "Moments to look at", g.counts.open_moments, false)
+                    fact(s, mut v, "f", "Found by playtesters", g.counts.findings, g.findings.any({ f => f.severity == "blocker" }))
+                    fact(s, mut v, "r", "Rules in doubt", g.counts.rules_in_doubt, g.counts.rules_in_doubt > 0)
+                }
+                if !g.there { zlo.kit.para(mut v, l, "gone", "Its folder is no longer at ${g.dir}.", zlo.mission.optics.line(p).tint(p.warning)) }
+                v.row("do", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                    zlo.pages.button(mut v, l, "open", zlo.pages.Press { label: "Open the studio", look: .Primary, on: .Some(on) }, .Games(.Sky(.Press { id: .Profile(g.id.clone()) })))
+                    if g.live is .None || (if g.live is .Some(k) { k.state is "resting" | "gone" } else { false }) { zlo.pages.button(mut v, l, "play", zlo.pages.Press { label: "Play", icon: zlo.kit.glyphs.PLAY, disabled: !g.there, on: .Some(on) }, .Games(.Maker(.Play { id: g.id.clone() }))) }
+                }
+            }
+            v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+        }
+    }
+}
+
+fn fact(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, n: u64, warn: bool) {
+    if n == 0 { return }
+    let p = s.l.p
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, s.l, "n", name, zlo.mission.optics.line(p).tint(p.muted))
+        zlo.kit.push(mut v, "room")
+        zlo.kit.line(mut v, s.l, "v", "$n", zlo.mission.optics.line(p).tint(if warn { p.warning } else { p.text }))
+    }
+}

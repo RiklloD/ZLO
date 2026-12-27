@@ -1,0 +1,324 @@
+/// The game's live picture: how it comes, what lies over it, and what a press on it means. Under it is the line the
+/// person says things on, which knows what was pointed at.
+namespace zlo.games.screen
+
+/// The room the line takes.
+pub const SAY: f32 = 46.0
+
+pub struct Part {
+    pub seq: u64 = 0
+    pub client: str = ""
+    pub w: u32 = 0
+    pub h: u32 = 0
+    /// The picture that is drawn, and the one on its way to the graphics card.
+    shown: str = ""
+    next: str = ""
+    pub asking: bool = false
+    /// Failed reads in a row.
+    pub missed: u32 = 0
+    /// What is being drawn on the picture, or was: from, to, in parts of it.
+    pub drag: Option<((f32, f32), (f32, f32))> = .None
+    pub drawing: bool = false
+}
+
+/// A drag over the picture while something is pointed at.
+@derive(Copy, Eq, Show) pub enum Phase { Begin, Move, End }
+
+pub enum Came { Picture { seq: u64, w: u32, h: u32, picture: Option<zlo.images.Picture> }, Same }
+
+fn msg(move m: zlo.games.studio.Msg) -> zlo.Msg { .Games(.Studio(move m)) }
+
+pub fn viewport() -> ui.Id { zlo.games.sky.page().child("studio").child("rows").child("main").child("screen").child("hands") }
+
+/// Takes a picture in. True when the next one may be asked for at once.
+pub fn came(mut s: zlo.State, client: str, move got: Result<Came, zlo.client.Failure>) -> bool {
+    let .Some(x) = s.games.open else { return false }
+    let turn = x.turn
+    match move got {
+        .Ok(.Picture { seq, w, h, picture }) => {
+            zlo.games.studio.change(mut s) { mut y => y.screen.asking = false; y.screen.missed = 0; y.screen.seq = seq; y.screen.client = client.clone(); y.screen.w = w; y.screen.h = h }
+            if move picture is .Some(p) { put(mut s, "games-$turn-$client-$seq", move p) }
+            true
+        }
+        .Ok(.Same) => { zlo.games.studio.change(mut s) { mut y => y.screen.asking = false; y.screen.missed = 0 }; true }
+        .Err(_) => { zlo.games.studio.change(mut s) { mut y => y.screen.asking = false; y.screen.missed += 1 }; false }
+    }
+}
+
+/// A new picture: the one before it stays until this one is on the graphics card.
+pub fn put(mut s: zlo.State, key: str, move picture: zlo.images.Picture) {
+    let (shown, next) = if s.games.open is .Some(x) { (x.screen.shown.clone(), x.screen.next.clone()) } else { return }
+    if zlo.images.get(s, next) is .Some(_) {
+        if !shown.is_empty() { zlo.images.forget(mut s, shown) }
+        zlo.games.studio.change(mut s) { mut x => x.screen.shown = next.clone() }
+    } else if !next.is_empty() { zlo.images.forget(mut s, next) }
+    zlo.games.studio.change(mut s) { mut x => x.screen.next = key.clone() }
+    zlo.images.keep(mut s, key, move picture)
+}
+
+/// The game is closed: its pictures leave the graphics card.
+pub fn drop(mut s: zlo.State) {
+    let (shown, next) = if s.games.open is .Some(x) { (x.screen.shown.clone(), x.screen.next.clone()) } else { return }
+    for k in [shown, next] { if !k.is_empty() { zlo.images.forget(mut s, k) } }
+}
+
+fn picture(s: zlo.State, x: zlo.games.studio.Studio) -> Option<ui.ImageId> {
+    if zlo.images.get(s, x.screen.next) is .Some((id, _, _)) { return .Some(id) }
+    if zlo.images.get(s, x.screen.shown) is .Some((id, _, _)) { .Some(id) } else { .None }
+}
+
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let has = scene.focused() == viewport()
+    let had = if s.games.open is .Some(x) { x.hands.focused } else { return false }
+    if has != had { zlo.games.hands.on(mut s, .Focus { on: has }) }
+    has != had
+}
+
+/// The picture's size in a room, with its own sides.
+fn fit(x: zlo.games.studio.Studio, w: f32, h: f32) -> (f32, f32) {
+    let own: (f32, f32) = if x.screen.w > 0 { (x.screen.w.to_f32(), x.screen.h.to_f32()) } else if x.player() is .Some(c) && c.w > 0 { (c.w.to_f32(), c.h.to_f32()) } else { (16.0, 9.0) }
+    let k = std.f32.min(w / own.0, h / own.1)
+    (std.f32.floor(own.0 * k), std.f32.floor(own.1 * k))
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32, h: f32) {
+    let p = s.l.p
+    let (pw, ph) = fit(x, w, h)
+    let (left, top) = (std.f32.floor((w - pw) / 2.0), std.f32.floor((h - ph) / 2.0))
+    v.stack("screen", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        let runs = x.runs()
+        let shown = picture(s, x)
+        let round: f32 = if x.wide { 0.0 } else { 12.0 }
+        v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            let plate = ui.Style { bg: .Some(if p.light { zlo.kit.rgb(0xe9e6df) } else { zlo.kit.rgb(0x0c0b0a) }), radius: round, corners: .Squircle, clip_children: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: if p.light { 0.16 } else { 0.42 } }
+            v.stack("plate", ui.Box { style: v.style(plate), w: .Fixed { pt: pw }, h: .Fixed { pt: ph } }) { mut v =>
+                if shown is .Some(id) && runs {
+                    v.image("picture", ui.Size { w: pw, h: ph }, id)
+                    v.decorative()
+                    marks(s, mut v, x, pw, ph)
+                } else { resting(s, mut v, x, pw, ph) }
+            }
+        }
+        if runs {
+            // The hands lie over all of it; the cards lie over the hands.
+            v.rect("hands", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.describe(0, "The game")
+            v.on_input { move e => heard(x, move e, left, top, pw, ph) }
+            badges(s, mut v, x, left, top + ph)
+        }
+        cards(s, mut v, x, left, top, pw)
+    }
+}
+
+/// What a press, a move or a key over the picture means.
+fn heard(x: zlo.games.studio.Studio, move e: ui.InputEvent, left: f32, top: f32, w: f32, h: f32) -> ui.Reply<zlo.Msg> {
+    let part: (f32, f32) = ((e.x - left) / std.f32.max(w, 1.0), (e.y - top) / std.f32.max(h, 1.0))
+    let inside = part.0 >= 0.0 && part.0 <= 1.0 && part.1 >= 0.0 && part.1 <= 1.0
+    let near: (f32, f32) = (std.num.clamp<f32>(part.0, 0.0, 1.0), std.num.clamp<f32>(part.1, 0.0, 1.0))
+    if x.tool != .Hand {
+        return match move e.kind {
+            .Down { button: .Left, .. } => if inside { .Send(msg(.Draw { phase: .Begin, at: near })) } else { .Take }
+            .Move => if x.screen.drawing { .Send(msg(.Draw { phase: .Move, at: near })) } else { .Pass }
+            .Up { button: .Left } => .Send(msg(.Draw { phase: .End, at: near }))
+            _ => .Pass
+        }
+    }
+    let hand: zlo.games.hands.Msg = match move e.kind {
+        .Down { button, .. } => if inside { .Down { x: near.0, y: near.1, button: number(button) } } else { return .Take }
+        .Up { button } => .Up { x: near.0, y: near.1, button: number(button) }
+        .Move => .Move { x: near.0, y: near.1 }
+        .Cancel => .Rest
+        .Wheel { dx, dy, gliding, .. } => if gliding { return .Take } else { .Wheel { dx, dy } }
+        .Key { key, repeat } => {
+            if repeat { return .Take }
+            if e.mods.cmd || e.mods.ctrl || e.mods.opt || key is .Escape { return .Pass }
+            // Held, the arrows step through time.
+            if x.held() && key is .Left | .Right { return .Pass }
+            let .Some(name) = zlo.games.hands.name_of(key) else { return .Pass }
+            .Key { name, down: true }
+        }
+        .KeyUp { key } => { let .Some(name) = zlo.games.hands.name_of(key) else { return .Pass }; .Key { name, down: false } }
+        // More than one character is no key: a word an input method made.
+        .Text { text } => if zlo.client.words.char_count(text) != 1 { return .Pass } else { zlo.games.hands.typed(text, e.mods.shift) }
+        _ => return .Pass
+    }
+    .Send(msg(.Hands(move hand)))
+}
+
+fn number(b: ui.Button) -> u64 { match b { .Left => 0, .Right => 2, _ => 1 } }
+
+fn pin(mut v: ui.View<zlo.Msg>, ink: ui.Color, x0: f32, y0: f32, x1: f32, y1: f32, long: f32) {
+    // Only the corners: the thing itself stays in sight.
+    v.canvas_static("box", ui.Size { w: x1 + 8.0, h: y1 + 8.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+        for (cx, cy, dx, dy) in [(x0, y0, 1.0f32, 1.0f32), (x1, y0, -1.0f32, 1.0f32), (x0, y1, 1.0f32, -1.0f32), (x1, y1, -1.0f32, -1.0f32)] {
+            c.line(ui.canvas.Pt { x: cx, y: cy }, ui.canvas.Pt { x: cx + dx * long, y: cy }, st)
+            c.line(ui.canvas.Pt { x: cx, y: cy }, ui.canvas.Pt { x: cx, y: cy + dy * long }, st)
+        }
+    }
+    v.decorative()
+}
+
+/// What is pointed at, marked on the picture.
+fn marks(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32, h: f32) {
+    let ink = zlo.mission.optics.ember(s.l.p)
+    // The boxes are of the time it was pointed at in.
+    if x.player() is .Some(c) && c.selection is .Some(sel) && (if sel.at is .Some(t) { std.f64.abs(t - c.at) < 60.0 } else { true }) {
+        for i in 0..std.num.min<u64>(sel.entities.len(), 24) {
+            let e = sel.entities[i]
+            if e.box.len() != 4 { continue }
+            let (x0, y0) = (std.f32.max(e.box[0].to_f32() * w - 3.0, 1.0), std.f32.max(e.box[1].to_f32() * h - 3.0, 1.0))
+            let (x1, y1) = (std.f32.min((e.box[0] + e.box[2]).to_f32() * w + 3.0, w - 1.0), std.f32.min((e.box[1] + e.box[3]).to_f32() * h + 3.0, h - 1.0))
+            if x1 <= x0 || y1 <= y0 { continue }
+            v.stack("mark$i", ui.Box { w: .Fill, h: .Fill }) { mut v => pin(mut v, ink, x0, y0, x1, y1, std.num.clamp<f32>(std.f32.min(x1 - x0, y1 - y0) * 0.28, 4.0, 14.0)) }
+        }
+    }
+    if x.screen.drag is .Some((from, to)) {
+        let (a, b) = ((from.0 * w, from.1 * h), (to.0 * w, to.1 * h))
+        v.canvas_static("drawn", ui.Size { w, h }) { mut c =>
+            let st = ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND }
+            if x.tool is .Arrow {
+                c.line(ui.canvas.Pt { x: a.0, y: a.1 }, ui.canvas.Pt { x: b.0, y: b.1 }, st)
+                let along = std.f32.atan2(b.1 - a.1, b.0 - a.0)
+                for turn in [2.6f32, -2.6f32] { c.line(ui.canvas.Pt { x: b.0, y: b.1 }, ui.canvas.Pt { x: b.0 + std.f32.cos(along + turn) * 14.0, y: b.1 + std.f32.sin(along + turn) * 14.0 }, st) }
+            } else {
+                let dashed = ui.canvas.StrokeStyle { width: 1.5, ink, dash_period: 8.0, dash_duty: 0.6 }
+                for (p0, p1) in [((a.0, a.1), (b.0, a.1)), ((b.0, a.1), (b.0, b.1)), ((b.0, b.1), (a.0, b.1)), ((a.0, b.1), (a.0, a.1))] { c.line(ui.canvas.Pt { x: p0.0, y: p0.1 }, ui.canvas.Pt { x: p1.0, y: p1.1 }, dashed) }
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// A quiet plate over the picture with a word on it.
+fn badge(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, ink: ui.Color) {
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.BLACK.with_alpha(0.62)), radius: 7.0 }), w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        zlo.kit.line(mut v, s.l, "t", words, zlo.mission.optics.small(s.l.p).tint(ink))
+    }
+}
+
+/// A running copy of the game in words: its variant, or the player it is.
+fn called(x: zlo.games.studio.Studio, c: zlo.client.games.Player) -> str {
+    if c.variant is .Some(name) { for y in x.variants() { if y.id == name { return y.label.clone() } } }
+    c.id.replace("p", "player ")
+}
+
+/// How it stands, at the picture's lower left, where games keep no numbers of their own: held,
+/// seen from the past, played back, come apart.
+fn badges(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, left: f32, foot: f32) {
+    let white = zlo.kit.rgb(0xf4efe6)
+    v.row("badges", ui.Box { w: .Hug, h: .Hug, gap: 6.0, pad: ui.Insets { left: left + 12.0, top: foot - 36.0 } }) { mut v =>
+        if x.scrub is .Some(at) { badge(s, mut v, "scrub", "Going back to ${zlo.games.words.clock(at)}", white) }
+        else if x.held() { badge(s, mut v, "held", "Held. ← and → step through time", white) }
+        if x.player() is .Some(c) {
+            if c.state == "replaying" { badge(s, mut v, "again", "Playing a moment again", white) }
+            if c.variant is .Some(name) { for y in x.variants() { if y.id == name { badge(s, mut v, "variant", y.label, white) } } }
+        }
+        // A variant or a second player takes a few seconds, and this one stays on the screen until then.
+        if x.live is .Some(l) { for c in l.clients { if c.state == "starting" { badge(s, mut v, "starting-${c.id}", "Starting ${called(x, c)}", white) } } }
+        if x.apart is .Some(_) { badge(s, mut v, "apart", "As the source says", white) }
+        if x.live is .Some(l) && l.diverged is .Some(d) { badge(s, mut v, "diverged", "The players' worlds came apart${if d.frame is .Some(f) { " in frame $f" } else { "" }}", zlo.kit.rgb(0xff9a7a)) }
+    }
+    v.decorative()
+}
+
+/// What waits on the person, at the picture's upper right: what the agent made, and what was said in the game itself.
+fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, left: f32, top: f32, w: f32) {
+    let (made, said) = (x.ready(), x.said())
+    if made is .None && said is .None { return }
+    let l = s.l
+    let p = l.p
+    let wide = std.f32.min(300.0, w - 24.0)
+    let on = zlo.mission.optics.glass_ink(p)
+    v.col("cards", ui.Box { w: .Hug, h: .Hug, gap: 10.0, pad: ui.Insets { left: left + w - wide - 14.0, top: top + 14.0 } }) { mut v =>
+        if made is .Some(r) {
+            card(s, mut v, "ready", wide, "A change to try", r.note) { mut v =>
+                zlo.pages.button(mut v, l, "try", zlo.pages.Press { label: "Try it", look: .Primary, on: .Some(on) }, msg(.Try))
+                zlo.pages.button(mut v, l, "fine", zlo.pages.Press { label: "Keep it", look: .Ghost, on: .Some(on) }, msg(.Fine))
+            }
+        }
+        // It goes to nobody by itself: a page can say things too.
+        if said is .Some(a) {
+            card(s, mut v, "said", wide, "Said in the game", zlo.mission.words.clip(a.text, 220)) { mut v =>
+                zlo.pages.button(mut v, l, "give", zlo.pages.Press { label: "Ask ${zlo.games.crew.profile_name(s, zlo.games.crew.profile_of(s, x.id))}", look: .Primary, on: .Some(on) }, msg(.Give { id: a.id.clone() }))
+                zlo.pages.button(mut v, l, "drop", zlo.pages.Press { label: "Drop it", look: .Ghost, on: .Some(on) }, msg(.Drop { id: a.id.clone() }))
+            }
+        }
+    }
+}
+
+@inline
+fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, wide: f32, title: str, words: str, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let l = s.l
+    let p = l.p
+    v.col(key, ui.Box { style: v.style(l.pop(ui.Style { ..zlo.mission.optics.glass(p, 14.0) }, 0.96)), w: .Fixed { pt: wide }, h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        v.col("said", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+            zlo.kit.line(mut v, l, "t", title, zlo.mission.optics.name(p))
+            zlo.kit.para(mut v, l, "note", words, zlo.mission.optics.line(p).tint(p.muted))
+        }
+        v.row("do", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v => body(mut v) }
+    }
+    v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+}
+
+/// While nothing runs: the way to begin, or how far the start is.
+fn resting(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32, h: f32) {
+    let l = s.l
+    let p = l.p
+    let _ = w
+    let _ = h
+    let on = if p.light { zlo.kit.rgb(0xe9e6df) } else { zlo.kit.rgb(0x0c0b0a) }
+    v.col("resting", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0, pad: ui.Insets.xy(28.0, 20.0) }) { mut v =>
+        if x.starting_ns != 0 || x.runs() {
+            zlo.pages.spinner_line(mut v, l, "wait", "Starting ${x.name(s)}")
+            if x.live is .Some(live) && !live.logs.is_empty() { zlo.kit.para(mut v, l, "log", live.logs[live.logs.len() - 1].text, zlo.mission.optics.small(p).tint(p.faint).centered()) }
+            return
+        }
+        let gone = if x.player() is .Some(c) { c.state == "gone" } else { false }
+        zlo.kit.line(mut v, l, "t", x.name(s), zlo.mission.optics.title(p))
+        zlo.kit.line(mut v, l, "sub", if gone { "The game ended." } else if x.read { "It is not running." } else { "Reading it…" }, zlo.mission.optics.line(p).tint(p.muted))
+        v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>
+            zlo.pages.button(mut v, l, "play", zlo.pages.Press { label: if gone { "Play again" } else { "Play here" }, look: .Primary, icon: zlo.kit.glyphs.PLAY, on: .Some(on) }, msg(.Play { apart: false }))
+            // A game in a browser opens in the person's own, at full speed and with its sound. Not from another computer.
+            if web(s, x) && !zlo.computers.focus.remote(s) { zlo.pages.button(mut v, l, "apart", zlo.pages.Press { label: "In its own window", look: .Outline, icon: zlo.kit.glyphs.EXTERNAL_LINK, on: .Some(on) }, msg(.Play { apart: true })) }
+        }
+        if !x.error.is_empty() { zlo.kit.para(mut v, l, "why", x.error, zlo.mission.optics.line(p).tint(p.warning).centered()) }
+        else if gone && x.live is .Some(live) { for i in live.logs.len().saturating_sub(3)..live.logs.len() { zlo.kit.line(mut v, l, "log$i", live.logs[i].text, zlo.mission.optics.small(p).tint(p.faint)) } }
+    }
+}
+
+pub fn web(s: zlo.State, x: zlo.games.studio.Studio) -> bool { if zlo.games.game(s, x.id) is .Some(g) { g.engine == "web" } else { false } }
+
+/// What was pointed at, in words: "Grunt 3", "4 things", "Player goes there".
+pub fn pointed(x: zlo.games.studio.Studio) -> str {
+    let .Some(c) = x.player() else { return "" }
+    let .Some(sel) = c.selection else { return "" }
+    if sel.entities.is_empty() { return match sel.kind { "region" => "That region", "point" => "This spot", _ => "" } }
+    let one = if sel.entities.len() == 1 { sel.entities[0].name.clone() } else { "${sel.entities.len()} things" }
+    if x.tool is .Arrow && x.screen.drag is .Some(_) { "$one goes there" } else { one }
+}
+
+/// The line under the picture: the tools to point with, what is pointed at, and the words.
+pub fn say(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w: f32) {
+    let l = s.l
+    let p = l.p
+    let fill = zlo.kit.tint(p.bg, p.text, if p.light { 0.035 } else { 0.05 })
+    let st = v.style(ui.Style { bg: .Some(fill), radius: 13.0, corners: .Squircle, border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, p.bg)), border_out: true })
+    v.row("say", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: SAY }, gap: 2.0, align: .Center, pad: ui.Insets { left: 9.0, right: 8.0 } }) { mut v =>
+        for (tool, glyph, label) in [
+            (zlo.games.studio.Tool.Hand, zlo.kit.glyphs.GAMEPAD_2, "Play it"), (zlo.games.studio.Tool.Point, zlo.kit.glyphs.MOUSE_POINTER, "Point at something  ${zlo.client.os_words.mac_or("⌘I", "Ctrl+I")}")
+            (zlo.games.studio.Tool.Region, zlo.kit.glyphs.FRAME, "Mark a region"), (zlo.games.studio.Tool.Arrow, zlo.kit.glyphs.ARROW_UP_RIGHT, "Draw where something should go")
+        ] { zlo.games.clock.sign(s, mut v, "tool-$tool", glyph, label, x.tool == tool, x.runs(), fill, msg(.Tool { tool })) }
+        zlo.kit.gap_w(mut v, "g", 6.0)
+        let it = pointed(x)
+        if !it.is_empty() {
+            v.row("it", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.tint(fill, zlo.mission.optics.ember(p), 0.18)), radius: 8.0 }), w: .Hug, h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center, pad: ui.Insets { left: 9.0, right: 3.0 } }) { mut v =>
+                zlo.kit.line(mut v, l, "t", it, zlo.mission.optics.word(p))
+                zlo.games.clock.sign(s, mut v, "off", zlo.kit.glyphs.CLOSE, "Point at nothing", false, true, fill, msg(.Forget), 20.0)
+            }
+        }
+        zlo.kit.field_enter(mut v, l, "line", zlo.kit.Field { label: if it.is_empty() { "Say what should be different" } else { "What about it?" }, bare: true, pt: 14.0, h: SAY - 6.0 }, x.line, .Some(msg(.Send)), { move text => msg(.Line { text: move text }) })
+        if x.sending { zlo.kit.spinner(mut v, "busy", 16.0, p.muted) }
+        else { zlo.pages.button(mut v, l, "send", zlo.pages.Press { label: "Ask", look: if x.line.trim().is_empty() { .Quiet } else { .Primary }, disabled: x.line.trim().is_empty(), on: .Some(fill) }, msg(.Send)) }
+    }
+}
