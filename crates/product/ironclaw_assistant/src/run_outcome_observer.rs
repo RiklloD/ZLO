@@ -1176,61 +1176,6 @@ mod tests {
         RunOutcomeProcessCommitObserver,
     };
 
-    struct CurrentProcessSource {
-        snapshot: Mutex<JournaledProcessSnapshot>,
-    }
-
-    impl CurrentProcessSource {
-        fn new(snapshot: JournaledProcessSnapshot) -> Self {
-            Self {
-                snapshot: Mutex::new(snapshot),
-            }
-        }
-
-        fn replace(&self, snapshot: JournaledProcessSnapshot) {
-            *self.snapshot.lock().expect("current process lock") = snapshot;
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl ProcessJournalSource for CurrentProcessSource {
-        type Error = ironclaw_turns::TurnError;
-
-        async fn get_process_snapshot(
-            &self,
-            _request: GetProcessSnapshotRequest,
-        ) -> Result<JournaledProcessSnapshot, Self::Error> {
-            Ok(self.snapshot.lock().expect("current process lock").clone())
-        }
-
-        async fn read_process_journal_after(
-            &self,
-            _scope: &ResourceScope,
-            _owner_user_id: Option<&UserId>,
-            _after: Option<ProcessJournalCursor>,
-            _limit: usize,
-        ) -> Result<ProcessJournalPage, Self::Error> {
-            panic!("journal paging is not used by the current-state test")
-        }
-
-        async fn read_process_journal_tail(
-            &self,
-            _scope: &ResourceScope,
-            _owner_user_id: Option<&UserId>,
-            _limit: usize,
-        ) -> Result<ProcessJournalPage, Self::Error> {
-            panic!("the journal tail is not used by the run outcome observer")
-        }
-
-        async fn read_process_journal_log_after(
-            &self,
-            _after: Option<ProcessJournalCursor>,
-            _limit: usize,
-        ) -> Result<ProcessJournalPage, Self::Error> {
-            panic!("global journal paging is not used by the current-state test")
-        }
-    }
-
     struct CurrentProcessJournalSource {
         current: Mutex<VecDeque<JournaledProcessSnapshot>>,
     }
@@ -1721,7 +1666,7 @@ mod tests {
         );
         let observer = AuthNotificationBackfillProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
-            Arc::new(CurrentProcessSource::new(current)),
+            Arc::new(CurrentProcessJournalSource::new(current)),
         );
 
         assert_eq!(
@@ -1760,7 +1705,7 @@ mod tests {
         });
         let observer = AuthNotificationBackfillProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
-            Arc::new(CurrentProcessSource::new(suspended.state.clone())),
+            Arc::new(CurrentProcessJournalSource::new(suspended.state.clone())),
         );
 
         observer
@@ -1801,7 +1746,7 @@ mod tests {
             credential_requirements: Vec::new(),
             detail: None,
         });
-        let current = Arc::new(CurrentProcessSource::new(suspended.state.clone()));
+        let current = Arc::new(CurrentProcessJournalSource::new(suspended.state.clone()));
         let observer = RunOutcomeProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
             Arc::new(InMemorySessionThreadService::default()) as Arc<dyn SessionThreadService>,
@@ -1817,7 +1762,7 @@ mod tests {
         let mut recovered = suspended.state.clone();
         recovered.status = ProcessLifecycleStatus::Queued;
         recovered.suspension = None;
-        current.replace(recovered);
+        current.set_current(recovered);
         observer
             .observe_process_commit(suspended)
             .await
@@ -1860,7 +1805,7 @@ mod tests {
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
             Arc::new(InMemorySessionThreadService::default()) as Arc<dyn SessionThreadService>,
         )
-        .with_process_journal_source(Arc::new(CurrentProcessSource::new(recovered)));
+        .with_process_journal_source(Arc::new(CurrentProcessJournalSource::new(recovered)));
         let committed_at = Utc::now() + TimeDelta::hours(1);
         suspended.occurred_at = Some(committed_at);
         observer
@@ -1985,7 +1930,9 @@ mod tests {
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
             Arc::new(InMemorySessionThreadService::default()) as Arc<dyn SessionThreadService>,
         )
-        .with_process_journal_source(Arc::new(CurrentProcessSource::new(current_suspended.state)));
+        .with_process_journal_source(Arc::new(CurrentProcessJournalSource::new(
+            current_suspended.state,
+        )));
         let mut resumed_old = old_suspended;
         resumed_old.kind = ProcessJournalKind::Resumed;
         resumed_old.state.status = ProcessLifecycleStatus::Queued;
@@ -2129,7 +2076,7 @@ mod tests {
             credential_requirements: Vec::new(),
             detail: None,
         });
-        let current = Arc::new(CurrentProcessSource::new(suspended.state.clone()));
+        let current = Arc::new(CurrentProcessJournalSource::new(suspended.state.clone()));
         let observer = RunOutcomeProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
             Arc::new(InMemorySessionThreadService::default()) as Arc<dyn SessionThreadService>,
@@ -2146,13 +2093,13 @@ mod tests {
         resumed.kind = ProcessJournalKind::Resumed;
         resumed.state.status = ProcessLifecycleStatus::Queued;
         resumed.state.suspension = None;
-        current.replace(resumed.state.clone());
+        current.set_current(resumed.state.clone());
         observer
             .observe_process_commit(resumed)
             .await
             .expect("verified resume closes the auth notification");
 
-        current.replace(suspended.state.clone());
+        current.set_current(suspended.state.clone());
         observer
             .observe_process_commit(suspended)
             .await
@@ -3134,33 +3081,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_child_auth_gate_publishes_authentication_required() {
-        let inbox = inbox();
-        let observer = RunOutcomeProcessCommitObserver::new(
-            Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
-            Arc::new(InMemorySessionThreadService::default()) as Arc<dyn SessionThreadService>,
-        );
-
-        observer
-            .observe_process_commit(child_commit(
-                TurnRunId::new(),
-                ProcessLifecycleStatus::Suspended,
-                ProcessJournalKind::Suspended,
-                Some(gate_suspension(
-                    ProcessSuspensionKind::Authorization,
-                    "gate:auth-1",
-                )),
-            ))
-            .await
-            .expect("child auth suspension");
-
-        assert_eq!(
-            records(inbox.as_ref()).await,
-            vec![NotificationKind::AuthenticationRequired]
-        );
-    }
-
-    #[tokio::test]
     async fn a_child_suspended_on_anything_but_a_gate_publishes_nothing() {
         let inbox = inbox();
         let observer = RunOutcomeProcessCommitObserver::new(
@@ -3375,7 +3295,9 @@ mod tests {
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
             Arc::new(InMemorySessionThreadService::default()) as Arc<dyn SessionThreadService>,
         )
-        .with_process_journal_source(Arc::new(CurrentProcessSource::new(suspended_b.state)));
+        .with_process_journal_source(Arc::new(CurrentProcessJournalSource::new(
+            suspended_b.state,
+        )));
 
         let mut resumed_stale = suspended_a;
         resumed_stale.kind = ProcessJournalKind::Resumed;

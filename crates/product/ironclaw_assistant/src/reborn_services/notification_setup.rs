@@ -1,14 +1,7 @@
 //! Generic notification-setup product surface: status/enable/disable by
 //! `extension_id`, against **host-owned** per-user delivery registrations.
 //!
-//! This module used to resolve the channel's adapter and forward a
-//! channel-opaque payload to three adapter methods. Design §8 deleted those
-//! methods, and the reason was not surface area: while the adapter owned
-//! enrollment storage the host could not answer "is this user set up?", so
-//! there was no guardrail before a delivery — the send simply failed inside
-//! the vendor path.
-//!
-//! What generic code does here now, and nothing more:
+//! What generic code does here, and nothing more:
 //!
 //! 1. Resolve the channel's declared `[[channel.egress]]` hosts and **admit
 //!    the submitted endpoint against them before storage**. That is the one
@@ -20,8 +13,7 @@
 //!    credential the host already holds — so a client can enroll without the
 //!    channel exposing a bespoke status endpoint.
 //!
-//! It still knows nothing about push endpoints, key material, or VAPID. What
-//! changed is that the ignorance is now *host-side* rather than delegated.
+//! It knows nothing about push endpoints, key material, or VAPID.
 
 use std::sync::Arc;
 

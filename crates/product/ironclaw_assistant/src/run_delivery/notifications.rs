@@ -29,7 +29,6 @@ use ironclaw_outbound::{
     ReplyTargetBindingValidator, RunNotificationContext, RunNotificationEventKind,
     RunNotificationOrigin,
 };
-use ironclaw_threads::ThreadScope;
 
 use super::prompts;
 use super::{DeliveredChannelMessage, RunDeliveryServices, delivered_messages_from_outcome};
@@ -46,7 +45,6 @@ const TRACE_TARGET: &str = "ironclaw::reborn::run_delivery";
 /// crosses — a notification is never a policy bypass.
 pub struct ChannelNotificationContext<'a> {
     pub scope: &'a TurnScope,
-    pub thread_scope: &'a ThreadScope,
     pub actor: &'a TurnActor,
     pub run_id: TurnRunId,
     pub reply_target_authority: &'a dyn ReplyTargetBindingValidator,
@@ -180,7 +178,6 @@ pub(super) async fn notify_with_outcome(
                 thread_anchor: None,
                 require_direct_message_target: notification.require_direct_message_target,
                 extension_id: &target.extension_id,
-                thread_scope: context.thread_scope,
             },
         )
         .await
@@ -250,9 +247,9 @@ pub async fn resolve_user_notification_targets(
     };
     let owner_scope = OutboundDeliveryTargetScope::new(tenant_id.clone(), user_id.clone());
     let resolution =
-        match crate::notification_channel_resolution::resolve_effective_notification_channels_arc(
-            &services.communication_preferences,
-            &services.delivery_targets,
+        match crate::notification_channel_resolution::resolve_effective_notification_channels(
+            services.communication_preferences.as_ref(),
+            services.delivery_targets.as_ref(),
             &owner_scope,
             key,
             crate::notification_channel_resolution::LookupErrorPolicy::SkipEntry,

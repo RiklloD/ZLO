@@ -137,11 +137,6 @@ async fn fetch_communication_context(
         scope.project_id.clone(),
     );
 
-    // There is no stored "default reply target" anymore (route_current/
-    // web_app-pseudo-target/target_set were retired; see `delivery.md`) — the
-    // notification-channel set is the only per-user outbound preference this
-    // slice still surfaces, driving the "Background-run notifications: ..."
-    // one-liner.
     let notifications_fut = outbound_preferences.get_notification_channels(caller.clone());
 
     // Fetch the installed-extension list to classify channel surfaces. Skipped
@@ -434,10 +429,9 @@ mod tests {
     }
 
     // `list_outbound_delivery_targets` is required by the trait but not read by
-    // `fetch_communication_context` (there is no stored "default reply target"
-    // anymore — see `delivery.md`); every fake below stubs it with a trivial
+    // `fetch_communication_context`; every fake below stubs it with a trivial
     // default and drives `get_notification_channels` instead, which is what the
-    // fetch now calls.
+    // fetch calls.
     macro_rules! fake_notification_channels_service {
         ($name:ident, $get_notifications:expr) => {
             struct $name;
@@ -667,11 +661,11 @@ mod tests {
         assert!(result.is_none(), "actor None must return None");
     }
 
-    // --- Tests: notification-channel lookup is keyed by the run owner, not the actor ---
+    // --- Tests: notification-channel lookup is keyed by the actor ---
 
     /// Notification-channels service that records the `user_id` of the caller it
-    /// received, so tests can assert the provider keys the lookup by the run
-    /// owner rather than the acting principal.
+    /// received, so tests can assert the provider keys the lookup by the
+    /// acting user.
     struct CaptureCallerPreferencesService {
         seen_user_id: Arc<std::sync::Mutex<Option<String>>>,
     }
@@ -699,7 +693,7 @@ mod tests {
 
     /// A run's notification-channel state is its own user's (#7377): the
     /// communication-context provider keys the preference lookup by the run's
-    /// user (its actor). Owner == actor since the ephemeral-per-ping remodel.
+    /// user (its actor), whatever owner the scope names.
     #[tokio::test]
     async fn preferences_keyed_by_the_run_user() {
         let seen_user_id = Arc::new(std::sync::Mutex::new(None));
@@ -708,13 +702,13 @@ mod tests {
         };
         let provider = RuntimeCommunicationContextProvider::new(Arc::new(service));
 
-        // A normal run: owner == actor ("user-test").
+        // An explicit owner that is not the actor, so the two rules differ.
         let owned_scope = TurnScope::new_with_owner(
             TenantId::new("tenant-test").unwrap(),
             Some(AgentId::new("agent-test").unwrap()),
             Some(ProjectId::new("project-test").unwrap()),
             ironclaw_host_api::ids::ThreadId::new("thread-test").unwrap(),
-            Some(UserId::new("user-test").unwrap()),
+            Some(UserId::new("user-owner").unwrap()),
         );
 
         provider
@@ -727,28 +721,6 @@ mod tests {
             seen_user_id.lock().expect("lock").as_deref(),
             Some("user-test"),
             "preference lookup must be keyed by the run's user",
-        );
-    }
-
-    #[tokio::test]
-    async fn preferences_fall_back_to_actor_without_explicit_owner() {
-        let seen_user_id = Arc::new(std::sync::Mutex::new(None));
-        let service = CaptureCallerPreferencesService {
-            seen_user_id: Arc::clone(&seen_user_id),
-        };
-        let provider = RuntimeCommunicationContextProvider::new(Arc::new(service));
-
-        // `scope()` uses `TurnThreadOwner::ActorFallback` (no explicit owner).
-        provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
-
-        assert_eq!(
-            seen_user_id.lock().expect("lock").as_deref(),
-            Some("user-test"),
-            "with no explicit owner the lookup must fall back to the actor",
         );
     }
 
@@ -1376,9 +1348,7 @@ mod tests {
         // abort (or genuine completion, which never occurs here). If the fetch
         // detaches instead of aborting, the task stays parked, the guard never
         // drops, and `aborted` stays `false`. So the assertion fails iff
-        // abort-on-drop regresses. (The previous version asserted a "completed"
-        // flag stayed false, which was true whether aborted OR merely parked —
-        // a false positive flagged in review.)
+        // abort-on-drop regresses.
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},

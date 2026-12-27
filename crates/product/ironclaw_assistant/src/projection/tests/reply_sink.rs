@@ -10,23 +10,8 @@ use ironclaw_extension_contracts::reply::{
     ReplyItemId, ReplyPhase, ReplyReasoningText, ReplyReconcilePoint, ReplyReconcileRequest,
     ReplyRevision, ReplySink, ReplySinkCheckpoint, ReplySinkOutcome, ReplyTarget,
 };
-use ironclaw_extension_contracts::tool_adapter::{
-    RestrictedEgress, RestrictedEgressError, RestrictedEgressRequest, RestrictedEgressResponse,
-};
 use ironclaw_product_contracts::outbound::ProjectionCursor;
 use std::sync::Arc;
-
-struct NoEgress;
-
-#[async_trait]
-impl RestrictedEgress for NoEgress {
-    async fn send(
-        &self,
-        _request: RestrictedEgressRequest,
-    ) -> Result<RestrictedEgressResponse, RestrictedEgressError> {
-        Err(RestrictedEgressError::PolicyDenied)
-    }
-}
 
 struct SinkFixture {
     services: RebornProjectionServices,
@@ -143,7 +128,7 @@ async fn projection_reply_sink_publishes_each_facet_as_the_live_items_the_browse
 
     let report = fixture
         .sink
-        .reconcile(fixture.request(1, document.clone(), None), &NoEgress)
+        .reconcile(fixture.request(1, document.clone(), None), &NoLiveEgress)
         .await
         .unwrap();
     assert!(report.outcome.is_applied());
@@ -213,7 +198,10 @@ async fn projection_reply_sink_publishes_each_facet_as_the_live_items_the_browse
     document.append_answer("what I found.");
     let report = fixture
         .sink
-        .reconcile(fixture.request(2, document, Some(checkpoint)), &NoEgress)
+        .reconcile(
+            fixture.request(2, document, Some(checkpoint)),
+            &NoLiveEgress,
+        )
         .await
         .unwrap();
     assert!(report.outcome.is_applied());
@@ -292,7 +280,11 @@ async fn how_far_an_agent_is_is_read_from_the_plan_in_its_reply() {
     ] {
         planned(&mut document, at, done, cut);
         let request = fixture.request(at.into(), document.clone(), checkpoint);
-        let report = fixture.sink.reconcile(request, &NoEgress).await.unwrap();
+        let report = fixture
+            .sink
+            .reconcile(request, &NoLiveEgress)
+            .await
+            .unwrap();
         checkpoint = report.checkpoint;
         assert_eq!(far(), says);
     }
@@ -326,7 +318,11 @@ async fn an_agent_in_circles_is_seen_by_the_calls_its_reply_lists() {
     let mut publish = async |document: &ReplyDocument| {
         revision += 1;
         let request = fixture.request(revision, document.clone(), checkpoint.take());
-        let report = fixture.sink.reconcile(request, &NoEgress).await.unwrap();
+        let report = fixture
+            .sink
+            .reconcile(request, &NoLiveEgress)
+            .await
+            .unwrap();
         checkpoint = report.checkpoint;
     };
     document.append_answer("Let me look.");
@@ -351,7 +347,7 @@ async fn projection_reply_sink_repeats_nothing_for_a_repeated_revision() {
     document.append_answer("stable");
     let report = fixture
         .sink
-        .reconcile(fixture.request(1, document.clone(), None), &NoEgress)
+        .reconcile(fixture.request(1, document.clone(), None), &NoLiveEgress)
         .await
         .unwrap();
     let checkpoint = report.checkpoint.expect("checkpoint");
@@ -364,7 +360,10 @@ async fn projection_reply_sink_repeats_nothing_for_a_repeated_revision() {
 
     let repeat = fixture
         .sink
-        .reconcile(fixture.request(1, document, Some(checkpoint)), &NoEgress)
+        .reconcile(
+            fixture.request(1, document, Some(checkpoint)),
+            &NoLiveEgress,
+        )
         .await
         .unwrap();
     assert!(repeat.outcome.is_applied());
@@ -382,7 +381,7 @@ async fn projection_reply_sink_fails_closed_until_composition_binds_the_publishe
     let mut document = ReplyDocument::default();
     document.append_answer("nobody sees this yet");
     let report = unbound
-        .reconcile(fixture.request(1, document, None), &NoEgress)
+        .reconcile(fixture.request(1, document, None), &NoLiveEgress)
         .await
         .unwrap();
     assert!(
@@ -409,7 +408,7 @@ async fn open_reasoning_deltas_republish_one_stable_thinking_item() {
 
     let report = fixture
         .sink
-        .reconcile(fixture.request(1, document.clone(), None), &NoEgress)
+        .reconcile(fixture.request(1, document.clone(), None), &NoLiveEgress)
         .await
         .unwrap();
     assert!(report.outcome.is_applied());
@@ -432,7 +431,7 @@ async fn open_reasoning_deltas_republish_one_stable_thinking_item() {
         .sink
         .reconcile(
             fixture.request(2, document.clone(), Some(checkpoint)),
-            &NoEgress,
+            &NoLiveEgress,
         )
         .await
         .unwrap();
@@ -460,7 +459,7 @@ async fn open_reasoning_deltas_republish_one_stable_thinking_item() {
         .sink
         .reconcile(
             fixture.request(3, document.clone(), Some(checkpoint)),
-            &NoEgress,
+            &NoLiveEgress,
         )
         .await
         .unwrap();
@@ -481,7 +480,7 @@ async fn open_reasoning_deltas_republish_one_stable_thinking_item() {
         .sink
         .reconcile(
             fixture.request(4, document.clone(), Some(checkpoint)),
-            &NoEgress,
+            &NoLiveEgress,
         )
         .await
         .unwrap();
@@ -523,7 +522,7 @@ async fn a_republished_status_keeps_one_stable_work_summary_id() {
 
     let report = fixture
         .sink
-        .reconcile(fixture.request(1, document.clone(), None), &NoEgress)
+        .reconcile(fixture.request(1, document.clone(), None), &NoLiveEgress)
         .await
         .unwrap();
     let (items, cursor) = fixture.drain_items(None).await;
@@ -540,7 +539,7 @@ async fn a_republished_status_keeps_one_stable_work_summary_id() {
     let _ = report;
     fixture
         .sink
-        .reconcile(fixture.request(2, document, None), &NoEgress)
+        .reconcile(fixture.request(2, document, None), &NoLiveEgress)
         .await
         .unwrap();
     let (items, _) = fixture.drain_items(cursor).await;

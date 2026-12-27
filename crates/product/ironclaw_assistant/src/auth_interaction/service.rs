@@ -323,15 +323,6 @@ impl DefaultAuthInteractionService {
                 // (the user clicked Deny just as the OAuth callback landed).
                 // The caller (`resume_denied_auth`) short-circuits here and the
                 // run proceeds with the credential that was just obtained.
-                //
-                // Surfacing a friendlier "already connected" message, or
-                // cancelling the run to honor the late Deny, was considered and
-                // rejected as too complex for the initial implementation.  That
-                // remains a possible follow-up; for now the late-Deny path is
-                // intentionally a no-op from the run's perspective.
-                //
-                // The existing test `deny_on_completed_flow_rejects_with_stale_auth`
-                // pins this behavior.
                 return Err(auth_rejected(AuthInteractionRejectionKind::StaleAuth));
             }
         }

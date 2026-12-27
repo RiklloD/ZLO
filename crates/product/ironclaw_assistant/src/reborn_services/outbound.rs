@@ -68,12 +68,6 @@ pub trait OutboundPreferencesProductService: Send + Sync {
 #[derive(Debug)]
 pub struct UnsupportedOutboundPreferencesProductService;
 
-impl UnsupportedOutboundPreferencesProductService {
-    pub fn new_static() -> Self {
-        Self
-    }
-}
-
 #[async_trait]
 impl OutboundPreferencesProductService for UnsupportedOutboundPreferencesProductService {
     async fn list_outbound_delivery_targets(
@@ -81,21 +75,6 @@ impl OutboundPreferencesProductService for UnsupportedOutboundPreferencesProduct
         _caller: ProductSurfaceCaller,
     ) -> Result<RebornOutboundDeliveryTargetListResponse, ProductSurfaceError> {
         Err(outbound_preferences_unavailable())
-    }
-
-    async fn set_notification_channels(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: RebornSetNotificationChannelsRequest,
-    ) -> Result<RebornNotificationChannelsResponse, ProductSurfaceError> {
-        Err(outbound_preferences_unavailable())
-    }
-
-    async fn get_notification_channels(
-        &self,
-        _caller: ProductSurfaceCaller,
-    ) -> Result<RebornNotificationChannelsResponse, ProductSurfaceError> {
-        Ok(RebornNotificationChannelsResponse::default())
     }
 }
 

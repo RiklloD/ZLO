@@ -309,7 +309,6 @@ fn map_orch_error(error: OrchestratorError) -> ProductSurfaceError {
     }
 }
 
-/// Build the complete joined attention list across all five live gate sources.
 mod actions;
 mod attention;
 

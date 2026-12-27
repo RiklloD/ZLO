@@ -788,11 +788,6 @@ impl LlmConfigService for SetupRecordingLlmConfigService {
     }
 
     // The three vendor logins answer with `next_login_error` when one is armed.
-    // They used to `panic!("not used by operator setup tests")`, which made the
-    // *failure* half of each path untestable -- and that half is the whole
-    // point: WS5 replaced product's own `map_llm_config_error` with the `From`
-    // projection declared beside the port, so these three are the call sites
-    // that prove the projection is what product actually returns.
     async fn start_nearai_login(
         &self,
         _caller: ProductSurfaceCaller,
@@ -1024,11 +1019,6 @@ impl OperatorConfigAutoApproveInvoker {
 #[derive(Default)]
 pub(crate) struct FakeAdminUsers {
     pub(crate) users: Mutex<HashMap<(String, String), AdminUserRecord>>,
-    // Regression counter for item 6 of the PR-2 palette review fix wave:
-    // `execute_product_command` must read the admin directory exactly once
-    // per request (resolved once at the top and reused), never twice (the
-    // audience gate + the Lifecycle/Unknown help-text arm previously each
-    // called `caller_is_command_admin`, which calls `get_user`, separately).
     pub(crate) get_user_calls: Mutex<usize>,
 }
 

@@ -50,28 +50,11 @@ async fn progress_reconciles_while_streaming(
 }
 
 #[tokio::test]
-async fn the_session_channel_streams_progress_at_display_rate() {
+async fn vendor_channels_keep_the_provider_safe_progress_interval() {
     // The session sink feeds the in-process live projection the desktop and
     // WebUI streams tail; pacing it like a rate-limited vendor API turned a
     // smooth token stream into quarter-second blocks.
-    let harness = harness_with(
-        "session-rate",
-        ReplyTransport::Stream,
-        Some("web-app"),
-        production_pacing(),
-    );
-    let (session, _) =
-        progress_reconciles_while_streaming(&harness, 16, Duration::from_millis(30)).await;
-    // ~480 ms of streaming: 250 ms pacing allows at most 2-3 progress
-    // reconciles, display-rate pushes about a dozen.
-    assert!(
-        session >= 6,
-        "the session channel heard only {session} progress revisions in ~480 ms"
-    );
-}
-
-#[tokio::test]
-async fn vendor_channels_keep_the_provider_safe_progress_interval() {
+    //
     // Beside a session channel streaming at display rate, a vendor target
     // of the same run stays at the provider-safe interval.
     let harness = harness_with(
@@ -87,6 +70,8 @@ async fn vendor_channels_keep_the_provider_safe_progress_interval() {
         .unwrap();
     let (session, vendor) =
         progress_reconciles_while_streaming(&harness, 16, Duration::from_millis(30)).await;
+    // ~480 ms of streaming: 250 ms pacing allows at most 2-3 progress
+    // reconciles, display-rate pushes about a dozen.
     assert!(session >= 6, "the session channel heard {session} updates");
     assert!(
         vendor <= 3,

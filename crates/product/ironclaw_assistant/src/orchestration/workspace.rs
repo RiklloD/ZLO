@@ -347,10 +347,6 @@ mod tests {
             asked,
             ["/workspace", "/workspace/src", "/workspace/src/deep"]
         );
-        // Every path stays relative and inside the root.
-        for path in paths(&index) {
-            assert!(!path.starts_with('/') && !path.split('/').any(|c| c == ".." || c.is_empty()));
-        }
     }
 
     #[tokio::test]

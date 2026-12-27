@@ -49,17 +49,6 @@ pub async fn approval_prompt_lookup(
     }
 }
 
-pub async fn approval_prompt_context_view(
-    approval_requests: Option<&dyn ApprovalRequestStorePort>,
-    gate_ref: &TurnGateRef,
-    owner_user_id: &UserId,
-    turn_scope: &TurnScope,
-) -> Result<Option<ApprovalPromptContextView>, ApprovalPromptLookupError> {
-    approval_prompt_lookup(approval_requests, gate_ref, owner_user_id, turn_scope)
-        .await
-        .map(|lookup| lookup.context)
-}
-
 /// Characters of [`ask_in_brief`]: one line wherever it is read.
 const BRIEF_MAX_CHARS: usize = 120;
 

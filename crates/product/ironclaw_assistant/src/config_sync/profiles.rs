@@ -161,7 +161,7 @@ impl ProfilesDomainHandler {
     }
 
     fn hash_items(items: &[ProfileSyncItem]) -> Result<String, ConfigSyncError> {
-        let mut canonical_rows: Vec<serde_json::Value> = items
+        let canonical_rows: Vec<serde_json::Value> = items
             .iter()
             .map(|item| {
                 serde_json::json!({
@@ -171,11 +171,6 @@ impl ProfilesDomainHandler {
                 })
             })
             .collect();
-        canonical_rows.sort_by(|a, b| {
-            let ka = a.get("profile_id").and_then(serde_json::Value::as_str);
-            let kb = b.get("profile_id").and_then(serde_json::Value::as_str);
-            ka.cmp(&kb)
-        });
         canonical_json_sha256(
             ConfigSyncDomain::Profiles,
             &serde_json::Value::Array(canonical_rows),

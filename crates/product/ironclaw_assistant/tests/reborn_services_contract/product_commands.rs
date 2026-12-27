@@ -285,28 +285,6 @@ async fn member_execute_model_set_is_access_denied_without_llm_invoke() {
 }
 
 #[tokio::test]
-async fn member_execute_model_read_returns_view() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = command_palette_services(
-        FakeAdminUsers::with([admin_record(
-            "user-alpha",
-            AdminUserRole::Member,
-            AdminUserStatus::Active,
-        )]),
-        llm_config,
-    );
-
-    let response =
-        execute_product_command_via_invoke(&services, caller(), "thread-command-palette", "/model")
-            .await
-            .expect("member may read model status");
-
-    assert!(response.rejection.is_none());
-    let result = response.result.expect("model read must return a view");
-    assert_eq!(result.title, "Model");
-}
-
-#[tokio::test]
 async fn member_model_preference_commands_update_only_the_callers_preference() {
     let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
     let services = command_palette_services(

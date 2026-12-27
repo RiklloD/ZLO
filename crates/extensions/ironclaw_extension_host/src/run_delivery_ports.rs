@@ -142,7 +142,7 @@ impl AuthChallengeProvider for RecipeAuthChallengeProvider {
 /// (`ironclaw_approvals::ApprovalRequestStorePort`); the gate-ref parse, the
 /// lookup scope, and the request→view projection are the *shared* half and live
 /// in `ironclaw_product_contracts::approval_prompt`, so this and product's
-/// `projection::approval_prompt_context_view` render from one definition
+/// `approval_prompt_lookup` render from one definition
 /// instead of this crate reaching up into product for it.
 pub struct ProjectionApprovalPromptContextSource {
     approval_requests: Arc<dyn ironclaw_approvals::ApprovalRequestStorePort>,

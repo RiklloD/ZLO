@@ -10,9 +10,9 @@
 //! import one another: `ironclaw_assistant`'s projection layer and
 //! `ironclaw_extension_host`'s `ApprovalPromptContextSource` implementation
 //! (`crate::prompt_source`). Before WS2.5 the extension host reached *up* into
-//! `ironclaw_assistant::projection::approval_prompt_context_view` for exactly
-//! this, and product carried the projection twice — once in `approval_prompt.rs`
-//! and again in `projection/turn_events.rs`. One definition, here.
+//! `ironclaw_assistant` for exactly this, and product carried the projection
+//! twice: once in `approval_prompt.rs` and again in `projection/turn_events.rs`.
+//! One definition, here.
 //!
 //! Never here: the store read itself. `ApprovalRequestStorePort` lives in
 //! `ironclaw_approvals` (kernel) and a contracts crate may not name it — which

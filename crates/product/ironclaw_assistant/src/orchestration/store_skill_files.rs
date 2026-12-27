@@ -1,8 +1,5 @@
 //! The owner's installed skills read straight from the skill store, so the
 //! orchestrator can mirror each profile's set for CLI agents.
-//!
-//! Moved out of `ironclaw_composition` (`runtime/cli_skills.rs`): it is the
-//! store-backed implementation of this module's [`UserSkillFiles`] port.
 
 use std::collections::HashSet;
 use std::sync::Arc;

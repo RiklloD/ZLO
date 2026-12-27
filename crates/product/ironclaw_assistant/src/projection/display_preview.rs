@@ -651,7 +651,7 @@ fn structured_preview_text(text: &str) -> (CapabilityDisplayText, bool) {
     let sanitized = sanitize_json_value_with_truncation(&value);
     let encoded = serde_json::to_string(&sanitized.value).unwrap_or_else(|_| "{}".to_string());
     (
-        truncate_bytes(&encoded, CAPABILITY_DISPLAY_PREVIEW_MAX_BYTES),
+        truncate_capability_display_text(&encoded, CAPABILITY_DISPLAY_PREVIEW_MAX_BYTES),
         sanitized.truncated,
     )
 }
@@ -940,11 +940,7 @@ fn bounded_summary_value(text: &str) -> CapabilityDisplayText {
 }
 
 fn safe_url_display(url: &str) -> CapabilityDisplayText {
-    bounded_summary_value(&strip_url_sensitive_parts(url))
-}
-
-fn strip_url_sensitive_parts(url: &str) -> String {
-    sanitize_url_for_display(url)
+    bounded_summary_value(&sanitize_url_for_display(url))
 }
 
 fn safe_capability_title(capability_id: &str) -> &str {
@@ -1058,7 +1054,7 @@ fn safe_preview_subtitle(subtitle: &str) -> Option<String> {
     {
         return None;
     }
-    Some(truncate_bytes(subtitle, CAPABILITY_DISPLAY_SUMMARY_MAX_BYTES).text)
+    Some(truncate_capability_display_text(subtitle, CAPABILITY_DISPLAY_SUMMARY_MAX_BYTES).text)
 }
 
 #[derive(Debug, Clone)]
@@ -1146,20 +1142,16 @@ fn is_sensitive_key(key: &str) -> bool {
 
 fn bounded_display_text(text: &str, max_bytes: usize) -> CapabilityDisplayText {
     let sanitized = sanitize_text(text);
-    truncate_bytes(&sanitized, max_bytes)
+    truncate_capability_display_text(&sanitized, max_bytes)
 }
 
 fn bounded_preview_text(text: &str) -> CapabilityDisplayText {
     let sanitized = sanitize_text(text);
-    truncate_bytes(&sanitized, CAPABILITY_DISPLAY_PREVIEW_MAX_BYTES)
+    truncate_capability_display_text(&sanitized, CAPABILITY_DISPLAY_PREVIEW_MAX_BYTES)
 }
 
 fn non_empty(text: String) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
-}
-
-fn truncate_bytes(text: &str, max_bytes: usize) -> CapabilityDisplayText {
-    truncate_capability_display_text(text, max_bytes)
 }
 
 pub fn sanitize_text(text: &str) -> String {

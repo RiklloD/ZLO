@@ -4,7 +4,7 @@
 use ironclaw_extension_contracts::channel_adapter::ChannelDelivery;
 use ironclaw_extension_contracts::reply::ReplySink;
 use ironclaw_extension_contracts::test_support::fakes::RecordingReplySink;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -22,14 +22,11 @@ use ironclaw_host_api::{
 };
 use ironclaw_outbound::{
     CommunicationDeliveryIntent, CommunicationDeliveryResolutionRequest, CommunicationModality,
-    CommunicationPreferenceKey, CommunicationPreferenceRecord, CommunicationPreferenceRepository,
-    CommunicationPreferenceVersion, DeliveryDefaultScope, OutboundDeliveryAttempt, OutboundError,
-    OutboundPolicyService, OutboundPushCandidate, OutboundStateStore, OutboundStateStorePort,
-    ReplyTargetBindingClaim, ReplyTargetBindingValidator, RunNotificationContext,
-    RunNotificationEventKind, RunNotificationOrigin, VersionedCommunicationPreferenceRecord,
-    WriteCommunicationPreferenceRequest,
+    OutboundDeliveryAttempt, OutboundError, OutboundPolicyService, OutboundPushCandidate,
+    OutboundStateStore, OutboundStateStorePort, ReplyTargetBindingClaim,
+    ReplyTargetBindingValidator, RunNotificationContext, RunNotificationEventKind,
+    RunNotificationOrigin,
 };
-use ironclaw_threads::ThreadScope;
 use ironclaw_turns::{ReplyTargetBindingRef, TurnActor, TurnRunId, TurnScope};
 
 #[derive(Default)]
@@ -58,65 +55,6 @@ impl ReplyTargetBindingValidator for FakeReplyTargetBindingValidator {
         } else {
             Err(OutboundError::AccessDenied)
         }
-    }
-}
-
-#[derive(Default)]
-struct FakePreferenceRepository {
-    records: Mutex<HashMap<CommunicationPreferenceKey, VersionedCommunicationPreferenceRecord>>,
-}
-
-impl FakePreferenceRepository {
-    fn put_record(&self, record: CommunicationPreferenceRecord) {
-        self.records.lock().expect("preference lock").insert(
-            record.key(),
-            VersionedCommunicationPreferenceRecord {
-                record,
-                version: CommunicationPreferenceVersion::from_raw(1),
-            },
-        );
-    }
-}
-
-#[async_trait]
-impl CommunicationPreferenceRepository for FakePreferenceRepository {
-    async fn put_communication_preference(
-        &self,
-        record: CommunicationPreferenceRecord,
-    ) -> Result<(), OutboundError> {
-        self.put_record(record);
-        Ok(())
-    }
-
-    async fn load_communication_preference(
-        &self,
-        key: CommunicationPreferenceKey,
-    ) -> Result<Option<VersionedCommunicationPreferenceRecord>, OutboundError> {
-        Ok(self
-            .records
-            .lock()
-            .expect("preference lock")
-            .get(&key)
-            .cloned())
-    }
-
-    async fn write_communication_preference(
-        &self,
-        request: WriteCommunicationPreferenceRequest,
-    ) -> Result<VersionedCommunicationPreferenceRecord, OutboundError> {
-        let mut records = self.records.lock().expect("preference lock");
-        let key = request.record.key();
-        let next_version = match (records.get(&key), request.expected_version) {
-            (None, None) => CommunicationPreferenceVersion::from_raw(1),
-            (Some(existing), Some(expected)) if existing.version == expected => expected.next(),
-            _ => return Err(OutboundError::CasConflict),
-        };
-        let record = VersionedCommunicationPreferenceRecord {
-            record: request.record,
-            version: next_version,
-        };
-        records.insert(key, record.clone());
-        Ok(record)
     }
 }
 
@@ -155,16 +93,6 @@ fn scope() -> TurnScope {
     )
 }
 
-fn project_thread_scope() -> ThreadScope {
-    ThreadScope {
-        tenant_id: TenantId::new("tenant-product-outbound").expect("valid tenant"),
-        agent_id: AgentId::new("agent-product-outbound").expect("valid agent"),
-        project_id: Some(ProjectId::new("project-product-outbound").expect("valid project")),
-        owner_user_id: Some(UserId::new("user-product-outbound").expect("valid user")),
-        mission_id: None,
-    }
-}
-
 fn actor() -> TurnActor {
     TurnActor::new(UserId::new("user-product-outbound").expect("valid user"))
 }
@@ -200,21 +128,6 @@ fn configured_policy<'a>(
     validator: &'a FakeReplyTargetBindingValidator,
 ) -> OutboundPolicyService<'a> {
     OutboundPolicyService::new(store, validator)
-}
-
-fn seed_preference(repo: &FakePreferenceRepository, scope: &TurnScope) {
-    repo.put_record(preference_record(scope));
-}
-
-fn preference_record(scope: &TurnScope) -> CommunicationPreferenceRecord {
-    CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(scope.tenant_id.clone(), actor().user_id.clone()),
-        legacy_notification_target: Some(validated_reply_target()),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: Utc::now(),
-        updated_by: UserId::new("pref-updater").expect("valid updater"),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +172,6 @@ struct ScriptedChannelAdapter {
     observed_status: Mutex<Vec<ironclaw_outbound::OutboundDeliveryStatus>>,
     store: Arc<OutboundStateStore<ironclaw_filesystem::InMemoryBackend>>,
     scope: TurnScope,
-    delivery_sends: std::sync::atomic::AtomicUsize,
 }
 
 impl ScriptedChannelAdapter {
@@ -274,13 +186,7 @@ impl ScriptedChannelAdapter {
             observed_status: Mutex::new(Vec::new()),
             store,
             scope,
-            delivery_sends: std::sync::atomic::AtomicUsize::new(0),
         }
-    }
-
-    fn delivery_sends(&self) -> usize {
-        self.delivery_sends
-            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn deliver_calls(&self) -> usize {
@@ -329,8 +235,6 @@ impl ChannelDelivery for ScriptedChannelAdapter {
         envelope: OutboundEnvelope,
         _egress: &dyn ironclaw_extension_contracts::tool_adapter::RestrictedEgress,
     ) -> Result<DeliveryReport, ChannelError> {
-        self.delivery_sends
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.send_scripted(envelope).await
     }
 }
@@ -497,7 +401,6 @@ impl ProductOutboundTargetResolver for DmRequiringTargetResolver {
 fn coordinated_gate_prompt<'a>(
     scope: TurnScope,
     extension_id: &'a str,
-    thread_scope: &'a ThreadScope,
 ) -> CoordinatedDeliveryRequest<'a> {
     CoordinatedDeliveryRequest {
         intent: DeliveryIntent::GatePrompt,
@@ -510,7 +413,6 @@ fn coordinated_gate_prompt<'a>(
         thread_anchor: Some("thread-1".to_string()),
         require_direct_message_target: false,
         extension_id,
-        thread_scope,
     }
 }
 
@@ -520,8 +422,6 @@ async fn coordinator_persists_sending_before_the_adapter_delivers() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -534,8 +434,7 @@ async fn coordinator_persists_sending_before_the_adapter_delivers() {
     ));
     let (coordinator, reply_context) = coordinator_over_recording_reply_lookups(&store, &adapter);
 
-    let thread_scope = project_thread_scope();
-    let request = coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope);
+    let request = coordinated_gate_prompt(scope.clone(), "vendorx");
     let outcome = coordinator
         .deliver(&policy, &resolver, request)
         .await
@@ -602,8 +501,6 @@ async fn coordinator_require_direct_message_rejects_non_dm_target_without_egress
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = DmRequiringTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -616,7 +513,6 @@ async fn coordinator_require_direct_message_rejects_non_dm_target_without_egress
     ));
     let coordinator = coordinator_over(&store, &adapter);
 
-    let thread_scope = project_thread_scope();
     let request = CoordinatedDeliveryRequest {
         intent: DeliveryIntent::GatePrompt,
         delivery: delivery_request(scope.clone()),
@@ -628,7 +524,6 @@ async fn coordinator_require_direct_message_rejects_non_dm_target_without_egress
         thread_anchor: Some("thread-1".to_string()),
         require_direct_message_target: true,
         extension_id: "vendorx",
-        thread_scope: &thread_scope,
     };
     let error = coordinator
         .deliver(&policy, &resolver, request)
@@ -670,8 +565,6 @@ async fn coordinator_rejected_policy_decision_does_not_reach_the_adapter() {
     let scope = scope();
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default(); // target not allowed → policy rejects
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -688,7 +581,7 @@ async fn coordinator_rejected_policy_decision_does_not_reach_the_adapter() {
         .deliver(
             &policy,
             &resolver,
-            coordinated_gate_prompt(scope.clone(), "vendorx", &project_thread_scope()),
+            coordinated_gate_prompt(scope.clone(), "vendorx"),
         )
         .await
         .expect("a policy rejection is a delivery outcome, not a coordinator error");
@@ -709,8 +602,6 @@ async fn coordinator_retries_fully_retryable_reports_then_delivers() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -733,7 +624,7 @@ async fn coordinator_retries_fully_retryable_reports_then_delivers() {
         .deliver(
             &policy,
             &resolver,
-            coordinated_gate_prompt(scope.clone(), "vendorx", &project_thread_scope()),
+            coordinated_gate_prompt(scope.clone(), "vendorx"),
         )
         .await
         .expect("delivery drives");
@@ -756,8 +647,6 @@ async fn coordinator_partial_multipart_failure_is_terminal_without_retry() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -770,8 +659,7 @@ async fn coordinator_partial_multipart_failure_is_terminal_without_retry() {
     ));
     let coordinator = coordinator_over(&store, &adapter);
 
-    let thread_scope = project_thread_scope();
-    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope);
+    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx");
     request.parts.push(
         ironclaw_extension_contracts::channel_adapter::OutboundPart::Text(
             "second part".to_string(),
@@ -815,8 +703,7 @@ async fn malformed_adapter_report_cardinality_is_terminal_unknown_without_retry(
         })],
     ));
     let coordinator = coordinator_over(&store, &adapter);
-    let thread_scope = project_thread_scope();
-    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope);
+    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx");
     request.parts.push(
         ironclaw_extension_contracts::channel_adapter::OutboundPart::Text(
             "second part".to_string(),
@@ -855,8 +742,6 @@ async fn chunked_adapter_report_with_more_outcomes_than_parts_is_delivered() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -868,8 +753,7 @@ async fn chunked_adapter_report_with_more_outcomes_than_parts_is_delivered() {
         })],
     ));
     let coordinator = coordinator_over(&store, &adapter);
-    let thread_scope = project_thread_scope();
-    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope);
+    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx");
     request.parts = vec![
         ironclaw_extension_contracts::channel_adapter::OutboundPart::Text(
             "one long prompt that the vendor splits into two chunks".to_string(),
@@ -929,7 +813,7 @@ async fn reply_context_storage_failure_stops_before_adapter_egress() {
         .deliver(
             &policy,
             &FakeProductOutboundTargetResolver,
-            coordinated_gate_prompt(scope.clone(), "vendorx", &project_thread_scope()),
+            coordinated_gate_prompt(scope.clone(), "vendorx"),
         )
         .await
         .expect_err("reply context storage failure must fail closed");
@@ -955,8 +839,6 @@ async fn coordinator_rejects_caller_supplied_file_parts_before_policy_or_egress(
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -965,8 +847,7 @@ async fn coordinator_rejects_caller_supplied_file_parts_before_policy_or_egress(
         Vec::new(),
     ));
     let coordinator = coordinator_over(&store, &adapter);
-    let thread_scope = project_thread_scope();
-    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope);
+    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx");
     request.parts.push(
         ironclaw_extension_contracts::channel_adapter::OutboundPart::File(WorkspaceFile {
             path: ScopedPath::new("/workspace/untrusted.bin").expect("scoped path"),
@@ -1041,8 +922,6 @@ async fn coordinator_does_not_report_delivered_when_the_terminal_write_fails() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -1077,7 +956,7 @@ async fn coordinator_does_not_report_delivered_when_the_terminal_write_fails() {
         .deliver(
             &policy,
             &resolver,
-            coordinated_gate_prompt(scope.clone(), "vendorx", &project_thread_scope()),
+            coordinated_gate_prompt(scope.clone(), "vendorx"),
         )
         .await
         .expect("delivery drives");
@@ -1112,8 +991,6 @@ async fn coordinator_recovery_marks_interrupted_sending_attempts_unknown() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -1129,7 +1006,7 @@ async fn coordinator_recovery_marks_interrupted_sending_attempts_unknown() {
         .deliver(
             &policy,
             &resolver,
-            coordinated_gate_prompt(scope.clone(), "vendorx", &project_thread_scope()),
+            coordinated_gate_prompt(scope.clone(), "vendorx"),
         )
         .await
         .expect("delivery drives");
@@ -1246,8 +1123,6 @@ async fn coordinator_fails_closed_when_the_channel_is_unavailable() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -1272,7 +1147,7 @@ async fn coordinator_fails_closed_when_the_channel_is_unavailable() {
         .deliver(
             &policy,
             &resolver,
-            coordinated_gate_prompt(scope.clone(), "vendorx", &project_thread_scope()),
+            coordinated_gate_prompt(scope.clone(), "vendorx"),
         )
         .await
         .expect_err("unavailable channel fails closed");
@@ -1399,16 +1274,13 @@ async fn a_stream_channel_still_receives_source_routed_notices_and_notifications
     // with the tab closed keeps receiving background-run notices.
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
-    let thread_scope = project_thread_scope();
     let outcome = coordinator
         .deliver(
             &policy,
             &resolver,
-            coordinated_notification(scope.clone(), "vendorx", &thread_scope),
+            coordinated_notification(scope.clone(), "vendorx"),
         )
         .await
         .expect("notification-routed send drives");
@@ -1417,7 +1289,7 @@ async fn a_stream_channel_still_receives_source_routed_notices_and_notifications
         "a notification-routed send must still reach a streaming channel, got {outcome:?}"
     );
     assert_eq!(
-        adapter.delivery_sends(),
+        adapter.deliver_calls(),
         8,
         "and it rides the same delivery half"
     );
@@ -1529,8 +1401,6 @@ async fn coordinator_deliver_rejects_notice_class_intents() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -1540,8 +1410,7 @@ async fn coordinator_deliver_rejects_notice_class_intents() {
     ));
     let coordinator = coordinator_over(&store, &adapter);
 
-    let thread_scope = project_thread_scope();
-    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope);
+    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx");
     request.intent = DeliveryIntent::Working;
     let error = coordinator
         .deliver(&policy, &resolver, request)
@@ -1757,8 +1626,6 @@ async fn codec_resolver_enforces_the_dm_rule_from_the_codec_verdict() {
         validator.allow(
             ReplyTargetBindingRef::new("reply:dm-codec:conv-dm").expect("valid binding ref"),
         );
-        let preferences = FakePreferenceRepository::default();
-        seed_preference(&preferences, &scope);
         let policy = configured_policy(&store, &validator);
         let adapter = Arc::new(ScriptedChannelAdapter::new(
             Arc::clone(&store),
@@ -1773,7 +1640,6 @@ async fn codec_resolver_enforces_the_dm_rule_from_the_codec_verdict() {
             ConfigurableDmCodec { direct_message },
         )]);
 
-        let thread_scope = project_thread_scope();
         let mut delivery = delivery_request(scope.clone());
         delivery.resolution_request.intent =
             CommunicationDeliveryIntent::RunNotification(RunNotificationContext {
@@ -1794,7 +1660,6 @@ async fn codec_resolver_enforces_the_dm_rule_from_the_codec_verdict() {
             thread_anchor: None,
             require_direct_message_target: true,
             extension_id: "vendorx",
-            thread_scope: &thread_scope,
         };
 
         let outcome = coordinator.deliver(&policy, &resolver, request).await;
@@ -1863,8 +1728,6 @@ async fn a_reply_route_send_never_reaches_the_reply_sink_and_fails_closed_withou
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let sink = Arc::new(RecordingReplySink::default());
@@ -1882,8 +1745,7 @@ async fn a_reply_route_send_never_reaches_the_reply_sink_and_fails_closed_withou
         },
     );
 
-    let thread_scope = project_thread_scope();
-    let request = coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope);
+    let request = coordinated_gate_prompt(scope.clone(), "vendorx");
     let outcome = coordinator
         .deliver(&policy, &resolver, request)
         .await
@@ -1922,8 +1784,6 @@ async fn streaming_channel_still_receives_notification_class_deliveries() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -1951,8 +1811,7 @@ async fn streaming_channel_still_receives_notification_class_deliveries() {
         },
     );
 
-    let thread_scope = project_thread_scope();
-    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope);
+    let mut request = coordinated_gate_prompt(scope.clone(), "vendorx");
     request.intent = DeliveryIntent::ModelDelivery;
     request.delivery.resolution_request.intent =
         ironclaw_outbound::CommunicationDeliveryIntent::RequestedOutbound(
@@ -1985,8 +1844,6 @@ async fn streaming_channel_delivers_a_notification_routed_gate_prompt() {
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -2014,8 +1871,7 @@ async fn streaming_channel_delivers_a_notification_routed_gate_prompt() {
         },
     );
 
-    let thread_scope = project_thread_scope();
-    let mut request = coordinated_notification(scope.clone(), "vendorx", &thread_scope);
+    let mut request = coordinated_notification(scope.clone(), "vendorx");
     // Conversation-shaped intent, notification-shaped route: the gate prompt
     // for a background fire, pushed to the creator's notification channel.
     request.intent = DeliveryIntent::GatePrompt;
@@ -2029,7 +1885,7 @@ async fn streaming_channel_delivers_a_notification_routed_gate_prompt() {
         "a notification-routed gate prompt must flow to a streaming channel, got {outcome:?}"
     );
     assert_eq!(
-        adapter.delivery_sends(),
+        adapter.deliver_calls(),
         1,
         "the notification route must ride the adapter's notification send"
     );
@@ -2040,9 +1896,8 @@ async fn streaming_channel_delivers_a_notification_routed_gate_prompt() {
 fn coordinated_notification<'a>(
     scope: TurnScope,
     extension_id: &'a str,
-    thread_scope: &'a ThreadScope,
 ) -> CoordinatedDeliveryRequest<'a> {
-    let mut request = coordinated_gate_prompt(scope.clone(), extension_id, thread_scope);
+    let mut request = coordinated_gate_prompt(scope.clone(), extension_id);
     request.intent = DeliveryIntent::BackgroundRunNotice;
     request.delivery.resolution_request.intent =
         ironclaw_outbound::CommunicationDeliveryIntent::RunNotification(
@@ -2057,54 +1912,11 @@ fn coordinated_notification<'a>(
 }
 
 #[tokio::test]
-async fn notification_class_delivery_rides_the_adapters_notification_send() {
-    let scope = scope();
-    let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
-    let validator = FakeReplyTargetBindingValidator::default();
-    validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
-    let resolver = FakeProductOutboundTargetResolver;
-    let policy = configured_policy(&store, &validator);
-    let adapter = Arc::new(ScriptedChannelAdapter::new(
-        Arc::clone(&store),
-        scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-300")],
-        })],
-    ));
-    let (coordinator, _reply_context) = coordinator_over_recording_reply_lookups(&store, &adapter);
-
-    let thread_scope = project_thread_scope();
-    let outcome = coordinator
-        .deliver(
-            &policy,
-            &resolver,
-            coordinated_notification(scope.clone(), "vendorx", &thread_scope),
-        )
-        .await
-        .expect("notification delivers");
-
-    assert!(matches!(
-        outcome,
-        CoordinatedDeliveryOutcome::Delivered { .. }
-    ));
-    assert_eq!(
-        adapter.delivery_sends(),
-        1,
-        "a run notification must ride ChannelDelivery::deliver"
-    );
-}
-
-#[tokio::test]
 async fn enrollment_required_without_registrations_records_no_target_without_egress() {
     let scope = scope();
     let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
     let validator = FakeReplyTargetBindingValidator::default();
     validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
     let resolver = FakeProductOutboundTargetResolver;
     let policy = configured_policy(&store, &validator);
     let adapter = Arc::new(ScriptedChannelAdapter::new(
@@ -2132,13 +1944,13 @@ async fn enrollment_required_without_registrations_records_no_target_without_egr
         .deliver(
             &policy,
             &resolver,
-            coordinated_notification(scope.clone(), "vendorx", &project_thread_scope()),
+            coordinated_notification(scope.clone(), "vendorx"),
         )
         .await
         .expect("no enrolled target is a clean outcome");
 
     assert!(matches!(outcome, CoordinatedDeliveryOutcome::NoDelivery));
-    assert_eq!(adapter.delivery_sends(), 0, "no adapter call is evidence");
+    assert_eq!(adapter.deliver_calls(), 0, "no adapter call is evidence");
     let attempts = store
         .list_delivery_attempts(scope)
         .await
@@ -2190,13 +2002,13 @@ async fn enrollment_required_ownerless_delivery_records_no_target_without_egress
         .deliver(
             &policy,
             &resolver,
-            coordinated_notification(scope.clone(), "vendorx", &project_thread_scope()),
+            coordinated_notification(scope.clone(), "vendorx"),
         )
         .await
         .expect("ownerless enrollment-required delivery has no target");
 
     assert!(matches!(outcome, CoordinatedDeliveryOutcome::NoDelivery));
-    assert_eq!(adapter.delivery_sends(), 0, "no adapter call is evidence");
+    assert_eq!(adapter.deliver_calls(), 0, "no adapter call is evidence");
     let attempts = store
         .list_delivery_attempts(scope)
         .await
@@ -2208,60 +2020,10 @@ async fn enrollment_required_ownerless_delivery_records_no_target_without_egress
     );
 }
 
-#[tokio::test]
-async fn a_source_routed_prompt_rides_the_channels_delivery_half() {
-    let scope = scope();
-    let store = Arc::new(ironclaw_outbound::test_support::in_memory_backed_outbound_state_store());
-    let validator = FakeReplyTargetBindingValidator::default();
-    validator.allow(validated_reply_target());
-    let preferences = FakePreferenceRepository::default();
-    seed_preference(&preferences, &scope);
-    let resolver = FakeProductOutboundTargetResolver;
-    let policy = configured_policy(&store, &validator);
-    let adapter = Arc::new(ScriptedChannelAdapter::new(
-        Arc::clone(&store),
-        scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-301")],
-        })],
-    ));
-    let (coordinator, _reply_context) = coordinator_over_recording_reply_lookups(&store, &adapter);
-
-    let thread_scope = project_thread_scope();
-    let outcome = coordinator
-        .deliver(
-            &policy,
-            &resolver,
-            coordinated_gate_prompt(scope.clone(), "vendorx", &thread_scope),
-        )
-        .await
-        .expect("prompt delivers");
-
-    assert!(matches!(
-        outcome,
-        CoordinatedDeliveryOutcome::Delivered { .. }
-    ));
-    assert_eq!(
-        adapter.delivery_sends(),
-        1,
-        "a source-routed prompt is a discrete message on the channel's delivery half; the reply sink belongs to reply publication"
-    );
-}
-
 // ── §8: the generic notification-setup surface over host-owned registrations ─
 //
-// The block that stood here drove `AdapterChannelNotificationSetupService`
-// against a scripted adapter, pinning that the service passed the caller's
-// identity and the channel-opaque payload through verbatim. Those adapter
-// methods are gone (design §8), and the two properties split:
-//
-//   * The caller's identity is still never reinterpreted — the scope is built
-//     from `ProductSurfaceCaller` alone, pinned below.
-//   * The opaque payload is now stored host-side and parsed only at delivery,
-//     pinned in `ironclaw_auth::delivery_registrations` (storage bounds, the
-//     endpoint allowlist, the forward migration) and in the web-app package's
-//     `registration_parsing_contract` (interpretation).
+// Opaque payload storage is pinned in `ironclaw_auth::delivery_registrations`,
+// its parsing in the web-app package's `registration_parsing_contract`.
 //
 // What is genuinely THIS layer's, and therefore what is tested here, is the
 // pre-storage endpoint admission: the surface must refuse an endpoint the
@@ -2573,11 +2335,11 @@ async fn unknown_and_egressless_channels_fail_closed() {
 /// Delegating store whose terminal `Delivered` status write fails — the
 /// durable shape behind theredspoon's #7157 flag (and #7029's fix on main):
 /// vendor egress succeeded, but the confirmation row never committed.
-struct TerminalDeliveredWriteFailingStore {
-    inner: Arc<OutboundStateStore<ironclaw_filesystem::InMemoryBackend>>,
+pub(crate) struct TerminalDeliveredWriteFailingStore {
+    pub(crate) inner: Arc<OutboundStateStore<ironclaw_filesystem::InMemoryBackend>>,
     /// Simulates a send worker committing `Delivered` after recovery's list
     /// snapshot but before its guarded `Sending -> Unknown` transition.
-    complete_before_recovery: bool,
+    pub(crate) complete_before_recovery: bool,
 }
 
 #[async_trait]

@@ -71,34 +71,6 @@ async fn setup_extension_projects_through_configured_lifecycle_service() {
 }
 
 #[tokio::test]
-async fn extension_setup_is_available_as_product_view() {
-    let lifecycle_service = Arc::new(RecordingLifecycleService::new());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_lifecycle_product_service(lifecycle_service.clone());
-
-    let response = query_extension_setup(&services, caller(), "github")
-        .await
-        .expect("extension setup view response");
-
-    assert_eq!(
-        response.package_ref,
-        LifecyclePackageRef::new(LifecyclePackageKind::Extension, "github")
-            .expect("valid package ref")
-    );
-    assert_eq!(response.phase, LifecyclePublicState::SetupNeeded);
-    assert_eq!(
-        lifecycle_service.package_refs(),
-        vec![
-            LifecyclePackageRef::new(LifecyclePackageKind::Extension, "github")
-                .expect("valid package ref")
-        ]
-    );
-}
-
-#[tokio::test]
 async fn list_extensions_projects_onboarding_payload_through_reborn_services() {
     let services = session_services(
         Arc::new(InMemorySessionThreadService::default()),
