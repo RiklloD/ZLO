@@ -4,6 +4,9 @@
 //! The standing policy's own serde contract lives in `policy.rs`, beside
 //! its production owner.
 
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+
 use sha2::{Digest, Sha256};
 
 use super::support::EnvVarRestore;
@@ -412,4 +415,86 @@ fn invite_code_gated_by_auth_mode() {
         Some("invite-abc"),
         "WorkloadTokenEnv mode must forward invite_code from policy: {wire}"
     );
+}
+
+#[test]
+fn issuer_ip_guard_blocks_embedded_and_tunneled_ipv6() {
+    for raw in [
+        "::",
+        "::1",
+        "::127.0.0.1",
+        "::169.254.169.254",
+        "::ffff:127.0.0.1",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b::7f00:1",
+        "64:ff9b:1::1",
+        "2002:a9fe:a9fe::1",
+        "2002:7f00:1::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    ] {
+        let ip: IpAddr = raw.parse().unwrap();
+        assert!(
+            is_disallowed_trace_upload_claim_issuer_ip(ip),
+            "{raw} must not be an issuer address"
+        );
+    }
+
+    for raw in ["8.8.8.8", "2606:4700:4700::1111", "2001:4860:4860::8888"] {
+        let ip: IpAddr = raw.parse().unwrap();
+        assert!(
+            !is_disallowed_trace_upload_claim_issuer_ip(ip),
+            "{raw} is a legitimate public issuer address"
+        );
+    }
+}
+
+#[test]
+fn issuer_ip_normalization_preserves_native_unspecified_and_loopback() {
+    for raw in ["::", "::1"] {
+        let ip: IpAddr = raw.parse().unwrap();
+        assert_eq!(normalize_trace_upload_claim_issuer_ip(ip), ip);
+    }
+    for (raw, embedded) in [
+        ("::127.0.0.1", "127.0.0.1"),
+        ("::ffff:127.0.0.1", "127.0.0.1"),
+        ("::169.254.169.254", "169.254.169.254"),
+    ] {
+        let ip: IpAddr = raw.parse().unwrap();
+        assert_eq!(
+            normalize_trace_upload_claim_issuer_ip(ip),
+            embedded.parse::<IpAddr>().unwrap()
+        );
+    }
+}
+
+#[test]
+fn issuer_url_guard_normalizes_bracketed_ipv6_before_blocking() {
+    for raw in [
+        "::169.254.169.254",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b:1::1",
+        "2002:a9fe:a9fe::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    ] {
+        let url = reqwest::Url::parse(&format!("https://[{raw}]/v1/trace-upload-claim"))
+            .expect("IPv6 issuer URL parses");
+        // Accept either spelling in the allowlist; the IP guard must run before
+        // either one can authorize the request.
+        let allowed = BTreeSet::from([raw.to_string(), format!("[{raw}]")]);
+        assert!(
+            validate_trace_upload_claim_issuer_url(&url, &allowed).is_err(),
+            "bracketed blocked issuer {raw} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn issuer_url_guard_allows_public_ipv6_with_bare_allowlist() {
+    for raw in ["2606:4700:4700::1111", "2001:4860:4860::8888"] {
+        let url = reqwest::Url::parse(&format!("https://[{raw}]/v1/trace-upload-claim"))
+            .expect("public IPv6 issuer URL parses");
+        let allowed = BTreeSet::from([raw.to_string()]);
+        validate_trace_upload_claim_issuer_url(&url, &allowed)
+            .expect("public IPv6 issuer remains allowed");
+    }
 }

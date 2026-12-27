@@ -1,6 +1,6 @@
 //! Base-URL SSRF validation for provider model-discovery requests.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::error::LlmError;
 
@@ -230,6 +230,7 @@ fn classify_ip(ip: &IpAddr) -> IpClass {
             if v6.is_unspecified()
                 || v6.octets()[0] == 0xff
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || is_ipv6_tunneling_prefix(v6)
             {
                 IpClass::AlwaysBlocked
             } else if v6.is_loopback() || (v6.octets()[0] & 0xfe) == 0xfc {
@@ -246,6 +247,21 @@ fn classify_ip(ip: &IpAddr) -> IpClass {
             }
         }
     }
+}
+
+fn is_ipv6_tunneling_prefix(ip: &Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    let nat64_well_known = segments[0] == 0x0064
+        && segments[1] == 0xff9b
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0
+        && segments[5] == 0;
+    let nat64_local_use = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1;
+    nat64_well_known
+        || nat64_local_use
+        || segments[0] == 0x2002 // 6to4 (2002::/16)
+        || (segments[0] == 0x2001 && segments[1] == 0) // Teredo (2001:0000::/32)
 }
 
 fn is_always_blocked(ip: &IpAddr) -> bool {
@@ -451,6 +467,62 @@ mod tests {
             IpClass::PrivateOrLoopback
         );
         assert_eq!(classify_ip(&"8.8.8.8".parse().unwrap()), IpClass::Public);
+    }
+
+    #[test]
+    fn classify_ip_blocks_ipv6_tunneling_prefixes() {
+        for raw in [
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2002:a9fe:a9fe::1",
+            "2002:7f00:1::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        ] {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert_eq!(
+                classify_ip(&ip),
+                IpClass::AlwaysBlocked,
+                "{raw} must never be a model-discovery endpoint"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_ip_preserves_native_loopback_and_public_ipv6() {
+        assert_eq!(classify_ip(&"::".parse().unwrap()), IpClass::AlwaysBlocked);
+        assert_eq!(
+            classify_ip(&"::1".parse().unwrap()),
+            IpClass::PrivateOrLoopback
+        );
+        assert_eq!(
+            classify_ip(&"::127.0.0.1".parse().unwrap()),
+            IpClass::PrivateOrLoopback
+        );
+        for raw in ["2606:4700:4700::1111", "2001:4860:4860::8888"] {
+            assert_eq!(
+                classify_ip(&raw.parse().unwrap()),
+                IpClass::Public,
+                "{raw} is a legitimate public IPv6 endpoint"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_ipv6_tunneling_model_discovery_urls() {
+        for url in [
+            "https://[64:ff9b::a9fe:a9fe]/models",
+            "https://[64:ff9b:1::1]/models",
+            "https://[2002:a9fe:a9fe::1]/models",
+            "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/models",
+        ] {
+            check_models_url("p", url)
+                .await
+                .expect_err("tunneling IPv6 model-discovery URL must be rejected");
+        }
+        check_models_url("p", "https://[2606:4700:4700::1111]/models")
+            .await
+            .expect("public IPv6 remains allowed over HTTPS");
     }
 
     #[test]

@@ -20,7 +20,7 @@
 //! - DNS-resolve hostnames.
 //! - Reject private/loopback IPs — those are legitimate for self-hosted mem0.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::error::Mem0Error;
 
@@ -101,12 +101,40 @@ fn is_always_blocked(ip: &IpAddr) -> bool {
                 || *v4 == Ipv4Addr::new(169, 254, 169, 254)
         }
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            // Loopback is legitimate for a self-hosted mem0 endpoint. Check
+            // native IPv6 classes before unwrapping embedded IPv4 so `::1`
+            // remains loopback rather than becoming `0.0.0.1`.
+            if v6.is_loopback() {
+                return false;
+            }
+            if v6.is_unspecified()
+                || v6.octets()[0] == 0xff
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || is_ipv6_tunneling_prefix(v6)
+            {
+                return true;
+            }
+            if let Some(v4) = v6.to_ipv4() {
                 return is_always_blocked(&IpAddr::V4(v4));
             }
-            v6.is_unspecified() || v6.octets()[0] == 0xff || (v6.segments()[0] & 0xffc0) == 0xfe80
+            false
         }
     }
+}
+
+fn is_ipv6_tunneling_prefix(ip: &Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    let nat64_well_known = segments[0] == 0x0064
+        && segments[1] == 0xff9b
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0
+        && segments[5] == 0;
+    let nat64_local_use = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1;
+    nat64_well_known
+        || nat64_local_use
+        || segments[0] == 0x2002 // 6to4 (2002::/16)
+        || (segments[0] == 0x2001 && segments[1] == 0) // Teredo (2001:0000::/32)
 }
 
 #[cfg(test)]
@@ -119,6 +147,34 @@ mod tests {
         check_base_url("http://localhost:8080").unwrap();
         check_base_url("http://192.168.1.50:8000").unwrap(); // private — allowed at this layer
         check_base_url("http://127.0.0.1:8888").unwrap();
+    }
+
+    #[test]
+    fn rejects_ipv6_tunneling_and_compatible_metadata() {
+        for url in [
+            "https://[::]",
+            "https://[::169.254.169.254]",
+            "https://[64:ff9b::a9fe:a9fe]",
+            "https://[64:ff9b::7f00:1]",
+            "https://[64:ff9b:1::1]",
+            "https://[2002:a9fe:a9fe::1]",
+            "https://[2002:7f00:1::1]",
+            "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]",
+        ] {
+            check_base_url(url).expect_err("blocked IPv6 mem0 endpoint must be rejected");
+        }
+    }
+
+    #[test]
+    fn allows_loopback_and_public_ipv6_endpoints() {
+        for url in [
+            "http://[::1]:8080",
+            "http://[::127.0.0.1]:8080",
+            "https://[2606:4700:4700::1111]",
+            "https://[2001:4860:4860::8888]",
+        ] {
+            check_base_url(url).expect("legitimate IPv6 mem0 endpoint remains allowed");
+        }
     }
 
     #[test]
