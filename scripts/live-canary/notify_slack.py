@@ -76,17 +76,11 @@ class RebornQaCaseReport:
     success: bool
     latency_ms: int | float | None = None
     message: str = ""
-    case_tier: str = "contract"
     blocking: bool = True
-    failure_class: str = ""
-    failure_category: str = ""
-    failure_status: str = ""
     inconclusive: bool = False
     model_call_count: int | None = None
     tool_call_count: int | None = None
-    tool_call_batch_count: int | None = None
     multi_tool_call_batch_count: int | None = None
-    tool_calls_in_multi_batches: int | None = None
     max_tool_call_batch_width: int | None = None
     tool_call_batch_width_counts: dict[int, int] | None = None
     input_tokens: int | None = None
@@ -145,11 +139,7 @@ class CanaryRunContext:
 
 @dataclass(frozen=True)
 class _ResultClassification:
-    tier: str
     blocking: bool
-    failure_class: str
-    failure_category: str
-    failure_status: str
     inconclusive: bool
 
 
@@ -158,8 +148,6 @@ def _normalize_result_classification(entry: dict) -> _ResultClassification:
     if not isinstance(details, dict):
         details = {}
 
-    tier_value = details.get("case_tier")
-    tier = tier_value if tier_value in ("contract", "behavioral") else "contract"
     blocking_value = details.get("blocking")
     blocking = blocking_value if isinstance(blocking_value, bool) else True
 
@@ -168,7 +156,6 @@ def _normalize_result_classification(entry: dict) -> _ResultClassification:
         return value if isinstance(value, str) else ""
 
     failure_class = typed_string("failure_class")
-    failure_category = typed_string("failure_category")
     failure_status = typed_string("failure_status")
     inconclusive = (
         details.get("inconclusive") is True
@@ -176,11 +163,7 @@ def _normalize_result_classification(entry: dict) -> _ResultClassification:
         or failure_status == "inconclusive"
     )
     return _ResultClassification(
-        tier=tier,
         blocking=blocking,
-        failure_class=failure_class,
-        failure_category=failure_category,
-        failure_status=failure_status,
         inconclusive=inconclusive,
     )
 
@@ -502,17 +485,11 @@ def parse_reborn_qa_case_reports(lane_dir: Path, report: LaneReport) -> None:
                 success=bool(entry.get("success")),
                 latency_ms=latency if isinstance(latency, (int, float)) else None,
                 message=_reborn_failure_message(entry),
-                case_tier=classification.tier,
                 blocking=classification.blocking,
-                failure_class=classification.failure_class,
-                failure_category=classification.failure_category,
-                failure_status=classification.failure_status,
                 inconclusive=classification.inconclusive,
                 model_call_count=metric_int("model_call_count"),
                 tool_call_count=metric_int("tool_call_count"),
-                tool_call_batch_count=metric_int("tool_call_batch_count"),
                 multi_tool_call_batch_count=metric_int("multi_tool_call_batch_count"),
-                tool_calls_in_multi_batches=metric_int("tool_calls_in_multi_batches"),
                 max_tool_call_batch_width=metric_int("max_tool_call_batch_width"),
                 tool_call_batch_width_counts=metric_batch_width_counts(),
                 input_tokens=metric_int("input_tokens"),

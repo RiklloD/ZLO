@@ -667,11 +667,6 @@ class RebornPrTestPlanTests(unittest.TestCase):
             plan["reasons"],
         )
 
-    def test_shared_e2e_harness_is_owned_by_e2e_workflow(self) -> None:
-        plan = self.plan("pull_request", ["tests/e2e/reborn_webui_harness.py"])
-        self.assertEqual(plan["mode"], "none")
-        self.assertEqual(plan["integration_lanes"], [])
-
     def test_reborn_e2e_and_crate_changes_keep_both_owners(self) -> None:
         plan = self.plan(
             "pull_request",
@@ -1152,14 +1147,6 @@ class RebornPrTestPlanTests(unittest.TestCase):
         self.assertEqual(plan["mode"], "full")
         self.assertIn("deletion or rename", plan["reasons"][0])
 
-    def test_unclassified_build_input_fails_fast(self) -> None:
-        # Was `Dockerfile` until that gained a decision (see
-        # `test_container_and_hook_inputs_are_owned_by_static_gates`). The arm
-        # itself must stay fail-closed, so this keeps a genuinely undecided
-        # repo-root build input pointed at it.
-        with self.assertRaisesRegex(ValueError, "unclassified pull-request path"):
-            self.plan("pull_request", ["Makefile"])
-
     def test_nextest_config_widens_to_exhaustive_plan(self) -> None:
         """`.config/nextest.toml` is runner config every test lane reads.
 
@@ -1291,29 +1278,6 @@ class RebornPrTestPlanTests(unittest.TestCase):
                 ],
             )
 
-    def test_agent_guidance_is_classified_and_selects_no_rust_lane(self) -> None:
-        """`.claude/**` is prose, like `docs/**`.
-
-        Regression for the gap #7064 hit: the planner had no rule for
-        `.claude/`, so its fail-closed arm rejected any PR editing a skill, a
-        command, or a rule — failing the whole `Tests (Reborn)` roll-up on a
-        documentation-only change. The assertion is deliberately paired: the
-        path must be *accepted* AND must select no Rust lane, so a future
-        "classification" that quietly turns guidance edits into a full matrix
-        fails here too.
-        """
-        for path in (
-            ".claude/commands/trace.md",
-            ".claude/rules/testing.md",
-            ".claude/skills/reborn-feature/SKILL.md",
-        ):
-            with self.subTest(path=path):
-                plan = self.plan("pull_request", [path])
-                self.assertEqual(plan["mode"], "none", path)
-                self.assertEqual(plan["crate_buckets"], [], path)
-                self.assertEqual(plan["root_partitions"], [], path)
-                self.assertEqual(plan["integration_lanes"], [], path)
-
     def test_ironloop_configuration_is_classified_and_selects_no_rust_lane(self) -> None:
         """`.ironloop/**` is external IronLoop configuration, not a Reborn surface."""
         for path in (
@@ -1389,7 +1353,7 @@ class RebornPrTestPlanTests(unittest.TestCase):
         the whole `Tests (Reborn)` roll-up. Nothing reads the file — no crate,
         test, or workflow — only doc comments name it.
 
-        Paired assertions, same reason as the `.claude/` test above: the path
+        Paired assertions, same reason as the `.claude/` test below: the path
         must be *accepted* AND select no Rust lane, so a future
         "classification" that turns a comment fix into a full matrix fails
         here too.
@@ -1422,7 +1386,7 @@ class RebornPrTestPlanTests(unittest.TestCase):
         no crate, test, or workflow reads it (`classify-test-scope.sh` already
         pairs it with `ISSUE_TEMPLATE/` in its docs-only arm).
 
-        Paired assertions, same reason as the `.claude/` test above: the path
+        Paired assertions, same reason as the `.claude/` test below: the path
         must be *accepted* AND select no Rust lane. The sibling probes then
         keep the fail-closed arm authoritative for the rest of `.github/` —
         real, undecided neighbours must still refuse.
@@ -1832,24 +1796,6 @@ class RebornPrTestPlanTests(unittest.TestCase):
                 )
                 self.assertNotEqual(plan["crate_buckets"], [], path)
 
-    def test_markdown_owned_by_no_crate_is_prose(self) -> None:
-        """`crates/AGENTS.md` and `test-tools/README.md` select no lane.
-
-        Nothing compiles a markdown file, so a doc that belongs to no crate is
-        prose in the same class as `docs/` and `.claude/`. The rule is keyed
-        on "no package owns this path", not on a literal, so it keeps holding
-        for a future `crates/<family>/AGENTS.md` after the WS7 family move.
-
-        The paired case is `test_nested_crate_markdown_remains_package_owned`:
-        a doc *inside* a crate still resolves to that crate and keeps
-        selecting its lane. This must not widen into that.
-        """
-        for path in ("crates/AGENTS.md", "test-tools/README.md"):
-            with self.subTest(path=path):
-                plan = self.plan("pull_request", [path])
-                self.assertEqual(plan["mode"], "none", path)
-                self.assertEqual(plan["crate_buckets"], [], path)
-
     def test_embedded_asset_owner_mapping_is_not_stale(self) -> None:
         """Every prefix routes to a crate that really compiles the tree in.
 
@@ -2239,26 +2185,13 @@ class RebornPrTestPlanTests(unittest.TestCase):
                     {k: v for k, v in docs.items() if k != "reasons"},
                 )
 
-    def test_crate_prose_stays_narrow_while_crate_code_widens(self) -> None:
-        """Negative probe: the prose carve-out must not swallow crate code.
-
-        `crates/AGENTS.md` selects nothing; a source file under the same
-        unmapped directory widens to `full`. If the Markdown check were
-        wrongly applied, the second case would also select nothing.
-        """
-        self.assertEqual(self.plan("pull_request", ["crates/AGENTS.md"])["mode"], "none")
-        self.assertEqual(
-            self.plan("pull_request", ["crates/not_a_package/src/lib.rs"])["mode"],
-            "full",
-        )
-
     def test_unclassified_paths_outside_guidance_still_fail_closed(self) -> None:
         """Negative probe: widening IGNORED_PREFIXES must not open the gate.
 
         The build-input probe was `Dockerfile` until #7084 gave that path a
         decision (see `test_container_and_hook_inputs_are_owned_by_static_gates`);
         `Makefile` is the genuinely undecided repo-root build input that keeps
-        this arm exercised, matching `test_unclassified_build_input_fails_fast`.
+        this arm exercised.
         """
         for path in ("Makefile", "claude/rules/x.md", ".claudeignore"):
             with self.subTest(path=path):

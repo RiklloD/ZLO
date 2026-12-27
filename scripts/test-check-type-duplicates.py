@@ -120,14 +120,6 @@ class CollectTests(unittest.TestCase):
             "    size: u32,\n"
             "}\n",
         )
-        types = DUP.collect(min_items=3)
-        self.assertEqual(len(types), 2)
-        a, b = types
-        i1, i2 = a[3], b[3]
-        union = len(i1 | i2)
-        jaccard = len(i1 & i2) / union if union else 0
-        self.assertEqual(jaccard, 1.0)
-
         argv = sys.argv
         sys.argv = ["check-type-duplicates.py", "--min-items", "3"]
         out = io.StringIO()
@@ -137,6 +129,7 @@ class CollectTests(unittest.TestCase):
         finally:
             sys.argv = argv
         report = out.getvalue()
+        self.assertIn("jac=1.00", report)
         self.assertIn("struct alpha::Widget  <->  acme::Gadget", report)
         self.assertIn("1 candidate pair(s) from 2 types", report)
 

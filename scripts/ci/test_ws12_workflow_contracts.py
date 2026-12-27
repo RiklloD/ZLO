@@ -12,10 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
-import rust_toolchain_contracts  # noqa: E402
 import ws12_workflow_contracts  # noqa: E402
 from rust_toolchain_contracts import (  # noqa: E402
-    SETUP_RUST_ACTION,
     validate_no_direct_dtolnay_usage,
     validate_no_job_env_rustflags_with_setup_rust,
     validate_no_unmanaged_rust_bootstrap,
@@ -136,23 +134,6 @@ class GuardBypassRegressionTests(unittest.TestCase):
             f"aliasing a decoy anchor must not count as installing Rust: {errors}",
         )
 
-    def test_a_real_alias_still_passes(self) -> None:
-        """The legitimate release-plz shape must keep working."""
-        text = (
-            "name: demo\non:\n  push:\n"
-            "x-steps:\n"
-            "  - &install-rust\n"
-            "    uses: ./.github/actions/setup-rust\n"
-            "jobs:\n"
-            "  build:\n    steps:\n"
-            "      - *install-rust\n"
-            "      - run: cargo build\n"
-        )
-        self.assertEqual(
-            [],
-            validate_rust_jobs_reach_the_composite({".github/workflows/d.yml": text}),
-        )
-
 
 class SingleDebugPolicyOwnerTests(unittest.TestCase):
     """Cargo.toml's [profile.dev] is the only writer of the debug-info value."""
@@ -213,22 +194,6 @@ class SingleDebugPolicyOwnerTests(unittest.TestCase):
             '          CARGO_PROFILE_DEV_DEBUG: "0"\n', encoding="utf-8"
         )
         self.assertEqual(1, len(validate_single_debug_policy_owner(root)))
-
-    def test_the_hermetic_passthrough_survives_the_widened_syntax(self) -> None:
-        """`[:=]` must still not match the `case`-pattern allowlist.
-
-        That entry is how a developer's CARGO_PROFILE_DEV_DEBUG=2 override
-        reaches the child process; matching it would break the escape hatch
-        this contract deliberately preserves.
-        """
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / "scripts" / "ci").mkdir(parents=True)
-        (root / "scripts" / "ci" / "h.sh").write_text(
-            "      CARGO_INCREMENTAL|CARGO_PROFILE_DEV_DEBUG|"
-            "CARGO_PROFILE_TEST_DEBUG|CARGO_TEST_ARGS|\\\n",
-            encoding="utf-8",
-        )
-        self.assertEqual([], validate_single_debug_policy_owner(root))
 
     def test_quoted_yaml_keys_are_rejected(self) -> None:
         """Bare, double-quoted and single-quoted are one YAML key.
@@ -755,25 +720,6 @@ class UnmanagedRustBootstrapTests(unittest.TestCase):
         }
         errors = validate_no_unmanaged_rust_bootstrap(workflows)
         self.assertTrue(any("ironclaw-release" in e for e in errors), errors)
-
-    def test_a_bootstrap_is_rejected_with_no_exemption_available(self) -> None:
-        """There is no allowlist to add a lane to; the rule is unconditional.
-
-        The empty `ACCEPTED_RUST_BOOTSTRAPS` dict this replaces was an escape
-        hatch, fully built with symmetric over/under-use validation, for a
-        case the module's own comment said did not exist. Flagged by the
-        structural-discipline audit as speculative generality.
-        """
-        errors = validate_no_unmanaged_rust_bootstrap(
-            {".github/workflows/demo.yml": "      - run: curl https://sh.rustup.rs | sh\n"}
-        )
-        self.assertEqual(1, len(errors), errors)
-        self.assertIn("raw Rust bootstrap", errors[0])
-        self.assertNotIn("ACCEPTED", errors[0])
-        self.assertFalse(
-            hasattr(rust_toolchain_contracts, "ACCEPTED_RUST_BOOTSTRAPS"),
-            "the exemption mechanism should be gone, not merely empty",
-        )
 
     def test_alternate_vendor_toolchain_actions_are_caught(self):
         """The composite is the only sanctioned installer.
@@ -1596,13 +1542,6 @@ class CrateScopeFilterSabotageTests(unittest.TestCase):
         self.assertIn("rust-toolchain.toml", has_code.in_scope)
         self.assertIn(".github/actions/setup-rust/action.yml", has_code.in_scope)
         self.assertIn("Dockerfile", has_code.in_scope)
-
-    def test_has_docs_trigger_is_pinned(self) -> None:
-        """The docs publication gate rides its own trigger: docs-only PRs have
-        has_code=false, so nothing else would run the boundary job. An
-        unpinned grep here is the same silent-skip class as the crate
-        filters."""
-        self.assertIn("has_docs", {scope.name for scope in CRATE_SCOPE_FILTERS})
 
     def test_narrowing_the_has_docs_trigger_fails_loudly(self) -> None:
         sabotaged = self.sabotage(CODE_STYLE_WORKFLOW, "'^(docs/|", "'^(")

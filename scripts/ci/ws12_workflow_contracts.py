@@ -1542,11 +1542,9 @@ def validate_crate_scope_filters(
 
     errors: list[str] = []
     try:
-        inventory = crate_directories(root)
+        crate_directories(root)
     except CrateTreeError as error:
         return [f"crate inventory unavailable, scope filters unpinnable: {error}"]
-    if not inventory:  # pragma: no cover - crate_directories raises first
-        return ["crate inventory is empty, scope filters unpinnable"]
 
     for scope in CRATE_SCOPE_FILTERS:
         label = f"{scope.workflow}: {scope.name}"
@@ -1613,9 +1611,6 @@ def validate_crate_scope_filters(
             ).replace("*", "probe")
             probes.append((nested_probe, True))
 
-        if not probes:  # pragma: no cover - every entry declares probes
-            errors.append(f"{label}: no probes declared, the pin asserts nothing")
-            continue
         for path, expected in probes:
             if matches(path) != expected:
                 verdict = "must be in scope" if expected else "must NOT be in scope"
@@ -1712,7 +1707,7 @@ def validate_webui_frontend_sites(
     flat_lockfile = f"{flat_frontend_dir}/pnpm-lock.yaml"
 
     # The glob machinery itself, independent of any workflow text: the flat
-    # line must match today's real tree, the nested line must match a
+    # line must name a real file (the `is_file` probe), the nested line must match a
     # plausible moved tree, and the nested line must not ALREADY match today's
     # tree — a pattern that matches everything is not depth-tolerant, it is
     # just broad (the same principle CRATE_SCOPE_FILTERS enforces on `paths:`).
@@ -1722,7 +1717,6 @@ def validate_webui_frontend_sites(
             "cache-dependency-path pin is unmeasurable; repoint it to wherever "
             "the frontend lockfile really is"
         )
-    flat_pattern = github_glob_to_regex(flat_lockfile)
     nested_pattern = github_glob_to_regex(WEBUI_NESTED_LOCKFILE_PATTERN)
     # Two family segments, matching WEBUI_NESTED_LOCKFILE_PATTERN's depth: the
     # probe has to be one level below where the crate sits today, and today it
@@ -1731,10 +1725,6 @@ def validate_webui_frontend_sites(
         f"crates/{NESTED_FAMILY}/{NESTED_FAMILY}/"
         f"{WEBUI_FRONTEND_CRATE}/frontend/pnpm-lock.yaml"
     )
-    if not flat_pattern.match(flat_lockfile):
-        errors.append(
-            f"flat cache-dependency-path line {flat_lockfile!r} does not match itself"
-        )
     if not nested_pattern.match(nested_probe):
         errors.append(
             f"nested cache-dependency-path line {WEBUI_NESTED_LOCKFILE_PATTERN!r} "

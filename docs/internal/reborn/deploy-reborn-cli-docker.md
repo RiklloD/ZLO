@@ -40,9 +40,10 @@ NEARAI_BASE_URL=https://cloud-api.near.ai
 NEARAI_API_KEY=<nearai-api-key>
 ```
 
-The bundled Docker config selects NearAI in `[llm.default]`; set
-`NEARAI_API_KEY` for that provider. To change provider or model, mount a custom
-config and point `IRONCLAW_REBORN_DEFAULT_CONFIG` at it for the first start.
+The bundled Docker configs ship no `[llm.default]` slot, so the LLM environment
+variables pick the provider; set `NEARAI_API_KEY` for NearAI. To pin a provider
+or model in the config, mount a custom one and point
+`IRONCLAW_REBORN_DEFAULT_CONFIG` at it for the first start.
 
 Google product-auth setup:
 

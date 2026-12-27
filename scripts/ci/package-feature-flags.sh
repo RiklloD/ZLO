@@ -8,33 +8,6 @@ fi
 
 package="$1"
 
-# Default flags for closure crates without an explicit recipe above: opt into
-# `default` when the crate declares it. Crates with no matching features build
-# bare; database backends compile unconditionally.
-fallback_feature_flags() {
-  local metadata
-  metadata="$(cargo metadata --no-deps --format-version 1)"
-
-  local feature_list
-  feature_list="$(
-    jq -r --arg package "${package}" '
-      .packages[]
-      | select(.name == $package)
-      | .features
-      | keys[]
-    ' <<< "${metadata}"
-  )"
-
-  local features=()
-  if printf '%s\n' "${feature_list}" | grep -Fxq "default"; then
-    features+=("default")
-  fi
-  if [ "${#features[@]}" -gt 0 ]; then
-    local IFS=,
-    printf '%s\n' "--features ${features[*]}"
-  fi
-}
-
 case "${package}" in
   ironclaw_assistant)
     printf '%s\n' "--features test-support"
@@ -45,10 +18,6 @@ case "${package}" in
     # by every other CI lane (memory-mem0 is in no default set). Database
     # backends compile unconditionally now, so no libsql feature is selected.
     printf '%s\n' "--features test-support,memory-mem0"
-    ;;
-  ironclaw_turn_runner)
-    ;;
-  ironclaw_event_store)
     ;;
   ironclaw_hooks)
     # The durable libSQL/Postgres backends + parity matrix folded into this
@@ -66,18 +35,5 @@ case "${package}" in
     # cfg(test) is false there; the deterministic test-mode behavior they assert
     # is gated behind `feature = "test-support"`.
     printf '%s\n' "--features test-support"
-    ;;
-  ironclaw_openai_compat)
-    ;;
-  ironclaw_architecture_tests | \
-  ironclaw_config | \
-  ironclaw_identity | \
-  ironclaw_trace_commons | \
-  ironclaw_telegram_extension)
-    # Already on the allowlist with no feature flags; keep them flag-free now
-    # that the default branch derives fallback features for closure crates.
-    ;;
-  *)
-    fallback_feature_flags
     ;;
 esac

@@ -693,17 +693,6 @@ printf 'PASS bash and python discovery floors agree (%s)\n' "${python_floor}"
 # `sanctioned_paths_all_match_real_files` in reborn_retired_taxonomy.rs: an
 # exemption may not outlive the code it exempts.
 #
-# KNOWN-DEAD, shrink-only. Both predate WS6 and both match nothing today, so
-# neither is load-bearing. They are listed rather than repointed because
-# repointing changes which tests a change to those crates selects, which is a
-# behaviour change and not this PR's business:
-#   * crates/ironclaw_extension_support/ -- crate lives at
-#     crates/extensions/ironclaw_extension_support (already matched elsewhere
-#     by the `*/ironclaw_extension_support` arm).
-#   * crates/ironclaw_oauth/ -- no such crate anywhere in the tree.
-known_dead_patterns="crates/ironclaw_extension_support/
-crates/ironclaw_oauth/"
-
 # The arms are keyed to the NORMALIZED spelling `crates/<crate>/<rest>`, which
 # is a crate IDENTITY, not a path on disk — `normalize_crate_path` rewrites a
 # real `crates/<family>/<crate>/<rest>` onto it. So "does this arm name
@@ -715,9 +704,6 @@ crates/ironclaw_oauth/"
 dead_found=0
 while IFS= read -r pattern; do
   [ -n "${pattern}" ] || continue
-  case "${known_dead_patterns}" in
-    *"${pattern}"*) continue ;;
-  esac
   crate_name="${pattern#crates/}"
   crate_name="${crate_name%/}"
   if ! python3 "${script_dir}/lib/crate_tree.py" --directory "${crate_name}" \

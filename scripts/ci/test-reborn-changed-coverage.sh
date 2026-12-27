@@ -1115,20 +1115,6 @@ case "\${url}" in
 esac
 EOF
 chmod +x "${fake_gh}/gh"
-cat >"${work}/base.lcov" <<EOF
-SF:${case_root}/${pre_path}
-DA:2,0
-DA:5,1
-LF:2
-LH:1
-end_of_record
-EOF
-python3 - "${work}" <<'PY'
-import pathlib, sys, zipfile
-work = pathlib.Path(sys.argv[1])
-with zipfile.ZipFile(work / "gh-artifact.zip", "w") as archive:
-    archive.write(work / "base.lcov", "reborn-integration-merged.lcov")
-PY
 printf '%s\n' '{"workflow_runs": [{"id": 4242, "event": "merge_group", "status": "completed"}]}' \
   >"${work}/gh-runs.json"
 printf '%s\n' '{"artifacts": [{"id": 77, "name": "reborn-integration-coverage-merged", "expired": false}]}' \

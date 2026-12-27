@@ -363,11 +363,6 @@ if echo "$PROD_DIFF" | grep -nE '^\+' \
         | head -5 | sed 's/^/    /'
 fi
 
-# (Checks 7–9 — the v1 gateway DISPATCH / CREDNAME / SSE-PROJECTION checks,
-#  all keyed on the deleted `src/channels/web/` tree — were removed under
-#  Tier B. The Reborn equivalents are enforced in the product/composition
-#  crates and by `cargo test -p ironclaw_architecture_tests`.)
-
 # 10. Dead/speculative public API: newly-added `pub fn`/`pub type`/`pub struct`/
 #     `pub enum`/`pub trait` whose identifier appears exactly once in the whole
 #     repo — i.e. only the definition, no callers/uses. This is the "Theme 1"
@@ -563,9 +558,6 @@ if [ -n "$LARGE_FILE_HITS" ]; then
     warn "ARCH-SPRAWL" "Adding to a .rs file over 1,500 lines requires '// arch-exempt: large_file, <reason>, plan #NNNN' or a decomposition follow-up."
     printf '%s' "$LARGE_FILE_HITS" | head -5
 fi
-
-# (Check 12 — the unscoped-`sse.broadcast(...)` multi-tenant leak check keyed
-#  on the deleted v1 gateway SSE manager — was removed under Tier B.)
 
 if [ "$WARNINGS" -gt 0 ]; then
     echo ""

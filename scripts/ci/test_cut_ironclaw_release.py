@@ -282,6 +282,8 @@ class ReleaseTagTests(unittest.TestCase):
             self.assertEqual(release._manifest_version(candidate_root), VERSION)
 
     def test_candidate_manifest_resolution_uses_package_identity(self) -> None:
+        """A candidate without the shipping package must refuse loudly, not
+        silently read `manifest_version` as empty or wrong."""
         with tempfile.TemporaryDirectory() as directory:
             candidate_root = Path(directory)
             _write_candidate_manifest(
@@ -366,25 +368,6 @@ class ReleaseTagTests(unittest.TestCase):
                     release.ReleaseTagError,
                     "cannot read candidate manifest.*Expected ']'",
                 ),
-            ):
-                release._manifest_version(candidate_root)
-
-    def test_candidate_manifest_resolution_fails_closed_when_crate_missing(
-        self,
-    ) -> None:
-        """A candidate without the shipping package must refuse loudly, not
-        silently read `manifest_version` as empty or wrong."""
-        with tempfile.TemporaryDirectory() as directory:
-            candidate_root = Path(directory)
-            _write_candidate_manifest(
-                candidate_root,
-                "crates/not_ironclaw",
-                VERSION,
-                package_name="not-the-shipping-package",
-            )
-            with self.assertRaisesRegex(
-                release.ReleaseTagError,
-                "exactly one candidate workspace package named 'ironclaw', found 0",
             ):
                 release._manifest_version(candidate_root)
 

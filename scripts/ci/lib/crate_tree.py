@@ -30,27 +30,16 @@ Separate workspace roots are not crates of this workspace. A `Cargo.toml` that
 declares its own `[workspace]` table is by construction the root of a
 *different* workspace: `cargo build` here never compiles it, `cargo metadata`
 never lists it, and no test run of this workspace can cover a line inside it.
-Those manifests are pruned from the inventory; paths under them are reported by
-`nested_workspace_root()` instead, so a caller can tell "excluded by
-construction" apart from "the tree and the inventory disagree".
+Those manifests are pruned from the inventory; `workspace_root_directories()`
+lists them instead, so a caller can tell "excluded by construction" apart from
+"the tree and the inventory disagree".
 
-Why the rule had to be stated rather than inherited (WS2 package colocation).
-The six `wasm-src/` guest components used to sit under
-`crates/ironclaw_first_party_extensions/`, so outermost-wins attributed them to
-the enclosing crate and they never surfaced. Once packages moved to
-`crates/extensions/packages/<ext>/` — where a data-only package deliberately has
-no `Cargo.toml` of its own — five of them became the outermost manifest on their
-path and were silently promoted to first-class crates, which put ~12k lines of
-workspace-excluded, uncoverable guest code into the changed-coverage and
-composition-budget denominators. The `[workspace]` marker is exactly what those
-directories had in common with the silk decoder (also `exclude`d from the root
-workspace, also never built here), so one rule covered both; the silk-decoder
-half was a latent-bug fix that arrived with it. WS7 then moved that helper out
-of `crates/` entirely (`tools/ironclaw_silk_decoder`, PROPOSAL §5 / §12.13
-D-O), so it is now excluded by *scope* rather than by the `[workspace]` rule
-and the guest components are the rule's remaining members. The rule stays: it
-is what keeps a future `[workspace]`-rooted directory under `crates/` out of
-the denominators.
+Why the rule is stated rather than inherited from outermost-wins. A data-only
+package under `crates/extensions/packages/<ext>/` deliberately has no
+`Cargo.toml` of its own, so its `wasm-src/` guest is the outermost manifest on
+its path. Without the rule each such guest is promoted to a first-class crate,
+which puts workspace-excluded, uncoverable guest code into the changed-coverage
+and composition-budget denominators.
 
 Usage:
     python3 scripts/ci/lib/crate_tree.py [repo_root]
@@ -208,8 +197,8 @@ def owning_crate_directory(
     `crates/` at all). Callers that classify production sources must treat the
     first case as an error rather than as "not production" — that fall-through
     is the WS10 silent-dark failure mode
-    (docs/internal/reborn/target-architecture/CHECKLIST.md) — *unless*
-    `nested_workspace_root()` claims the path, which is the sanctioned
+    (docs/internal/reborn/target-architecture/CHECKLIST.md), *unless* the path
+    is under one of `workspace_root_directories()`, which is the sanctioned
     "excluded by construction" answer.
     """
 
@@ -224,9 +213,7 @@ def workspace_root_directories(repo_root: str | pathlib.Path = ".") -> list[str]
     """Directories under `crates/` that are roots of a *separate* workspace.
 
     These are excluded from `crate_directories()` on purpose (see the module
-    docstring). Today: the six `crates/extensions/packages/*/wasm-src` guest
-    components. (The silk decoder was the seventh until WS7 moved it to
-    `tools/`, where it is out of this walk's scope entirely.)
+    docstring). Today: the `crates/extensions/packages/*/wasm-src` guests.
     """
 
     root = pathlib.Path(repo_root)
@@ -247,48 +234,7 @@ def workspace_root_directories(repo_root: str | pathlib.Path = ".") -> list[str]
     return sorted(roots)
 
 
-def nested_workspace_root(
-    path: str, repo_root: str | pathlib.Path = "."
-) -> str | None:
-    """Return the separate-workspace root containing ``path``, else ``None``.
-
-    A path this claims is excluded from the workspace *by construction* — it is
-    never compiled here and no line in it can be covered — which is a different
-    answer from "the inventory and the tree disagree". Callers that fail closed
-    on unattributable `crates/` paths consult this first.
-    """
-
-    normalized = pathlib.PurePosixPath(path).as_posix()
-    for directory in _workspace_roots_cached(repo_root):
-        if normalized.startswith(f"{directory}/"):
-            return directory
-    return None
-
-
-def crate_source_relative(
-    path: str, repo_root: str | pathlib.Path = "."
-) -> tuple[str, str] | None:
-    """Split ``path`` into ``(crate_directory, in-crate remainder)``, else ``None``."""
-
-    owner = owning_crate_directory(path, repo_root)
-    if owner is None:
-        return None
-    return owner, pathlib.PurePosixPath(path).as_posix()[len(owner) + 1 :]
-
-
 _INVENTORY_CACHE: dict[str, list[str]] = {}
-_WORKSPACE_ROOT_CACHE: dict[str, list[str]] = {}
-
-
-def _workspace_roots_cached(repo_root: str | pathlib.Path = ".") -> list[str]:
-    """`workspace_root_directories()` memoized per resolved root."""
-
-    key = str(pathlib.Path(repo_root).resolve())
-    cached = _WORKSPACE_ROOT_CACHE.get(key)
-    if cached is None:
-        cached = sorted(workspace_root_directories(repo_root), key=len)
-        _WORKSPACE_ROOT_CACHE[key] = cached
-    return cached
 
 
 def _crate_directories_cached(repo_root: str | pathlib.Path = ".") -> list[str]:
@@ -321,7 +267,6 @@ def reset_inventory_cache() -> None:
     """
 
     _INVENTORY_CACHE.clear()
-    _WORKSPACE_ROOT_CACHE.clear()
 
 
 def main() -> int:

@@ -190,12 +190,6 @@ if $WIT_TOOL_CHANGED || $WIT_CHANNEL_CHANGED; then
     echo "  WARNING: WIT interface changed. Rebuild the first-party WASM guests (./scripts/build-wasm-extensions.sh) and bump their package versions for compatibility."
 fi
 
-# The v1 tools-src/ / channels-src/ -> registry/*.json version-bump checks were
-# removed with registry/: neither source tree has existed since the legacy
-# extension sources were retired (#6594), so both loops matched nothing. The
-# first-party packages' committed `.wasm` freshness is gated separately by
-# scripts/ci/check-wasm-artifact-freshness.py.
-
 # --- Summary ------------------------------------------------------------------
 
 echo ""

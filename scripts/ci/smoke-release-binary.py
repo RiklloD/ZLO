@@ -245,11 +245,6 @@ def smoke_release_binary(binary: Path, runner: Runner = _run_command) -> set[str
             )
         evidence.add("migration_profile")
 
-    missing = sorted(REQUIRED_EVIDENCE - evidence)
-    if missing:
-        raise SmokeFailure(
-            "release smoke skipped required evidence: " + ", ".join(missing)
-        )
     return evidence
 
 

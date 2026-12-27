@@ -64,7 +64,6 @@ jq -c -n --argjson packages "${packages_json}" '
       ironclaw_extension_support: "wasm-sandbox",
       ironclaw_wasm: "wasm-sandbox",
       ironclaw_wasm_limiter: "wasm-sandbox",
-      ironclaw_wasm_sandbox_core: "wasm-sandbox",
 
       ironclaw_filesystem: "llm-mcp",
       ironclaw_llm: "llm-mcp",
@@ -95,7 +94,6 @@ jq -c -n --argjson packages "${packages_json}" '
       ironclaw_memory_native: "memory-skills",
       ironclaw_memory_mem0: "memory-skills",
       ironclaw_observability: "memory-skills",
-      ironclaw_skill_learning: "memory-skills",
       ironclaw_skills: "memory-skills",
 
       ironclaw_host_ingress: "channel-adapters",
