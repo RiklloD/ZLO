@@ -1,7 +1,7 @@
 # ZLO desktop in Blood
 
 This folder is ZLO's desktop app, written in Blood: what `bundle.sh` (macOS),
-`install-linux.sh` and `zlo update` build and install. It took over from the
+`install-linux.sh`, `build-windows.ps1` and `zlo update` build and install. It took over from the
 app in Rust with Rune, which is no longer in the repository (its last commit
 as the official app is `7c5f9287b`) and which these documents call "the Rune
 app". Everything that app did in Mission Control was carried over, wording and look included; where the two differ on purpose,
@@ -35,7 +35,7 @@ repository root.
 |---|---|---|---|
 | `client/` | `zlo.client` | The gateway client: discovery, calls, event streams, wire types, the transcript reducer. Nothing about windows. | `http`, `toml`, `std` |
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown. Nothing about ZLO's data. | `ui` |
-| `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI): one window service, `Window`, answered by `host_linux.c` or `host_mac.m`. | `ui` |
+| `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI): one window service, `Window`, answered by `host_linux.c`, `host_mac.m` or `host_win.c`; `Win` holds what only Windows has. | `ui` |
 | `tls/` | `zlo.tls` | `http.Tls` over the system's own TLS library (a small C shim), for computers reached by https. `dev/tls-check` proves what it refuses. | `http` |
 | `speech/` | `zlo.speech` | Apple's speech engines and the push-to-talk key behind a narrow C interface; elsewhere a stand-in that says there is none. Its words for a person are in `app/voice/machine.blood`. | `std` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
@@ -71,7 +71,10 @@ for the whole workspace, so keep the tree loading at all times. Never run
    drop one silently. `blood lint` flags catch-alls that do.
 6. Secrets (tokens, keys, pairing codes) have no `Show` and are never logged.
 7. Files stay under about 800 lines; split by capability.
-8. Comments say what the code cannot: why, a constraint, a source.
+8. Paths have `/` inside the app on every system; Windows' `\` is turned where a path comes in or goes out (`client/paths.blood`).
+   A branch that calls a `@target(os: "windows")` function tests `std.os.target() is .Windows` itself, or the build for another system
+   refuses it.
+9. Comments say what the code cannot: why, a constraint, a source.
 
 ## Client conventions
 

@@ -107,6 +107,15 @@ jobs:
           & "$env:USERPROFILE\.local\blood-0.0.23\bin\blood.exe" build zlo.probe.main -o build/zlo-probe.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python dev/tls-check
+      - name: Test its paths and links
+        shell: pwsh
+        working-directory: tools/ironclaw_blood
+        run: >-
+          & "$env:USERPROFILE\.local\blood-0.0.23\bin\blood.exe" test
+          client/paths_tests.blood
+          client/mention_tests.blood
+          app/chat/links_tests.blood
+          app/link/terminal_tests.blood
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

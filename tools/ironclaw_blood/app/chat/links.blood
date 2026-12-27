@@ -49,7 +49,7 @@ pub fn Known.found(mut k: Known, paths: [(str, bool)]) -> bool {
 pub fn Known.forget(mut k: Known) { k.there.clear(); k.ask.clear(); k.looked.clear() }
 
 pub fn link_paths(text: str, mut k: Known) -> str {
-    if !text.contains("/") { return text.clone() }
+    if !text.contains("/") && !text.contains("\\") { return text.clone() }
     rewrite(text, mut k) ?? text.clone()
 }
 
@@ -177,7 +177,7 @@ pub fn last_part(path: str) -> str {
 
 priv fn push_link(mut out: str, path: str, href: str) {
     out.push("[")
-    for c in last_part(path).chars() {
+    for c in last_part(plain_path(path)).chars() {
         if c == '[' || c == ']' || c == '*' || c == '_' || c == '\\' || c == '`' { out.push("\\") }
         out.push_scalar(c)
     }
