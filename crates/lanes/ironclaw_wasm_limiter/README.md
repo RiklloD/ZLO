@@ -28,7 +28,6 @@ One type, `WasmResourceLimiter`:
   memory against `memory_limit`, max 10 tables, 10 instances, 10 memories
   (component-model internals legitimately create several), table growth capped
   at 10,000 entries.
-- `memory_used()` / `memory_limit()` — usage accessors.
 - `impl wasmtime::ResourceLimiter` — tracks **aggregate** growth across all
   memories (so a multi-memory component cannot multiply its budget), and rolls
   back staged accounting in `memory_grow_failed` when the OS-level grow fails

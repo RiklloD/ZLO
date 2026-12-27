@@ -94,11 +94,6 @@ exclude = [
     # family moves holds exactly the ten family directories (PROPOSAL §5,
     # §12.13 D-O).
     "tools/ironclaw_silk_decoder",
-    # The root `fuzz/` package was deleted in WS8: it declared
-    # `[dependencies.ironclaw] path = ".."` and fuzzed `ironclaw::safety` /
-    # `ironclaw::tools`, but the root package has had no lib target since the
-    # v1 monolith was removed, so it could not resolve. `ironclaw_safety/fuzz`
-    # is a separate, live fuzz package and stays.
     "crates/substrates/ironclaw_safety/fuzz",
 ]
 
@@ -293,10 +288,6 @@ dist = false
 let_underscore_must_use = "deny"
 
 [dev-dependencies]
-# Common utility crates the Reborn integration tests (`tests/integration/*`,
-# `tests/reborn_*.rs`) reference directly — previously satisfied via the now-
-# deleted v1 `[dependencies]` block, since regular deps were visible to test
-# binaries too.
 tokio = { workspace = true, features = ["full"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -394,11 +385,6 @@ ironclaw_turn_runner = { path = "crates/loop/ironclaw_turn_runner", version = "0
 # `ironclaw_webui` + `ironclaw_identity` sit on the int-tier coverage
 # lane (identity_resolution_smoke / webui_v2_product_api); they compile into
 # every int-tier build, behaviorally inert for suites that never call them.
-# W5-SLACK-PAIR: the Slack host surface grows the lcov denominator by ~42k
-# lines of slack_*.rs modules (previously invisible, not 0%) and unlocks
-# composing them in int-tier tests. All 17 of those modules are recompiled
-# into every int-tier test binary — a real, one-time build-time cost for the
-# lane, behaviorally inert for suites that never reference Slack types.
 ironclaw_composition = { path = "crates/app/ironclaw_composition", version = "0.1.0", features = ["test-support"] }
 ironclaw_loop_host = { path = "crates/loop/ironclaw_loop_host", features = ["test-support"] }
 # Direct dev-dep: composition deliberately does NOT re-export the bare
@@ -453,10 +439,6 @@ ironclaw_trust = { path = "crates/kernel/ironclaw_trust", version = "0.1.0" }
 ironclaw_wasm = { path = "crates/lanes/ironclaw_wasm", version = "0.1.0" }
 # Reusable before/after database probe used by dedicated measured workloads.
 ironclaw_stress = { path = "tools/ironclaw_stress", version = "0.1.0" }
-# `ironclaw_outbound/test-support` provides the in-memory-backed
-# `OutboundStateStore` the triggered-delivery outcome-seam int-tier
-# proof injects (asserting a real `TriggeredRunDeliveryDriver`'s recorded
-# outcome via the same public store trait the composition factory accepts).
 # Named `#[case]` parametrization for the storage-backend matrix tests (slice 3).
 rstest = "0.23"
 
@@ -585,10 +567,6 @@ opt-level = 1
 codegen-units = 256
 incremental = true
 lto = false
-# Already cargo's built-in default (debug info is off by default in
-# release); made explicit because ironclaw-stress.yml restated it three
-# times as CARGO_PROFILE_RELEASE_DEBUG=0 workflow/job env — this line makes
-# those deletable no-ops too (Task 9).
 debug = 0
 strip = true          # Remove debug symbols from release binaries
 

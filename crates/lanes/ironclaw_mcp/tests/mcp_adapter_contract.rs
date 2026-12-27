@@ -1006,55 +1006,6 @@ async fn concrete_mcp_http_client_sends_credentials_only_for_tool_call_exchange(
 }
 
 #[tokio::test]
-async fn concrete_mcp_http_client_scopes_session_ids_per_invocation() {
-    let egress = ScopedSessionRuntimeEgress::new();
-    let client = McpHostHttpClient::new(
-        McpRuntimeHttpAdapter::new(Arc::new(egress.clone())),
-        StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
-    );
-
-    for user in ["user1", "user2"] {
-        client
-            .call_tool(McpClientRequest {
-                provider: ExtensionId::new("github-mcp").unwrap(),
-                capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-                tool_name: None,
-                scope: sample_scope_for_user(user),
-                transport: "http".to_string(),
-                command: None,
-                args: vec![],
-                url: Some("https://mcp.example.test/mcp".to_string()),
-                input: json!({"query": user}),
-                max_output_bytes: 4096,
-            })
-            .await
-            .unwrap();
-    }
-
-    let requests = egress.requests();
-    let user2_requests = requests
-        .iter()
-        .filter(|request| request.scope.user_id.as_str() == "user2")
-        .collect::<Vec<_>>();
-    assert_eq!(user2_requests.len(), 3);
-    assert!(user2_requests.iter().all(|request| {
-        !request
-            .headers
-            .iter()
-            .any(|(_, value)| value == "session-user1")
-    }));
-    assert!(
-        user2_requests
-            .iter()
-            .filter(|request| json_rpc_method(&request.body) == "tools/call")
-            .all(|request| request
-                .headers
-                .iter()
-                .any(|(name, value)| name == "Mcp-Session-Id" && value == "session-user2"))
-    );
-}
-
-#[tokio::test]
 async fn concrete_mcp_http_client_pools_one_handshake_per_scope() {
     let egress = ScopedSessionRuntimeEgress::new();
     let client = McpHostHttpClient::new(

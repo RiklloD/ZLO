@@ -160,14 +160,6 @@ pub(crate) fn engine_source(
         "" | "1" | "true" | "yes" | "on" => {}
         other => return Err(invalid(format!("COMPUTER_USE_ENABLED={other}"))),
     }
-    // The old binary override is no longer read (an engine is a package
-    // now, `COMPUTER_USE_ENGINE_DIR`); an install that still sets it starts
-    // as usual and takes its engine from the plugin.
-    if lookup("COMPUTER_USE_BINARY").is_some_and(|raw| !raw.trim().is_empty()) {
-        tracing::debug!(
-            "COMPUTER_USE_BINARY is no longer read; set COMPUTER_USE_ENGINE_DIR to an engine package folder"
-        );
-    }
     let named = lookup("COMPUTER_USE_ENGINE_DIR").filter(|raw| !raw.trim().is_empty());
     if let Some(raw) = named {
         let dir = PathBuf::from(raw.trim());

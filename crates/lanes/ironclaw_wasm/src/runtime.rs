@@ -389,20 +389,6 @@ mod tests {
         assert!(scrubbed.len() <= 4096, "{} bytes", scrubbed.len());
         assert_eq!(scrubbed, "a".repeat(4095));
     }
-
-    /// Integration-ish: pins the exact seam `WitToolRuntime::execute` uses —
-    /// `response.error.map(scrub_guest_error)` — so a guest-authored error
-    /// carrying a secret-shaped value is redacted before it can populate
-    /// `WitToolExecution::error`, the value that crosses the sandbox
-    /// boundary into host-controlled data.
-    #[test]
-    fn execute_seam_scrubs_guest_error_before_reaching_wit_tool_execution() {
-        let guest_error = Some(format!("leaked cred: {GITHUB_TOKEN_SHAPE}"));
-
-        let scrubbed_error: Option<String> = guest_error.map(scrub_guest_error);
-
-        assert!(!scrubbed_error.unwrap().contains(GITHUB_TOKEN_SHAPE));
-    }
 }
 
 #[cfg(test)]

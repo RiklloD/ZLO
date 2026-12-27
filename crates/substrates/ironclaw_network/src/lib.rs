@@ -22,8 +22,7 @@ pub use download::{HttpsDownloadError, https_download};
 pub use egress::{NetworkHttpEgress, NetworkHttpTransport, PolicyNetworkHttpEgress};
 pub use error::NetworkHttpError;
 pub use policy::{
-    NetworkPolicyError, StaticNetworkPolicyEnforcer, parse_egress_limit, parse_host_pattern,
-    target_matches_pattern,
+    NetworkPolicyError, StaticNetworkPolicyEnforcer, parse_host_pattern, target_matches_pattern,
 };
 pub use resolver::NetworkResolver;
 #[cfg(any(debug_assertions, feature = "test-support"))]
@@ -37,6 +36,6 @@ pub use types::{
     NetworkTransportRequest, NetworkUsage,
 };
 pub use url_target::{
-    NetworkTargetUrlError, is_path_segment_credential_material, is_rfc3986_unreserved_segment,
-    network_target_for_url, percent_decode_url_component_lossy,
+    NetworkTargetUrlError, is_rfc3986_unreserved_segment, network_target_for_url,
+    percent_decode_url_component_lossy,
 };

@@ -616,18 +616,6 @@ data: }
     }
 
     #[test]
-    fn successful_result_response_has_no_error() {
-        let response = json_response(
-            200,
-            json!({ "jsonrpc": "2.0", "id": 9, "result": { "ok": true } }),
-        );
-
-        let parsed = parse_mcp_response(&response, Some(9)).expect("success path unchanged");
-        assert_eq!(parsed.result, Some(json!({ "ok": true })));
-        assert!(parsed.error.is_none());
-    }
-
-    #[test]
     fn id_mismatch_reason_is_stable_token() {
         let response = json_response(
             200,

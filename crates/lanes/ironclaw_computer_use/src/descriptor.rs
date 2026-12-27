@@ -23,7 +23,7 @@ pub(crate) const DEFAULT_ENGINE: &str = "open-computer-use";
 /// One platform's package.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EngineAsset {
+pub(crate) struct EngineAsset {
     /// An `https` URL.
     pub url: String,
     /// Lowercase hex SHA-256 of the file.
@@ -33,7 +33,7 @@ pub struct EngineAsset {
 /// One engine on offer.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EngineDescriptor {
+pub(crate) struct EngineDescriptor {
     pub engine: EngineId,
     pub name: String,
     pub summary: String,
@@ -56,7 +56,7 @@ pub struct EngineDescriptor {
 
 impl EngineDescriptor {
     /// The package for `platform`, if the engine ships one.
-    pub fn asset(&self, platform: Option<EnginePlatform>) -> Option<&EngineAsset> {
+    pub(crate) fn asset(&self, platform: Option<EnginePlatform>) -> Option<&EngineAsset> {
         self.assets.get(&platform?)
     }
 
@@ -93,7 +93,7 @@ impl EngineDescriptor {
 
 /// Every engine on offer. A descriptor that does not parse is left out and
 /// logged; the crate tests rule that out for the shipped files.
-pub fn engine_descriptors() -> &'static [EngineDescriptor] {
+pub(crate) fn engine_descriptors() -> &'static [EngineDescriptor] {
     static ALL: OnceLock<Vec<EngineDescriptor>> = OnceLock::new();
     ALL.get_or_init(|| parse_all(DESCRIPTORS))
 }
@@ -117,12 +117,6 @@ fn parse_all(sources: &[&str]) -> Vec<EngineDescriptor> {
     all
 }
 
-pub fn engine_descriptor(engine: &EngineId) -> Option<&'static EngineDescriptor> {
-    engine_descriptors()
-        .iter()
-        .find(|descriptor| descriptor.engine == *engine)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,7 +125,7 @@ mod tests {
     fn shipped_descriptors_parse_and_are_unique() {
         assert_eq!(engine_descriptors().len(), DESCRIPTORS.len());
         let default = EngineId::new(DEFAULT_ENGINE).unwrap();
-        assert!(engine_descriptor(&default).is_some());
+        assert!(engine_descriptors().iter().any(|d| d.engine == default));
     }
 
     /// Every shipped engine is installable on the platforms ZLO ships

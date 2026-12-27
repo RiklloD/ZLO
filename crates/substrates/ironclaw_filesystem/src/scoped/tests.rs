@@ -799,36 +799,31 @@ impl RootFilesystem for TxnStubBackend {
     }
 
     async fn begin(&self, _path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
-        Ok(Box::new(StubTxn::default()))
+        Ok(Box::new(StubTxn))
     }
 }
 
-#[derive(Default)]
-struct StubTxn {
-    seen_put: Option<VirtualPath>,
-    seen_get: Option<VirtualPath>,
-    seen_delete: Option<VirtualPath>,
-}
+struct StubTxn;
 
 #[async_trait]
 impl StorageTxn for StubTxn {
     async fn put(
         &mut self,
-        path: &VirtualPath,
+        _path: &VirtualPath,
         _entry: Entry,
         _cas: CasExpectation,
     ) -> Result<RecordVersion, FilesystemError> {
-        self.seen_put = Some(path.clone());
         Ok(RecordVersion::from_backend(1))
     }
 
-    async fn get(&mut self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.seen_get = Some(path.clone());
+    async fn get(
+        &mut self,
+        _path: &VirtualPath,
+    ) -> Result<Option<VersionedEntry>, FilesystemError> {
         Ok(None)
     }
 
-    async fn delete(&mut self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.seen_delete = Some(path.clone());
+    async fn delete(&mut self, _path: &VirtualPath) -> Result<(), FilesystemError> {
         Ok(())
     }
 

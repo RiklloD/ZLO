@@ -6,7 +6,11 @@ use std::{
 };
 
 use super::{
-    ca::SandboxCertificateAuthority, registry, user_key::RebornSandboxUserKey, worker_spec,
+    ca::SandboxCertificateAuthority,
+    registry,
+    user_container::{docker_status, remove_user_container},
+    user_key::RebornSandboxUserKey,
+    worker_spec,
 };
 use bollard::{
     Docker,
@@ -360,7 +364,7 @@ impl ManagedEgressRuntime {
                 create_bridge_network(docker, &network_name, network_labels, true).await?;
             }
             ManagedNetworkStatus::Incompatible => {
-                remove_user_container_if_present(docker, &key.container_name()).await?;
+                remove_user_container(docker, &key.container_name()).await?;
                 self.preserve_proxy_audit(docker, &proxy_name, &proxy_name)
                     .await?;
                 remove_proxy_if_present(docker, &proxy_name).await?;
@@ -431,7 +435,7 @@ impl ManagedEgressRuntime {
                 .await?
             }
             Some(_) => {
-                remove_user_container_if_present(docker, &key.container_name()).await?;
+                remove_user_container(docker, &key.container_name()).await?;
                 self.preserve_proxy_audit(docker, &proxy_name, &proxy_name)
                     .await?;
                 remove_proxy_if_present(docker, &proxy_name).await?;
@@ -1350,28 +1354,6 @@ async fn remove_proxy_if_present(docker: &Docker, name: &str) -> Result<(), Runt
     }
 }
 
-async fn remove_user_container_if_present(
-    docker: &Docker,
-    name: &str,
-) -> Result<(), RuntimeProcessError> {
-    match docker
-        .remove_container(
-            name,
-            Some(RemoveContainerOptions {
-                force: true,
-                ..Default::default()
-            }),
-        )
-        .await
-    {
-        Ok(()) => Ok(()),
-        Err(error) if docker_status(&error) == Some(404) => Ok(()),
-        Err(error) => Err(RuntimeProcessError::ExecutionFailed(format!(
-            "sandbox user container removal for egress recycle failed: {error}"
-        ))),
-    }
-}
-
 async fn disconnect_container_if_attached(
     docker: &Docker,
     network_name: &str,
@@ -1750,13 +1732,6 @@ fn proxy_config_error(error: serde_yaml::Error) -> RuntimeProcessError {
     RuntimeProcessError::ExecutionFailed(format!("sandbox proxy config rendering failed: {error}"))
 }
 
-fn docker_status(error: &bollard::errors::Error) -> Option<u16> {
-    match error {
-        bollard::errors::Error::DockerResponseServerError { status_code, .. } => Some(*status_code),
-        _ => None,
-    }
-}
-
 fn docker_readonly_bind(
     host_path: &std::path::Path,
     container_path: &str,
@@ -2132,28 +2107,6 @@ mod tests {
             ],
             deny_private_ip_ranges: true,
             max_egress_bytes: None,
-        }
-    }
-
-    fn test_runtime(material_root: PathBuf) -> ManagedEgressRuntime {
-        ManagedEgressRuntime {
-            proxy_image: "sha256:test-proxy".to_string(),
-            policy: policy(),
-            posture: "test-posture".to_string(),
-            ca: Arc::new(SandboxCertificateAuthority::generate().unwrap()),
-            material_root,
-            upstream_gate: tokio::sync::Mutex::new(()),
-        }
-    }
-
-    fn test_bundle(material_root: &std::path::Path) -> ManagedEgressBundle {
-        ManagedEgressBundle {
-            network_name: "test-network".to_string(),
-            proxy_ip: "172.28.10.2".to_string(),
-            proxy_host: "test-proxy".to_string(),
-            posture: "test-posture".to_string(),
-            ca_cert_path: material_root.join("ca.crt"),
-            invocation_id_path: material_root.join("invocation-id"),
         }
     }
 
@@ -2539,8 +2492,9 @@ mod tests {
     #[tokio::test]
     async fn failed_proxy_restart_removes_configured_credential_bundle() {
         let directory = tempfile::tempdir().unwrap();
-        let runtime = test_runtime(directory.path().to_path_buf());
-        let bundle = test_bundle(directory.path());
+        let runtime =
+            ManagedEgressRuntime::test_runtime(policy(), directory.path().to_path_buf()).unwrap();
+        let bundle = ManagedEgressBundle::test_bundle(directory.path());
         let credential = test_credential("icsbx_test_placeholder", "Authorization", "secret");
         write_atomic_material_file(&directory.path().join("proxy.yaml"), b"base")
             .await
@@ -2561,8 +2515,9 @@ mod tests {
     #[tokio::test]
     async fn invalid_credential_replacement_rules_fail_before_material_is_written() {
         let directory = tempfile::tempdir().unwrap();
-        let runtime = test_runtime(directory.path().to_path_buf());
-        let bundle = test_bundle(directory.path());
+        let runtime =
+            ManagedEgressRuntime::test_runtime(policy(), directory.path().to_path_buf()).unwrap();
+        let bundle = ManagedEgressBundle::test_bundle(directory.path());
         let invalid = [
             test_credential("", "Authorization", "secret"),
             test_credential("   ", "Authorization", "secret"),
@@ -2582,8 +2537,9 @@ mod tests {
     #[tokio::test]
     async fn duplicate_credential_placeholders_fail_before_material_is_written() {
         let directory = tempfile::tempdir().unwrap();
-        let runtime = test_runtime(directory.path().to_path_buf());
-        let bundle = test_bundle(directory.path());
+        let runtime =
+            ManagedEgressRuntime::test_runtime(policy(), directory.path().to_path_buf()).unwrap();
+        let bundle = ManagedEgressBundle::test_bundle(directory.path());
         let credentials = [
             test_credential("icsbx_duplicate", "Authorization", "first-secret"),
             test_credential("icsbx_duplicate", "X-Api-Key", "second-secret"),
@@ -2602,8 +2558,9 @@ mod tests {
         const RAW_SECRET_SENTINEL: &str = "raw-secret-sentinel-for-test";
 
         let directory = tempfile::tempdir().unwrap();
-        let runtime = test_runtime(directory.path().to_path_buf());
-        let bundle = test_bundle(directory.path());
+        let runtime =
+            ManagedEgressRuntime::test_runtime(policy(), directory.path().to_path_buf()).unwrap();
+        let bundle = ManagedEgressBundle::test_bundle(directory.path());
         let credential = test_credential(
             "icsbx_test_placeholder",
             "Authorization",

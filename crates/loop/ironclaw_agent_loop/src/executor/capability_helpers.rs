@@ -106,7 +106,7 @@ pub(super) fn pending_approval_resume_candidate(
     surface_version: CapabilitySurfaceVersion,
 ) -> CapabilityCallCandidate {
     CapabilityCallCandidate {
-        activity_id: resume.activity_id_for_resume(),
+        activity_id: resume.activity_id,
         surface_version,
         capability_id: resume.capability_id.clone(),
         input_ref: resume.input_ref.clone(),
@@ -135,11 +135,11 @@ pub(super) async fn pending_auth_resume_candidate(
                     reasoning: replay.reasoning.clone(),
                     signature: replay.signature.clone(),
                 },
-                resume.activity_id_for_resume(),
+                resume.activity_id,
             ))
             .await
             .map_err(capability_host_error)?;
-        if candidate.activity_id != resume.activity_id_for_resume()
+        if candidate.activity_id != resume.activity_id
             || candidate.capability_id != resume.capability_id
             || candidate.effective_capability_ids != resume.effective_capability_ids
         {
@@ -160,7 +160,7 @@ fn pending_auth_resume_staged_input_candidate(
     surface_version: CapabilitySurfaceVersion,
 ) -> CapabilityCallCandidate {
     CapabilityCallCandidate {
-        activity_id: resume.activity_id_for_resume(),
+        activity_id: resume.activity_id,
         surface_version,
         capability_id: resume.capability_id.clone(),
         input_ref: resume.input_ref.clone(),
@@ -662,11 +662,11 @@ pub(super) async fn pending_external_tool_resume_candidate(
                     reasoning: replay.reasoning.clone(),
                     signature: replay.signature.clone(),
                 },
-                resume.activity_id_for_resume(),
+                resume.activity_id,
             ))
             .await
             .map_err(capability_host_error)?;
-        if candidate.activity_id != resume.activity_id_for_resume()
+        if candidate.activity_id != resume.activity_id
             || candidate.capability_id != resume.capability_id
             || candidate.effective_capability_ids != resume.effective_capability_ids
         {
@@ -677,7 +677,7 @@ pub(super) async fn pending_external_tool_resume_candidate(
         return Ok(candidate);
     }
     Ok(CapabilityCallCandidate {
-        activity_id: resume.activity_id_for_resume(),
+        activity_id: resume.activity_id,
         surface_version,
         capability_id: resume.capability_id.clone(),
         input_ref: resume.input_ref.clone(),

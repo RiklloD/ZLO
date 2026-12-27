@@ -34,9 +34,6 @@ pub(super) fn capability_port_error_summary(
     }
 }
 
-/// Model-visible observation for a recoverable capability-stage port `Err`.
-/// Carries the port error's secret-scrubbed `detail` (when present) so the
-/// model can retry or explain instead of guessing from the kind alone.
 fn capability_failure_from_port_error(
     error: &ironclaw_loop_contracts::AgentLoopHostError,
 ) -> CapabilityFailure {
@@ -201,11 +198,6 @@ fn capability_input_issue_from(issue: &ModelInputIssue) -> CapabilityInputIssue 
 
 /// What the model should do about a denial, and whether re-issuing the same
 /// call could ever work.
-///
-/// Denials reached the model with `model_observation: None` — no recovery, no
-/// retry constraint, no repairs — so a denial meaning *authenticate and this
-/// succeeds* was indistinguishable from a permanent block (#6284 item 4).
-/// #6781 made the *reason* specific; this makes the reason **actionable**.
 ///
 /// Exhaustive and wildcard-free: a new [`DenyReason`] cannot compile until its
 /// next move is chosen.

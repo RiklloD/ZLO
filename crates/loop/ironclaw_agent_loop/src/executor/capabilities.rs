@@ -86,7 +86,7 @@ impl ExecutorStage<CapabilityInput> for CapabilityStage {
                     Some(ironclaw_host_api::turn::GateResumeDisposition::Denied { .. })
                 )
             })
-            .map(|pending| pending.activity_id_for_resume());
+            .map(|pending| pending.activity_id);
 
         let mut visible_calls = Vec::new();
         let mut denied_calls = Vec::new();
@@ -207,7 +207,7 @@ impl ExecutorStage<CapabilityInput> for CapabilityStage {
                 Some(ironclaw_host_api::turn::GateResumeDisposition::Denied { .. })
             )
         }) {
-            let denied_activity_id = pending.activity_id_for_resume();
+            let denied_activity_id = pending.activity_id;
             // "No, do X instead": the person's words become the call's
             // result, so the model adapts instead of stopping.
             let feedback = pending
@@ -257,7 +257,7 @@ impl ExecutorStage<CapabilityInput> for CapabilityStage {
                 Some(ironclaw_host_api::turn::GateResumeDisposition::Denied { .. })
             )
         }) {
-            let denied_activity_id = pending.activity_id_for_resume();
+            let denied_activity_id = pending.activity_id;
             state.pending_external_tool_resume = None;
             match self
                 .short_circuit_denied_resume(

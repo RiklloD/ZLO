@@ -3,8 +3,6 @@ use std::time::Duration;
 
 use wasmtime::{Config, Engine};
 
-pub use ironclaw_wasm_limiter::WasmResourceLimiter;
-
 /// Epoch tick interval used as the backup timeout mechanism.
 pub const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -207,39 +205,10 @@ fn spawn_epoch_ticker(
 
 #[cfg(test)]
 mod tests {
-    use ironclaw_wasm_limiter::WasmResourceLimiter;
-    use wasmtime::ResourceLimiter;
-
     impl super::EpochTicker {
         fn ticks(&self) -> u64 {
             self.owner.shared.lock().ticks
         }
-    }
-
-    #[test]
-    fn limiter_tracks_aggregate_growth_across_memories() {
-        let mut limiter = WasmResourceLimiter::new(128 * 1024);
-        assert!(limiter.memory_growing(0, 64 * 1024, None).unwrap());
-        assert!(limiter.memory_growing(0, 64 * 1024, None).unwrap());
-        assert!(!limiter.memory_growing(0, 64 * 1024, None).unwrap());
-    }
-
-    #[test]
-    fn limiter_allows_component_model_internal_resources() {
-        let limiter = WasmResourceLimiter::new(1024);
-        assert_eq!(limiter.instances(), 10);
-        assert_eq!(limiter.tables(), 10);
-        assert_eq!(limiter.memories(), 10);
-    }
-
-    #[test]
-    fn limiter_reexport_preserves_bookkeeping_accessors() {
-        let mut limiter = WasmResourceLimiter::new(128 * 1024);
-        assert_eq!(limiter.memory_limit(), 128 * 1024);
-        assert_eq!(limiter.memory_used(), 0);
-
-        assert!(limiter.memory_growing(0, 32 * 1024, None).unwrap());
-        assert_eq!(limiter.memory_used(), 32 * 1024);
     }
 
     /// Regression: the epoch ticker thread must observe `Weak::upgrade() ==

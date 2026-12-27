@@ -7,7 +7,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use ironclaw_secrets::keychain::{store_master_key, get_master_key, delete_master_key};
+//! use ironclaw_secrets::keychain::{store_master_key, get_master_key};
 //!
 //! // Generate and store a new master key
 //! let key = generate_master_key();
@@ -144,9 +144,7 @@ pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use security_framework::passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
-    };
+    use security_framework::passwords::{get_generic_password, set_generic_password};
 
     use super::*;
 
@@ -176,13 +174,6 @@ mod platform {
             .map_err(|_| SecretError::KeychainError("invalid UTF-8 in keychain".to_string()))?;
 
         hex_to_bytes(&hex_str)
-    }
-
-    /// Delete the master key from the macOS Keychain.
-    pub(super) async fn delete_master_key() -> Result<(), SecretError> {
-        delete_generic_password(SERVICE_NAME, MASTER_KEY_ACCOUNT).map_err(|e| {
-            SecretError::KeychainError(format!("failed to delete from keychain: {}", e))
-        })
     }
 
     /// Check if a master key exists in the keychain.
@@ -281,32 +272,6 @@ mod platform {
         hex_to_bytes(&hex_str)
     }
 
-    /// Delete the master key from the Linux secret service.
-    pub(super) async fn delete_master_key() -> Result<(), SecretError> {
-        let ss = SecretService::connect(EncryptionType::Dh)
-            .await
-            .map_err(|e| {
-                SecretError::KeychainError(format!("failed to connect to secret service: {}", e))
-            })?;
-
-        let items = ss
-            .search_items(
-                [("service", SERVICE_NAME), ("account", MASTER_KEY_ACCOUNT)]
-                    .into_iter()
-                    .collect(),
-            )
-            .await
-            .map_err(|e| SecretError::KeychainError(format!("failed to search: {}", e)))?;
-
-        for item in items.unlocked.iter().chain(items.locked.iter()) {
-            item.delete()
-                .await
-                .map_err(|e| SecretError::KeychainError(format!("failed to delete: {}", e)))?;
-        }
-
-        Ok(())
-    }
-
     /// Check if a master key exists in the secret service.
     pub(super) async fn has_master_key() -> bool {
         let ss = match SecretService::connect(EncryptionType::Dh).await {
@@ -346,12 +311,6 @@ mod platform {
 
     pub(super) async fn get_master_key() -> Result<Vec<u8>, SecretError> {
         Err(SecretError::NotFound("master key".to_string()))
-    }
-
-    pub(super) async fn delete_master_key() -> Result<(), SecretError> {
-        Err(SecretError::KeychainError(
-            "keychain not supported on this platform".to_string(),
-        ))
     }
 
     pub(super) async fn has_master_key() -> bool {
@@ -471,13 +430,6 @@ pub async fn store_master_key(key: &[u8]) -> Result<(), SecretError> {
         return Err(SecretError::KeychainError(SUPPRESSED_MESSAGE.to_string()));
     }
     platform::store_master_key(key).await
-}
-
-pub async fn delete_master_key() -> Result<(), SecretError> {
-    if os_keychain_suppressed() {
-        return Err(SecretError::KeychainError(SUPPRESSED_MESSAGE.to_string()));
-    }
-    platform::delete_master_key().await
 }
 
 /// Parse a hex string to bytes.
@@ -699,10 +651,6 @@ mod tests {
             Err(SecretError::KeychainError(_))
         ));
         assert!(!has_master_key().await);
-        assert!(matches!(
-            delete_master_key().await,
-            Err(SecretError::KeychainError(_))
-        ));
     }
 
     #[test]

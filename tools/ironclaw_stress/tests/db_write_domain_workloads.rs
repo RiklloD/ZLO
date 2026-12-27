@@ -97,42 +97,6 @@ async fn message_lookup_row_folding_postgres() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[test]
-fn workload_registry_metadata_is_complete() {
-    let registry = workload_registry();
-    let cursor_entry = registry
-        .iter()
-        .find(|entry| entry.issue == 7597)
-        .expect("outbound cursor removal must stay registered");
-
-    assert_eq!(cursor_entry.workload, None);
-    assert_eq!(cursor_entry.coverage, CoverageKind::CompileOnly);
-    assert!(cursor_entry.reason.contains("does not verify API absence"));
-    assert!(cursor_entry.reason.contains("registry metadata"));
-
-    assert!(
-        registry
-            .iter()
-            .filter(|entry| entry.coverage == CoverageKind::RuntimeMeasurement)
-            .all(|entry| entry.workload.is_some())
-    );
-    for workload in [
-        FixedWorkload::TriggerHistoryPruning,
-        FixedWorkload::OauthCallbackDurability,
-        FixedWorkload::ThreadActivityCoalescing,
-        FixedWorkload::MessageLookupRowFolding,
-    ] {
-        assert_eq!(
-            registry
-                .iter()
-                .filter(|entry| entry.workload == Some(workload))
-                .count(),
-            1,
-            "{workload:?} must occur exactly once"
-        );
-    }
-}
-
 async fn run_libsql(
     workload: FixedWorkload,
 ) -> Result<FixedWorkloadMeasurement, FixedWorkloadError> {
@@ -188,55 +152,6 @@ impl FixedWorkload {
             | Self::MessageLookupRowFolding => &["root_filesystem_entries"],
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CoverageKind {
-    RuntimeMeasurement,
-    CompileOnly,
-}
-
-struct WorkloadRegistryEntry {
-    issue: u32,
-    workload: Option<FixedWorkload>,
-    coverage: CoverageKind,
-    reason: &'static str,
-}
-
-fn workload_registry() -> &'static [WorkloadRegistryEntry] {
-    const ENTRIES: &[WorkloadRegistryEntry] = &[
-        WorkloadRegistryEntry {
-            issue: 7595,
-            workload: Some(FixedWorkload::TriggerHistoryPruning),
-            coverage: CoverageKind::RuntimeMeasurement,
-            reason: "repeated claim, accept, and complete changes trigger history",
-        },
-        WorkloadRegistryEntry {
-            issue: 7597,
-            workload: None,
-            coverage: CoverageKind::CompileOnly,
-            reason: "registry metadata records zero production callers; this does not verify API absence",
-        },
-        WorkloadRegistryEntry {
-            issue: 7604,
-            workload: Some(FixedWorkload::OauthCallbackDurability),
-            coverage: CoverageKind::RuntimeMeasurement,
-            reason: "cross-worker durable OAuth callback state machine",
-        },
-        WorkloadRegistryEntry {
-            issue: 7596,
-            workload: Some(FixedWorkload::ThreadActivityCoalescing),
-            coverage: CoverageKind::RuntimeMeasurement,
-            reason: "burst activity on one durable thread",
-        },
-        WorkloadRegistryEntry {
-            issue: 7605,
-            workload: Some(FixedWorkload::MessageLookupRowFolding),
-            coverage: CoverageKind::RuntimeMeasurement,
-            reason: "message lookup write and read-back matrix",
-        },
-    ];
-    ENTRIES
 }
 
 enum WorkloadBackend {

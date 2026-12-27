@@ -509,7 +509,10 @@ fn user_container_adoption_decision(
 /// Force-removes a user container.
 ///
 /// The caller must hold that user's lifecycle gate for the whole operation.
-async fn remove_user_container(docker: &Docker, name: &str) -> Result<(), RuntimeProcessError> {
+pub(super) async fn remove_user_container(
+    docker: &Docker,
+    name: &str,
+) -> Result<(), RuntimeProcessError> {
     match docker
         .remove_container(
             name,
@@ -528,7 +531,7 @@ async fn remove_user_container(docker: &Docker, name: &str) -> Result<(), Runtim
     }
 }
 
-fn docker_status(error: &bollard::errors::Error) -> Option<u16> {
+pub(super) fn docker_status(error: &bollard::errors::Error) -> Option<u16> {
     match error {
         bollard::errors::Error::DockerResponseServerError { status_code, .. } => Some(*status_code),
         _ => None,

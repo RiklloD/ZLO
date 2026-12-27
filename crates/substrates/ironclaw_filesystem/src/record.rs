@@ -92,7 +92,6 @@ pub struct ContentType(String);
 impl ContentType {
     pub const OCTET_STREAM: &'static str = "application/octet-stream";
     pub const JSON: &'static str = "application/json";
-    pub const MARKDOWN: &'static str = "text/markdown";
 
     pub fn new(raw: impl Into<String>) -> Result<Self, HostApiError> {
         let s = raw.into();
@@ -131,10 +130,6 @@ impl ContentType {
 
     pub fn json() -> Self {
         Self(Self::JSON.to_string())
-    }
-
-    pub fn markdown() -> Self {
-        Self(Self::MARKDOWN.to_string())
     }
 
     pub fn as_str(&self) -> &str {
@@ -284,16 +279,6 @@ impl Entry {
         Self {
             body,
             content_type: ContentType::octet_stream(),
-            kind: None,
-            indexed: BTreeMap::new(),
-        }
-    }
-
-    /// Construct an opaque-file entry from UTF-8 text with `text/markdown`.
-    pub fn markdown(text: impl Into<String>) -> Self {
-        Self {
-            body: text.into().into_bytes(),
-            content_type: ContentType::markdown(),
             kind: None,
             indexed: BTreeMap::new(),
         }

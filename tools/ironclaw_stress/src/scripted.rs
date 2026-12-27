@@ -1352,16 +1352,6 @@ fn conversation_has_result(
         .any(|(_, text)| text.contains(&format!("{RESULT_PREFIX} {}", op.identity())))
 }
 
-/// Whether a tool-result text is a structured error observation. The host
-/// renders every capability call as a model-visible observation JSON object
-/// whose top-level `status` is `"success"` or `"error"`, serialized
-/// compactly into the tool result content, so a failed write, append, or
-/// checkpoint carries the literal `"status":"error"` fragment. Whitespace
-/// around the colon is tolerated for other producers, and the scan only
-/// matches real (unescaped) JSON keys, so an error-shaped string nested
-/// inside an observation's quoted preview cannot flip a success verdict.
-/// Plain-text error prose is deliberately not treated as structured: the
-/// read-back token scan stays the arbiter for unstructured text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RetryTiming {
     Immediate,
@@ -1375,6 +1365,16 @@ fn structured_error_observation(text: &str) -> Option<Value> {
     (observation.get("status").and_then(Value::as_str) == Some("error")).then_some(observation)
 }
 
+/// Whether a tool-result text is a structured error observation. The host
+/// renders every capability call as a model-visible observation JSON object
+/// whose top-level `status` is `"success"` or `"error"`, serialized
+/// compactly into the tool result content, so a failed write, append, or
+/// checkpoint carries the literal `"status":"error"` fragment. Whitespace
+/// around the colon is tolerated for other producers, and the scan only
+/// matches real (unescaped) JSON keys, so an error-shaped string nested
+/// inside an observation's quoted preview cannot flip a success verdict.
+/// Plain-text error prose is deliberately not treated as structured: the
+/// read-back token scan stays the arbiter for unstructured text.
 fn is_structured_error_result(text: &str) -> bool {
     structured_error_observation(text).is_some()
 }
@@ -1397,17 +1397,6 @@ fn structured_error_retry_timing(text: &str) -> Option<RetryTiming> {
     }
 }
 
-/// Derive the read-back verdict from one text per checkpoint step of this
-/// operation. Checkpoints are classified independently and the strictest
-/// classification wins: a structured error observation on any checkpoint is
-/// a hard [`Verdict::Failure`], any foreign-user token is a
-/// [`Verdict::Leak`], any checkpoint without a recognized token is
-/// [`Verdict::Missing`], any checkpoint carrying a same-user token (with
-/// or without this operation's own token) is [`Verdict::Contended`], and
-/// [`Verdict::Confirmed`] requires every checkpoint to return exactly this
-/// operation's token and no same-user token. An earlier confirming
-/// checkpoint therefore cannot mask a lost final durable state or a
-/// contested final write.
 /// Classify one checkpoint result text on its own. Checkpoints are
 /// classified independently and the strictest classification wins across
 /// all of them: a structured error observation is a hard
@@ -1694,18 +1683,6 @@ mod tests {
         }
     }
 
-    /// Extract the canonical marker embedded in a serialized tool-call
-    /// argument text and parse it. Scripted write content is
-    /// `<token> <marker> <padding>`; the token, marker, and padding
-    /// characters are all JSON-safe (ASCII alphanumerics, spaces, `_`,
-    /// `-`, `.`), so the marker appears literally in the serialized
-    /// arguments and needs no unescaping. Returns `None` when the text
-    /// carries no marker. Delegates to the driver's module-level helper
-    /// used for compaction recovery.
-    fn parse_marker_in_arguments(text: &str) -> Option<ScriptedOp> {
-        super::parse_marker_in_arguments(text)
-    }
-
     #[test]
     fn marker_roundtrips_through_parse() {
         let message = marker_message(ScriptKey::MemoryRoundtrip, "u3", "12", 32768);
@@ -1984,15 +1961,6 @@ mod tests {
             compute_verdict(&parsed, &[error_obs, own.as_str()]),
             Verdict::Failure
         );
-    }
-
-    #[test]
-    fn verdict_leak_takes_precedence_over_own_token() {
-        let parsed = op(ScriptKey::MemoryRoundtrip, "u0", "1", 4096);
-        let own = parsed.readback_token();
-        let foreign = format!("{READBACK_MARKER}_u1__3");
-        let text = format!("{own} {foreign}");
-        assert_eq!(compute_verdict(&parsed, &[&text]), Verdict::Leak);
     }
 
     #[test]

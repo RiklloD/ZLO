@@ -23,7 +23,7 @@ use ironclaw_host_api::process::{
 
 use crate::sandbox_process::RebornSandboxUserKey;
 
-use super::worker_spec::DOCKER_WORKER_USER as WORKER_USER;
+use super::{reject_nul, worker_spec::DOCKER_WORKER_USER as WORKER_USER};
 
 const DEFAULT_IDLE_TIMEOUT_MINUTES: u16 = 5;
 // Pin the exact multi-platform manifest exercised by the Railway preview
@@ -677,7 +677,7 @@ impl SandboxCommandTransport for RailwayPreviewSandboxTransport {
         request: CommandExecutionRequest,
     ) -> Result<CommandExecutionOutput, RuntimeProcessError> {
         reject_request_environment(&request)?;
-        reject_nul("command", &request.command)?;
+        reject_nul("Railway preview sandbox command", &request.command)?;
         let workdir = validated_workdir(request.workdir.as_deref())?;
         let timeout = request_timeout(request.timeout_secs);
         let output_limit = DEFAULT_OUTPUT_LIMIT;
@@ -1330,7 +1330,7 @@ fn validated_workdir(workdir: Option<&str>) -> Result<String, RuntimeProcessErro
     let Some(workdir) = workdir else {
         return Ok(WORKSPACE_ROOT.into());
     };
-    reject_nul("working directory", workdir)?;
+    reject_nul("Railway preview sandbox working directory", workdir)?;
     if workdir == WORKSPACE_ROOT {
         return Ok(WORKSPACE_ROOT.into());
     }
@@ -1347,15 +1347,6 @@ fn validated_workdir(workdir: Option<&str>) -> Result<String, RuntimeProcessErro
         }
     }
     Ok(workdir.into())
-}
-
-fn reject_nul(label: &str, value: &str) -> Result<(), RuntimeProcessError> {
-    if value.as_bytes().contains(&0) {
-        return Err(RuntimeProcessError::ExecutionFailed(format!(
-            "Railway preview sandbox {label} contains null bytes"
-        )));
-    }
-    Ok(())
 }
 
 fn parse_sandbox_id(stdout: &str) -> Result<String, RuntimeProcessError> {

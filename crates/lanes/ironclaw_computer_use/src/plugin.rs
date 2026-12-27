@@ -334,9 +334,7 @@ impl Paths {
 }
 
 /// Open `path` for reading without following a final link (and without
-/// blocking on a pipe).
-/// Open `path` for reading without following a final link; a link is
-/// refused (see [`names_nothing`]).
+/// blocking on a pipe); a link is refused (see [`names_nothing`]).
 fn open_no_follow_io(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {

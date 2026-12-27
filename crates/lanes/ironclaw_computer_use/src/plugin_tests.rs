@@ -252,7 +252,10 @@ async fn switching_engines_replaces_the_attached_one_and_sweeps_the_old() {
         .collect();
     assert_eq!(installed, ["beta"]);
     drop(held);
-    assert!(!engines(home.path()).contains(&first), "the old one is swept");
+    assert!(
+        !engines(home.path()).contains(&first),
+        "the old one is swept"
+    );
     assert_eq!(engines(home.path()), [current(home.path()).unwrap()]);
 }
 
@@ -409,35 +412,7 @@ async fn a_bad_archive_installs_nothing() {
 #[cfg(unix)]
 #[tokio::test]
 async fn links_stay_inside_the_package() {
-    fn with_link(name: &str, target: &str) -> Vec<u8> {
-        let mut out = std::io::Cursor::new(Vec::new());
-        {
-            use std::io::Write;
-            let mut writer = zip::ZipWriter::new(&mut out);
-            let manifest = crate::test_package::manifest("alpha", "generic", &[]);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            for (file, body, mode) in [
-                ("zlo-engine.json", manifest.as_bytes(), 0o644),
-                (
-                    "catalog.json",
-                    crate::test_package::OCU_CATALOG.as_bytes(),
-                    0o644,
-                ),
-                ("guidance.md", b"guide".as_slice(), 0o644),
-                ("bin/engine.sh", b"#!/bin/sh\n".as_slice(), 0o755),
-            ] {
-                writer
-                    .start_file(file, opts.unix_permissions(mode))
-                    .unwrap();
-                writer.write_all(body).unwrap();
-            }
-            writer.add_symlink(name, target, opts).unwrap();
-            writer.finish().unwrap();
-        }
-        out.into_inner()
-    }
-    let inside = with_link("Frameworks/Current", "../bin");
+    let inside = package_with(&[("Frameworks/Current", Some("../bin"))]);
     let home = tempfile::tempdir().unwrap();
     let rig = rig(home.path(), vec![(offer("alpha", "r1", &inside), inside)]);
     assert_eq!(install(&rig, None).await.last_error, None);
@@ -454,7 +429,7 @@ async fn links_stay_inside_the_package() {
         ("deep/up", "../../.."),
         ("dot", "."),
     ] {
-        let bytes = with_link(name, target);
+        let bytes = package_with(&[(name, Some(target))]);
         let home = tempfile::tempdir().unwrap();
         let bad = self::rig(home.path(), vec![(offer("alpha", "r1", &bytes), bytes)]);
         let status = install(&bad, None).await;

@@ -73,13 +73,6 @@ pub fn sandbox_extra_allowed_domains() -> Result<Vec<NetworkTargetPattern>, Netw
 /// operator-configured extras from [`sandbox_extra_allowed_domains`]. `Err`
 /// when an extra domain fails hostname-shape validation — see
 /// [`sandbox_extra_allowed_domains`].
-///
-/// Carries the [`NetworkTargetPattern`] [`sandbox_extra_allowed_domains`]
-/// already validated straight through rather than downgrading it to a
-/// `String` and reconstructing the pattern by hand later — the validated
-/// value is the proof that it passed [`ironclaw_network::parse_host_pattern`];
-/// discarding it and rebuilding the struct from a bare string would let the
-/// two drift apart.
 pub fn sandbox_allowed_domains() -> Result<Vec<NetworkTargetPattern>, NetworkPolicyError> {
     Ok(parse_host_patterns(DEFAULT_SANDBOX_ALLOWED_DOMAINS)?
         .into_iter()
@@ -195,11 +188,7 @@ mod tests {
     // Defaults must fail the same way operator-supplied extras do when an
     // entry doesn't pass `parse_host_pattern` — pins that `sandbox_allowed_
     // domains` routes `DEFAULT_SANDBOX_ALLOWED_DOMAINS` through the same
-    // validator instead of hand-building `NetworkTargetPattern` for them
-    // (coderabbitai review on PR #6746: the round-trip through `String` and
-    // back left a second construction site where `scheme`/`port` could
-    // drift from the validator's contract, and defaults could ship
-    // unvalidated where extras could not).
+    // validator instead of hand-building `NetworkTargetPattern` for them.
     #[test]
     fn parse_host_patterns_rejects_a_malformed_entry_like_extras_do() {
         assert!(parse_host_patterns(&["github.com", "not a host!"]).is_err());

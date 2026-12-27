@@ -435,7 +435,7 @@ async fn resume_after_auth_gate_redispatches_original_call_without_model_turn() 
         .pending_auth_resume
         .as_ref()
         .expect("pending_auth_resume set")
-        .activity_id_for_resume();
+        .activity_id;
     assert!(
         before_block_state
             .pending_auth_resume
@@ -661,7 +661,7 @@ async fn auth_resume_provider_activity_remap_fails_before_invocation() {
         .pending_auth_resume
         .as_ref()
         .expect("auth resume checkpointed")
-        .activity_id_for_resume();
+        .activity_id;
     let remapped_activity_id = loop {
         let candidate = CapabilityActivityId::new();
         if candidate != parked_activity_id {

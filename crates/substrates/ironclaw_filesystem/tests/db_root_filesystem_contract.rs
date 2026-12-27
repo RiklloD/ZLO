@@ -3,7 +3,6 @@
 #![deny(clippy::let_underscore_must_use)]
 use std::time::Duration;
 
-use ironclaw_filesystem::PostgresRootFilesystem;
 use ironclaw_filesystem::RootFilesystem;
 use ironclaw_filesystem::{
     AtomicSubtreeEntry, BackendCapabilities, BackendId, BackendKind, Capability, CasExpectation,
@@ -333,11 +332,6 @@ async fn libsql_root_filesystem_fails_closed_for_missing_paths_without_host_path
     assert!(!display.contains("/tmp"));
     assert!(!display.contains(".db"));
 }
-#[test]
-fn postgres_root_filesystem_implements_root_filesystem_contract() {
-    fn assert_root<T: RootFilesystem>() {}
-    assert_root::<PostgresRootFilesystem>();
-}
 #[tokio::test]
 async fn libsql_root_filesystem_migration_failure_surfaces_infrastructure_variant() {
     // Audit finding F1: backend connect/migration paths used to wrap
@@ -346,21 +340,10 @@ async fn libsql_root_filesystem_migration_failure_surfaces_infrastructure_varian
     // no caller-supplied path in scope at migration time. Verify the
     // new `BackendInfrastructure` variant is what surfaces when the
     // backend's bootstrap path fails.
-    //
-    // Trigger a real migration failure by pre-populating the DB with a
-    // table whose schema collides with what the migration expects to
-    // add (`is_dir` column with an incompatible non-default-able CHECK
-    // constraint that conflicts with the `ALTER` the migration runs).
     let db_dir = tempfile::tempdir().unwrap();
     let db_path = db_dir.path().join("root-filesystem.db");
     let raw_db = std::sync::Arc::new(libsql::Builder::new_local(&db_path).build().await.unwrap());
     let conn = raw_db.connect().unwrap();
-    // Pre-create a table that prevents `CREATE TABLE root_filesystem_entries`
-    // from being clean: the migration's CREATE IF NOT EXISTS is fine, but
-    // the subsequent `ALTER TABLE ... ADD COLUMN is_dir INTEGER NOT NULL`
-    // requires a default. Pre-existing rows without that column will
-    // satisfy the default; but inserting an incompatible row first makes
-    // the column add fail.
     conn.execute(
         "CREATE TABLE root_filesystem_entries (path TEXT PRIMARY KEY, contents BLOB NOT NULL DEFAULT X'')",
         (),
@@ -1987,13 +1970,6 @@ async fn libsql_query_filters_on_indexed_projection() {
         .await
         .unwrap();
     assert_eq!(results.len(), 2);
-    let mut paths: Vec<String> = results
-        .iter()
-        .map(|v| String::from_utf8_lossy(&v.entry.body).into_owned())
-        .collect();
-    paths.sort();
-    // Both matching rows have empty bodies; verify by re-reading the
-    // indexed projection on each result.
     let acme_active_count = results
         .iter()
         .filter(|v| {
@@ -4391,9 +4367,6 @@ mod postgres_tests {
 
     #[tokio::test]
     async fn postgres_query_range_on_i64_is_numeric_not_lexicographic() {
-        // PR #3661 reviewer: Postgres Range on IndexValue::I64 used to be
-        // lexicographic via `indexed->>'key' BETWEEN ...` on text. The fix
-        // casts both sides to BIGINT so `2..10` includes `9` but not `99`.
         let Some((fs, prefix)) = postgres_root().await else {
             return;
         };
@@ -4433,10 +4406,6 @@ mod postgres_tests {
 
     #[tokio::test]
     async fn postgres_query_range_rejects_mixed_variant_bounds() {
-        // Mixed-variant bounds used to silently lex-compare on text and
-        // return the wrong rows. The discriminant guard now rejects them
-        // with Unsupported on Postgres just like the in-memory and libSQL
-        // backends, keeping cross-backend semantics aligned.
         let Some((fs, prefix)) = postgres_root().await else {
             return;
         };
@@ -4519,7 +4488,6 @@ mod postgres_tests {
 
     #[tokio::test]
     async fn postgres_query_prefix_filter_literal_percent_is_not_a_wildcard() {
-        // PR #3661 reviewer: literal `tenant:%` must not become a wildcard.
         let Some((fs, prefix)) = postgres_root().await else {
             return;
         };
