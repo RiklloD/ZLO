@@ -29,6 +29,10 @@ part through unchanged.
 
 - Untargeted ZIP entries and XML events are copied through unchanged.
 - Read-side addresses and write-side targeting use the same ordering rules.
+- Entity and character references (`&amp;`, `&#39;`, `&#x20AC;`) in text and
+  addressed attributes read as the characters they stand for, and are escaped
+  again on write. An unknown or invalid reference is a `DocumentError::Xml`,
+  never dropped text.
 - Malformed, ambiguous, duplicate, or oversized package data fails loudly.
 - The crate performs no filesystem, authorization, approval, or product
   orchestration work.

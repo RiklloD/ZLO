@@ -11,8 +11,10 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
-use quick_xml::events::Event;
-use quick_xml::{Reader, Writer};
+use quick_xml::escape::{EscapeError, resolve_xml_entity};
+use quick_xml::events::attributes::Attribute;
+use quick_xml::events::{BytesRef, BytesStart, Event};
+use quick_xml::{Reader, Writer, XmlVersion};
 
 use crate::error::DocumentError;
 
@@ -339,6 +341,53 @@ pub(crate) fn local_name(raw: &[u8]) -> &[u8] {
     }
 }
 
+/// The text an entity or character reference (`&amp;`, `&#39;`, `&#x20AC;`)
+/// stands for.
+///
+/// quick-xml reports references as their own [`Event::GeneralRef`] between the
+/// surrounding text events, so a reader that collects text must collect these
+/// too or `AT&amp;T` reads as `ATT`. Only the five XML entities exist in OOXML
+/// (it forbids a DTD); any other name fails loudly rather than vanishing.
+///
+/// The result is never longer than the reference it replaces, so the package
+/// size budgets above also bound the decoded text.
+pub(crate) fn reference_text(
+    reference: &BytesRef<'_>,
+    part: &str,
+) -> Result<String, DocumentError> {
+    resolve_reference(reference).map_err(|source| DocumentError::Xml {
+        part: part.to_string(),
+        source,
+    })
+}
+
+fn resolve_reference(reference: &BytesRef<'_>) -> Result<String, quick_xml::Error> {
+    if let Some(character) = reference.resolve_char_ref()? {
+        return Ok(character.to_string());
+    }
+    let name = reference.decode()?;
+    match resolve_xml_entity(&name) {
+        Some(text) => Ok(text.to_string()),
+        None => Err(EscapeError::UnrecognizedEntity(0..name.len(), name.into_owned()).into()),
+    }
+}
+
+/// An attribute's value with its references resolved, under the same policy as
+/// [`reference_text`].
+pub(crate) fn attribute_text(
+    tag: &BytesStart<'_>,
+    attribute: &Attribute<'_>,
+    part: &str,
+) -> Result<String, DocumentError> {
+    attribute
+        .decoded_and_normalized_value(XmlVersion::Implicit1_0, tag.decoder())
+        .map(|value| value.into_owned())
+        .map_err(|source| DocumentError::Xml {
+            part: part.to_string(),
+            source,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +483,44 @@ mod tests {
         let package = crate::test_fixtures::package(&[("large.xml", vec![b'x'; 9])]);
         let result = OoxmlPackage::read_with_limits(&package, 8, 64, 4);
         assert!(matches!(result, Err(DocumentError::PackageTooLarge { .. })));
+    }
+
+    #[test]
+    fn references_resolve_to_the_text_they_stand_for() {
+        for (name, expected) in [
+            ("amp", "&"),
+            ("lt", "<"),
+            ("gt", ">"),
+            ("quot", "\""),
+            ("apos", "'"),
+            ("#39", "'"),
+            ("#x20AC", "\u{20AC}"),
+            ("#x1F600", "\u{1F600}"),
+        ] {
+            let text = reference_text(&BytesRef::new(name), "part").unwrap();
+            assert_eq!(text, expected, "&{name};");
+            assert!(
+                text.len() <= name.len() + 2,
+                "decoded text must stay inside the package size budget: &{name};"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_or_invalid_references_fail_loudly_and_keep_their_cause() {
+        for name in ["nbsp", "#0", "#xD800", "#zz"] {
+            let error = reference_text(&BytesRef::new(name), "part").unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    DocumentError::Xml {
+                        source: quick_xml::Error::Escape(_),
+                        ..
+                    }
+                ),
+                "&{name};: {error:?}"
+            );
+        }
     }
 
     #[test]
