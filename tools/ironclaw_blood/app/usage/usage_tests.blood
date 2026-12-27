@@ -36,11 +36,52 @@ test "numbers read shortly" {
 
 test "every account has its own colour" {
     let grey = zlo.usage.spent.provider_color("unknown")
-    let ids: [str; 4] = ["claude_cli", "claude_cli_2", "codex", "antigravity"]
-    for i in 0..4 {
+    let ids: [str; 5] = ["claude_cli", "claude_cli_2", "codex", "antigravity", "opencode"]
+    for i in 0..5 {
         let a = zlo.usage.spent.provider_color(ids[i])
         assert a != grey
-        for j in i + 1..4 { assert a != zlo.usage.spent.provider_color(ids[j]) }
+        for j in i + 1..5 { assert a != zlo.usage.spent.provider_color(ids[j]) }
     }
     assert zlo.providers.catalog.pretty_model("gemini-4-neon") == "Gemini 4 Neon"
+}
+
+/// One day's use of one model on a computer, `extra` more fields of the answer.
+fn spent_on(label: str, day: str, provider: str, cost: str, extra: str) -> Reading fails { std.json.Bad } {
+    let h = std.json.decode<zlo.client.usage.UsageHistory>("{$extra\"sinceDay\":\"2026-12-20\",\"untilDay\":\"$day\",\"readAt\":1,\"scanMs\":5,\"buckets\":[{\"day\":\"$day\",\"provider\":\"$provider\",\"model\":\"m\",\"totals\":{\"outputTokens\":10},\"costUsd\":$cost,\"cacheSavingsUsd\":0,\"costSource\":\"model_priced\",\"records\":1,\"unpricedRecords\":0,\"sessions\":1}],\"sources\":[{\"provider\":\"$provider\",\"label\":\"L $provider\",\"status\":\"ok\",\"scannedFiles\":1,\"distinctSessions\":3},{\"provider\":\"codex\",\"label\":\"Codex\",\"status\":\"${if provider == "codex" { "ok" } else { "missing" }}\",\"scannedFiles\":0,\"distinctSessions\":0}],\"pricing\":{\"status\":\"fresh\",\"knownModels\":9}}")?
+    Reading { label: label.clone(), got: .Ok(h) }
+}
+
+test "the figures add up every computer, and name the one that did not answer" {
+    let d = zlo.usage.spent.Digest.of(30, [
+        spent_on("MacBook", "2026-12-21", "claude_cli", "30.0", "")?, spent_on("Fedora", "2026-12-22", "claude_cli", "12.0", "")?
+        spent_on("Box", "2026-12-21", "codex", "1.0", "")?, Reading { label: "Studio", got: .Err("it is asleep") },
+    ])
+    assert d.total.cost == 43.0 && d.total.output == 30 && d.sessions == 9
+    assert d.accounts.len() == 2 && d.accounts[0].sum.cost == 42.0 && d.accounts[0].sessions == 6
+    assert d.models.len() == 2
+    assert [x.day.clone() for x in d.calendar] == ["2026-12-20", "2026-12-21", "2026-12-22"]
+    assert d.calendar[1].parts.len() == 2 && d.calendar[2].parts[0].sum.cost == 12.0
+    assert d.origin() == "From MacBook, Fedora and Box" && d.missing == [("Studio", "it is asleep")]
+    assert d.issues.is_empty()
+}
+
+test "two engines on one home count once, and one computer needs no name" {
+    let d = zlo.usage.spent.Digest.of(30, [spent_on("Mac", "2026-12-21", "claude_cli", "5.0", "\"homeId\":\"h\",")?, spent_on("Mac dev", "2026-12-21", "claude_cli", "5.0", "\"homeId\":\"h\",")?])
+    assert d.total.cost == 5.0 && d.sessions == 3 && d.origin() == ""
+    assert d.issues == ["Codex: could not be read"]
+}
+
+test "cost asks every computer, the one in use first, and fails only when none answers" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        zlo.on(mut s, .Usage(.Show { metric: 1 }))
+        let places: Vec<str> = []
+        for t in s.jobs { if t.job is .Usage(.History { on, .. }) { for x in on { places.push(x.label.clone()) } } }
+        assert places == ["Fedora", "Studio", "Mac mini"]
+        zlo.on(mut s, .Usage(.History { days: 30, got: [Reading { label: "Fedora", got: .Err("no answer") }, spent_on("Studio", "2026-12-21", "claude_cli", "5.0", "")?] }))
+        assert s.usage.spent_error.is_empty() && s.usage.spent is .Some(d) && d.total.cost == 5.0 && d.origin() == "Only from Studio"
+        zlo.on(mut s, .Usage(.Refresh))
+        zlo.on(mut s, .Usage(.History { days: 30, got: [Reading { label: "Fedora", got: .Err("no answer") }, Reading { label: "Studio", got: .Err("gone") }] }))
+        assert s.usage.spent_error == "no answer"
+    }
 }

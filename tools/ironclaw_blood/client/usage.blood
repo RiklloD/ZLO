@@ -148,6 +148,8 @@ pub struct UsageCompaction {
 @std.Json(rename_all: "camelCase")
 @derive(std.Json, std.Eq)
 pub struct UsageHistory {
+    /// Which home folder of which computer was read; none from an older engine.
+    pub home_id: Option<str> = .None
     pub since_day: str
     pub until_day: str
     pub read_at: i64

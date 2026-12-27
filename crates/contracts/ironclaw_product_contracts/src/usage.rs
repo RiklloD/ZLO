@@ -93,6 +93,10 @@ pub const USAGE_HISTORY_VIEW: ProductView<UsageHistoryRequest, UsageHistory> =
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageHistory {
+    /// Which home folder of which computer was read, as an opaque id: a
+    /// client that adds up several backends counts two of one home once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_id: Option<String>,
     pub since_day: String,
     pub until_day: String,
     pub read_at: i64,

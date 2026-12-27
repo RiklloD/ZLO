@@ -32,6 +32,8 @@ tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "tim
 tracing = { workspace = true }
 
 [dev-dependencies]
+# Builds and reads the stores of the readers' tests.
+libsql = { workspace = true }
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts", features = ["test-support"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

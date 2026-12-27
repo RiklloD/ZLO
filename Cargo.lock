@@ -5358,6 +5358,7 @@ dependencies = [
  "ironclaw_host_os",
  "ironclaw_network",
  "ironclaw_product_contracts",
+ "libsql",
  "secrecy",
  "serde_json",
  "sha2 0.11.3",

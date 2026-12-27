@@ -241,3 +241,15 @@ in a cooler light, where each planet is a game being made on this computer. What
   Ctrl+0 the source and Ctrl+1 to 9 the variants, ← and → a step while it is held, Esc back.
 - Scenes: `games`, `games-near`, `games-none`, `games-new` for the sky; `games-play`, `-point`, `-feel`, `-variants`, `-moments`, `-findings`,
   `-lab`, `-design`, `-art`, `-speed`, `-players`, `-about`, `-rest`, `-wide`, `-events` for the studio; each also with `-light`.
+
+## Usage: cost and tokens of every computer
+
+An engine reads only the CLIs' records on its own computer. Until 2026-12-27 the page showed the answer of the computer in use as if it were
+the whole, so work done on another one was missing from it.
+
+- **Cost and Tokens** ask the computer in use and every other saved one at the same time and add the answers up (`usage.everywhere`,
+  `spent.Digest.of`). Limits stay those of the computer in use.
+- **What is counted is said**: "From MacBook and Fedora" under the figure, and for one that is asleep or does not answer "Studio is not
+  counted: …". The page fails only when none answers.
+- **Two engines on one home folder** (dev and installed) send the same `homeId` and count once. An engine from before sends none and is counted.
+- Scene: `usage-computers`.

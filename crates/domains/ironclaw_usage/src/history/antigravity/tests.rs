@@ -1,8 +1,8 @@
 //! Ported from t3code's `antigravityUsageReader.test.ts`, plus the memo and
-//! pricing seams this crate adds. Stores are built with the system `sqlite3`;
-//! hosts without it skip these tests, as the driver's own sqlite tests do.
+//! pricing seams this crate adds.
 
 use std::path::Path;
+use std::time::Duration;
 
 use super::*;
 
@@ -41,15 +41,15 @@ fn hex(bytes: &[u8]) -> String {
 
 const TABLES: &str = "CREATE TABLE gen_metadata (idx INTEGER, data BLOB); CREATE TABLE steps (idx INTEGER, metadata BLOB);";
 
+fn driver() -> Arc<dyn SqliteReader> {
+    Arc::new(crate::history::store::testing::Driver)
+}
+
 /// Run `sql` against a new store at `path`.
-fn seed(sqlite: &Path, path: &Path, sql: &str) {
+async fn seed(path: &Path, sql: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let status = std::process::Command::new(sqlite)
-        .arg(path)
-        .arg(sql)
-        .status()
-        .unwrap();
-    assert!(status.success(), "seeding {path:?}");
+    let db = libsql::Builder::new_local(path).build().await.unwrap();
+    db.connect().unwrap().execute_batch(sql).await.unwrap();
 }
 
 fn gen_row(idx: i64, data: &[u8]) -> String {
@@ -60,8 +60,8 @@ fn step_row(idx: i64, data: &[u8]) -> String {
     format!("INSERT INTO steps VALUES ({idx}, X'{}');", hex(data))
 }
 
-async fn read(dir: &Path, since_ms: i64, sqlite: Option<&Path>, cache: &Cache) -> SourceScan {
-    scan(cache, &[dir.to_path_buf()], since_ms, sqlite).await
+async fn read(dir: &Path, since_ms: i64, cache: &Cache) -> SourceScan {
+    scan(cache, &[dir.to_path_buf()], since_ms, &driver()).await
 }
 
 fn models(scan: &SourceScan) -> Vec<&str> {
@@ -70,7 +70,6 @@ fn models(scan: &SourceScan) -> Vec<&str> {
 
 #[tokio::test]
 async fn generation_and_step_copies_merge_and_retries_keep_their_model() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     let stamp = num(1, 1_780_000_000);
     let usage = [
@@ -94,13 +93,13 @@ async fn generation_and_step_copies_merge_and_retries_keep_their_model() {
     );
     let step = [msg(9, &usage), msg(8, &stamp), msg(28, &msg(2, &retry))].concat();
     seed(
-        &sqlite,
         &dir.path().join("session-1.db"),
         &format!("{TABLES}{}{}", gen_row(0, &generation), step_row(0, &step)),
-    );
+    )
+    .await;
 
     let cache = Cache::default();
-    let scanned = read(dir.path(), 0, Some(&sqlite), &cache).await;
+    let scanned = read(dir.path(), 0, &cache).await;
     assert_eq!(
         scanned.status,
         UsageSourceStatus::Ok,
@@ -132,7 +131,7 @@ async fn generation_and_step_copies_merge_and_retries_keep_their_model() {
         .unwrap();
     assert_eq!(retry.totals.uncached, 12);
 
-    let later = read(dir.path(), 1_780_000_000_001, Some(&sqlite), &cache).await;
+    let later = read(dir.path(), 1_780_000_000_001, &cache).await;
     assert!(
         later.records.is_empty(),
         "calls before the window are left out"
@@ -141,7 +140,6 @@ async fn generation_and_step_copies_merge_and_retries_keep_their_model() {
 
 #[tokio::test]
 async fn a_model_less_step_takes_its_generations_model() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     let mut sql = TABLES.to_string();
     for (idx, name) in ["Gemini 3 Pro", "Claude Opus 4.6"].iter().enumerate() {
@@ -149,14 +147,13 @@ async fn a_model_less_step_takes_its_generations_model() {
         sql += &gen_row(idx, &msg(1, &text(19, name)));
         sql += &step_row(idx, &msg(9, &num(2, 10 + idx as u64)));
     }
-    seed(&sqlite, &dir.path().join("model-switch.db"), &sql);
-    let scanned = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    seed(&dir.path().join("model-switch.db"), &sql).await;
+    let scanned = read(dir.path(), 0, &Cache::default()).await;
     assert_eq!(models(&scanned), ["gemini-3-pro", "claude-opus-4-6"]);
 }
 
 #[tokio::test]
 async fn effort_and_routing_variants_price_at_their_base_model() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     let shared = [num(2, 100), text(11, "response")].concat();
     let sql = [
@@ -176,8 +173,8 @@ async fn effort_and_routing_variants_price_at_their_base_model() {
         ),
     ]
     .concat();
-    seed(&sqlite, &dir.path().join("variants.db"), &sql);
-    let scanned = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    seed(&dir.path().join("variants.db"), &sql).await;
+    let scanned = read(dir.path(), 0, &Cache::default()).await;
     let pairs: Vec<(&str, Option<&str>)> = scanned
         .records
         .iter()
@@ -214,17 +211,15 @@ async fn effort_and_routing_variants_price_at_their_base_model() {
 
 #[tokio::test]
 async fn step_only_stores_read_index_files_skip_and_broken_ones_report() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     // agy 1.5 keeps this index beside its conversations.
     seed(
-        &sqlite,
         &dir.path().join("conversation_summaries.db"),
         "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT);",
-    );
+    )
+    .await;
     let usage = [num(1, 246), num(2, 10), num(3, 5)].concat();
     seed(
-        &sqlite,
         &dir.path().join("steps.db"),
         &format!(
             "CREATE TABLE steps (idx INTEGER, metadata BLOB);{}",
@@ -233,10 +228,11 @@ async fn step_only_stores_read_index_files_skip_and_broken_ones_report() {
                 &[msg(9, &usage), msg(8, &num(1, 1_780_000_000))].concat()
             )
         ),
-    );
+    )
+    .await;
     std::fs::write(dir.path().join("broken.db"), "not a sqlite database").unwrap();
 
-    let scanned = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    let scanned = read(dir.path(), 0, &Cache::default()).await;
     assert_eq!(scanned.status, UsageSourceStatus::Partial);
     assert_eq!(scanned.scanned_files, 3);
     assert_eq!(models(&scanned), ["gemini-2.5-pro"]);
@@ -245,30 +241,29 @@ async fn step_only_stores_read_index_files_skip_and_broken_ones_report() {
 
 #[tokio::test]
 async fn a_call_shared_by_two_stores_counts_once_and_unchanged_stores_are_not_reread() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     let stamp = num(1, 1_780_000_000);
     let shared = |model: u64| [num(1, model), num(2, 30), text(11, "r-shared")].concat();
     // The walk visits `a/nested.db` before `a-db.db`, so it owns the call.
     seed(
-        &sqlite,
         &dir.path().join("a").join("nested.db"),
         &format!(
             "{TABLES}{}",
             step_row(0, &[msg(9, &shared(1026)), msg(8, &stamp)].concat())
         ),
-    );
+    )
+    .await;
     seed(
-        &sqlite,
         &dir.path().join("a-db.db"),
         &format!(
             "{TABLES}{}",
             step_row(0, &[msg(9, &shared(246)), msg(8, &stamp)].concat())
         ),
-    );
+    )
+    .await;
 
     let cache = Cache::default();
-    let first = read(dir.path(), 0, Some(&sqlite), &cache).await;
+    let first = read(dir.path(), 0, &cache).await;
     assert_eq!(first.records.len(), 1, "{:?}", models(&first));
     let only = &first.records[0];
     assert_eq!(&*only.session, "nested");
@@ -276,30 +271,35 @@ async fn a_call_shared_by_two_stores_counts_once_and_unchanged_stores_are_not_re
     assert_eq!(only.dedupe.as_deref(), Some("antigravity:11:r-shared"));
     assert_eq!(first.scanned_files, 2);
 
-    // Without sqlite3 the memo alone answers, so nothing was read again.
-    let memo = read(dir.path(), 0, None, &cache).await;
-    assert_eq!(memo.status, UsageSourceStatus::Ok);
-    assert_eq!(memo.records.len(), 1);
+    let held = |name: &str| {
+        let dbs = cache.dbs.lock().unwrap();
+        let (_, memo) = dbs.iter().find(|(path, _)| path.ends_with(name)).unwrap();
+        memo.data.clone().unwrap()
+    };
+    let before = held("a-db.db");
+    read(dir.path(), 0, &cache).await;
+    assert!(
+        Arc::ptr_eq(&before, &held("a-db.db")),
+        "an unchanged store is not read again"
+    );
 
     // New rows land in the `-wal` first: its appearance invalidates the memo.
-    std::fs::write(dir.path().join("a-db.db-wal"), b"pending").unwrap();
-    let stale = read(dir.path(), 0, None, &cache).await;
-    assert_eq!(stale.status, UsageSourceStatus::Partial);
-    assert!(stale.message.unwrap().contains("sqlite3"));
+    std::fs::write(dir.path().join("a-db.db-wal"), b"").unwrap();
+    let again = read(dir.path(), 0, &cache).await;
+    assert_eq!(again.records.len(), 1);
+    assert!(!Arc::ptr_eq(&before, &held("a-db.db")));
 }
 
 #[tokio::test]
 async fn conversations_folders_are_found_under_profiles_and_missing_roots_report_missing() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let home = tempfile::tempdir().unwrap();
     let roots = default_roots(home.path(), None);
     let cache = Cache::default();
-    let none = scan(&cache, &roots, 0, Some(&sqlite)).await;
+    let none = scan(&cache, &roots, 0, &driver()).await;
     assert_eq!(none.status, UsageSourceStatus::Missing);
 
     let usage = [num(1, 1533), num(2, 3436), num(3, 777), num(5, 51_133)].concat();
     seed(
-        &sqlite,
         &home
             .path()
             .join(".ironclaw/antigravity/profile/antigravity-acp/conversations/c1.db"),
@@ -318,8 +318,9 @@ async fn conversations_folders_are_found_under_profiles_and_missing_roots_report
                 )
             )
         ),
-    );
-    let found = scan(&cache, &roots, 0, Some(&sqlite)).await;
+    )
+    .await;
+    let found = scan(&cache, &roots, 0, &driver()).await;
     assert_eq!(found.status, UsageSourceStatus::Ok, "{:?}", found.message);
     assert_eq!(models(&found), ["gemini-4-neon"]);
     assert_eq!(found.records[0].rate_model, None);
@@ -360,13 +361,11 @@ fn names_normalise_and_variants_share_a_price() {
 
 #[tokio::test]
 async fn a_store_from_before_the_window_still_dates_the_call_it_shares() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     let before = 1_780_000_000u64;
     // The subagent's own store, closed before the window, dates the call.
     let old = dir.path().join("child.db");
     seed(
-        &sqlite,
         &old,
         &format!(
             "{TABLES}{}",
@@ -379,7 +378,8 @@ async fn a_store_from_before_the_window_still_dates_the_call_it_shares() {
                 .concat()
             )
         ),
-    );
+    )
+    .await;
     std::fs::File::options()
         .write(true)
         .open(&old)
@@ -388,27 +388,26 @@ async fn a_store_from_before_the_window_still_dates_the_call_it_shares() {
         .unwrap();
     // The parent's copy has no time of its own, so it falls back to now.
     seed(
-        &sqlite,
         &dir.path().join("parent.db"),
         &format!(
             "{TABLES}{}",
             step_row(0, &msg(9, &[num(2, 40), text(11, "r-x")].concat()))
         ),
-    );
+    )
+    .await;
     let since_ms = i64::try_from(before + 3600).unwrap() * 1000;
-    let scanned = read(dir.path(), since_ms, Some(&sqlite), &Cache::default()).await;
+    let scanned = read(dir.path(), since_ms, &Cache::default()).await;
     assert!(
         scanned.records.is_empty(),
         "the shared call happened before the window: {:?}",
         models(&scanned)
     );
-    let all = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    let all = read(dir.path(), 0, &Cache::default()).await;
     assert_eq!(models(&all), ["gemini-4-neon"], "named by the older store");
 }
 
 #[tokio::test]
 async fn an_id_less_call_written_three_times_counts_once_and_strays_take_the_usual_model() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     // Older agy: no response ids; the generation repeats its usage as a
     // retry, and the step carries a third copy with a later time.
@@ -444,8 +443,8 @@ async fn an_id_less_call_written_three_times_counts_once_and_strays_take_the_usu
         step_row(5, &step(2_433, 26_240, 1_780_000_020, false)),
     ]
     .concat();
-    seed(&sqlite, &dir.path().join("argon.db"), &sql);
-    let scanned = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    seed(&dir.path().join("argon.db"), &sql).await;
+    let scanned = read(dir.path(), 0, &Cache::default()).await;
     let mut seen: Vec<(u64, &str)> = scanned
         .records
         .iter()
@@ -476,7 +475,6 @@ async fn an_id_less_call_written_three_times_counts_once_and_strays_take_the_usu
 
 #[tokio::test]
 async fn equal_counts_never_join_calls_with_different_ids_or_rename_a_numbered_call() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     let named = |id: &str, uncached: u64| {
         msg(
@@ -505,14 +503,14 @@ async fn equal_counts_never_join_calls_with_different_ids_or_rename_a_numbered_c
     ]
     .concat();
     let db = dir.path().join("neon.db");
-    seed(&sqlite, &db, &sql);
+    seed(&db, &sql).await;
     for side in ["-wal", "-shm"] {
         let mut path = db.as_os_str().to_owned();
         path.push(side);
         // silent-ok: the CLI may have removed it already.
         let _removed = std::fs::remove_file(path);
     }
-    let scanned = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    let scanned = read(dir.path(), 0, &Cache::default()).await;
     assert_eq!(
         scanned.status,
         UsageSourceStatus::Ok,
@@ -551,7 +549,6 @@ impl ironclaw_network::NetworkHttpEgress for NoEgress {
 
 #[tokio::test]
 async fn the_history_prices_antigravity_variants_in_their_base_models_row() {
-    let Some(sqlite) = sqlite_tool() else { return };
     let dir = tempfile::tempdir().unwrap();
     let conversations = dir.path().join("conversations");
     let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
@@ -570,28 +567,28 @@ async fn the_history_prices_antigravity_variants_in_their_base_models_row() {
         )
     };
     seed(
-        &sqlite,
         &conversations.join("a.db"),
         &format!(
             "{TABLES}{}",
             call("r-1", 1_000_000, now - 60, "Gemini 4 Neon")
         ),
-    );
+    )
+    .await;
     seed(
-        &sqlite,
         &conversations.join("b.db"),
         &format!(
             "{TABLES}{}",
             call("r-2", 2_000_000, now - 30, "Gemini 4 Neon (Medium)")
         ),
-    );
+    )
+    .await;
     let prices = dir.path().join("model-prices.json");
     std::fs::write(
         &prices,
         r#"{"gemini/gemini-4-neon":{"input_cost_per_token":3e-6,"output_cost_per_token":15e-6,"cache_read_input_token_cost":1.5e-7}}"#,
     )
     .unwrap();
-    let scanner = crate::history::HistoryScanner::new(
+    let mut scanner = crate::history::HistoryScanner::new(
         vec![crate::history::HistorySource {
             provider: "antigravity".into(),
             label: "Antigravity".into(),
@@ -600,6 +597,7 @@ async fn the_history_prices_antigravity_variants_in_their_base_models_row() {
         }],
         Some(prices),
     );
+    scanner.sqlite = Some(driver());
     let history = scanner.history(&NoEgress, 2).await;
     let rows: Vec<(&str, f64, u32)> = history
         .buckets

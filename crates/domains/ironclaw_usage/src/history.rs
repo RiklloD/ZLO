@@ -5,7 +5,8 @@
 //! transcripts, and only lines that can carry usage are parsed.
 //!
 //! - Claude CLI: [`claude`]. Codex: [`codex`]. Antigravity's per-conversation
-//!   SQLite stores: [`antigravity`]. Prices: [`pricing`] (LiteLLM).
+//!   SQLite stores: [`antigravity`]. OpenCode's one: [`opencode`]. Prices:
+//!   [`pricing`] (LiteLLM).
 //! - Copies of one billed call share a dedupe key across the whole scan and
 //!   merge keeping each token count's maximum and the first copy's time,
 //!   model and session; a Codex session found in more than one file (a moved
@@ -26,6 +27,7 @@ use ironclaw_product_contracts::usage::{
     UsageBucket, UsageCostSource, UsageHistory, UsageHistorySource, UsagePricing,
     UsagePricingStatus, UsageSourceStatus, UsageTokenTotals,
 };
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::http;
@@ -33,7 +35,11 @@ use crate::http;
 mod antigravity;
 mod claude;
 mod codex;
+mod opencode;
 mod pricing;
+mod store;
+
+pub use store::{SqliteCell, SqliteReadError, SqliteReader, SqliteStore};
 
 const PRICES_TTL: Duration = Duration::from_secs(24 * 3600);
 const PRICES_BODY_LIMIT: u64 = 16 * 1024 * 1024;
@@ -47,6 +53,14 @@ pub(crate) enum Format {
     Claude,
     Codex,
     Antigravity,
+    OpenCode,
+}
+
+impl Format {
+    /// Kept in SQLite stores, not in transcripts read line by line.
+    fn in_stores(self) -> bool {
+        matches!(self, Self::Antigravity | Self::OpenCode)
+    }
 }
 
 /// One CLI login's transcript roots.
@@ -93,6 +107,15 @@ impl HistorySource {
                 home,
                 std::env::var("ANTIGRAVITY_DATA_DIR").ok().as_deref(),
             ),
+        }])
+        .chain([Self {
+            provider: "opencode".into(),
+            label: "OpenCode".into(),
+            format: Format::OpenCode,
+            roots: vec![opencode::default_root(
+                home,
+                std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+            )],
         }])
         .collect()
     }
@@ -198,10 +221,43 @@ pub(crate) struct HistoryScanner {
     prices: Mutex<Option<RateTable>>,
     price_file: Option<PathBuf>,
     antigravity: antigravity::Cache,
-    sqlite: Option<PathBuf>,
+    opencode: opencode::Cache,
+    home_id: Option<String>,
+    /// `None` leaves the SQLite stores out.
+    sqlite: Option<Arc<dyn SqliteReader>>,
+}
+
+/// The same for every backend that reads `home`, and only for those.
+fn home_id(home: &Path) -> Option<String> {
+    let host = ironclaw_host_os::host_name()?;
+    let home = ironclaw_host_os::file::real_path(home).unwrap_or_else(|_| home.to_path_buf());
+    let mut hash = Sha256::new();
+    hash.update(host.as_bytes());
+    hash.update([0]);
+    hash.update(home.as_os_str().as_encoded_bytes());
+    // Two computers may share a name and a user; not also the folder's inode.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&home).ok()?; // silent-ok: no home, no id
+        hash.update(meta.ino().to_le_bytes());
+        hash.update(meta.dev().to_le_bytes());
+    }
+    let id = hash.finalize();
+    Some(id.iter().take(16).map(|b| format!("{b:02x}")).collect())
 }
 
 impl HistoryScanner {
+    /// Every CLI's records under `home`.
+    pub(crate) fn for_home(home: &Path, sqlite: Arc<dyn SqliteReader>) -> Self {
+        let prices = home.join(".ironclaw/usage/litellm-prices.json");
+        Self {
+            home_id: home_id(home),
+            sqlite: Some(sqlite),
+            ..Self::new(HistorySource::defaults(home), Some(prices))
+        }
+    }
+
     pub(crate) fn new(sources: Vec<HistorySource>, price_file: Option<PathBuf>) -> Self {
         Self {
             sources,
@@ -209,7 +265,9 @@ impl HistoryScanner {
             prices: Mutex::new(None),
             price_file,
             antigravity: antigravity::Cache::default(),
-            sqlite: antigravity::sqlite_tool(),
+            opencode: opencode::Cache::default(),
+            home_id: None,
+            sqlite: None,
         }
     }
 
@@ -227,7 +285,7 @@ impl HistoryScanner {
         let jobs: Vec<(String, String, Format, Vec<PathBuf>)> = self
             .sources
             .iter()
-            .filter(|s| s.format != Format::Antigravity)
+            .filter(|s| !s.format.in_stores())
             .map(|s| {
                 (
                     s.provider.clone(),
@@ -250,20 +308,14 @@ impl HistoryScanner {
         .await
         .unwrap_or_default();
         let mut scanned = scanned;
-        // SQLite stores are read through `sqlite3` processes, so off the
-        // blocking pool.
-        for source in self
-            .sources
-            .iter()
-            .filter(|s| s.format == Format::Antigravity)
-        {
-            let scan = antigravity::scan(
-                &self.antigravity,
-                &source.roots,
-                since_ms,
-                self.sqlite.as_deref(),
-            )
-            .await;
+        for source in self.sources.iter().filter(|s| s.format.in_stores()) {
+            let Some(sqlite) = &self.sqlite else { continue };
+            let roots = &source.roots;
+            let scan = if source.format == Format::OpenCode {
+                opencode::scan(&self.opencode, roots, since_ms, sqlite).await
+            } else {
+                antigravity::scan(&self.antigravity, roots, since_ms, sqlite).await
+            };
             scanned.push((source.provider.clone(), source.label.clone(), scan));
         }
 
@@ -290,11 +342,12 @@ impl HistoryScanner {
                         day.format("%Y-%m-%d").to_string(),
                         provider.clone(),
                         // Effort and routing variants share their base
-                        // model's row, as they share its price.
+                        // model's row, as they share its price; a plan's
+                        // price list (`opencode_go/`) is no part of the name.
                         record
                             .rate_model
                             .as_deref()
-                            .unwrap_or(&record.model)
+                            .map_or(&*record.model, pricing::bare)
                             .to_string(),
                     )
                 });
@@ -346,6 +399,7 @@ impl HistoryScanner {
         };
 
         UsageHistory {
+            home_id: self.home_id.clone(),
             since_day: since.format("%Y-%m-%d").to_string(),
             until_day: today.format("%Y-%m-%d").to_string(),
             read_at: chrono::Utc::now().timestamp_millis(),
@@ -724,8 +778,8 @@ fn read_file(
         match format {
             Format::Claude => memo.records.extend(claude::parse(line)),
             Format::Codex => memo.records.extend(codex::parse(line, &mut memo.codex)),
-            // Read by `antigravity::scan`, never line by line.
-            Format::Antigravity => {}
+            // Read by their own `scan`, never line by line.
+            Format::Antigravity | Format::OpenCode => {}
         }
         start += nl + 1;
     }

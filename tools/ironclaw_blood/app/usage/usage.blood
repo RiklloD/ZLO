@@ -43,13 +43,19 @@ pub struct Part {
 
 pub enum Msg {
     Report { got: Result<zlo.client.usage.UsageReport, zlo.client.Failure> }
-    History { days: u32, got: Result<zlo.client.usage.UsageHistory, zlo.client.Failure> }
+    History { days: u32, got: Vec<Reading> }
     Show { metric: u64 }
     Span { period: u64 }
     Refresh
 }
 
-pub enum Job { Report, History { days: u32 } }
+pub enum Job { Report, History { days: u32, on: Vec<Source> } }
+
+/// A computer whose CLIs are counted, and the way to it; `away` says why there is none.
+pub struct Source { pub label: str, pub on: zlo.computers.fleet.Machine, pub away: str = "" }
+
+/// What one computer answered, or why it did not.
+pub struct Reading { pub label: str, pub got: Result<zlo.client.usage.UsageHistory, str> }
 
 // --- what others read ---
 
@@ -84,6 +90,17 @@ pub fn refresh(mut s: zlo.State, force: bool) {
     s.run("usage", .Usage(.Report))
 }
 
+/// Every computer ZLO works with, the one in use first: each engine only knows what the CLIs on
+/// its own computer spent.
+pub fn everywhere(s: zlo.State) -> Vec<Source> {
+    let f = s.computers.focus.key
+    let out = [Source { label: zlo.computers.peers.label_of(s, f), on: zlo.computers.fleet.machine(s, f) }]
+    for p in s.computers.peers {
+        out.push(Source { label: p.label.clone(), on: zlo.computers.fleet.machine(s, p.key), away: if p.conn is .Asleep { "it is asleep" } else { "" } })
+    }
+    out
+}
+
 /// Reads the period on show unless it was read within the minute (`force` skips that). A scan
 /// reads transcripts from disk, so it only ever answers something the person did here.
 fn scan(mut s: zlo.State, force: bool) {
@@ -92,7 +109,7 @@ fn scan(mut s: zlo.State, force: bool) {
     if u.scanning == u.days || !force && same && s.now_ns - u.spent_ns < MIN_REFRESH_NS { return }
     s.usage.scanning = if s.fixture { 0 } else { s.usage.days }
     // The same key: a scan of the period that was on show before ends.
-    s.run("usage-history", .Usage(.History { days: s.usage.days }))
+    s.run("usage-history", .Usage(.History { days: s.usage.days, on: everywhere(s) }))
 }
 
 fn read(mut s: zlo.State, force: bool) { if s.usage.metric is .Limits { refresh(mut s, force) } else { scan(mut s, force) } }
@@ -111,9 +128,12 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if days != s.usage.scanning { return }
             s.usage.scanning = 0
             s.usage.spent_ns = std.num.max<u64>(s.now_ns, 1)
-            match move got {
-                .Ok(h) => { s.usage.spent = .Some(zlo.usage.spent.Digest.of(days, move h)); s.usage.spent_error = "" }
-                .Err(f) => s.usage.spent_error = f.message.clone()
+            if got.any({ r => r.got is .Ok(_) }) {
+                s.usage.spent = .Some(zlo.usage.spent.Digest.of(days, got))
+                s.usage.spent_error = ""
+            } else {
+                // The one in use comes first.
+                for r in got { if r.got is .Err(why) { s.usage.spent_error = why.clone(); break } }
             }
         }
         .Show { metric } => if metric < METRICS.len() { s.usage.metric = METRICS[metric].0; read(mut s, false) }
@@ -125,12 +145,34 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     let .Some(on_it) = c else { return }
-    let told: Msg = match job {
+    let told: Msg = match move job {
         .Report => { let got: Result<zlo.client.usage.UsageReport, zlo.client.Failure> = try { .Ok(zlo.client.usage.report(on_it)?) } catch { f => .Err(f) }; .Report { got } }
-        .History { days } => { let got: Result<zlo.client.usage.UsageHistory, zlo.client.Failure> = try { .Ok(zlo.client.usage.history(on_it, days)?) } catch { f => .Err(f) }; .History { days, got } }
+        .History { days, on } => .History { days, got: ask_all(on, on_it, days) }
     }
     if cancel.is_cancelled() { return }
     let _ = zlo.crew.tell(msgs, wake, .Usage(move told))
+}
+
+/// Asks every computer at once, so a slow one costs only its own time. The answers keep the
+/// order of `on`; its first is the computer in use, reached over `own`.
+priv fn ask_all(on: [Source], own: zlo.client.Client, days: u32) -> Vec<Reading> needs { zlo.crew.Hands, std.sys.Fs } {
+    let out: Vec<Reading> = []
+    let asked = Vec.new_linear<std.tasks.Task<Reading, std.tasks.NoError>>()
+    scope {
+        for i in 0..on.len() { asked.push_linear(fork { Reading { label: on[i].label.clone(), got: if i == 0 { read_from(own, days) } else { ask(on[i], days) } } }) }
+        Vec.drain_with(move asked, { move t => out.push(std.tasks.Task.join_ok(move t)) })
+    }
+    out
+}
+
+priv fn ask(from: Source, days: u32) -> Result<zlo.client.usage.UsageHistory, str> needs { zlo.crew.Hands, std.sys.Fs } {
+    if !from.away.is_empty() { return .Err(from.away.clone()) }
+    if from.on.client is .Some(open) { return read_from(open, days) }
+    match zlo.computers.fleet.find(from.on) { .Ok(found) => read_from(found, days), .Err(why) => .Err(why.clone()) }
+}
+
+priv fn read_from(c: zlo.client.Client, days: u32) -> Result<zlo.client.usage.UsageHistory, str> needs { zlo.client.Wire } {
+    try { .Ok(zlo.client.usage.history(c, days)?) } catch { f => .Err(f.message.clone()) }
 }
 
 /// The page came to the front: read on the first visit, read again after a minute.

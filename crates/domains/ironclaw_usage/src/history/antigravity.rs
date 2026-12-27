@@ -15,26 +15,24 @@
 //! never repeat for distinct calls (cached input grows call by call). t3code
 //! keys id-less calls by position and counts those copies separately.
 //!
-//! The stores are read with the system `sqlite3` tool in read-only mode (no
-//! SQLite driver is linked here: `reborn_persistence_driver_boundary.rs`),
-//! and memoised by the size, mtime and ctime of the store and its `-wal`,
-//! which holds the newest rows.
+//! The stores are read in process and read-only ([`SqliteReader`]), and
+//! memoised by the size, mtime and ctime of the store and its `-wal`, which
+//! holds the newest rows.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use futures::StreamExt;
 use ironclaw_product_contracts::usage::UsageSourceStatus;
-use tokio::io::AsyncBufReadExt;
 
+use super::store::{
+    Fingerprint, READ_CONCURRENCY, READ_TIMEOUT, SqliteCell, SqliteReadError, SqliteReader,
+    blocking, tables,
+};
 use super::{Record, SourceScan, Totals};
 
-/// One store's whole read, output included.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
-const READ_CONCURRENCY: usize = 4;
 /// Folders under `$HOME` agy and its IDE keep conversations in, as t3code
 /// lists them; `ANTIGRAVITY_DATA_DIR` (comma-separated) replaces them.
 const DATA_DIRS: [&str; 5] = [
@@ -185,43 +183,6 @@ struct Memo {
     data: Option<Arc<DbData>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Fingerprint {
-    db: Stamp,
-    wal: Option<Stamp>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    mtime: Option<SystemTime>,
-    /// Catches an mtime restored after a rewrite.
-    ctime: (i64, i64),
-}
-
-impl Stamp {
-    fn of(meta: &std::fs::Metadata) -> Self {
-        #[cfg(unix)]
-        let ctime = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.ctime(), meta.ctime_nsec())
-        };
-        #[cfg(not(unix))]
-        let ctime = (0, 0);
-        Self {
-            len: meta.len(),
-            mtime: meta.modified().ok(),
-            ctime,
-        }
-    }
-}
-
-impl Fingerprint {
-    fn newest(&self) -> Option<SystemTime> {
-        self.db.mtime.max(self.wal.and_then(|w| w.mtime))
-    }
-}
-
 #[derive(Debug, Default)]
 struct DbData {
     candidates: Vec<Candidate>,
@@ -251,7 +212,7 @@ pub(crate) async fn scan(
     cache: &Cache,
     roots: &[PathBuf],
     since_ms: i64,
-    sqlite: Option<&Path>,
+    sqlite: &Arc<dyn SqliteReader>,
 ) -> SourceScan {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for root in roots {
@@ -289,16 +250,9 @@ pub(crate) async fn scan(
 
     let mut work = Vec::new();
     for path in paths {
-        let Ok(meta) = std::fs::metadata(&path) else {
+        let Ok(fingerprint) = Fingerprint::of(&path) else {
             failed += 1;
             continue;
-        };
-        let wal = std::fs::metadata(wal_path(&path))
-            .ok()
-            .map(|m| Stamp::of(&m));
-        let fingerprint = Fingerprint {
-            db: Stamp::of(&meta),
-            wal,
         };
         // Every store is resolved, however old: a call a store before the
         // window shares with a newer one must merge to keep its own time, and
@@ -319,14 +273,14 @@ pub(crate) async fn scan(
             if let Some(memo) = held {
                 return (path, Ok(memo));
             }
-            let Some(sqlite) = sqlite else {
-                return (path, Err(ReadError::NoTool));
-            };
             let mtime_ms = fingerprint
                 .newest()
                 .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
-            let read = read_database(sqlite, &path, mtime_ms).await;
+            let (db, sqlite) = (path.clone(), Arc::clone(sqlite));
+            let read = blocking(move || read_database(&*sqlite, &db, mtime_ms))
+                .await
+                .unwrap_or(Err(ReadError::Panicked));
             (
                 path,
                 read.map(|data| Memo {
@@ -340,7 +294,6 @@ pub(crate) async fn scan(
         .await;
 
     let mut pending = Vec::new();
-    let mut missing_tool = false;
     for (path, read) in reads {
         match read {
             Ok(memo) => {
@@ -352,7 +305,6 @@ pub(crate) async fn scan(
                 }
             }
             Err(error) => {
-                missing_tool |= matches!(error, ReadError::NoTool);
                 tracing::debug!(path = %path.display(), %error, "Antigravity store not read");
                 failed += 1;
                 if let Ok(mut m) = cache.dbs.lock() {
@@ -376,18 +328,9 @@ pub(crate) async fn scan(
             UsageSourceStatus::Ok
         },
         scanned_files: scanned,
-        message: if missing_tool {
-            Some("sqlite3 is not installed, so Antigravity history cannot be read.".into())
-        } else {
-            (failed > 0).then(|| format!("{failed} Antigravity conversations could not be read."))
-        },
+        message: (failed > 0)
+            .then(|| format!("{failed} Antigravity conversations could not be read.")),
     }
-}
-
-fn wal_path(db: &Path) -> PathBuf {
-    let mut name = db.as_os_str().to_owned();
-    name.push("-wal");
-    PathBuf::from(name)
 }
 
 /// Depth first, entries by name, symlinks skipped (t3code's order, which
@@ -416,166 +359,78 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, visited: &mut HashSet<PathBuf>, fail
     }
 }
 
-/// The system `sqlite3`, if any.
-pub(crate) fn sqlite_tool() -> Option<PathBuf> {
-    let system = PathBuf::from("/usr/bin/sqlite3");
-    if system.is_file() {
-        return Some(system);
-    }
-    ironclaw_host_os::program::on_path(std::env::var_os("PATH").as_deref(), "sqlite3")
-}
-
 #[derive(Debug, thiserror::Error)]
 enum ReadError {
-    #[error("no sqlite3 on this host")]
-    NoTool,
-    #[error("sqlite3 did not start: {0}")]
-    Spawn(String),
-    #[error("sqlite3 timed out")]
-    Timeout,
-    #[error("sqlite3 failed ({status}): {stderr}")]
-    Failed { status: String, stderr: String },
-    #[error("unexpected sqlite3 output: {0}")]
-    Output(String),
+    #[error(transparent)]
+    Store(#[from] SqliteReadError),
+    #[error("the store was reopened while it was read")]
+    Reopened,
+    #[error("the read panicked")]
+    Panicked,
     #[error("undecodable metadata: {0}")]
     Decode(&'static str),
 }
 
-/// One read-only `sqlite3` run, its stdout handed to `line` as it arrives
-/// so a store's blobs are never held whole.
-async fn query(
-    sqlite: &Path,
-    db: &std::ffi::OsStr,
-    sql: &str,
-    mut line: impl FnMut(&str) -> Result<(), ReadError>,
-) -> Result<(), ReadError> {
-    let mut child = tokio::process::Command::new(sqlite)
-        .args(["-readonly", "-batch", "-noheader", "-separator", "|"])
-        .args(["-cmd", ".timeout 100"])
-        .arg(db)
-        .arg(sql)
-        .env_clear()
-        .envs(ironclaw_host_os::program::system_env())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| ReadError::Spawn(e.kind().to_string()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| ReadError::Spawn("no stdout".into()))?;
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| ReadError::Spawn("no stderr".into()))?;
-    let run = async {
-        let errors = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            // silent-ok: stderr only words a failure the exit status reports.
-            let _read = tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut buf).await;
-            buf
-        });
-        let mut lines = tokio::io::BufReader::new(stdout).lines();
-        let mut parsed = Ok(());
-        while let Some(text) = lines
-            .next_line()
-            .await
-            .map_err(|e| ReadError::Output(e.kind().to_string()))?
-        {
-            if parsed.is_ok() {
-                parsed = line(&text);
-            }
-        }
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| ReadError::Spawn(e.kind().to_string()))?;
-        let stderr = errors.await.unwrap_or_default();
-        if !status.success() {
-            let stderr = String::from_utf8_lossy(&stderr);
-            let stderr: String = stderr.trim().chars().take(512).collect();
-            return Err(ReadError::Failed {
-                status: status.to_string(),
-                stderr,
-            });
-        }
-        parsed
-    };
-    tokio::time::timeout(READ_TIMEOUT, run)
-        .await
-        .map_err(|_elapsed| ReadError::Timeout)?
+fn undecodable(error: ReadError) -> SqliteReadError {
+    SqliteReadError(error.to_string())
+}
+
+/// When a conversation began, from its trajectory's metadata.
+fn started_at(bytes: &[u8]) -> Result<Option<i64>, ReadError> {
+    let message = fields(bytes, Some(TRAJECTORY_FIELDS))?;
+    Ok(timestamp(&nested(&message, 2, Some(TIMESTAMP_FIELDS))?))
 }
 
 /// A store's usage candidates; `None` when it is not a conversation store.
-async fn read_database(
-    sqlite: &Path,
+fn read_database(
+    sqlite: &dyn SqliteReader,
     db: &Path,
     fallback_ms: i64,
 ) -> Result<Option<DbData>, ReadError> {
-    let mut target = db.as_os_str().to_owned();
-    let tables = match tables(sqlite, &target).await {
-        Err(error) if cannot_open(&error) && !wal_path(db).exists() => {
-            target = immutable_uri(db);
-            tables(sqlite, &target).await?
-        }
-        read => read?,
-    };
-    let immutable = target != db.as_os_str();
+    let store = sqlite.open(db, READ_TIMEOUT)?;
+    let tables = tables(&*store)?;
     let has = |t: &str| tables.contains(t);
     if !has("gen_metadata") && !has("steps") {
         return Ok(None);
     }
-    let mut sql = String::new();
-    if has("gen_metadata") {
-        sql.push_str("SELECT 'G', idx, hex(data) FROM gen_metadata ORDER BY idx;");
-    }
-    if has("steps") {
-        sql.push_str(
-            "SELECT 'S', idx, hex(metadata) FROM steps WHERE metadata IS NOT NULL ORDER BY idx;",
-        );
-    }
-    if has("trajectory_metadata_blob") {
-        sql.push_str("SELECT 'T', 0, hex(data) FROM trajectory_metadata_blob;");
-    }
     let mut generations = Vec::new();
     let mut steps = Vec::new();
     let mut trajectory: Option<i64> = None;
-    query(sqlite, &target, &sql, |row| {
-        let mut parts = row.splitn(3, '|');
-        let (Some(kind), Some(idx), Some(hex)) = (parts.next(), parts.next(), parts.next()) else {
-            return Err(ReadError::Output("short row".into()));
-        };
-        let bytes = unhex(hex).ok_or(ReadError::Output("bad hex".into()))?;
-        match kind {
-            "T" => {
-                if trajectory.is_none() {
-                    let message = fields(&bytes, Some(TRAJECTORY_FIELDS))?;
-                    trajectory = timestamp(&nested(&message, 2, Some(TIMESTAMP_FIELDS))?);
-                }
-            }
-            "G" | "S" => {
-                let idx: i64 = idx
-                    .parse()
-                    .map_err(|_| ReadError::Output("idx is not a number".into()))?;
-                let step = kind == "S";
-                let entry = metadata(&bytes, step)?;
-                if step {
-                    steps.push((idx, entry));
-                } else {
-                    generations.push((idx, entry));
-                }
-            }
-            _ => return Err(ReadError::Output("unknown row".into())),
+    for (table, column, rows, step) in [
+        ("gen_metadata", "data", &mut generations, false),
+        ("steps", "metadata", &mut steps, true),
+    ] {
+        if !has(table) {
+            continue;
         }
-        Ok(())
-    })
-    .await?;
-    // agy reopened the store mid-read: the rows may predate its `-wal`.
-    // Not memoised, so the next scan reads it normally.
-    if immutable && wal_path(db).exists() {
-        return Err(ReadError::Output("store reopened while read".into()));
+        let sql = format!(
+            "SELECT idx, CAST({column} AS BLOB) FROM {table} WHERE {column} IS NOT NULL ORDER BY idx"
+        );
+        store.read(&sql, &mut |row| {
+            let [idx, bytes] = row else {
+                return Err(SqliteReadError("short row".into()));
+            };
+            let (Some(idx), Some(bytes)) = (idx.integer(), bytes.blob()) else {
+                return Err(SqliteReadError(format!("unexpected {table} row")));
+            };
+            rows.push((idx, metadata(bytes, step).map_err(undecodable)?));
+            Ok(())
+        })?;
+    }
+    if has("trajectory_metadata_blob") {
+        let sql = "SELECT CAST(data AS BLOB) FROM trajectory_metadata_blob WHERE data IS NOT NULL";
+        store.read(sql, &mut |row| {
+            if trajectory.is_none()
+                && let Some(bytes) = row.first().and_then(SqliteCell::blob)
+            {
+                trajectory = started_at(bytes).map_err(undecodable)?;
+            }
+            Ok(())
+        })?;
+    }
+    // Not memoised, so the next scan reads the newer rows.
+    if store.reopened() {
+        return Err(ReadError::Reopened);
     }
     let session: Arc<str> = db
         .file_stem()
@@ -596,61 +451,6 @@ async fn read_database(
         candidates: candidates(&session, &generations, &steps, trajectory, fallback_ms),
         models,
     }))
-}
-
-/// `db` as an `immutable` URI. agy checkpoints and deletes a store's `-wal`
-/// and `-shm` on close, and a WAL-mode store without them cannot be opened
-/// read-only ("unable to open database file", error 14: SQLite would have
-/// to create them). With no `-wal` the main file holds every row, so such a
-/// store is read `immutable`, and only after a normal open failed that way.
-fn immutable_uri(db: &Path) -> std::ffi::OsString {
-    let mut uri = String::from("file:");
-    for c in db.to_string_lossy().chars() {
-        match c {
-            '%' => uri.push_str("%25"),
-            '?' => uri.push_str("%3F"),
-            '#' => uri.push_str("%23"),
-            c => uri.push(c),
-        }
-    }
-    uri.push_str("?immutable=1");
-    uri.into()
-}
-
-fn cannot_open(error: &ReadError) -> bool {
-    matches!(error, ReadError::Failed { stderr, .. } if stderr.contains("unable to open database file"))
-}
-
-async fn tables(sqlite: &Path, target: &std::ffi::OsStr) -> Result<HashSet<String>, ReadError> {
-    let mut tables = HashSet::new();
-    query(
-        sqlite,
-        target,
-        "SELECT name FROM sqlite_master WHERE type = 'table';",
-        |name| {
-            tables.insert(name.to_string());
-            Ok(())
-        },
-    )
-    .await?;
-    Ok(tables)
-}
-
-fn unhex(hex: &str) -> Option<Vec<u8>> {
-    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
-    if !rest.is_empty() {
-        return None;
-    }
-    let digit = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'A'..=b'F' => Some(c - b'A' + 10),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    pairs
-        .iter()
-        .map(|[high, low]| Some(digit(*high)? << 4 | digit(*low)?))
-        .collect()
 }
 
 // --- protobuf ---------------------------------------------------------------

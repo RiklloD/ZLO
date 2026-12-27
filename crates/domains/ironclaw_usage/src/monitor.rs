@@ -20,7 +20,7 @@ use tokio::time::Instant;
 use crate::antigravity::AntigravityLogin;
 use crate::claude::ClaudeAccount;
 use crate::codex::CodexLogin;
-use crate::history::{HistoryScanner, HistorySource};
+use crate::history::{HistoryScanner, SqliteReader};
 use crate::http::Fetched;
 use crate::muse::MuseReading;
 use crate::zai::ZaiKey;
@@ -90,6 +90,7 @@ impl UsageMonitor {
         egress: Arc<dyn NetworkHttpEgress>,
         home: &Path,
         secrets: Arc<dyn OperatorSecretValueStore>,
+        sqlite: Arc<dyn SqliteReader>,
     ) -> Self {
         let mut sources: Vec<UsageSource> = ClaudeAccount::defaults(home)
             .into_iter()
@@ -102,26 +103,23 @@ impl UsageMonitor {
             UsageSource::Muse(MuseReading::new(home)),
         ]);
         let mut monitor = Self::with_sources(egress, sources);
-        monitor.history = HistoryScanner::new(
-            HistorySource::defaults(home),
-            Some(
-                home.join(".ironclaw")
-                    .join("usage")
-                    .join("litellm-prices.json"),
-            ),
-        );
+        monitor.history = HistoryScanner::for_home(home, sqlite);
         monitor
     }
 
     /// The production monitor: policy-checked egress over the shared reqwest
     /// transport, the CLI logins under `$HOME`. Without `$HOME` only the
-    /// coding-plan key is read.
-    pub fn for_host(secrets: Arc<dyn OperatorSecretValueStore>) -> Self {
+    /// coding-plan key is read. `sqlite` reads the CLIs that keep their
+    /// history in a SQLite store.
+    pub fn for_host(
+        secrets: Arc<dyn OperatorSecretValueStore>,
+        sqlite: Arc<dyn SqliteReader>,
+    ) -> Self {
         let egress = Arc::new(ironclaw_network::PolicyNetworkHttpEgress::new(
             ironclaw_network::ReqwestNetworkTransport::default(),
         ));
         match std::env::var_os("HOME") {
-            Some(home) => Self::new(egress, Path::new(&home), secrets),
+            Some(home) => Self::new(egress, Path::new(&home), secrets, sqlite),
             None => Self::with_sources(egress, vec![UsageSource::Zai(ZaiKey::new(secrets))]),
         }
     }

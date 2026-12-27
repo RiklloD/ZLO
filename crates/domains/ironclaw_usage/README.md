@@ -45,17 +45,26 @@ it every Keychain read.
 `history.rs` prices what each CLI spent, by day and model, from the CLIs' own
 records, ported from t3code's usage readers: Claude CLI transcripts
 (`history/claude.rs`), Codex rollouts in `sessions` and `archived_sessions`
-(`history/codex.rs`), and Antigravity's per-conversation SQLite stores
-(`history/antigravity.rs`), read through the system `sqlite3` from agy's
-folders, IronClaw's driver profiles and T3 Code's agy profiles. Copies of one
-billed call merge across the whole scan at each token count's maximum.
+(`history/codex.rs`), Antigravity's per-conversation SQLite stores
+(`history/antigravity.rs`) from agy's folders, IronClaw's driver profiles and
+T3 Code's agy profiles, and OpenCode's store (`history/opencode.rs`). SQLite
+stores are read in process and read-only through the `SqliteReader` port,
+which composition fills with `ironclaw_libsql_runtime::ForeignStore`, so the
+host needs no `sqlite3`.
+Copies of one billed call merge across the whole scan at each token count's
+maximum.
 Prices are LiteLLM's list rates (`history/pricing.rs`): a bare model name
 takes its maker's price, with 1-hour cache writes, fast speeds and
 long-context tiers.
 
+A history covers one home folder of one computer. The desktop app asks every
+computer it is paired with and adds the answers up; `homeId` tells it when two
+backends read the same home.
+
 ## Public surface
 
-- `UsageMonitor::for_host(secrets)` / `UsageMonitor::new(egress, home, secrets)`
+- `UsageMonitor::for_host(secrets, sqlite)` /
+  `UsageMonitor::new(egress, home, secrets, sqlite)`
   for the real accounts;
   `UsageMonitor::with_sources` for tests.
 - `UsageMonitor::report().await` returns `ironclaw_product_contracts::usage::UsageReport`.

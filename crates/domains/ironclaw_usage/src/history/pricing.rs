@@ -156,7 +156,7 @@ fn bedrock_base(key: &str) -> &str {
     key.strip_prefix("anthropic.").unwrap_or(key)
 }
 
-fn bare(key: &str) -> &str {
+pub(super) fn bare(key: &str) -> &str {
     key.rsplit('/').next().unwrap_or(key)
 }
 

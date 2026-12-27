@@ -1,6 +1,7 @@
 /// The Usage page's Cost and Tokens: the period's total and each account's share, a chart of its
 /// days stacked by account, tokens by type, and a row per model. The numbers come from the CLIs'
-/// own transcripts, priced at list rates, so cost reads as an estimate, not a bill.
+/// own transcripts on every computer ZLO works with, added up and priced at list rates, so cost
+/// reads as an estimate, not a bill.
 namespace zlo.usage.spent
 
 priv const CHART_H: f32 = 160.0
@@ -52,7 +53,13 @@ pub struct Digest {
     pub models: Vec<Slice> = []
     /// Every day of the period; an idle one keeps its place, so the axis reads as time.
     pub calendar: Vec<Day> = []
-    pub sources: Vec<zlo.client.usage.UsageHistorySource> = []
+    /// The accounts' names.
+    pub labels: Map<str, str> = Map.new()
+    /// The computers counted, and those that are not with the reason.
+    pub computers: Vec<str> = []
+    pub missing: Vec<(str, str)> = []
+    /// What could not be read on a computer that is counted.
+    pub issues: Vec<str> = []
     pub pricing: zlo.client.usage.UsagePricing
     pub scan_ms: u64 = 0
     pub compactions: Vec<zlo.client.usage.UsageCompaction> = []
@@ -64,31 +71,68 @@ fn slice_of(mut list: Vec<Slice>, provider: str, model: str) -> u64 {
     list.len() - 1
 }
 
-pub fn Digest.of(days: u32, move h: zlo.client.usage.UsageHistory) -> Digest {
-    let d = Digest { days, pricing: h.pricing.clone(), scan_ms: h.scan_ms, calendar: [Day { day: day.clone() } for day in period_days(h.since_day, h.until_day)] }
-    let place: Map<str, u64> = Map.new()
-    for i in 0..d.calendar.len() { place.insert(d.calendar[i].day.clone(), i) }
-    for b in h.buckets {
-        d.total.add(b)
-        let a = slice_of(mut d.accounts, b.provider, "")
-        d.accounts[a].sum.add(b)
-        let m = slice_of(mut d.models, b.provider, b.model)
-        d.models[m].sum.add(b)
-        if place.lookup_str(b.day) is .Some(i) {
-            let j = slice_of(mut d.calendar[i].parts, b.provider, "")
-            d.calendar[i].parts[j].sum.add(b)
+/// The computers' answers as one. Two engines that read the same home folder count once.
+pub fn Digest.of(days: u32, readings: [zlo.usage.Reading]) -> Digest {
+    let d = Digest { days, pricing: zlo.client.usage.UsagePricing { status: .Known(.Unavailable), known_models: 0 } }
+    let read: Vec<(str, zlo.client.usage.UsageHistory)> = []
+    for r in readings {
+        match r.got {
+            .Err(why) => d.missing.push((r.label.clone(), why.clone()))
+            .Ok(h) => {
+                if h.home_id is .Some(id) && read.any({ x => x.1.home_id == .Some(id.clone()) }) { continue }
+                d.computers.push(r.label.clone())
+                read.push((r.label.clone(), h.clone()))
+            }
         }
     }
-    for x in h.sources {
-        d.sessions += x.distinct_sessions
-        for i in 0..d.accounts.len() { if d.accounts[i].provider == x.provider { d.accounts[i].sessions = x.distinct_sessions } }
+    if read.is_empty() { return d }
+    // Computers in different time zones may be a day apart.
+    let (since, until) = (read[0].1.since_day.clone(), read[0].1.until_day.clone())
+    for (_, h) in read {
+        if h.since_day < since { since = h.since_day.clone() }
+        if h.until_day > until { until = h.until_day.clone() }
+    }
+    d.calendar = [Day { day: day.clone() } for day in period_days(since, until)]
+    let place: Map<str, u64> = Map.new()
+    for i in 0..d.calendar.len() { place.insert(d.calendar[i].day.clone(), i) }
+    for (label, h) in read {
+        for b in h.buckets {
+            d.total.add(b)
+            let a = slice_of(mut d.accounts, b.provider, "")
+            d.accounts[a].sum.add(b)
+            let m = slice_of(mut d.models, b.provider, b.model)
+            d.models[m].sum.add(b)
+            if place.lookup_str(b.day) is .Some(i) {
+                let j = slice_of(mut d.calendar[i].parts, b.provider, "")
+                d.calendar[i].parts[j].sum.add(b)
+            }
+        }
+        for x in h.sources {
+            d.sessions += x.distinct_sessions
+            for i in 0..d.accounts.len() { if d.accounts[i].provider == x.provider { d.accounts[i].sessions += x.distinct_sessions } }
+            if d.labels.lookup_str(x.provider) is .None { d.labels.insert(x.provider.clone(), x.label.clone()) }
+            if x.status is .Known(.Ok) { continue }
+            // A CLI only another computer has is no news about this one.
+            if x.status is .Known(.Missing) && read.any({ o => o.1.sources.any({ y => y.provider == x.provider && y.status is .Known(.Ok) }) }) { continue }
+            d.issues.push("${if read.len() > 1 { "$label, " } else { "" }}${x.label}: ${x.message ?? "could not be read"}")
+        }
+        if !(d.pricing.status is .Known(.Fresh)) && !(h.pricing.status is .Known(.Unavailable)) { d.pricing = h.pricing.clone() }
+        d.scan_ms = std.num.max<u64>(d.scan_ms, h.scan_ms)
+        for c in h.compactions { d.compactions.push(c.clone()) }
     }
     d.accounts.sort_by { a, b => a.provider.cmp(b.provider) }
     d.models.sort_by { a, b => if a.provider == b.provider { a.model.cmp(b.model) } else { a.provider.cmp(b.provider) } }
     for i in 0..d.calendar.len() { d.calendar[i].parts.sort_by { a, b => a.provider.cmp(b.provider) } }
-    d.sources = h.sources.clone()
-    d.compactions = h.compactions.clone()
+    d.compactions.sort_by { a, b => b.at.cmp(a.at) }
     d
+}
+
+/// "From MacBook and Fedora"; empty when there is only this one to speak of.
+pub fn Digest.origin(d: Digest) -> str {
+    let n = d.computers.len()
+    if n == 0 || n == 1 && d.missing.is_empty() { return "" }
+    if n == 1 { return "Only from ${d.computers[0]}" }
+    "From ${std.text.join([d.computers[i].clone() for i in 0..n - 1], ", ")} and ${d.computers[n - 1]}"
 }
 
 /// The places of `list` with the largest value first; equal ones keep their order.
@@ -143,12 +187,11 @@ pub fn percent(part: f64, whole: f64) -> str {
 
 /// A colour per account, the same in every chart.
 pub fn provider_color(provider: str) -> ui.Color {
-    zlo.kit.rgb(match provider { "claude_cli" => 0xD97757, "claude_cli_2" => 0xA78BFA, "codex" => 0x4C9AFF, "antigravity" => 0x2DBFA8, _ => 0x8E8E93 })
+    zlo.kit.rgb(match provider { "claude_cli" => 0xD97757, "claude_cli_2" => 0xA78BFA, "codex" => 0x4C9AFF, "antigravity" => 0x2DBFA8, "opencode" => 0xE0A526, _ => 0x8E8E93 })
 }
 
 fn Digest.label(d: Digest, provider: str) -> str {
-    for x in d.sources { if x.provider == provider { return x.label.clone() } }
-    provider.clone()
+    if d.labels.lookup_str(provider) is .Some(label) { label.clone() } else { provider.clone() }
 }
 
 // --- the views ---
@@ -197,6 +240,9 @@ priv fn shares(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage.Me
             zlo.kit.rolling(mut v, l, "figure", format_value(whole, m), l.sm().sized(34.0).exact().semibold())
         }
         zlo.kit.line_fill(mut v, l, "caption", caption, zlo.usage.small(l).tint(p.muted))
+        let origin = d.origin()
+        if !origin.is_empty() { zlo.kit.para(mut v, l, "origin", origin, zlo.usage.small(l).tint(p.muted)) }
+        for i in 0..d.missing.len() { zlo.kit.para(mut v, l, "missing-$i", "${d.missing[i].0} is not counted: ${d.missing[i].1}", zlo.usage.small(l).tint(p.warning)) }
     }
     for i in ranked(d.accounts, m) {
         let a = d.accounts[i]
@@ -393,9 +439,6 @@ priv fn sources(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest) {
     let pricing = if d.pricing.status is .Known(.Fresh) | .Known(.Cached) { "List prices from LiteLLM (${d.pricing.known_models} models)$updated." } else { "Prices unavailable: costs show as unpriced." }
     v.col("sources", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
         zlo.kit.para(mut v, l, "prices", "$pricing Read from the CLIs' transcripts in ${d.scan_ms} ms.", small)
-        for i in 0..d.sources.len() {
-            let x = d.sources[i]
-            if !(x.status is .Known(.Ok)) { zlo.kit.para(mut v, l, "issue-$i", "${x.label}: ${x.message ?? "could not be read"}", small) }
-        }
+        for i in 0..d.issues.len() { zlo.kit.para(mut v, l, "issue-$i", d.issues[i], small) }
     }
 }

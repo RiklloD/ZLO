@@ -25,6 +25,7 @@ mod tests;
 pub use antigravity::AntigravityLogin;
 pub use claude::ClaudeAccount;
 pub use codex::CodexLogin;
+pub use history::{SqliteCell, SqliteReadError, SqliteReader, SqliteStore};
 pub use monitor::{UsageMonitor, UsageSource};
 pub use muse::MuseReading;
 pub use zai::ZaiKey;

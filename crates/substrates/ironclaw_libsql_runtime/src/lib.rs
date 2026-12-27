@@ -5,8 +5,10 @@
 //! reader pool and a one-slot writer pool for one `libsql::Database`.
 #![deny(clippy::let_underscore_must_use)]
 
+mod foreign;
 mod read_ahead;
 
+pub use foreign::{ForeignReadError, ForeignStore};
 pub use read_ahead::read_ahead_once;
 
 use std::{
