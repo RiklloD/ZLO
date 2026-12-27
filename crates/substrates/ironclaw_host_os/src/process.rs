@@ -2,8 +2,10 @@
 //!
 //! On Unix a child leads its own process group and the group is signalled.
 //! Windows has no such signal, so the child is put into a job object, which
-//! every process it starts from then on joins as well. A process that must
-//! outlive the group asks for it with [`GroupCommand::detach`].
+//! every process it starts from then on joins as well. It is started paused and
+//! runs once it is in there: what it started before that would be in no job,
+//! and would outlive the group. A process that must outlive the group asks for
+//! it with [`GroupCommand::detach`].
 
 use std::io;
 
@@ -11,8 +13,13 @@ use std::io;
 /// `Command`.
 pub trait GroupCommand {
     /// Start the program as the leader of a group of its own, with no
-    /// console window. Pass the started child to [`group_of`].
+    /// console window. Pass the started child to [`group_of`] before anything
+    /// else: on Windows it does nothing until then.
     fn lead_group(&mut self) -> &mut Self;
+
+    /// Start the program apart from this one's group, with no console window,
+    /// for a caller that will not end what it starts.
+    fn apart(&mut self) -> &mut Self;
 
     /// Start the program so that it outlives the group it is started from
     /// (an updater, a relaunched app).
@@ -25,6 +32,18 @@ impl GroupCommand for std::process::Command {
         {
             use std::os::unix::process::CommandExt as _;
             self.process_group(0)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            self.creation_flags(imp::NEW_GROUP | imp::PAUSED)
+        }
+    }
+
+    fn apart(&mut self) -> &mut Self {
+        #[cfg(unix)]
+        {
+            self.lead_group()
         }
         #[cfg(windows)]
         {
@@ -52,6 +71,11 @@ impl GroupCommand for tokio::process::Command {
         self
     }
 
+    fn apart(&mut self) -> &mut Self {
+        self.as_std_mut().apart();
+        self
+    }
+
     fn detach(&mut self) -> &mut Self {
         self.as_std_mut().detach();
         self
@@ -59,12 +83,13 @@ impl GroupCommand for tokio::process::Command {
 }
 
 /// The group of a child started with [`GroupCommand::lead_group`], named by the child's
-/// process id. `None` when it has already been reaped.
+/// process id. `None` when it has already been reaped. On Windows this is what
+/// lets the child run.
 pub fn group_of(child: &tokio::process::Child) -> Option<i32> {
     let pid = child.id()?;
     #[cfg(windows)]
     if let Some(handle) = child.raw_handle() {
-        imp::track(pid, handle);
+        imp::let_run(pid, handle);
     }
     i32::try_from(pid).ok() // silent-ok: no platform hands out ids that large
 }
@@ -75,7 +100,7 @@ pub fn group_of_std(child: &std::process::Child) -> Option<i32> {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle as _;
-        imp::track(pid, child.as_raw_handle());
+        imp::let_run(pid, child.as_raw_handle());
     }
     i32::try_from(pid).ok() // silent-ok: no platform hands out ids that large
 }
@@ -202,13 +227,14 @@ mod imp {
         SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, OpenProcess,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE, WaitForSingleObject,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     };
 
     pub(super) const NEW_GROUP: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
     pub(super) const BREAKAWAY: u32 = CREATE_BREAKAWAY_FROM_JOB;
+    pub(super) const PAUSED: u32 = CREATE_SUSPENDED;
 
     /// The job of each group that has not been ended, by its leader's id.
     static JOBS: Mutex<Option<HashMap<u32, OwnedHandle>>> = Mutex::new(None);
@@ -217,9 +243,65 @@ mod imp {
         JOBS.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Put the process behind `handle` into a job of its own, unless `pid`
-    /// is in one already. Failing leaves [`end`] to end the process alone.
-    pub(super) fn track(pid: u32, handle: RawHandle) {
+    /// Track a child that was started [`PAUSED`], then let it run.
+    pub(super) fn let_run(pid: u32, handle: RawHandle) {
+        if !track(pid, handle) {
+            return;
+        }
+        if let Err(error) = resume(pid) {
+            // Paused for good, it would keep whoever waits for it waiting.
+            tracing::debug!(%error, pid, "a started program could not be let run");
+            // SAFETY: `handle` is the open handle of a child of this process.
+            unsafe { TerminateProcess(handle, 1) };
+        }
+    }
+
+    /// Let the threads of `pid` run. One that is not paused is left as it is.
+    fn resume(pid: u32) -> io::Result<()> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        };
+        // SAFETY: takes no pointers; the result is checked.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a handle this function just opened and owns.
+        let threads = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: the structure is plain data for which all zeroes is valid.
+        let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        let mut resumed = Err(io::Error::from(io::ErrorKind::NotFound));
+        // SAFETY: the handle is open and `entry` says its own size.
+        let mut more = unsafe { Thread32First(threads.as_raw_handle(), &mut entry) };
+        while more != 0 {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: takes no pointers; the result is checked.
+                let raw = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if raw.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: `raw` is a handle this function just opened and owns.
+                let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+                // SAFETY: the handle is open.
+                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+                resumed = Ok(());
+            }
+            // SAFETY: as above.
+            more = unsafe { Thread32Next(threads.as_raw_handle(), &mut entry) };
+        }
+        resumed
+    }
+
+    /// Put the process behind `handle` into a job of its own; `false` when
+    /// `pid` is in one already. Failing leaves [`end`] to end the process alone.
+    fn track(pid: u32, handle: RawHandle) -> bool {
         let mut jobs = jobs();
         let jobs = jobs.get_or_insert_default();
         // A leader that ended leaves its id free for another process: its job
@@ -227,13 +309,14 @@ mod imp {
         if let Some(job) = jobs.get(&pid)
             && holds(job, handle)
         {
-            return;
+            return false;
         }
         // Ended groups nobody asked to end would pile up otherwise.
         jobs.retain(|_, job| !is_empty(job));
         if let Ok(job) = new_job(handle) {
             jobs.insert(pid, job);
         }
+        true
     }
 
     fn new_job(process: RawHandle) -> io::Result<OwnedHandle> {
@@ -499,6 +582,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mark = dir.path().join("survived");
         let mut child = family(&mark).lead_group().spawn().unwrap();
+        // However late the group is named, as on a busy computer: nothing the
+        // leader started is outside of it.
+        tokio::time::sleep(Duration::from_millis(500)).await;
         let group = group_of(&child).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(is_running(child.id().unwrap()));

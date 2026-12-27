@@ -179,6 +179,7 @@ jobs:
           cargo test --locked --no-fail-fast --lib --bins
           -p ironclaw_host_os
           -p ironclaw_safety
+          -p ironclaw_extension_support
           -p ironclaw_filesystem
           -p ironclaw_config
           -p ironclaw_event_store

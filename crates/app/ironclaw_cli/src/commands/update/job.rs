@@ -706,7 +706,7 @@ pub(crate) fn spawn_detached(
     if cfg!(windows) && started.is_err() {
         // Started inside something that lets no program leave it (a CI
         // runner, some terminals): the job then ends with that at worst.
-        started = command.lead_group().spawn();
+        started = command.apart().spawn();
     }
     started.with_context(|| format!("start the update job ({})", spec.program.display()))?;
     Ok(())

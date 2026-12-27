@@ -147,7 +147,7 @@ pub(super) fn start_with_runner(runner: &mut dyn ServiceCommandRunner) -> Result
         "zlo service run",
         Command::new(exe)
             .args(["service", "run", "--detach"])
-            .lead_group(),
+            .apart(),
     )?;
     println!("Service started");
     Ok(())
@@ -254,7 +254,7 @@ pub(super) fn run_detached() -> Result<()> {
         .detach()
         .spawn()
         // Inside something that lets no program leave it.
-        .or_else(|_| command.lead_group().spawn())
+        .or_else(|_| command.apart().spawn())
         .context("start the ZLO service")?;
     for _ in 0..100 {
         if stop::is_listening(STOP_NAME) {
