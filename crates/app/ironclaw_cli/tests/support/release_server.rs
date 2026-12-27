@@ -5,16 +5,19 @@ use std::net::SocketAddr;
 
 use tokio::task::JoinHandle;
 
-/// Serve `body` at `route` on a free loopback port until the task is aborted.
-/// Every other path answers 404.
-pub(super) async fn serve(route: &str, body: Vec<u8>) -> (SocketAddr, JoinHandle<()>) {
-    let app = axum::Router::new().route(
-        route,
-        axum::routing::get(move || {
-            let body = body.clone();
-            async move { body }
-        }),
-    );
+/// Serve each body at its route on a free loopback port until the task is
+/// aborted. Every other path answers 404.
+pub(super) async fn serve(files: Vec<(&str, Vec<u8>)>) -> (SocketAddr, JoinHandle<()>) {
+    let mut app = axum::Router::new();
+    for (route, body) in files {
+        app = app.route(
+            route,
+            axum::routing::get(move || {
+                let body = body.clone();
+                async move { body }
+            }),
+        );
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
