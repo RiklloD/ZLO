@@ -335,25 +335,22 @@ impl Inner {
                 _ => Err(GameError::invalid("Say which game: pass its id as `game`.")),
             };
         };
-        // A working copy may lie within the game's own folder: it goes first.
-        if let Some((dir, game)) = mine
+        // The nearest folder counts: a working copy may lie within the game's
+        // own folder, and another game within a working copy.
+        let own = mine
             .iter()
-            .filter_map(|game| Some((variants::copy_around(folder, &game.dir)?, game)))
-            .max_by_key(|(dir, _)| dir.as_os_str().len())
+            .filter(|g| folder.starts_with(&g.dir))
+            .map(|g| (g.dir.clone(), g, true));
+        let copies = mine
+            .iter()
+            .filter_map(|g| Some((variants::copy_around(folder, &g.dir)?, g, false)));
+        if let Some((dir, game, _)) = own
+            .chain(copies)
+            .max_by_key(|(dir, _, own)| (dir.components().count(), *own))
         {
             return Ok(Found {
                 game: game.clone(),
                 dir,
-            });
-        }
-        if let Some(game) = mine
-            .iter()
-            .filter(|g| folder.starts_with(&g.dir))
-            .max_by_key(|g| g.dir.as_os_str().len())
-        {
-            return Ok(Found {
-                dir: game.dir.clone(),
-                game: game.clone(),
             });
         }
         match mine.as_slice() {

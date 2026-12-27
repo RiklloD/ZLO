@@ -341,7 +341,7 @@ async fn a_launch_that_is_over_is_not_heard_again() {
             json!({}),
         )
         .await;
-    let own = dir.path().canonicalize().unwrap();
+    let own = ironclaw_host_os::file::real_path(dir.path()).unwrap();
     assert_eq!(there["game"]["working_copy"], json!(own), "{there}");
     let path = elsewhere.path().to_string_lossy().into_owned();
     let taken = json!({"label": "Fast", "path": path, "ready": true});

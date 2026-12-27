@@ -379,10 +379,33 @@ mod tests {
         assert_eq!(copy_around(&beside, &game), None);
         // One within the game's own folder is a copy too, and not the game.
         let inner = repo.join(near).join("games/rats");
-        assert_eq!(copy_around(&inner, &game), Some(inner));
+        assert_eq!(copy_around(&inner, &game), Some(inner.clone()));
         assert_eq!(copy_around(&game.join("zlo"), &game), None);
         // The game may be the copy itself; the others are found from there.
         assert_eq!(copy_around(&game, &copy), Some(game.clone()));
+
+        // Who works in a copy means the game, unless another one is nearer.
+        let other = copy.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let games = crate::Games::new(&base.join("home"));
+        for (name, dir) in [("Rats", &game), ("Other", &other)] {
+            let record = crate::record("ana", name, dir.clone(), project::Engine::Web);
+            games.inner.state().games.push(record);
+        }
+        for (folder, name, dir) in [
+            (&copy, "Rats", &copy),
+            (&other, "Other", &other),
+            (&inner, "Rats", &inner),
+            (&game, "Rats", &game),
+        ] {
+            let caller = GameCaller {
+                user_id: ironclaw_host_api::ids::UserId::new("ana").unwrap(),
+                thread_id: None,
+                folder: Some(folder.clone()),
+            };
+            let found = games.inner.find(&caller, &json!({})).unwrap();
+            assert_eq!((found.game.name.as_str(), &found.dir), (name, dir));
+        }
 
         // A folder that only says so: with the game's id, and with a link to
         // its repository or to the very entry of a copy that is there.

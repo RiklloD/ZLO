@@ -9,7 +9,7 @@ Used by `app/games/hands.blood`; checked live with `dev/live` (`key:` and `keydo
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -753,6 +753,28 @@
+@@ -753,6 +753,31 @@
      key_down_repeat(s, key, false);
  }
  
@@ -24,7 +24,10 @@ diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
 +    if (xkb_keymap_key_get_syms_by_level(map, key, layout, 0, &syms) < 1) return;
 +    // Num Lock is no modifier a key is held with: it says what the keypad's keys are.
 +    xkb_keysym_t sym = syms[0];
-+    if (sym >= XKB_KEY_KP_Home && sym <= XKB_KEY_KP_Delete) sym = xkb_state_key_get_one_sym(s->xkb_st, key);
++    const xkb_keysym_t *num = NULL;
++    if (sym >= XKB_KEY_KP_Home && sym <= XKB_KEY_KP_Delete
++        && xkb_state_mod_name_is_active(s->xkb_st, XKB_MOD_NAME_NUM, XKB_STATE_MODS_EFFECTIVE) > 0
++        && xkb_keymap_key_get_syms_by_level(map, key, layout, 1, &num) >= 1) sym = num[0];
 +    int32_t code = named_key_code(sym);
 +    if (code == 0) {
 +        uint32_t ch = xkb_keysym_to_utf32(sym);
