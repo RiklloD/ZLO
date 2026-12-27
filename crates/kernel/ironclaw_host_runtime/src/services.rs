@@ -44,7 +44,9 @@ use ironclaw_host_api::{
     },
 };
 use ironclaw_loop_contracts::RunProfileResolver;
-use ironclaw_mcp::{McpError, McpExecutionRequest, McpExecutor, McpInvocation};
+use ironclaw_mcp::{
+    McpError, McpExecutionRequest, McpExecutor, McpExtensionBinding, McpInvocation,
+};
 use ironclaw_network::NetworkHttpEgress;
 use ironclaw_processes::{
     BackgroundFailureStage, ProcessExecutor, ProcessInvocationStatePort, ProcessManager,

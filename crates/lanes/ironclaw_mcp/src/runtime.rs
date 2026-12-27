@@ -168,8 +168,9 @@ where
         &self,
         request: &McpExecutionRequest<'_>,
     ) -> Result<PreparedMcpClientRequest, McpError> {
-        let descriptor = request
-            .capabilities
+        let binding = &request.binding;
+        let descriptor = binding
+            .capabilities()
             .iter()
             .find(|descriptor| &descriptor.id == request.capability_id)
             .cloned()
@@ -179,20 +180,22 @@ where
 
         if descriptor.runtime != RuntimeKind::Mcp {
             return Err(McpError::ExtensionRuntimeMismatch {
-                extension: request.extension.clone(),
+                extension: binding.extension().clone(),
                 actual: descriptor.runtime,
             });
         }
-        if descriptor.provider != *request.extension {
+        if descriptor.provider != *binding.extension() {
             return Err(McpError::DescriptorMismatch {
                 reason: format!(
                     "descriptor {} provider {} does not match package {}",
-                    descriptor.id, descriptor.provider, *request.extension
+                    descriptor.id,
+                    descriptor.provider,
+                    *binding.extension()
                 ),
             });
         }
 
-        let (transport, command, args, url) = match request.runtime {
+        let (transport, command, args, url) = match binding.runtime() {
             ExtensionRuntime::Mcp {
                 transport,
                 command,
@@ -201,7 +204,7 @@ where
             } => (transport, command, args, url),
             other => {
                 return Err(McpError::ExtensionRuntimeMismatch {
-                    extension: request.extension.clone(),
+                    extension: binding.extension().clone(),
                     actual: other.kind(),
                 });
             }
@@ -221,13 +224,13 @@ where
             });
         }
 
-        let auth_context = mcp_auth_context(&descriptor.provider, &descriptor.runtime_credentials);
+        let auth_context = mcp_auth_context(binding.extension(), &descriptor.runtime_credentials);
         let may_write = descriptor.may_write();
 
         Ok(PreparedMcpClientRequest {
             may_write,
             request: McpClientRequest {
-                provider: request.extension.clone(),
+                provider: binding.extension().clone(),
                 capability_id: request.capability_id.clone(),
                 tool_name: request.tool_name.map(str::to_string),
                 scope: request.scope.clone(),
