@@ -52,9 +52,6 @@ async fn reborn_tenant_binding_scope_isolation_parity() {
     .await
     .expect("tenant B harness");
 
-    tenant_a.start();
-    tenant_b.start();
-
     let alpha = tenant_a
         .submit_text_for(
             "room-shared-tenant",

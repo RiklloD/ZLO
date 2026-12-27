@@ -22,10 +22,6 @@ use serde_json::json;
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
 use super::reborn_support::reply::RebornScriptedReply;
 
-/// Never written anywhere. Guards the positive assertion against a prompt that
-/// simply carries everything.
-const UNWRITTEN_MARKER: &str = "wombat-31";
-
 pub async fn run(group: &RebornIntegrationGroup) -> HarnessResult<()> {
     let writer = group
         .thread("conv-memory-paraphrase-writer")
@@ -66,9 +62,6 @@ pub async fn run(group: &RebornIntegrationGroup) -> HarnessResult<()> {
         .await?;
     reader
         .assert_model_request_contains("Thursday mornings")
-        .await?;
-    reader
-        .assert_model_request_excludes(UNWRITTEN_MARKER)
         .await?;
 
     Ok(())

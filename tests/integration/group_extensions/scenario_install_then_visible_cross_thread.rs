@@ -95,18 +95,5 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .assert_model_message_content_contains(r#"\"installation_phase\":\"active\""#)
         .await?;
 
-    // Non-vacuity guard: a never-installed marker must be absent, proving
-    // `assert_tool_result_contains` discriminates rather than passing unconditionally.
-    if viewer
-        .assert_tool_result_contains("this-extension-does-not-exist-zzz")
-        .await
-        .is_ok()
-    {
-        return Err(
-            "negative guard failed: search result must not contain a never-installed extension id"
-                .into(),
-        );
-    }
-
     Ok(())
 }

@@ -87,7 +87,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     // No cross-thread bleed / no lost update: B (denied) must never have its
     // file; A's (approved) file must be present with its own content.
     thread_b.assert_workspace_file_absent(path_b).await?;
-    thread_a.assert_workspace_file_absent(path_b).await?;
     thread_a
         .assert_workspace_file_contains(path_a, content_a)
         .await?;

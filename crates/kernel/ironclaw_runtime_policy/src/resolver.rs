@@ -666,6 +666,21 @@ mod tests {
             Err(ResolveError::YoloRequiresDisclosure { .. })
         ));
 
+        // Org admin approval does not stand in for the disclosure.
+        let r = resolve(ResolveRequest {
+            org_policy: OrgPolicyConstraints::default().set_admin_approves_dedicated_yolo(true),
+            ..ResolveRequest::new(
+                DeploymentMode::EnterpriseDedicated,
+                RuntimeProfile::EnterpriseYoloDedicated,
+            )
+        });
+        assert!(matches!(
+            r,
+            Err(ResolveError::YoloRequiresDisclosure {
+                profile: RuntimeProfile::EnterpriseYoloDedicated
+            })
+        ));
+
         // With disclosure but without org admin approval:
         // DedicatedYoloRequiresOrgAdminApproval.
         let r = resolve(req_yolo(
@@ -715,6 +730,15 @@ mod tests {
             policy.approval_policy,
             ApprovalPolicy::OrgPolicy,
             "EnterpriseYoloDedicated must defer approvals to org policy, not collapse to Minimal"
+        );
+        assert_eq!(policy.network_mode, NetworkMode::DirectLogged);
+        assert_eq!(
+            policy.process_backend,
+            ProcessBackendKind::OrgDedicatedRunner
+        );
+        assert_eq!(
+            policy.filesystem_backend,
+            FilesystemBackendKind::OrgDedicatedWorkspace
         );
         // For comparison: Local/Hosted yolo *do* collapse to Minimal,
         // confirming this is a per-variant decision, not an accident.
@@ -843,6 +867,11 @@ mod tests {
         assert!(policy.was_reduced());
         // Resolved policy reflects the narrowed profile's backends.
         assert_eq!(policy.approval_policy, ApprovalPolicy::AskWrites);
+        assert_eq!(policy.process_backend, ProcessBackendKind::LocalHost);
+        assert_eq!(
+            policy.filesystem_backend,
+            FilesystemBackendKind::HostWorkspace
+        );
     }
 
     #[test]
@@ -1105,6 +1134,7 @@ mod tests {
         assert!(narrowed.was_reduced(), "ceiling must narrow the profile");
         assert_eq!(narrowed.requested_profile, RuntimeProfile::LocalYolo);
         assert_eq!(narrowed.resolved_profile, RuntimeProfile::LocalHost);
+        assert_eq!(narrowed.approval_policy, ApprovalPolicy::AskDestructive);
         assert_eq!(
             budget_enforcement(&narrowed),
             BudgetEnforcement::Enforced,

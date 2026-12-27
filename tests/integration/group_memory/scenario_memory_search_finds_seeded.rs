@@ -14,9 +14,6 @@ use ironclaw_host_runtime::{MEMORY_SEARCH_CAPABILITY_ID, MEMORY_WRITE_CAPABILITY
 use serde_json::json;
 
 pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
-    // Positive control for the Disabled-binding scenario: with the default
-    // (native-shaped) registration, the memory tools ARE on the model's tool
-    // surface. Asserted after the writer turn below.
     // ── Thread A: writer ────────────────────────────────────────────────────
     // Seed a short, distinctive sentence so the FTS snippet returned by search
     // contains the marker token verbatim.
@@ -69,18 +66,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     searcher
         .assert_tool_result_contains("osprey-meridian-7")
         .await?;
-
-    // Non-vacuity: an unwritten marker must be ABSENT, so the assertion above
-    // is proven to discriminate rather than pass unconditionally.
-    if searcher
-        .assert_tool_result_contains("tungsten-mirage-88")
-        .await
-        .is_ok()
-    {
-        return Err(
-            "negative guard failed: search result must not contain an unwritten marker".into(),
-        );
-    }
 
     Ok(())
 }

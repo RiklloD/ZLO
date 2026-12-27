@@ -28,7 +28,6 @@ async fn reborn_approval_traces_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-approval-trace", "needs approval")
@@ -87,7 +86,6 @@ async fn reborn_approval_cancel_traces_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-approval-cancel-trace", "needs approval then cancel")

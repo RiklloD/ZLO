@@ -151,8 +151,8 @@ use crate::support::trace_llm::TraceLlm;
 mod group_constructors;
 
 /// Optional-runtime-wiring setters (`storage`, `safety_context`,
-/// `with_turn_event_sink`, `with_trace_capture`, `with_tool_disclosure_bridged`,
-/// `with_narrowed_capability_surface_policy_for_bridged_test`, `budget_accounting`,
+/// `with_turn_event_sink`, `with_trace_capture`, `with_tool_disclosure_mode`,
+/// `with_capability_surface_policy_for_bridged_test`, `budget_accounting`,
 /// `communication_context_provider`,
 /// `hook_dispatcher_builder_factory`) on
 /// [`RebornIntegrationGroupBuilder`]. A private child module (not `pub mod`
@@ -925,7 +925,7 @@ pub struct RebornIntegrationGroupBuilder {
     /// selected RootFilesystem.
     durable_milestone_event_store: bool,
     /// Enabler (b): pinned to `Off` for general hermetic tests and changed to
-    /// `Bridged` only by `.with_tool_disclosure_bridged()`.
+    /// `Bridged` only by `.with_tool_disclosure_mode(..)`.
     tool_disclosure: ToolDisclosureMode,
     /// #5647 RED-pin seam: opt-in override of the forced `CapabilitySurfacePolicy::allow_all()`
     /// for Bridged-mode groups. `None` preserves today's behavior; only
@@ -1084,9 +1084,10 @@ impl RebornIntegrationGroupBuilder {
             && self.tool_disclosure != ToolDisclosureMode::Bridged
         {
             return Err(
-                "with_narrowed_capability_surface_policy_for_bridged_test() was set but \
+                "with_capability_surface_policy_for_bridged_test() was set but \
                  tool_disclosure is not Bridged — the override only applies to \
-                 bridged-disclosure groups; call .with_tool_disclosure_bridged() too"
+                 bridged-disclosure groups; call \
+                 .with_tool_disclosure_mode(ToolDisclosureMode::Bridged) too"
                     .into(),
             );
         }

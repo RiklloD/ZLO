@@ -102,9 +102,6 @@ async fn reborn_identity_tenant_scope_isolation_parity() {
         )
         .await;
 
-    alpha.start();
-    beta.start();
-
     alpha
         .wait_for_submitted_status(&alpha_turn, TurnStatus::Completed)
         .await

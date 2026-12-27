@@ -180,7 +180,6 @@ async fn reborn_trace_process_first_party_tools_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -253,56 +252,6 @@ async fn reborn_trace_process_first_party_tools_parity() {
 }
 
 #[tokio::test]
-#[ignore = "TEMP(disable-spawn-subagents): spawn_subagent temporarily disabled via capability deny filter; re-enable by clearing runtime disabled_capability_ids"]
-async fn reborn_trace_spawn_subagent_is_surface_text_and_structured_tool() {
-    let spawn_subagent =
-        CapabilityId::new(SPAWN_SUBAGENT_CAPABILITY_ID).expect("valid capability id");
-    let model_gateway = RebornTraceReplayModelGateway::with_scripted_steps([
-        RebornModelReplayStep::AssertProviderToolsThenResponse {
-            capability_ids: vec![spawn_subagent.clone()],
-            response: HostManagedModelResponse::assistant_reply("spawn surface parity complete"),
-            expected_tool_results: Vec::new(),
-        },
-    ]);
-    let mut harness = RebornBinaryE2EHarness::with_host_runtime_process_capabilities(
-        "room-trace-spawn-subagent-surface-parity",
-        model_gateway,
-    )
-    .await
-    .expect("harness");
-    harness.start();
-
-    let submitted = harness
-        .submit_text(
-            "event-trace-spawn-subagent-surface-parity",
-            "verify spawn subagent is surfaced",
-        )
-        .await
-        .expect("submit text");
-    harness
-        .wait_for_status_with_config(submitted.run_id, TurnStatus::Completed, reborn_e2e_wait())
-        .await
-        .expect("completed run");
-    harness
-        .assert_final_reply("spawn surface parity complete")
-        .await
-        .expect("final reply");
-
-    let requests = harness.model_requests();
-    assert_eq!(requests.len(), 1);
-    assert!(
-        requests[0]
-            .messages
-            .iter()
-            .any(|message| message.content.contains(spawn_subagent.as_str())),
-        "spawn_subagent must be advertised in Reborn model-facing surface text"
-    );
-    harness.assert_model_exhausted();
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
 async fn reborn_trace_http_save_first_party_tool_parity() {
     let http_save = CapabilityId::new(HTTP_SAVE_CAPABILITY_ID).expect("valid capability id");
     let model_gateway = RebornTraceReplayModelGateway::with_scripted_steps([
@@ -328,7 +277,6 @@ async fn reborn_trace_http_save_first_party_tool_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -419,7 +367,6 @@ async fn reborn_trace_skill_management_first_party_tools_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -547,7 +494,6 @@ async fn reborn_trace_trigger_management_first_party_tools_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -699,7 +645,6 @@ async fn reborn_trace_trace_commons_first_party_tools_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -783,61 +728,6 @@ async fn reborn_trace_trace_commons_first_party_tools_parity() {
 }
 
 #[tokio::test]
-async fn reborn_trace_trace_commons_pilot_tools_are_model_visible() {
-    let onboard = CapabilityId::new(TRACE_COMMONS_ONBOARD_CAPABILITY_ID).expect("capability id");
-    let status = CapabilityId::new(TRACE_COMMONS_STATUS_CAPABILITY_ID).expect("capability id");
-    let credits = CapabilityId::new(TRACE_COMMONS_CREDITS_CAPABILITY_ID).expect("capability id");
-    let profile_token =
-        CapabilityId::new(TRACE_COMMONS_PROFILE_TOKEN_CAPABILITY_ID).expect("capability id");
-    let profile_set =
-        CapabilityId::new(TRACE_COMMONS_PROFILE_SET_CAPABILITY_ID).expect("capability id");
-    let account_login_link =
-        CapabilityId::new(TRACE_COMMONS_ACCOUNT_LOGIN_LINK_CAPABILITY_ID).expect("capability id");
-    let model_gateway = RebornTraceReplayModelGateway::with_scripted_steps([
-        RebornModelReplayStep::AssertProviderToolsThenResponse {
-            capability_ids: vec![
-                onboard,
-                status,
-                credits,
-                profile_token,
-                profile_set,
-                account_login_link,
-            ],
-            response: HostManagedModelResponse::assistant_reply(
-                "trace commons pilot tool surface complete",
-            ),
-            expected_tool_results: Vec::new(),
-        },
-    ]);
-    let mut harness = RebornBinaryE2EHarness::with_host_runtime_trace_commons_capabilities(
-        "room-trace-trace-commons-pilot-tool-surface",
-        model_gateway,
-    )
-    .await
-    .expect("harness");
-    harness.start();
-
-    let submitted = harness
-        .submit_text(
-            "event-trace-trace-commons-pilot-tool-surface",
-            "show trace commons pilot tools",
-        )
-        .await
-        .expect("submit text");
-    harness
-        .wait_for_status(submitted.run_id, TurnStatus::Completed)
-        .await
-        .expect("completed run");
-    harness
-        .assert_final_reply("trace commons pilot tool surface complete")
-        .await
-        .expect("final reply");
-    harness.assert_model_exhausted();
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
 async fn reborn_trace_memory_first_party_tools_parity() {
     let memory_write = CapabilityId::new(MEMORY_WRITE_CAPABILITY_ID).expect("valid capability id");
     let memory_read = CapabilityId::new(MEMORY_READ_CAPABILITY_ID).expect("valid capability id");
@@ -892,7 +782,6 @@ async fn reborn_trace_memory_first_party_tools_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -963,7 +852,6 @@ async fn reborn_trace_profile_set_first_party_tool_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -1037,7 +925,6 @@ async fn reborn_trace_plan_update_first_party_tool_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(

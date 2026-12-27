@@ -1,7 +1,6 @@
 //! W5-WEBUI-API-1: `webui_v2` router mounted over a REAL `RebornServices`
-//! facade, hand-built from int-tier harness parts — not the
-//! `MinimalWebuiServices` fake in `webui_v2_router_smoke.rs` (rejects 24/25
-//! methods). Hand-built because `webui.rs`'s builder needs a `&RebornRuntime`
+//! facade, hand-built from int-tier harness parts. Hand-built because
+//! `webui.rs`'s builder needs a `&RebornRuntime`
 //! the harness never constructs.
 
 use crate::reborn_support;

@@ -152,7 +152,7 @@ So a two-turn thread where both turns raise and resolve a gate needs 4 entries
   spawning any OS process. Injected by default when `with_builtin_http_tools()` is
   used; the `.with_live_shell()` opt-in skips injection so the real
   `HostProcessPort` executes instead.
-- `http_matcher.rs` — `ScriptedHttpResponse`, the URL/method/capability-keyed
+- `http_matcher.rs` — `ScriptedHttpResponse`, the URL/method-keyed
   HTTP scripting layer over `RecordingRuntimeHttpEgress` (install via
   `.with_keyed_http_responses([..])`).
 - `assertions.rs` — the richer egress + tool-result assertions
@@ -299,7 +299,6 @@ needs a different scripted body, install keyed responses via
 
 - `ScriptedHttpResponse::for_url(url_substr, body)` — matches any request whose URL contains the substring; defaults to a `200` body.
 - `.with_method(method)` — narrow to a specific HTTP method (lowercase, e.g. `"post"`).
-- `.with_capability(capability_id)` — narrow to a specific capability id (e.g. `"builtin.http"`).
 - `.with_status(status)` — override the status of a `for_url` body response (e.g. `404`, `500`). 4xx/5xx responses classify as a model-visible `Failed` tool outcome (`operation_failed`) carrying the sanitized response as diagnostic context (see `docs/internal/reborn/contracts/host-runtime.md`); other statuses remain a Completed tool result carrying that status. Panics if called on an `egress_error` response (mutually exclusive outcomes).
 - `ScriptedHttpResponse::egress_error(url_substr, error)` — scripts a runtime egress failure (`Err(RuntimeHttpEgressError)` from `execute`) instead of a body, driving `builtin.http`'s error-mapping paths (e.g. `policy_denied` → `Denied`, `response_body_limit_exceeded` → `Failed{OutputTooLarge}`). Prefer the two named wrappers below so test bodies select the scenario by name instead of hand-building the nested error struct:
   - `ScriptedHttpResponse::network_error(url_substr, reason)` — a `RuntimeHttpEgressError::Network` with `reason` (e.g. `"policy_denied"` → `Denied`).

@@ -16,7 +16,6 @@ use ironclaw_host_api::{
     capability::EffectKind,
     ids::{CapabilityId, ExtensionId, UserId},
     mount::MountPermissions,
-    runtime::RuntimeKind,
 };
 
 /// Wire a single MCP capability backed by the loopback mock server.
@@ -78,7 +77,6 @@ pub(crate) async fn mock_mcp_tools(
         mounts,
         capability_mount_overrides: Vec::new(),
         capability_ids: vec![CapabilityId::new(capability_id)?],
-        runtime_kind: RuntimeKind::Mcp,
         effect_kinds: vec![EffectKind::DispatchCapability, EffectKind::Network],
         // The MCP capability declares `EffectKind::Network`, so authorization
         // attaches an `ApplyNetworkPolicy` obligation that the host runtime

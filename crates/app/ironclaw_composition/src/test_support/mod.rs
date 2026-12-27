@@ -37,7 +37,7 @@
 //!    harness (C-TRACECAP seam).
 //! 10. [`automation`] — `standalone_automation_product_service_for_test`, the
 //!     production `RebornAutomationProductService` constructor for the
-//!     automations-cold-LIST scenario (W5-WEBUI-API-1 Enabler B.2), plus
+//!     WebUI automations rename and gate-hold scenarios (Enabler B.2), plus
 //!     `standalone_trigger_active_run_lookup_for_test` (the raw
 //!     `TriggerActiveRunLookup`, for wiring the `builtin.trigger_list`
 //!     capability directly rather than through the service, #5886).

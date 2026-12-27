@@ -93,12 +93,6 @@ impl ParkingCapabilityGate {
     }
 }
 
-impl Default for ParkingCapabilityGate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// RAII guard returned by [`ParkingCapabilityGate::release_guard`]: releases
 /// the gate on drop so a test that panics before an explicit `release()` call
 /// never leaves the parked dispatch running for the rest of the process.

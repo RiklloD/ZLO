@@ -5,9 +5,9 @@
 //! - "In Slack, send a message starting with 'bug:'" → the logging action
 //!   runs and the bug is acknowledged.
 //!
-//! Inbound Slack traffic is driven through the binary-e2e harness. Outbound
-//! reply-target delivery coverage moved to the `ChannelAdapter` contract in
-//! P7b (DEL-5) — see the removed-test note at the bottom of this file.
+//! Inbound Slack traffic is driven through the binary-e2e harness.
+//! Outbound delivery is covered by
+//! `crates/product/ironclaw_assistant/tests/outbound_delivery_contract.rs`.
 
 #[allow(dead_code)]
 #[path = "support/reborn_parity_qa/mod.rs"]
@@ -60,7 +60,6 @@ async fn reborn_qa_slack_dm_strategy_question_gets_reply_in_same_thread() {
         )]),
     )
     .await;
-    harness.start();
 
     let submitted = harness
         .submit_text_for(ROOM, "alice", "event-qa-slack-strategy-dm", QUESTION)
@@ -110,7 +109,6 @@ async fn reborn_qa_slack_bug_prefix_message_runs_logging_action() {
         ]),
     )
     .await;
-    harness.start();
 
     let submitted = harness
         .submit_text_for(ROOM, "alice", "event-qa-slack-bug-prefix", BUG_MESSAGE)
@@ -150,13 +148,3 @@ async fn reborn_qa_slack_bug_prefix_message_runs_logging_action() {
 
     harness.shutdown().await;
 }
-
-// The retired `ProductAdapter::render_outbound` outbound-delivery test
-// (`reborn_qa_slack_outbound_reply_delivers_to_bound_reply_target`) was removed
-// in P7b (DEL-5). Live coverage of outbound reply-target delivery and
-// per-installation routing lives on the `ChannelAdapter` contract:
-// `run_channel_adapter_conformance` (deliver drives the vendor server, every
-// part Sent), the `DeliveryCoordinator` suite in
-// `crates/product/ironclaw_assistant/tests/outbound_delivery_contract.rs`
-// (`coordinator_notice_is_source_routed_and_persists_before_egress` et al.),
-// and `tests/reborn_adapter_installation_scope_isolation_parity.rs`.

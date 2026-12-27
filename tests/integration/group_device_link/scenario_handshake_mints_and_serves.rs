@@ -21,9 +21,6 @@ pub async fn run(
     // account under an actor the other scenarios also use would make their
     // dispatch-time selection ambiguous, which is a real product behavior
     // (`AccountSelectionRequired`) and not something to discover by ordering.
-    // Deployment configuration is already in place (this group's first,
-    // dependent scenario writes it, and it is deployment-scoped and
-    // revision-gated).
     //
     // Order matters and matches the real user story: **link first, then
     // install**. The device-link flow resolves its adapter from the
@@ -123,7 +120,6 @@ pub async fn run(
         );
     }
 
-    //
     // A tool call now resolves the caller to the account the handshake minted,
     // through the host's bind-time resolver. The fixture adapter echoes the
     // grant it was handed, so this asserts the identity actually flowed rather

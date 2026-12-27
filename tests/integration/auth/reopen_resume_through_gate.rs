@@ -1,14 +1,12 @@
 //! S2 — reopen-resume-through-gate (restart recovery mid-gate).
 //!
 //! User flow: a turn parks on an approval gate, the service restarts, the user
-//! approves, and the run resumes and completes. Existing durability coverage
-//! (`group_approvals::scenario_approval_request_persists_after_reopen`) proves
-//! the approval-REQUEST record survives an independent reopen, but that
-//! scenario runs over the default `StorageMode::InMemory` group, so process
-//! suspension state is never independently reopened there. This test drives a
+//! approves, and the run resumes and completes. C-DURABLE: the pending
+//! approval request survives an independent reopen of the approval-request
+//! store at the SAME on-disk `storage_root`. The approval store is on disk for
+//! every `StorageMode`; process suspension state is not, so this test drives a
 //! `StorageMode::LibSql` group so BOTH stores are genuinely on-disk, reopens
-//! BOTH independently of the live group, then resumes to completion — the
-//! missing half of the "harness-rebuild-over-storage-root" seam.
+//! BOTH independently of the live group, then resumes to completion.
 //!
 //! Scope note: this reopens the on-disk stores (process journal + approval request)
 //! independently of the live process, mirroring `assert_reply_persists_after_reopen`'s

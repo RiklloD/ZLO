@@ -1,7 +1,7 @@
 //! Runtime-wiring setters for [`RebornIntegrationGroupBuilder`] — `storage`,
 //! `safety_context`, `with_turn_event_sink`, `with_trace_capture`,
-//! `with_tool_disclosure_bridged`, `with_tool_disclosure_off`,
-//! `with_narrowed_capability_surface_policy_for_bridged_test`,
+//! `with_tool_disclosure_mode`,
+//! `with_capability_surface_policy_for_bridged_test`,
 //! `budget_accounting`, `communication_context_provider`,
 //! `hook_dispatcher_builder_factory`, `with_memory_curation_interval`.
 //! Private child module of `group.rs` (owns the struct + `build_base`/
@@ -17,7 +17,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ironclaw_host_api::{capability_surface::CapabilitySurfacePolicy, ids::CapabilityId};
+use ironclaw_host_api::capability_surface::CapabilitySurfacePolicy;
 use ironclaw_loop_contracts::{CommunicationContextProvider, InstructionSafetyContext};
 use ironclaw_loop_host::ToolDisclosureMode;
 use ironclaw_turn_runner::loop_driver_host::HookDispatcherBuilderFactory;
@@ -152,40 +152,16 @@ impl RebornIntegrationGroupBuilder {
         self
     }
 
-    /// Force `ToolDisclosureMode::Bridged` into the group's ONE planned
-    /// runtime config (enabler (b)), regardless of `REBORN_TOOL_DISCLOSURE` —
-    /// avoids the shared-process env-var race `apply_hermetic_env()` already
-    /// guards against (see `ToolDisclosureMode::from_env`). Defaults to `Off`.
-    pub fn with_tool_disclosure_bridged(mut self) -> Self {
-        self.tool_disclosure = ToolDisclosureMode::Bridged;
-        self
-    }
-
     /// Select an exact disclosure comparison arm without mutating process env.
     pub fn with_tool_disclosure_mode(mut self, mode: ToolDisclosureMode) -> Self {
         self.tool_disclosure = mode;
         self
     }
 
-    /// Force `ToolDisclosureMode::Off` into the group's ONE planned runtime
-    /// config, regardless of `REBORN_TOOL_DISCLOSURE`. Used by the disclosure
-    /// mode's negative-control test to pin Off-mode behavior explicitly:
-    /// leaving it on the `from_env()` default-resolution path would let an
-    /// ambient `REBORN_TOOL_DISCLOSURE=Bridged` (e.g. from a developer's
-    /// shell or a differently-configured CI runner) silently flip the control
-    /// into the very mode it's meant to disprove. `apply_hermetic_env()` also
-    /// scrubs the var for defense in depth, but this explicit opt-in is what
-    /// actually makes the control's assertion mode-specific rather than
-    /// env-dependent.
-    pub fn with_tool_disclosure_off(mut self) -> Self {
-        self.tool_disclosure = ToolDisclosureMode::Off;
-        self
-    }
-
     /// #5647 RED-pin seam: override the Bridged-mode `CapabilitySurfacePolicy`
     /// (default uses `CapabilitySurfacePolicy::allow_all()`) so a test can
     /// reproduce a narrowed profile atop bridged deferral; requires
-    /// `.with_tool_disclosure_bridged()` too — `into_group` fails fast otherwise.
+    /// `ToolDisclosureMode::Bridged` too, or `into_group` fails fast.
     /// Mirrors the production resolve-once wiring in
     /// `crates/loop/ironclaw_turn_runner/src/runtime.rs`:
     /// `RuntimeProfiledCapabilityPortFactory::create_capability_port` shares the
@@ -193,18 +169,6 @@ impl RebornIntegrationGroupBuilder {
     /// capability-surface filter before `RebornLoopDriverHostFactory::create_host`
     /// in `crates/loop/ironclaw_turn_runner/src/loop_driver_host.rs` calls
     /// `build_text_only_host_with_capabilities`.
-    pub fn with_narrowed_capability_surface_policy_for_bridged_test(
-        self,
-        ids: impl IntoIterator<Item = CapabilityId>,
-    ) -> Self {
-        self.with_capability_surface_policy_for_bridged_test(CapabilitySurfacePolicy::allow_only(
-            ids,
-        ))
-    }
-
-    /// Override every dimension of the Bridged-mode capability surface policy.
-    /// This is the full-policy counterpart to the capability-id-only helper
-    /// above and exercises the same production resolve-once wiring.
     pub fn with_capability_surface_policy_for_bridged_test(
         mut self,
         policy: CapabilitySurfacePolicy,

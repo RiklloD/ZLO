@@ -25,9 +25,7 @@ coverage-bearing scenarios.
   types.
 - `qa_trace.rs` — recorded-behavior QA trace tooling (sole consumer
   `reborn_qa_recorded_behavior`).
-- `qa_scenarios.rs` — QA scenario coverage ledger (sole consumer
-  `reborn_qa_smoke_scenarios_e2e`).
-- `network.rs` — `RecordingNetworkHttpTransport` (doc-grounding / web-fetch QA).
+- `network.rs` — `LiveLoopbackHttpServer` (doc-grounding / web-fetch QA).
 
 ## Module paths
 

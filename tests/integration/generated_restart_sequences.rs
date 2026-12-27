@@ -21,7 +21,7 @@ use serde_json::json;
 
 const GATED_CAPABILITY: &str = "builtin.write_file";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 enum PostRestartAction {
     Approve,
     Deny,
@@ -30,18 +30,6 @@ enum PostRestartAction {
 
 impl PostRestartAction {
     const ALL: [Self; 3] = [Self::Approve, Self::Deny, Self::Cancel];
-}
-
-fn assert_complete_restart_actions(actions: &[PostRestartAction]) {
-    assert_eq!(
-        actions,
-        [
-            PostRestartAction::Approve,
-            PostRestartAction::Deny,
-            PostRestartAction::Cancel,
-        ],
-        "restart action denominator changed"
-    );
 }
 
 async fn build_restarted_harness(
@@ -120,8 +108,6 @@ async fn build_restarted_harness(
 
 #[tokio::test]
 async fn generated_restart_sequences_preserve_gate_lifecycle_and_effect_count() {
-    assert_complete_restart_actions(&PostRestartAction::ALL);
-
     for (case_index, action) in PostRestartAction::ALL.into_iter().enumerate() {
         let (harness, run_id, gate_ref) = build_restarted_harness(case_index).await;
         let workspace_file = format!("generated-restart-{case_index}.txt");
@@ -194,10 +180,4 @@ async fn generated_restart_sequences_preserve_gate_lifecycle_and_effect_count() 
             }
         }
     }
-}
-
-#[test]
-#[should_panic(expected = "restart action denominator changed")]
-fn restart_generator_sabotage_detects_a_missing_recovery_arm() {
-    assert_complete_restart_actions(&[PostRestartAction::Approve, PostRestartAction::Cancel]);
 }

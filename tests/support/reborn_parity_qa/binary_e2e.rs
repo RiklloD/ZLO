@@ -774,10 +774,7 @@ impl RebornBinaryE2EHarness {
                 initial_trigger,
             )?)
             .await?;
-        let thread_scope = thread_scope_from_binding_with_route_kind(
-            &binding,
-            route_kind_for_trigger(initial_trigger),
-        )?;
+        let thread_scope = thread_scope_from_binding(&binding)?;
         let turn_scope = TurnScope::new_with_owner(
             binding.tenant_id.clone(),
             binding.agent_id.clone(),
@@ -1023,16 +1020,6 @@ impl RebornBinaryE2EHarness {
         }
     }
 
-    pub fn start(&mut self) {
-        // The scheduler is started automatically inside build_default_planned_runtime.
-        // This method is kept for API compatibility.
-    }
-
-    pub fn start_workers(&mut self, _count: usize) {
-        // The scheduler is started automatically inside build_default_planned_runtime.
-        // Worker count is configured via DefaultPlannedRuntimeConfig.worker_count.
-    }
-
     pub async fn shutdown(&mut self) {
         if let Some(scheduler) = self.scheduler_handle.take() {
             scheduler.shutdown().await;
@@ -1077,13 +1064,12 @@ impl RebornBinaryE2EHarness {
             trigger,
         )?;
         let binding_request = binding_request_from_envelope(&envelope);
-        let route_kind = binding_request.route_kind;
         let binding = self
             ._product_harness
             .binding_service()?
             .resolve_binding(binding_request)
             .await?;
-        let thread_scope = thread_scope_from_binding_with_route_kind(&binding, route_kind)?;
+        let thread_scope = thread_scope_from_binding(&binding)?;
         // Owner == actor under ephemeral-per-ping: the run's thread scope is
         // the acting user (the pinger). Mirrors production scope derivation.
         let turn_scope = TurnScope::new_with_owner(
@@ -1480,16 +1466,6 @@ impl LoopHostMilestoneSink for HarnessLoopHostMilestoneSink {
     }
 }
 
-impl Drop for RebornBinaryE2EHarness {
-    fn drop(&mut self) {
-        // Scheduler handle is Option<TurnRunSchedulerHandle>; shutdown is async
-        // and cannot be called from Drop. The handle is taken in shutdown() and
-        // here we just let it drop. The scheduler supervisor task exits when the
-        // command channel closes on drop.
-        let _ = self.scheduler_handle.take();
-    }
-}
-
 struct HarnessLoopExitEvidencePort {
     inner: ThreadCheckpointLoopExitEvidencePort<FilesystemSessionThreadService<InMemoryBackend>>,
     loop_checkpoint_store: Arc<dyn LoopCheckpointStore>,
@@ -1576,21 +1552,6 @@ impl LoopExitEvidencePort for HarnessLoopExitEvidencePort {
     }
 }
 
-fn binding_request(
-    ingress: &RebornTestIngress,
-    conversation_id: &str,
-) -> HarnessResult<ResolveBindingRequest> {
-    binding_request_with_trigger(ingress, conversation_id, ProductTriggerReason::DirectChat)
-}
-
-fn binding_request_with_trigger(
-    ingress: &RebornTestIngress,
-    conversation_id: &str,
-    trigger: ProductTriggerReason,
-) -> HarnessResult<ResolveBindingRequest> {
-    binding_request_with_trigger_and_actor(ingress, conversation_id, "alice", trigger)
-}
-
 fn binding_request_with_trigger_and_actor(
     ingress: &RebornTestIngress,
     conversation_id: &str,
@@ -1623,13 +1584,6 @@ fn binding_request_from_envelope(envelope: &ProductInboundEnvelope) -> ResolveBi
 }
 
 fn thread_scope_from_binding(binding: &ResolvedBinding) -> HarnessResult<ThreadScope> {
-    thread_scope_from_binding_with_route_kind(binding, ProductConversationRouteKind::Direct)
-}
-
-fn thread_scope_from_binding_with_route_kind(
-    binding: &ResolvedBinding,
-    _route_kind: ProductConversationRouteKind,
-) -> HarnessResult<ThreadScope> {
     Ok(ThreadScope {
         tenant_id: binding.tenant_id.clone(),
         agent_id: binding

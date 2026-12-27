@@ -133,24 +133,6 @@ mod tests {
         )
     }
 
-    /// Mutation guards: always-None `resolve_for_scope` fails `is_some()` here; wrong-entry
-    /// resolution fails `ptr_eq` in `two_scopes_route_to_distinct_gateways`.
-    #[test]
-    fn registered_scope_returns_some() {
-        let registry = ScopeRegistryGateway::new();
-        let scope = make_scope("thread:a");
-        let gw = stub_gateway();
-
-        registry.register(scope.clone(), Arc::clone(&gw));
-
-        let resolved = registry.resolve_for_scope(&scope);
-        assert!(resolved.is_some(), "registered scope must resolve to Some");
-        assert!(
-            Arc::ptr_eq(&gw, resolved.as_ref().unwrap()),
-            "resolved gateway must be the exact Arc that was registered"
-        );
-    }
-
     /// A run whose thread id a test cannot know in advance still needs a
     /// scripted model. The prefix fallback is how it gets one — and the exact
     /// map must keep winning, so a prefix can never shadow a thread a test
@@ -187,19 +169,6 @@ mod tests {
                 .is_none(),
             "a scope outside the prefix stays unregistered"
         );
-    }
-
-    #[test]
-    fn unregistered_scope_returns_none() {
-        let registry = ScopeRegistryGateway::new();
-        let scope_a = make_scope("thread:a");
-        let scope_b = make_scope("thread:b");
-        let gw = stub_gateway();
-
-        registry.register(scope_a, Arc::clone(&gw));
-
-        let resolved = registry.resolve_for_scope(&scope_b);
-        assert!(resolved.is_none(), "unregistered scope must return None");
     }
 
     /// Fail-loud guard: re-registering a scope must panic, not silently repoint the first

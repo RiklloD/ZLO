@@ -19,8 +19,8 @@
 #      parity/QA support tree (by its local module alias `parity_qa_support`
 #      or its mount path `support/reborn_parity_qa/`).
 #   2. Partition guard — every tests/reborn_*.rs bin that references one of
-#      the 6 parity/QA modules (binary_e2e, model_replay, qa_trace,
-#      qa_scenarios, delivery, network — see tests/support/reborn_parity_qa/
+#      the 5 parity/QA modules (binary_e2e, model_replay, qa_trace,
+#      delivery, network — see tests/support/reborn_parity_qa/
 #      mod.rs) via its `parity_qa_support::` alias must declare the
 #      `#[path = "support/reborn_parity_qa/mod.rs"]` mount.
 #   3. Regression guard — tests/support/reborn/ (the pre-restructure location,
@@ -58,11 +58,11 @@ if [ -d tests/integration ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Partition guard: every tests/reborn_*.rs bin that uses one of the 6
+# 2. Partition guard: every tests/reborn_*.rs bin that uses one of the 5
 #    parity/QA modules must declare the parity_qa_support mount.
 # ---------------------------------------------------------------------------
 
-parity_qa_modules=(binary_e2e model_replay qa_trace qa_scenarios delivery network)
+parity_qa_modules=(binary_e2e model_replay qa_trace delivery network)
 mount_pattern='#\[path = "support/reborn_parity_qa/mod\.rs"\]'
 
 mapfile -t root_test_files < <(find tests -maxdepth 1 -type f -name 'reborn_*.rs' | LC_ALL=C sort)
