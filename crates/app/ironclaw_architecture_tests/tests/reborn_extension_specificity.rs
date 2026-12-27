@@ -282,6 +282,12 @@ const PATH_TERM_COLLISIONS: &[(&str, &str, &str)] = &[
          artifact source, independent of the github extension",
     ),
     (
+        "crates/ironclaw_config/src/update.rs",
+        "github",
+        "`[update] release_repo` names a repository on GitHub, the host ZLO's own prebuilt \
+         releases are downloaded from: GitHub as a code host, not the github extension",
+    ),
+    (
         "crates/ironclaw_host_runtime/src/first_party_tools/schemas.rs",
         "github",
         "skill-install input schema names GitHub as a skill source",

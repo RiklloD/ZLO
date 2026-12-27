@@ -19,7 +19,8 @@ Rust install passed this suite.
 
 The other four assert a PRESENCE or an equality and are therefore
 deletion-safe for their own subject: the composite has the steps it must have,
-its default equals rust-toolchain.toml's channel, the release lane and its
+its default (and the Dockerfile's Rust base image) equals
+rust-toolchain.toml's channel, the release lane and its
 cargo-dist fragment both reach the composite, and every job that runs cargo
 reaches it. Before adding an eighth, work out which direction it runs and what
 deletion it would miss.
@@ -554,8 +555,51 @@ def validate_single_debug_policy_owner(root: Path = ROOT) -> list[str]:
     return errors
 
 
+DOCKERFILE = "Dockerfile"
+# `FROM [--platform=...] [registry/path/]rust[:tag][@digest] [AS stage]`.
+# Every spelling of the official image counts, so an untagged one is reported
+# as drift instead of being missed.
+DOCKER_RUST_BASE = re.compile(
+    r"^[ \t]*FROM[ \t]+(?:--\S+[ \t]+)*(?:\S+/)?rust"
+    r"(?::(?P<tag>[^\s@]+))?(?:@(?P<digest>\S+))?(?=\s|$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+DOCKER_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _dockerfile_pin_errors(root: Path, channel: str) -> list[str]:
+    """Every Rust base image in the Dockerfile must be the pinned version.
+
+    The image build never sees rust-toolchain.toml, so its base tag is a
+    separate copy of the version. It must be the full X.Y.Z: a `1.100` tag
+    moves to the next patch release.
+    """
+    try:
+        text = (root / DOCKERFILE).read_text(encoding="utf-8")
+    except OSError as error:
+        return [f"{DOCKERFILE}: could not read: {error}"]
+    bases = list(DOCKER_RUST_BASE.finditer(text))
+    if not bases:
+        return [f"{DOCKERFILE}: no `FROM rust:` base image found to check"]
+    errors: list[str] = []
+    for base in bases:
+        tag = base.group("tag") or "<none>"
+        if tag.split("-", 1)[0] != channel:
+            errors.append(
+                f"{DOCKERFILE}: rust base image tag {tag!r} != "
+                f"rust-toolchain.toml channel {channel!r}"
+            )
+        if not DOCKER_DIGEST.fullmatch(base.group("digest") or ""):
+            errors.append(
+                f"{DOCKERFILE}: rust base image {tag!r} must be pinned by "
+                "sha256 digest"
+            )
+    return errors
+
+
 def validate_toolchain_pin_sync(root: Path = ROOT) -> list[str]:
-    """rust-toolchain.toml and the composite's default must name one version."""
+    """rust-toolchain.toml, the composite's default and the Dockerfile's Rust
+    base image must name one version."""
     try:
         file_text = (root / "rust-toolchain.toml").read_text(encoding="utf-8")
     except OSError:
@@ -564,10 +608,11 @@ def validate_toolchain_pin_sync(root: Path = ROOT) -> list[str]:
     if channel_match is None:
         return ['rust-toolchain.toml: channel must be an exact stable version ("X.Y.Z")']
     channel = channel_match.group(1)
+    errors = _dockerfile_pin_errors(root, channel)
     try:
         action_text = (root / SETUP_RUST_ACTION).read_text(encoding="utf-8")
     except OSError:
-        return [f"{SETUP_RUST_ACTION}: missing"]
+        return [*errors, f"{SETUP_RUST_ACTION}: missing"]
     # Scoped to the `toolchain:` input's own entry, not the whole file: a
     # `re.search` over the entire action text would resolve to whichever
     # `default: "..."` happens to appear first, which is only the toolchain
@@ -577,12 +622,12 @@ def validate_toolchain_pin_sync(root: Path = ROOT) -> list[str]:
     # shape of an action.yml `inputs:` entry — no second helper needed.
     toolchain_input = job_body(action_text, "toolchain")
     if toolchain_input is None:
-        return [f"{SETUP_RUST_ACTION}: no `toolchain:` input found"]
+        return [*errors, f"{SETUP_RUST_ACTION}: no `toolchain:` input found"]
     default_match = re.search(r'default:\s*"([^"]+)"', toolchain_input)
     if default_match is None or default_match.group(1) != channel:
         found = default_match.group(1) if default_match else "<none>"
-        return [
+        errors.append(
             f"{SETUP_RUST_ACTION}: toolchain input default {found!r} != "
             f"rust-toolchain.toml channel {channel!r}"
-        ]
-    return []
+        )
+    return errors

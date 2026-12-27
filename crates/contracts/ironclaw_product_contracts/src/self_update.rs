@@ -89,7 +89,7 @@ pub const MAX_UPDATE_LOG_TAIL_LINES: usize = 40;
 pub enum UpdateMethod {
     /// Fast-forward a local source checkout, rebuild, reinstall.
     Source,
-    /// Download prebuilt binaries from a GitHub Release, verify SHA-256, reinstall.
+    /// Download prebuilt binaries from the configured release, verify SHA-256, reinstall.
     Release,
     /// Not set up: updates are refused.
     #[default]

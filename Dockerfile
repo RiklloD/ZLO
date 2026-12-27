@@ -46,7 +46,8 @@ RUN apt-get -o Acquire::Retries=3 update \
     && install -m 0755 /tmp/railway /usr/local/bin/railway \
     && railway --version
 
-FROM rust:1.96-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc AS chef
+# Tag = `channel` in rust-toolchain.toml, enforced by scripts/ci/ws12_workflow_contracts.py.
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS chef
 
 COPY --from=node_toolchain /usr/local/bin/node /usr/local/bin/node
 COPY --from=node_toolchain /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
