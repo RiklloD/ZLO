@@ -254,6 +254,13 @@ impl Inner {
                 "zlo/game.json names a command of more than {MAX_COMMAND} characters. Put it in a script."
             )));
         }
+        // What is read has to be what runs, in every dialog that shows it.
+        if whole.chars().any(|c| misleads(c) && c != '\n') {
+            return Err(GameError::invalid(
+                "zlo/game.json names a command with characters that hide or reorder what is read. \
+                 Write it in plain characters.",
+            ));
+        }
         let mark = mark_of_command(&whole);
         let person = caller.thread_id.is_none();
         let known =
@@ -602,6 +609,15 @@ fn mark_of(dir: &Path) -> u64 {
     hasher.finish()
 }
 
+/// A character that is not seen, or that changes the order the others are seen
+/// in.
+fn misleads(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+}
+
 pub(crate) fn mark_of_command(lines: &str) -> String {
     hex::encode(Sha256::digest(lines))
 }
@@ -615,6 +631,16 @@ fn port_of(url: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_reads_as_it_runs() {
+        for plain in ["node zlo/serve.mjs {port}", "cargo run -- --título \"é\""] {
+            assert!(!plain.chars().any(misleads), "{plain}");
+        }
+        for hidden in ["a\u{202E}b", "a\u{200B}b", "a\rb", "a\u{1b}[8mb"] {
+            assert!(hidden.chars().any(misleads), "{hidden:?}");
+        }
+    }
 
     #[test]
     fn a_url_says_its_port() {

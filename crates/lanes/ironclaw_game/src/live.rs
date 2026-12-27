@@ -499,8 +499,10 @@ impl Session {
 
     /// Takes one message of client `id`. `bytes` is about how long it was.
     /// Answers what is left for the bridge to do.
-    pub(crate) fn hear(&mut self, id: &str, up: Up, bytes: usize, span: f64) -> Heard {
-        let Some(ix) = self.clients.iter().position(|c| c.id == id) else {
+    /// `key`: of the launch that says it. An earlier launch of the same player
+    /// is not heard any more.
+    pub(crate) fn hear(&mut self, key: &str, up: Up, bytes: usize, span: f64) -> Heard {
+        let Some(ix) = self.clients.iter().position(|c| c.key == key && !c.over) else {
             return Heard::Nothing;
         };
         let client = &mut self.clients[ix];
@@ -736,6 +738,7 @@ mod tests {
 
     fn say(s: &mut Session, client: &str, message: Value) -> Heard {
         let bytes = message.to_string().len();
+        // A client's key is its name here.
         s.hear(
             client,
             serde_json::from_value(message).unwrap(),

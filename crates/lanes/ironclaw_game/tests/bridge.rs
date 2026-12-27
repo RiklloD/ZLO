@@ -325,8 +325,24 @@ async fn a_launch_that_is_over_is_not_heard_again() {
         (&json!("ada"), &Value::Null)
     );
 
-    // A folder that is not this game is no variant of it, whoever names it.
+    // A folder that is not this game is no variant of it, whoever names it and
+    // whatever it says of itself: what was allowed for the game would run in it.
     let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(elsewhere.path().join("zlo")).unwrap();
+    std::fs::write(
+        elsewhere.path().join("zlo/game.json"),
+        json!({"id": now["game"]["id"]}).to_string(),
+    )
+    .unwrap();
+    let there = games
+        .act(
+            &self::agent(elsewhere.path()),
+            GameAction::Status,
+            json!({}),
+        )
+        .await;
+    let own = dir.path().canonicalize().unwrap();
+    assert_eq!(there["game"]["working_copy"], json!(own), "{there}");
     let path = elsewhere.path().to_string_lossy().into_owned();
     let taken = json!({"label": "Fast", "path": path, "ready": true});
     let refused = games.act(&agent, GameAction::VariantAdd, taken).await;

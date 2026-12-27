@@ -137,9 +137,9 @@ fn heard(x: zlo.games.studio.Studio, move e: ui.InputEvent, left: f32, top: f32,
             let .Some(name) = zlo.games.hands.name_of(key) else { return .Pass }
             .Key { name, down: true }
         }
-        .KeyUp { key } => if key is .Escape { return .Pass } else { .Key { name: zlo.games.hands.name_of(key) ?? "", down: false } }
+        .KeyUp { key } => { let .Some(name) = zlo.games.hands.name_of(key) else { return .Pass }; .Key { name, down: false } }
         // More than one character is no key: a word an input method made.
-        .Text { text } => if zlo.client.words.char_count(text) != 1 { return .Pass } else { .Key { name: if text == " " { "Space" } else { std.text.lower(text) }, down: true } }
+        .Text { text } => if zlo.client.words.char_count(text) != 1 { return .Pass } else { zlo.games.hands.typed(text, e.mods.shift) }
         _ => return .Pass
     }
     .Send(msg(.Hands(move hand)))

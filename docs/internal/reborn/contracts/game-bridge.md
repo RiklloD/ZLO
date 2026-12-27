@@ -61,12 +61,13 @@ Pictures (JPEG or PNG) are sent only while somebody watches or a recording needs
    time, and whenever it changes, such a call is refused with `confirm_launch` and the command. It runs once the call carries `command`
    with exactly those lines: the app sends what its dialog showed, an agent what the approval of its call then shows. A command that
    changed in between is asked about again. What a person allowed counts for agents too; what an agent named counts for agents only
-   (`trusted` and `named` in the game's record). ZLO's own commands in a game it has just made are known.
+   (`trusted` and `named` in the game's record). A command with characters that hide or reorder what is read never runs. ZLO's own commands in a game it has just made are known.
 4. **Every action that changes something asks** as that agent's other calls do, on every way an agent has to it. Looking
    (`GameAction::reads_only`) does not.
 5. **Nothing outside the game's folder** is read or written, by the engine or by the development server it ships. Links are followed
-   before that is judged. A variant's copy is a git worktree of that game, which ZLO made or the game's own repository lists; its branch
-   is never set back.
+   before that is judged. A variant's copy, and the folder of an agent that works on the game, is a git worktree which the game's own
+   repository lists and which points back at that entry (`variants::copy_around`). What a folder says of itself, an id or a `.git`
+   file, counts for nothing: what was allowed for the game would run in it. A variant's branch is never set back.
 6. **A replay says what it proved.** `same: false` names what came out differently. Events are always compared, up to the moment's end;
    the state is compared when the game tells it. `compared` says which: `state` (with the events), or only `events`.
 7. **The laboratory says what it is.** Its numbers come from the game's own rules played by simulated players, with the interval that
@@ -82,7 +83,7 @@ Pictures (JPEG or PNG) are sent only while somebody watches or a recording needs
 12. **Divergence is told only between copies of the same game.** A variant beside the source differs on purpose.
 13. **What is said in a game goes to nobody by itself.** A page can say things too, so it waits in the studio (`live.asks`) until the
     person sends it to the agent or drops it.
-14. **Presses keep their order.** The app has one bundle of input on its way at a time, and lets a key go in the player it was held in.
+14. **Presses keep their order.** The app has one bundle of input on its way at a time, and lets a key go in the player it was held in. An answer that does not come within 1.5 s holds the next bundle up no longer.
 
 ## What a game must tell
 

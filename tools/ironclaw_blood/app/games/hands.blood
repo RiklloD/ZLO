@@ -8,12 +8,21 @@ namespace zlo.games.hands
 priv const LOST_NS: u64 = 1_500_000_000
 /// Between two bundles: a picture's time.
 priv const APART_NS: u64 = 16_000_000
+/// As many presses go in one bundle; the engine takes up to 500.
+priv const BUNDLE: u64 = 400
 
 pub struct Part {
     /// The picture has the keyboard.
     pub focused: bool = false
-    /// The keys and buttons that are down, as the game names them, and the player they are down in.
-    down: Vec<(str, str)> = []
+    down: Vec<Held> = []
+}
+
+/// A key or button that is down, as the game names it, and the player it is down in.
+@derive(Eq)
+priv struct Held {
+    key: str, client: str
+    /// It is named by what it wrote, and its release will be named otherwise: "!" is let go as "1".
+    written: bool = false
 }
 
 /// One press on its way, and the player of the game it is for.
@@ -34,6 +43,8 @@ pub enum Msg {
     Move { x: f32, y: f32 }
     Wheel { dx: f32, dy: f32 }
     Key { name: str, down: bool }
+    /// A key that is down, named by what it wrote with Shift, AltGr or a dead key.
+    Written { name: str }
     /// Nothing is held any more: the window went away, or the hand was taken off.
     Rest
     Flush
@@ -49,6 +60,15 @@ pub fn name_of(k: ui.KeyIn) -> Option<str> {
         .Char { ch } => .Some(std.text.lower(std.text.from_scalar(ch)))
         _ => .None
     }
+}
+
+/// A key that is down, by the one character it wrote. A letter is let go by the same name, and so is a digit without
+/// Shift; of anything else that is not sure.
+pub fn typed(text: str, shift: bool) -> Msg {
+    if text == " " { return .Key { name: "Space", down: true } }
+    let name = std.text.lower(text)
+    let b = name.byte(0)
+    if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' && !shift { .Key { name, down: true } } else { .Written { name } }
 }
 
 fn put(mut s: zlo.State, client: str, event: str, moves: bool = false) {
@@ -69,12 +89,12 @@ fn flush(mut s: zlo.State) {
     if s.games.line.waiting.is_empty() { return }
     let since = s.now_ns.saturating_sub(s.games.line.sent_ns)
     // The answer to the one before sends this one on; an answer that never comes holds nothing up for long.
-    if s.games.line.away && since < LOST_NS { s.later("games-press", LOST_NS / 1_000_000, msg(.Flush)); return }
-    if s.games.line.sent_ns != 0 && since < APART_NS { s.later("games-press", 16, msg(.Flush)); return }
+    if s.games.line.away && since < LOST_NS { s.later("games-press", (LOST_NS - since) / 1_000_000 + 1, msg(.Flush)); return }
+    if s.games.line.sent_ns != 0 && since < APART_NS { s.later("games-press", (APART_NS - since) / 1_000_000 + 1, msg(.Flush)); return }
     let (game, client) = (s.games.line.waiting[0].game.clone(), s.games.line.waiting[0].client.clone())
     let n: u64 = 0
     let events: Vec<str> = []
-    for k in s.games.line.waiting { if k.game != game || k.client != client { break }; events.push(k.event.clone()); n += 1 }
+    for k in s.games.line.waiting { if k.game != game || k.client != client || n == BUNDLE { break }; events.push(k.event.clone()); n += 1 }
     s.games.line.waiting = [Press { game: k.game.clone(), client: k.client.clone(), event: k.event.clone() } for k in s.games.line.waiting[n..]]
     s.games.line.away = true
     s.games.line.sent_ns = std.num.max<u64>(s.now_ns, 1)
@@ -89,8 +109,8 @@ pub fn landed(mut s: zlo.State) {
 
 /// Lets go of everything that is held, in the game too.
 pub fn rest(mut s: zlo.State) {
-    let held: Vec<(str, str)> = if s.games.open is .Some(x) { x.hands.down.clone() } else { return }
-    for (k, _) in held { let_go(mut s, k) }
+    let held: Vec<str> = if s.games.open is .Some(x) { [h.key.clone() for h in x.hands.down] } else { return }
+    for k in held { let_go(mut s, k) }
 }
 
 fn let_go(mut s: zlo.State, k: str) {
@@ -99,23 +119,20 @@ fn let_go(mut s: zlo.State, k: str) {
 }
 
 /// Takes `k` as down, or as let go: the player that hears it, or nobody when it was so already.
-fn hold(mut s: zlo.State, k: str, down: bool) -> Option<str> {
+fn hold(mut s: zlo.State, k: str, down: bool, written: bool = false) -> Option<str> {
     let .Some(x) = s.games.open else { return .None }
     let had: Option<str> = .None
-    for (name, client) in x.hands.down { if name == k { had = .Some(client.clone()) } }
+    for h in x.hands.down { if h.key == k { had = .Some(h.client.clone()) } }
     if down {
         if had is .Some(_) { return .None }
         let .Some(c) = x.player() else { return .None }
         let id = c.id.clone()
-        zlo.games.studio.change(mut s) { mut y => y.hands.down.push((k.clone(), id.clone())) }
+        zlo.games.studio.change(mut s) { mut y => y.hands.down.push(Held { key: k.clone(), client: id.clone(), written }) }
         return .Some(id)
     }
-    if had is .Some(_) { zlo.games.studio.change(mut s) { mut y => y.hands.down.retain { d => d.0 != k } } }
+    if had is .Some(_) { zlo.games.studio.change(mut s) { mut y => y.hands.down.retain { d => d.key != k } } }
     had
 }
-
-/// A key that writes something else than a plain letter: what it is held as depends on Shift, AltGr and the layout.
-fn written(k: str) -> bool { zlo.client.words.char_count(k) == 1 && !(k.byte(0) >= 'a' && k.byte(0) <= 'z') }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
@@ -123,17 +140,19 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Down { x, y, button } => if hold(mut s, "button$button", true) is .Some(c) { put(mut s, c, "{\"kind\":\"down\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":$button}") }
         .Up { x, y, button } => if hold(mut s, "button$button", false) is .Some(c) { put(mut s, c, "{\"kind\":\"up\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":$button}") }
         .Move { x, y } => {
-            let pressed = if s.games.open is .Some(o) { o.hands.down.any({ d => d.0.starts_with("button") }) } else { false }
+            let pressed = if s.games.open is .Some(o) { o.hands.down.any({ d => d.key.starts_with("button") }) } else { false }
             if front(s) is .Some(c) { put(mut s, c, "{\"kind\":\"move\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"buttons\":${if pressed { "1" } else { "0" }}}", true) }
         }
         .Wheel { dx, dy } => if front(s) is .Some(c) { put(mut s, c, "{\"kind\":\"wheel\",\"dx\":${std.json.encode(dx)},\"dy\":${std.json.encode(dy)}}") }
         .Key { name, down } => {
             if down { if hold(mut s, name, true) is .Some(c) { put(mut s, c, "{\"kind\":\"down\",\"key\":${std.json.encode(name)}}") }; return }
-            let held: Vec<(str, str)> = if s.games.open is .Some(x) { x.hands.down.clone() } else { return }
-            if held.any({ d => d.0 == name }) { let_go(mut s, name); return }
-            // A release is named by its key alone, so the one of "!" says "1": what was written that way goes with it.
-            for (k, _) in held { if written(k) { let_go(mut s, k) } }
+            let .Some(x) = s.games.open else { return }
+            let known = x.hands.down.any({ d => d.key == name })
+            // A release that is of nothing held: it belongs to one of those that were named by what they wrote.
+            let these: Vec<str> = if known { [name.clone()] } else { [h.key.clone() for h in x.hands.down if h.written] }
+            for k in these { let_go(mut s, k) }
         }
+        .Written { name } => if hold(mut s, name, true, true) is .Some(c) { put(mut s, c, "{\"kind\":\"down\",\"key\":${std.json.encode(name)}}") }
         .Rest => rest(mut s)
         .Flush => flush(mut s)
     }

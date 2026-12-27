@@ -213,9 +213,8 @@ impl Inner {
 
     pub(crate) fn set_up(&self, caller: &GameCaller, raw: &Value, install: bool) -> Answer {
         let dir = self.folder(caller, raw)?;
-        let dir = dir
-            .canonicalize()
-            .map_err(|e| GameError::io(dir.display(), e))?;
+        let dir =
+            ironclaw_host_os::file::real_path(&dir).map_err(|e| GameError::io(dir.display(), e))?;
         if !dir.is_dir() {
             return Err(GameError::invalid(format!(
                 "{} is no folder",

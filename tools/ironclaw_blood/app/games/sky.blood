@@ -258,7 +258,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Wheel { dx, dy, gliding } => {
             if std.f32.abs(dx) > std.f32.abs(dy) { s.games.sky.rig.circle(dx * TURN, false); s.games.sky.rig.let_go(); return }
             if gliding { return }
-            if s.now_ns - s.games.sky.scrolled_ns > 280_000_000 { s.games.sky.scrolled = 0.0 }
+            if s.now_ns.saturating_sub(s.games.sky.scrolled_ns) > 280_000_000 { s.games.sky.scrolled = 0.0 }
             // One scroll goes one step: what is left of it once it did is spent.
             if s.games.sky.scrolled > 9_000.0 { s.games.sky.scrolled_ns = s.now_ns; return }
             s.games.sky.scrolled_ns = s.now_ns

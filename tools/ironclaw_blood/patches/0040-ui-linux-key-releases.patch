@@ -9,7 +9,7 @@ Used by `app/games/hands.blood`; checked live with `dev/live` (`key:` and `keydo
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -753,6 +753,25 @@
+@@ -753,6 +753,28 @@
      key_down_repeat(s, key, false);
  }
  
@@ -22,9 +22,12 @@ diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
 +    const xkb_keysym_t *syms = NULL;
 +    if (!map || layout == XKB_LAYOUT_INVALID) return;
 +    if (xkb_keymap_key_get_syms_by_level(map, key, layout, 0, &syms) < 1) return;
-+    int32_t code = named_key_code(syms[0]);
++    // Num Lock is no modifier a key is held with: it says what the keypad's keys are.
++    xkb_keysym_t sym = syms[0];
++    if (sym >= XKB_KEY_KP_Home && sym <= XKB_KEY_KP_Delete) sym = xkb_state_key_get_one_sym(s->xkb_st, key);
++    int32_t code = named_key_code(sym);
 +    if (code == 0) {
-+        uint32_t ch = xkb_keysym_to_utf32(syms[0]);
++        uint32_t ch = xkb_keysym_to_utf32(sym);
 +        if (ch >= 'A' && ch <= 'Z') ch += 32u;
 +        if (ch < 32u || ch == 127u || (ch >= 0xF700u && ch <= 0xF8FFu)) return;
 +        code = (int32_t)ch;

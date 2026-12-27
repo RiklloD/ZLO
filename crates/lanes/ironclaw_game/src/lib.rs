@@ -322,7 +322,7 @@ impl Inner {
             let dir = caller
                 .folder
                 .as_deref()
-                .and_then(|folder| working_copy(folder, &game))
+                .and_then(|folder| variants::copy_around(folder, &game.dir))
                 .unwrap_or_else(|| game.dir.clone());
             return Ok(Found { game, dir });
         }
@@ -335,6 +335,17 @@ impl Inner {
                 _ => Err(GameError::invalid("Say which game: pass its id as `game`.")),
             };
         };
+        // A working copy may lie within the game's own folder: it goes first.
+        if let Some((dir, game)) = mine
+            .iter()
+            .filter_map(|game| Some((variants::copy_around(folder, &game.dir)?, game)))
+            .max_by_key(|(dir, _)| dir.as_os_str().len())
+        {
+            return Ok(Found {
+                game: game.clone(),
+                dir,
+            });
+        }
         if let Some(game) = mine
             .iter()
             .filter(|g| folder.starts_with(&g.dir))
@@ -344,14 +355,6 @@ impl Inner {
                 dir: game.dir.clone(),
                 game: game.clone(),
             });
-        }
-        for game in &mine {
-            if let Some(dir) = working_copy(folder, game) {
-                return Ok(Found {
-                    game: game.clone(),
-                    dir,
-                });
-            }
         }
         match mine.as_slice() {
             [only] => Ok(Found {
@@ -493,7 +496,7 @@ impl Inner {
     }
 
     /// What a client said, one message after the other.
-    fn hear(self: &Arc<Self>, game: &str, client: &str, ups: &[Value]) {
+    fn hear(self: &Arc<Self>, game: &str, key: &str, ups: &[Value]) {
         let span = self.span(game);
         let (mut changed, mut moved) = (false, false);
         for up in ups {
@@ -510,7 +513,7 @@ impl Inner {
                     continue;
                 }
             };
-            match self.with_session(game, |s| s.hear(client, message, bytes, span)) {
+            match self.with_session(game, |s| s.hear(key, message, bytes, span)) {
                 Heard::Nothing => {}
                 Heard::Moved => moved = true,
                 Heard::Changed => changed = true,
@@ -562,18 +565,6 @@ impl Inner {
             .map_or(60, |m| m.record_seconds.clamp(10, 600));
         std::time::Duration::from_secs(seconds).as_secs_f64() * 1_000.0
     }
-}
-
-/// `folder` (or one above it) as a working copy of `game`: its manifest says
-/// the same id.
-fn working_copy(folder: &std::path::Path, game: &GameRecord) -> Option<PathBuf> {
-    if folder.starts_with(&game.dir) {
-        return None;
-    }
-    folder.ancestors().take(6).find_map(|dir| {
-        let given: Option<Value> = project::read(dir, "game.json").ok().flatten(); // silent-ok: a folder without a readable manifest is no copy
-        (given?["id"] == game.id.as_str()).then(|| dir.to_path_buf())
-    })
 }
 
 #[async_trait]
@@ -668,7 +659,7 @@ impl GameBridge for Games {
 
     async fn link(&self, message: Value) -> Result<Value, GameLinkError> {
         let key = message["key"].as_str().ok_or(GameLinkError::Malformed)?;
-        let (game, client) = self
+        let (game, _) = self
             .inner
             .state()
             .keys
@@ -676,7 +667,7 @@ impl GameBridge for Games {
             .cloned()
             .ok_or(GameLinkError::UnknownKey)?;
         if let Some(ups) = message["up"].as_array() {
-            self.inner.hear(&game, &client, ups);
+            self.inner.hear(&game, key, ups);
         }
         // Only the call that waits takes what there is to do: the others send.
         let Some(wait) = message["wait_ms"].as_u64() else {
@@ -713,7 +704,7 @@ impl GameBridge for Games {
             Some([0x89, b'P', b'N', b'G']) => "image/png",
             _ => return Err(GameLinkError::Malformed),
         };
-        let (game, client) = self
+        let (game, _) = self
             .inner
             .state()
             .keys
@@ -722,7 +713,7 @@ impl GameBridge for Games {
             .ok_or(GameLinkError::UnknownKey)?;
         let side = |name: &str| u32::try_from(header[name].as_u64().unwrap_or(0)).unwrap_or(0);
         self.inner.with_session(&game, |s| {
-            if let Some(c) = s.clients.iter_mut().find(|c| c.id == client) {
+            if let Some(c) = s.clients.iter_mut().find(|c| c.key == key && !c.over) {
                 c.seen = now_ms();
                 let seq = c.picture.as_ref().map_or(1, |p| p.seq + 1);
                 c.keep_picture(GamePicture {

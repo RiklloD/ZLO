@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ironclaw_host_os::file::real_path as canonical;
 use ironclaw_product_contracts::games::GameCaller;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -68,7 +69,7 @@ pub(crate) fn at(found: &Found, dir: &Path) -> Option<Variant> {
         .find(|v| {
             v.path
                 .as_deref()
-                .is_some_and(|path| path == dir || dir.canonicalize().is_ok_and(|dir| dir == path))
+                .is_some_and(|path| path == dir || canonical(dir).is_ok_and(|dir| dir == path))
         })
 }
 
@@ -120,10 +121,8 @@ impl Inner {
         let before = known.map(|ix| all[ix].clone());
         let (path, branch, own_copy) = match (copy, &before) {
             (Some(path), _) => {
-                let path = path
-                    .canonicalize()
-                    .map_err(|e| GameError::io(path.display(), e))?;
-                if !is_copy_of(&path, found).await {
+                let path = canonical(&path).map_err(|e| GameError::io(path.display(), e))?;
+                if copy_around(&path, &found.game.dir).as_deref() != Some(path.as_path()) {
                     return Err(GameError::invalid(format!(
                         "{} is no working copy of this game: make one with `git worktree add`, or \
                          leave path out and ZLO does",
@@ -201,9 +200,7 @@ impl Inner {
             .trim()
             .to_string();
         let path = folder.join(prefix);
-        let path = path
-            .canonicalize()
-            .map_err(|e| GameError::io(path.display(), e))?;
+        let path = canonical(&path).map_err(|e| GameError::io(path.display(), e))?;
         // What Git leaves out but the game needs to start.
         let packages = "node_modules";
         let (from, to) = (found.game.dir.join(packages), path.join(packages));
@@ -274,19 +271,51 @@ async fn free_branch(found: &Found, id: &str) -> Result<String, GameError> {
     Ok(branch)
 }
 
-/// Whether `path` is the same game elsewhere: its manifest says so, or it is
-/// the same folder of the same repository.
-async fn is_copy_of(path: &Path, found: &Found) -> bool {
-    let given: Option<Value> = project::read(path, "game.json").ok().flatten(); // silent-ok: a folder without a readable manifest may still be a copy
-    if given.is_some_and(|g| g["id"] == found.id()) {
-        return true;
+/// Where `game` lies in the other working copy of its repository that `folder`
+/// is in. The game's own repository names its copies, and a copy has to point
+/// back at that very entry: a folder can say anything of itself, and what was
+/// allowed for the game would run in it.
+pub(crate) fn copy_around(folder: &Path, game: &Path) -> Option<PathBuf> {
+    // silent-ok: a folder that cannot be read, here and below, is no copy
+    let (folder, game) = (canonical(folder).ok()?, canonical(game).ok()?);
+    let root = game.ancestors().find(|at| at.join(".git").exists())?;
+    let within = game.strip_prefix(root).ok()?; // silent-ok: `root` is an ancestor
+    let own = git_dir(root)?;
+    let common = match std::fs::read_to_string(own.join("commondir")) {
+        Ok(rest) => canonical(own.join(rest.trim())).ok()?, // silent-ok: as above
+        Err(_) => own, // silent-ok: only a linked working copy has that file
+    };
+    let linked = std::fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let entry = canonical(entry.ok()?.path()).ok()?; // silent-ok: as above
+            let link = std::fs::read_to_string(entry.join("gitdir")).ok()?; // silent-ok: as above
+            let copy = canonical(entry.join(link.trim()).parent()?).ok()?; // silent-ok: gone since
+            (git_dir(&copy)? == entry).then_some(copy)
+        });
+    let main = common
+        .parent()
+        .filter(|main| git_dir(main).is_some_and(|own| own == common))
+        .map(Path::to_path_buf);
+    // One copy may lie in another one: the nearest counts.
+    let copy = linked
+        .chain(main)
+        .filter(|copy| folder.starts_with(copy))
+        .max_by_key(|copy| copy.as_os_str().len())?
+        .join(within);
+    (copy != game && copy.is_dir() && folder.starts_with(&copy)).then_some(copy)
+}
+
+/// The repository's data for the working copy at `root`: `.git` itself, or
+/// where that file points.
+fn git_dir(root: &Path) -> Option<PathBuf> {
+    let at = root.join(".git");
+    if at.is_dir() {
+        return canonical(&at).ok(); // silent-ok: what cannot be read is no repository
     }
-    let line = "git rev-parse --path-format=absolute --git-common-dir --show-prefix";
-    let (there, here) = (
-        run::to_the_end(line, path, GIT_WITHIN).await,
-        run::to_the_end(line, &found.game.dir, GIT_WITHIN).await,
-    );
-    matches!((there, here), (Ok(a), Ok(b)) if a.code == 0 && b.code == 0 && a.out == b.out)
+    let said = std::fs::read_to_string(&at).ok()?; // silent-ok: as above
+    canonical(root.join(said.strip_prefix("gitdir:")?.trim())).ok() // silent-ok: as above
 }
 
 fn link(from: &Path, to: &Path) {
@@ -307,5 +336,68 @@ fn link(from: &Path, to: &Path) {
         });
     if let Err(error) = made {
         tracing::debug!(%error, "a variant could not borrow the game's packages");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(at: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@b.c"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap();
+        assert!(
+            done.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+
+    #[test]
+    fn a_copy_is_what_the_games_own_repository_says_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = canonical(dir.path()).unwrap();
+        let (repo, game) = (base.join("repo"), base.join("repo/games/rats"));
+        std::fs::create_dir_all(game.join("zlo")).unwrap();
+        std::fs::write(game.join("zlo/game.json"), r#"{"id": "g1"}"#).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "a"]);
+        let beside = base.join("beside");
+        let (far, near) = (beside.to_str().unwrap(), "games/rats/.trees/fast");
+        git(&repo, &["worktree", "add", "-q", "-b", "x", far]);
+        git(&repo, &["worktree", "add", "-q", "-b", "y", near]);
+
+        let copy = beside.join("games/rats");
+        assert_eq!(copy_around(&copy.join("zlo"), &game), Some(copy.clone()));
+        // Elsewhere in that copy another game may lie, or none.
+        assert_eq!(copy_around(&beside, &game), None);
+        // One within the game's own folder is a copy too, and not the game.
+        let inner = repo.join(near).join("games/rats");
+        assert_eq!(copy_around(&inner, &game), Some(inner));
+        assert_eq!(copy_around(&game.join("zlo"), &game), None);
+        // The game may be the copy itself; the others are found from there.
+        assert_eq!(copy_around(&game, &copy), Some(game.clone()));
+
+        // A folder that only says so: with the game's id, and with a link to
+        // its repository or to the very entry of a copy that is there.
+        let liar = base.join("liar/games/rats");
+        std::fs::create_dir_all(liar.join("zlo")).unwrap();
+        std::fs::write(liar.join("zlo/game.json"), r#"{"id": "g1"}"#).unwrap();
+        assert_eq!(copy_around(&liar, &game), None);
+        for entry in ["repo/.git", "repo/.git/worktrees/beside"] {
+            let link = format!("gitdir: {}", base.join(entry).display());
+            std::fs::write(base.join("liar/.git"), link).unwrap();
+            assert_eq!(copy_around(&liar, &game), None, "{entry}");
+        }
+        // Another folder where a copy was.
+        std::fs::remove_dir_all(&beside).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        assert_eq!(copy_around(&copy, &game), None);
     }
 }

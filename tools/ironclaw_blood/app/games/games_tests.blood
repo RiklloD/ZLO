@@ -108,12 +108,36 @@ test "presses keep their order, and a key is let go where it was held" {
 test "what Shift made of a key is let go with it" {
     let s = studio()
     s.fixture = false
-    for name in ["w", "!"] { say(mut s, .Hands(.Key { name: name.clone(), down: true })); took(mut s) }
+    for (text, shift) in [("W", true), ("!", true), ("2", false)] { say(mut s, .Hands(zlo.games.hands.typed(text, shift))); took(mut s) }
     let _ = asked(mut s)
     // The key of "!" is called "1" when it is let go; W is still down.
     say(mut s, .Hands(.Key { name: "1", down: false }))
     let up = asked(mut s)
-    assert up.len() == 1 && up[0].contains("\"up\",\"key\":\"!\"") && !up[0].contains("\"w\"")
+    assert up.len() == 1 && up[0].contains("\"up\",\"key\":\"!\"") && !up[0].contains("\"w\"") && !up[0].contains("\"2\"")
+    took(mut s)
+    say(mut s, .Hands(.Key { name: "2", down: false }))
+    assert asked(mut s)[0].contains("\"up\",\"key\":\"2\"")
+}
+
+fn wheels(t: str) -> u64 { t.split("wheel").len() - 1 }
+
+test "what is pressed while nothing is answered goes on when it should" {
+    let s = studio()
+    s.fixture = false
+    say(mut s, .Hands(.Key { name: "a", down: true }))
+    let _ = asked(mut s)
+    // More presses do not put the moment off at which an answer counts as lost.
+    s.now_ns += 1_400_000_000
+    say(mut s, .Hands(.Key { name: "b", down: true }))
+    assert s.timers.any({ t => t.name == "games-press" && t.at_ns <= s.now_ns + 110_000_000 })
+    // A long wait does not make a bundle the engine refuses.
+    for _ in 0..450 { say(mut s, .Hands(.Wheel { dx: 0.0, dy: 1.0 })) }
+    s.now_ns += 200_000_000
+    say(mut s, .Hands(.Flush))
+    let first = asked(mut s)
+    took(mut s)
+    let second = asked(mut s)
+    assert first.len() == 1 && second.len() == 1 && wheels(first[0]) == 399 && wheels(second[0]) == 51
 }
 
 test "what was said in the game waits for the person's word" {
