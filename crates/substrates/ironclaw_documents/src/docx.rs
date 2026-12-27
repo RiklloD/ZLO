@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 use crate::error::DocumentError;
-use crate::ooxml::{EventAction, OoxmlPackage, local_name, transform_xml};
+use crate::ooxml::{
+    EventAction, OoxmlPackage, attribute_text, local_name, reference_text, transform_xml,
+};
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 
 const DOCUMENT_PART: &str = "word/document.xml";
@@ -147,8 +149,8 @@ fn parse_paragraphs(xml: &str) -> Result<Vec<Paragraph>, DocumentError> {
                         revisions: Vec::new(),
                     });
                 }
-                b"ins" => state.in_insert = Some(author_of(tag)),
-                b"del" => state.in_delete = Some(author_of(tag)),
+                b"ins" => state.in_insert = Some(author_of(tag)?),
+                b"del" => state.in_delete = Some(author_of(tag)?),
                 _ => {}
             },
             Event::End(tag) => match local_name(tag.name().as_ref()) {
@@ -180,6 +182,10 @@ fn parse_paragraphs(xml: &str) -> Result<Vec<Paragraph>, DocumentError> {
                         detail: error.to_string(),
                     })?;
                 absorb_text(&decoded, &state, &mut pending, open.last_mut());
+            }
+            Event::GeneralRef(reference) if !open.is_empty() => {
+                let resolved = reference_text(reference, DOCUMENT_PART)?;
+                absorb_text(&resolved, &state, &mut pending, open.last_mut());
             }
             _ => {}
         }
@@ -252,11 +258,12 @@ fn flush_pending(
     }
 }
 
-fn author_of(tag: &BytesStart<'_>) -> Option<String> {
-    tag.attributes().flatten().find_map(|attribute| {
-        (local_name(attribute.key.as_ref()) == b"author")
-            .then(|| String::from_utf8_lossy(&attribute.value).into_owned())
-    })
+fn author_of(tag: &BytesStart<'_>) -> Result<Option<String>, DocumentError> {
+    tag.attributes()
+        .flatten()
+        .find(|attribute| local_name(attribute.key.as_ref()) == b"author")
+        .map(|attribute| attribute_text(tag, &attribute, DOCUMENT_PART))
+        .transpose()
 }
 
 // --- write -----------------------------------------------------------------
@@ -643,6 +650,56 @@ mod tests {
             "deleted text must not appear in the final text, got {:?}",
             redlined.text
         );
+    }
+
+    #[test]
+    fn references_in_text_revisions_and_authors_are_read_as_characters() {
+        let body = concat!(
+            r#"<w:p><w:r><w:t>AT&amp;T &gt; it&#39;s &#x20AC;5</w:t></w:r></w:p>"#,
+            r#"<w:p><w:del w:id="1" w:author="R&amp;D"><w:r><w:delText>a&lt;b</w:delText></w:r></w:del>"#,
+            r#"<w:ins w:id="2" w:author="R&amp;D"><w:r><w:t>b&amp;c</w:t></w:r></w:ins></w:p>"#,
+        );
+        let paragraphs = read_docx(&docx_with_body(body)).unwrap();
+        assert_eq!(paragraphs[0].text, "AT&T > it's \u{20AC}5");
+        assert_eq!(paragraphs[1].text, "b&c");
+        let revisions: Vec<_> = paragraphs[1]
+            .revisions
+            .iter()
+            .map(|revision| (revision.text.as_str(), revision.author.as_deref()))
+            .collect();
+        assert_eq!(revisions, [("a<b", Some("R&D")), ("b&c", Some("R&D"))]);
+    }
+
+    #[test]
+    fn an_unknown_entity_is_a_typed_error() {
+        let body = r#"<w:p><w:r><w:t>a&nbsp;b</w:t></w:r></w:p>"#;
+        let error = read_docx(&docx_with_body(body)).unwrap_err();
+        assert!(matches!(error, DocumentError::Xml { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn special_characters_survive_writing_and_reading_back() {
+        let text = "AT&T <b> \"it's\" \u{20AC}5 &amp;";
+        let body = concat!(
+            r#"<w:p><w:r><w:t>old</w:t></w:r></w:p>"#,
+            r#"<w:p><w:ins w:id="1" w:author="R"><w:r><w:t>kept &amp; safe</w:t></w:r></w:ins></w:p>"#,
+        );
+        let edited = edit_docx(
+            &docx_with_body(body),
+            &[
+                DocxEdit::ReplaceParagraphText {
+                    paragraph: "p1".to_string(),
+                    text: text.to_string(),
+                },
+                DocxEdit::ResolveAllRevisions {
+                    disposition: RevisionDisposition::Accept,
+                },
+            ],
+        )
+        .unwrap();
+        let paragraphs = read_docx(&edited).unwrap();
+        assert_eq!(paragraphs[0].text, text);
+        assert_eq!(paragraphs[1].text, "kept & safe");
     }
 
     #[test]
