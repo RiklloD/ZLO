@@ -4,8 +4,11 @@
 //! Windows has no such signal, so the child is put into a job object, which
 //! every process it starts from then on joins as well. It is started paused and
 //! runs once it is in there: what it started before that would be in no job,
-//! and would outlive the group. A process that must outlive the group asks for
-//! it with [`GroupCommand::detach`].
+//! and would outlive the group.
+//!
+//! No process leaves its job there unless [`let_leave`] allowed it. Allowing it
+//! for all would empty them: the programs of Git for Windows, its `sh` first,
+//! start every child outside of the job wherever that is allowed.
 
 use std::io;
 
@@ -22,7 +25,8 @@ pub trait GroupCommand {
     fn apart(&mut self) -> &mut Self;
 
     /// Start the program so that it outlives the group it is started from
-    /// (an updater, a relaunched app).
+    /// (an updater, a relaunched app). On Windows the start fails in a group
+    /// that lets none leave ([`let_leave`]).
     fn detach(&mut self) -> &mut Self;
 }
 
@@ -135,6 +139,13 @@ pub struct Limits {
 #[cfg(windows)]
 pub fn limit_group(group: i32, limits: Limits) -> io::Result<()> {
     imp::limit(group, limits)
+}
+
+/// Let programs of the group be started outside of it with
+/// [`GroupCommand::detach`]. Only for a group that runs no shell.
+#[cfg(windows)]
+pub fn let_leave(group: i32) -> io::Result<()> {
+    imp::let_leave(group)
 }
 
 /// The program file process `pid` runs, read from the system: `None` for a
@@ -327,10 +338,6 @@ mod imp {
         }
         // SAFETY: `raw` is a job handle this function just created and owns.
         let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-        // SAFETY: the structure is plain data for which all zeroes is valid.
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        set_limits(&job, &limits)?;
         // SAFETY: both handles are open for the duration of the call.
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
             return Err(io::Error::last_os_error());
@@ -356,14 +363,8 @@ mod imp {
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
             JOB_OBJECT_LIMIT_PROCESS_TIME,
         };
-        let jobs = jobs();
-        let job = u32::try_from(group)
-            .ok() // silent-ok: the error below says it
-            .and_then(|pid| jobs.as_ref()?.get(&pid))
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         // SAFETY: the structure is plain data for which all zeroes is valid.
         let mut wanted: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        // Without BREAKAWAY_OK: nothing leaves this one.
         wanted.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
             | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
             | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -374,7 +375,23 @@ mod imp {
         wanted.BasicLimitInformation.PerProcessUserTimeLimit =
             i64::try_from(limits.cpu.as_nanos() / 100).unwrap_or(i64::MAX);
         wanted.ProcessMemoryLimit = usize::try_from(limits.memory).unwrap_or(usize::MAX);
-        set_limits(job, &wanted)
+        limit_job(group, &wanted)
+    }
+
+    pub(super) fn let_leave(group: i32) -> io::Result<()> {
+        // SAFETY: the structure is plain data for which all zeroes is valid.
+        let mut wanted: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        wanted.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        limit_job(group, &wanted)
+    }
+
+    fn limit_job(group: i32, limits: &JOBOBJECT_EXTENDED_LIMIT_INFORMATION) -> io::Result<()> {
+        let jobs = jobs();
+        let job = u32::try_from(group)
+            .ok() // silent-ok: the error below says it
+            .and_then(|pid| jobs.as_ref()?.get(&pid))
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        set_limits(job, limits)
     }
 
     fn set_limits(
@@ -594,6 +611,67 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(!mark.exists(), "the background process was not ended");
         kill_group(group).expect("ending an ended group is no error");
+    }
+
+    /// The same for what the shell starts, which on Windows leaves its job if
+    /// it may. The output ends once nobody is left to write to it.
+    #[tokio::test]
+    async fn ending_a_group_ends_what_a_shell_started() {
+        use crate::shell::{self, Script as _};
+        use tokio::io::AsyncReadExt as _;
+        let mut child = tokio::process::Command::new(shell::program().unwrap())
+            .script("sleep 60 & echo started; wait")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .lead_group()
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let group = group_of(&child).unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let mut started = [0; 8];
+        output.read_exact(&mut started).await.unwrap();
+        assert_eq!(&started, b"started\n");
+        kill_group(group).unwrap();
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(20), output.read_to_end(&mut rest))
+            .await
+            .expect("the background process was not ended")
+            .unwrap();
+        child.wait().await.unwrap();
+    }
+
+    /// Only a group that says so lets one go.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_program_leaves_a_group_only_where_it_may() {
+        const TRIES: &str = "ZLO_TEST_TRIES_TO_LEAVE";
+        if std::env::var_os(TRIES).is_some() {
+            // The group is told what it may before this goes on.
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            let left = std::process::Command::new("cmd")
+                .args(["/D", "/C", "exit"])
+                .detach()
+                .spawn();
+            std::process::exit(if left.is_ok() { 40 } else { 41 });
+        }
+        for (may, code) in [(true, 40), (false, 41)] {
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("process::tests::a_program_leaves_a_group_only_where_it_may")
+                .env(TRIES, "1")
+                .stdin(Stdio::piped())
+                .lead_group()
+                .spawn()
+                .unwrap();
+            let group = group_of(&child).unwrap();
+            if may {
+                let_leave(group).unwrap();
+            }
+            drop(child.stdin.take());
+            assert_eq!(child.wait().await.unwrap().code(), Some(code));
+        }
     }
 
     /// Whoever reads what a program prints is done when it ends, whatever it

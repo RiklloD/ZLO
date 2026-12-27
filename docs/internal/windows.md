@@ -23,7 +23,9 @@ it is `.github/workflows/windows.yml`; the desktop app's own notes are in
   Git for Windows' `sh.exe`, never in `cmd`, which would read the same text as
   another command. Without Git for Windows a command fails and says so.
 - **Stopping a turn ends its whole tree.** Each child leads a job object, which
-  stands in for a Unix process group.
+  stands in for a Unix process group. It is started paused, so that all it
+  starts is in there, and nothing may leave: Git's `sh` would put every program
+  outside. Only the group of `zlo service` lets one go, the updater.
 - **Stopping ZLO.** There is no `SIGTERM`. A running backend listens on the
   named event `Local\zlo-stop-<pid>`; the app, `zlo service stop` and
   `zlo update` set it.
@@ -46,6 +48,8 @@ it is `.github/workflows/windows.yml`; the desktop app's own notes are in
   the next start.
 - Settings sync leaves out the coding agents' own rules and skills files
   (`config_sync/cli_home.rs`), whose guard against links is written for Unix.
+- `zlo update` run by an agent ends with that agent's turn. From the app or a
+  terminal it goes on by itself.
 - `zlo triage` does not offer to install a missing coding agent.
 - The service panel of the web interface says the service is unsupported. The
   commands (`zlo service …`) do the same work.

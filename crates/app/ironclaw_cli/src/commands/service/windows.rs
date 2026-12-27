@@ -286,6 +286,12 @@ async fn supervise(definition: &Definition) -> Result<()> {
         let mut serve = tokio::process::Command::from(serve_command(definition)?);
         let mut child = serve.lead_group().spawn().context("start `zlo serve`")?;
         let group = process::group_of(&child);
+        // An update started by the backend goes on while it is replaced.
+        if let Some(group) = group
+            && let Err(error) = process::let_leave(group)
+        {
+            tracing::debug!(%error, "an update will end with the backend");
+        }
         if let Some(pid) = child.id()
             && let Err(error) = std::fs::write(&pid_file, pid.to_string())
         {
