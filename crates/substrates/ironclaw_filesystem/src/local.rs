@@ -24,13 +24,10 @@ static LOCAL_WRITE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// be a symlink — a symlink swapped in between `ensure_contained` and
 /// `open()` fails with `ELOOP` instead of being followed outside the
 /// mount. On non-Unix platforms this is a no-op.
-fn hardened_open_options() -> std::fs::OpenOptions {
-    let mut opts = std::fs::OpenOptions::new();
+fn hardened_open_options() -> tokio::fs::OpenOptions {
+    let mut opts = tokio::fs::OpenOptions::new();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
+    opts.custom_flags(libc::O_NOFOLLOW);
     opts
 }
 
@@ -481,11 +478,11 @@ impl RootFilesystem for DiskFilesystem {
         let resolved = self
             .resolve_existing(path, FilesystemOperation::ReadFile)
             .await?;
-        let std_file = hardened_open_options()
+        let mut file = hardened_open_options()
             .read(true)
             .open(&resolved)
+            .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::ReadFile, error))?;
-        let mut file = tokio::fs::File::from_std(std_file);
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
             .await
@@ -501,11 +498,11 @@ impl RootFilesystem for DiskFilesystem {
         let resolved = self
             .resolve_existing(path, FilesystemOperation::ReadFile)
             .await?;
-        let std_file = hardened_open_options()
+        let file = hardened_open_options()
             .read(true)
             .open(&resolved)
+            .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::ReadFile, error))?;
-        let file = tokio::fs::File::from_std(std_file);
         let metadata = file
             .metadata()
             .await
@@ -541,12 +538,12 @@ impl RootFilesystem for DiskFilesystem {
         let resolved = self
             .resolve_for_write(path, FilesystemOperation::AppendFile)
             .await?;
-        let std_file = hardened_open_options()
+        let mut file = hardened_open_options()
             .create(true)
             .append(true)
             .open(resolved)
+            .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::AppendFile, error))?;
-        let mut file = tokio::fs::File::from_std(std_file);
         file.write_all(bytes)
             .await
             .map_err(|error| io_error(path.clone(), FilesystemOperation::AppendFile, error))?;
@@ -762,12 +759,12 @@ async fn atomic_write_file(
             path: virtual_path.clone(),
         })?;
     let temp = unique_temp_path(virtual_path, parent, target)?;
-    let std_file = hardened_open_options()
+    let mut file = hardened_open_options()
         .write(true)
         .create_new(true)
         .open(&temp)
+        .await
         .map_err(|error| io_error(virtual_path.clone(), FilesystemOperation::WriteFile, error))?;
-    let mut file = tokio::fs::File::from_std(std_file);
     file.write_all(bytes)
         .await
         .map_err(|error| io_error(virtual_path.clone(), FilesystemOperation::WriteFile, error))?;
@@ -1022,10 +1019,11 @@ async fn materialize_local_atomic_subtree(
                 error,
             )
         })?;
-        let std_file = hardened_open_options()
+        let mut file = hardened_open_options()
             .write(true)
             .create_new(true)
             .open(&target)
+            .await
             .map_err(|error| {
                 io_error(
                     item.path.clone(),
@@ -1033,7 +1031,6 @@ async fn materialize_local_atomic_subtree(
                     error,
                 )
             })?;
-        let mut file = tokio::fs::File::from_std(std_file);
         file.write_all(&item.entry.body).await.map_err(|error| {
             io_error(
                 item.path.clone(),
@@ -1508,8 +1505,8 @@ mod tests {
     /// canonical path between those two syscalls, the open fails with
     /// `ELOOP` instead of following the symlink outside the mount.
     #[cfg(unix)]
-    #[test]
-    fn hardened_open_options_refuses_symlink() {
+    #[tokio::test]
+    async fn hardened_open_options_refuses_symlink() {
         let storage = tempdir().unwrap();
         let host_root = storage.path();
 
@@ -1520,7 +1517,7 @@ mod tests {
         std::os::unix::fs::symlink("real.txt", &symlink).unwrap();
 
         // Opening the symlink with hardened options must fail with ELOOP.
-        let result = hardened_open_options().read(true).open(&symlink);
+        let result = hardened_open_options().read(true).open(&symlink).await;
         assert!(
             result.is_err(),
             "hardened_open_options must refuse to open a symlink, got: {result:?}"
@@ -1533,7 +1530,7 @@ mod tests {
         );
 
         // Opening the real file directly must succeed.
-        let result = hardened_open_options().read(true).open(&real_file);
+        let result = hardened_open_options().read(true).open(&real_file).await;
         assert!(
             result.is_ok(),
             "hardened_open_options must allow opening a regular file, got: {result:?}"

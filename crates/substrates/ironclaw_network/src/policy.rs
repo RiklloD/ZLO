@@ -277,6 +277,9 @@ pub(crate) fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
             // Native IPv6 classes must be decided before unwrapping an
             // embedded IPv4 address: `::` and `::1` otherwise become
             // `0.0.0.0` and `0.0.0.1` through `to_ipv4()`.
+            if let Some(v4) = nat64_embedded_v4(ip) {
+                return is_private_or_loopback_ip(IpAddr::V4(v4));
+            }
             if ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_unique_local()
@@ -297,24 +300,27 @@ pub(crate) fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
 
 fn is_special_use_v4(ip: std::net::Ipv4Addr) -> bool {
     let [first, second, third, ..] = ip.octets();
-    // IPv4 benchmarking (198.18.0.0/15), IETF protocol assignments
-    // (192.0.0.0/24), and the reserved Class E range (240.0.0.0/4).
-    (first == 198 && (18..=19).contains(&second))
-        || (first == 192 && second == 0 && third == 0)
-        || first >= 240
+    // IETF protocol assignments (192.0.0.0/24) and the reserved Class E range
+    // (240.0.0.0/4). Benchmarking (198.18.0.0/15) is left open: proxies in
+    // fake-IP mode (Clash, Surge, sing-box) answer every name from it, and
+    // denying it cuts those computers off from the internet.
+    (first == 192 && second == 0 && third == 0) || first >= 240
+}
+
+/// The IPv4 address inside a NAT64 one (64:ff9b::/96). A network with DNS64
+/// answers every IPv4-only name this way, so the address inside decides.
+fn nat64_embedded_v4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let segments = ip.segments();
+    (segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]).then(|| {
+        let [.., a, b, c, d] = ip.octets();
+        std::net::Ipv4Addr::new(a, b, c, d)
+    })
 }
 
 fn is_special_use_v6(ip: std::net::Ipv6Addr) -> bool {
     let segments = ip.segments();
-    let nat64_well_known = segments[0] == 0x0064
-        && segments[1] == 0xff9b
-        && segments[2] == 0
-        && segments[3] == 0
-        && segments[4] == 0
-        && segments[5] == 0;
     let nat64_local_use = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1;
-    nat64_well_known
-        || nat64_local_use
+    nat64_local_use
         || segments[0] == 0x2002 // 6to4 (2002::/16)
         || (segments[0] == 0x2001 && segments[1] == 0) // Teredo (2001:0000::/32)
         || (segments[0] == 0x0100 && segments[1] == 0) // discard (100::/64)
@@ -361,8 +367,6 @@ mod tests {
     #[test]
     fn private_ip_guard_blocks_special_ipv4_and_ipv6_ranges() {
         for raw in [
-            "198.18.0.1",
-            "198.19.255.255",
             "192.0.0.1",
             "240.0.0.1",
             "255.255.255.254",
@@ -382,6 +386,8 @@ mod tests {
         for raw in [
             "8.8.8.8",
             "::ffff:8.8.8.8",
+            "198.18.0.1",
+            "64:ff9b::808:808",
             "2606:4700:4700::1111",
             "2001:4860:4860::8888",
         ] {

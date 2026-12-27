@@ -52,6 +52,7 @@ use ironclaw_product_contracts::product_wire::RebornOperatorStatusResponse;
 use ironclaw_product_contracts::surface::ProductSurface;
 use parking_lot::RwLock;
 use rand::RngExt as _;
+use secrecy::{ExposeSecret, SecretString};
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::{AllowHeaders, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
@@ -77,13 +78,12 @@ const SSE_TICKET_TTL: Duration = Duration::from_secs(30);
 /// ticket is evicted.
 const MAX_SSE_TICKETS: usize = 4096;
 
-/// A minted SSE ticket bound to an authenticated user.
-#[derive(Debug, Clone)]
+/// What an SSE ticket stands for: the bearer it was minted from. The bearer is
+/// authenticated again when the ticket is used, so a deleted user, a logout or
+/// a revoked device ends the ticket as well.
+#[derive(Clone)]
 struct SseTicket {
-    user_id: UserId,
-    capabilities: WebUiV2Capabilities,
-    device_id: Option<DeviceId>,
-    device_grant: Option<ironclaw_product_contracts::environment_access::DeviceGrant>,
+    bearer: SecretString,
     expires_at: SystemTime,
 }
 
@@ -110,56 +110,39 @@ impl SseTicketStore {
         }
     }
 
-    /// Mint a new single-use ticket for the authenticated caller.
-    pub fn mint(&self, auth: &WebuiAuthentication) -> String {
+    /// Mint a new single-use ticket for a bearer that just authenticated.
+    pub fn mint(&self, bearer: SecretString) -> String {
         let mut bytes = [0u8; 32];
         rand::rng().fill(&mut bytes);
         let ticket = hex::encode(bytes);
-        let expires_at = SystemTime::now() + SSE_TICKET_TTL;
-        let entry = SseTicket {
-            user_id: auth.user_id.clone(),
-            capabilities: auth.capabilities,
-            device_id: auth.device_id.clone(),
-            device_grant: auth.device_grant.clone(),
-            expires_at,
-        };
-        let mut guard = self.tickets.write();
         let now = SystemTime::now();
-        // Sweep expired entries before enforcing the cap.
-        if guard.len() >= MAX_SSE_TICKETS {
-            guard.retain(|_, t| t.expires_at > now);
-            // Still at cap with all-live entries: evict the one expiring soonest.
-            if guard.len() >= MAX_SSE_TICKETS
-                && let Some(oldest) = guard
-                    .iter()
-                    .min_by_key(|(_, t)| t.expires_at)
-                    .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest);
-            }
+        let mut guard = self.tickets.write();
+        // Every mint drops the expired ones, so no bearer stays here for long.
+        guard.retain(|_, t| t.expires_at > now);
+        if guard.len() >= MAX_SSE_TICKETS
+            && let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, t)| t.expires_at)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest);
         }
-        guard.insert(ticket.clone(), entry);
+        guard.insert(
+            ticket.clone(),
+            SseTicket {
+                bearer,
+                expires_at: now + SSE_TICKET_TTL,
+            },
+        );
         ticket
     }
 
-    /// Consume a ticket exactly once. Returns the bound authentication on
-    /// success; `None` for unknown, expired, or already-used tickets.
-    pub fn consume(&self, ticket: &str) -> Option<WebuiAuthentication> {
-        let mut guard = self.tickets.write();
-        let now = SystemTime::now();
-        // Single-use: always remove on lookup attempt.
-        let entry = guard.remove(ticket)?;
-        if entry.expires_at <= now {
-            return None;
-        }
-        let mut auth = WebuiAuthentication::new(entry.user_id, entry.capabilities);
-        if let Some(device_id) = entry.device_id {
-            auth = auth.with_device(device_id);
-        }
-        if let Some(grant) = entry.device_grant {
-            auth = auth.with_device_grant(grant);
-        }
-        Some(auth)
+    /// Consume a ticket exactly once. Returns the bearer it was minted from,
+    /// which the caller still has to authenticate; `None` for unknown,
+    /// expired, or already-used tickets.
+    pub fn consume(&self, ticket: &str) -> Option<SecretString> {
+        let entry = self.tickets.write().remove(ticket)?;
+        (entry.expires_at > SystemTime::now()).then_some(entry.bearer)
     }
 }
 
@@ -957,21 +940,22 @@ impl HostProtocolAuthenticator for AuthLayerState {}
 /// runs, or a retryable 503 when the bearer could not be checked.
 async fn authenticate_request(
     State(state): State<AuthLayerState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    // First, check for a single-use SSE ticket on SSE routes.
-    if is_v2_sse_event_request(&request)
-        && let Some(ticket) = query_ticket(&request)
-        && let Some(auth) = state.sse_tickets.consume(&ticket)
-    {
-        return authenticate_and_continue(state, request, next, auth).await;
-    }
-    // If the ticket was invalid/expired/used, fall through to bearer.
-
-    let token = match extract_bearer_token(&request) {
-        Some(token) => token,
-        None => return unauthorized(),
+    // A ticket only stands in for its bearer, which goes through the same
+    // check as any other. An unknown, expired or used ticket falls through.
+    let ticket_bearer = if is_v2_sse_event_request(&request) {
+        query_ticket(&request).and_then(|ticket| state.sse_tickets.consume(&ticket))
+    } else {
+        None
+    };
+    let token = match ticket_bearer {
+        Some(bearer) => bearer.expose_secret().to_string(),
+        None => match extract_bearer_token(&request) {
+            Some(token) => token,
+            None => return unauthorized(),
+        },
     };
 
     let auth = match state.authenticator.try_authenticate(&token).await {
@@ -979,18 +963,6 @@ async fn authenticate_request(
         Ok(None) => return unauthorized(),
         Err(WebuiAuthUnavailable) => return authentication_unavailable(),
     };
-
-    authenticate_and_continue(state, request, next, auth).await
-}
-
-/// Shared continuation after authentication succeeds: operator checks,
-/// device scope checks, and extension stamping.
-async fn authenticate_and_continue(
-    state: AuthLayerState,
-    mut request: Request,
-    next: Next,
-    auth: WebuiAuthentication,
-) -> Response {
     if state
         .operator_routes
         .requires_operator_webui_config(&request)
@@ -1070,38 +1042,17 @@ struct SseTicketResponse {
 }
 
 /// `POST /api/webchat/v2/sse-ticket` — mint a short-lived, single-use
-/// ticket for the SSE stream endpoint. Requires a valid bearer token
-/// (set by the auth middleware); the ticket is bound to the
-/// authenticated user and can be used exactly once via `?ticket=` on
-/// the SSE route.
+/// ticket for the SSE stream endpoint. The auth middleware has accepted the
+/// bearer by now; this is not an SSE route, so it is read from the
+/// `Authorization` header only.
 async fn sse_ticket_handler(request: Request) -> Response {
-    // The auth middleware inserts these extensions before the handler
-    // runs. If any are missing, the request was not authenticated.
-    let tickets = request.extensions().get::<SseTicketStore>().cloned();
-    let caller = request.extensions().get::<ProductSurfaceCaller>();
-    let capabilities = request.extensions().get::<WebUiV2Capabilities>();
-    let device = request
-        .extensions()
-        .get::<crate::environment_access::AuthenticatedDevice>();
-    let grant = request
-        .extensions()
-        .get::<crate::device_scopes::CallerGrant>();
-
-    let (Some(tickets), Some(caller), Some(capabilities)) = (tickets, caller, capabilities) else {
+    let (Some(tickets), Some(bearer)) = (
+        request.extensions().get::<SseTicketStore>(),
+        extract_bearer_token(&request),
+    ) else {
         return unauthorized();
     };
-
-    let mut auth = WebuiAuthentication::new(caller.user_id.clone(), *capabilities);
-    if let Some(device) = device {
-        auth = auth.with_device(device.0.clone());
-    }
-    if let Some(grant) = grant
-        && let Some(g) = &grant.0
-    {
-        auth = auth.with_device_grant(g.clone());
-    }
-
-    let ticket = tickets.mint(&auth);
+    let ticket = tickets.mint(SecretString::from(bearer));
     Json(SseTicketResponse {
         ticket,
         expires_in_secs: SSE_TICKET_TTL.as_secs(),

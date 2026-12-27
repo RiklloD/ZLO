@@ -90,7 +90,7 @@ execution lands, not after, because a sandboxed process is a second egress path.
 | Profile | Storage | Workspace | Shell | Skill scripts |
 |---|---|---|---|---|
 | `local-dev` | libSQL | host disk (server cwd) | yes (LocalHost) | reachable only if materialized |
-| `single-tenant` (`hosted-single-tenant`) | Postgres | host disk (server cwd) | yes (LocalHost) | same as local-dev |
+| `single-tenant` (`hosted-single-tenant`) | Postgres | host disk (server cwd) | **no** (`None`) | blocked by policy |
 | `multi-tenant` (`production`) | Postgres | **database** | **no** (`None`) | blocked by policy |
 
 ```bash

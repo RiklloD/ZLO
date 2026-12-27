@@ -57,7 +57,7 @@ impl BloodScriptRunner {
         Self {
             folders: cache.join("run"),
             compiler: compile::Compiler::new(cache),
-            sandbox: sandbox::Sandbox::default(),
+            sandbox: sandbox::Sandbox::for_host(),
             running: Semaphore::new(PROGRAMS_AT_ONCE),
         }
     }

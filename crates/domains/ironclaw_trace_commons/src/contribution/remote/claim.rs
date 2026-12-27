@@ -1273,22 +1273,27 @@ pub(crate) fn is_disallowed_trace_upload_claim_issuer_ip(ip: IpAddr) -> bool {
                 || (segments[0] & 0xfe00) == 0xfc00
                 || (segments[0] & 0xffc0) == 0xfe80
                 || (segments[0] & 0xff00) == 0xff00
+                || nat64_embedded_v4(&v6)
+                    .is_some_and(|v4| is_disallowed_trace_upload_claim_issuer_ip(IpAddr::V4(v4)))
                 || is_ipv6_tunneling_prefix(&v6)
         }
     }
 }
 
+/// The IPv4 address inside a NAT64 one (64:ff9b::/96). DNS64 answers
+/// IPv4-only names this way, so the address inside decides.
+fn nat64_embedded_v4(ip: &Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let segments = ip.segments();
+    (segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]).then(|| {
+        let [.., a, b, c, d] = ip.octets();
+        std::net::Ipv4Addr::new(a, b, c, d)
+    })
+}
+
 fn is_ipv6_tunneling_prefix(ip: &Ipv6Addr) -> bool {
     let segments = ip.segments();
-    let nat64_well_known = segments[0] == 0x0064
-        && segments[1] == 0xff9b
-        && segments[2] == 0
-        && segments[3] == 0
-        && segments[4] == 0
-        && segments[5] == 0;
     let nat64_local_use = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1;
-    nat64_well_known
-        || nat64_local_use
+    nat64_local_use
         || segments[0] == 0x2002 // 6to4 (2002::/16)
         || (segments[0] == 0x2001 && segments[1] == 0) // Teredo (2001:0000::/32)
 }

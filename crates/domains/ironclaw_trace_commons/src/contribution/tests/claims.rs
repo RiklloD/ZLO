@@ -439,7 +439,12 @@ fn issuer_ip_guard_blocks_embedded_and_tunneled_ipv6() {
         );
     }
 
-    for raw in ["8.8.8.8", "2606:4700:4700::1111", "2001:4860:4860::8888"] {
+    for raw in [
+        "8.8.8.8",
+        "2606:4700:4700::1111",
+        "2001:4860:4860::8888",
+        "64:ff9b::808:808",
+    ] {
         let ip: IpAddr = raw.parse().unwrap();
         assert!(
             !is_disallowed_trace_upload_claim_issuer_ip(ip),

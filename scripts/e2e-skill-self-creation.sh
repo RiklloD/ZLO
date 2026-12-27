@@ -274,9 +274,8 @@ if [ "$NEEDS_POSTGRES" = "1" ]; then
   # fixture rather than something the operator must remember.
   #
   #   single-tenant  IRONCLAW_REBORN_PROFILE=hosted-single-tenant. Postgres storage with the
-  #                  local-host runtime policy: a real process backend and a host-disk workspace. This
-  #                  is the shape most deployments run, and the only DB-backed shape where a skill
-  #                  script has any chance of executing.
+  #                  hosted policy: a host-disk workspace, but ProcessBackendKind::None, so there
+  #                  is no builtin.shell and a skill script cannot run here either.
   #   multi-tenant   IRONCLAW_REBORN_PROFILE=production. Every root resolves to the database,
   #                  including the workspace, and ProcessBackendKind::None strips builtin.shell.
   mkdir -p "$HOME_DIR"

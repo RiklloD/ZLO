@@ -35,12 +35,16 @@ enum Kind {
 /// Fails closed by default: if no OS sandbox (`bwrap`/`sandbox-exec`) is
 /// available or the probe fails, script execution is refused with
 /// `PermissionDenied` rather than silently falling back to resource limits
-/// alone (which provides no filesystem isolation). Callers who explicitly
-/// opt in can use [`Sandbox::allow_unsandboxed_limits_fallback`].
+/// alone (which provides no filesystem isolation). Whoever accepts that sets
+/// [`ALLOW_UNSANDBOXED_ENV`] to `1`.
 pub(crate) struct Sandbox {
     kind: OnceCell<Kind>,
     allow_limits_fallback: bool,
 }
+
+/// Set to `1` to run scripts under the resource limits alone on a computer
+/// where no sandbox starts.
+const ALLOW_UNSANDBOXED_ENV: &str = "ZLO_SCRIPT_ALLOW_UNSANDBOXED";
 
 impl Default for Sandbox {
     fn default() -> Self {
@@ -52,14 +56,17 @@ impl Default for Sandbox {
 }
 
 impl Sandbox {
+    /// Fails closed, unless [`ALLOW_UNSANDBOXED_ENV`] says otherwise.
+    pub(crate) fn for_host() -> Self {
+        if std::env::var_os(ALLOW_UNSANDBOXED_ENV).is_some_and(|value| value == "1") {
+            Self::allow_unsandboxed_limits_fallback()
+        } else {
+            Self::default()
+        }
+    }
+
     /// Explicitly opt in to running scripts under resource limits alone when
-    /// no OS sandbox is available. Production code should NOT call this —
-    /// it disables filesystem isolation for script execution.
-    ///
-    /// This is an explicit opt-in API for deployments and tests that
-    /// intentionally accept the reduced isolation. Production defaults to
-    /// fail-closed via [`Sandbox::default`].
-    #[allow(dead_code)]
+    /// no OS sandbox is available: it gives up filesystem isolation.
     pub(crate) fn allow_unsandboxed_limits_fallback() -> Self {
         Self {
             kind: OnceCell::new(),
@@ -89,6 +96,9 @@ impl Sandbox {
     }
 }
 
+const HOW_TO_FIX: &str = "install bubblewrap (`bwrap`), or set \
+    ZLO_SCRIPT_ALLOW_UNSANDBOXED=1 to run them under resource limits alone";
+
 async fn detect(allow_limits_fallback: bool) -> io::Result<Kind> {
     let wanted = if cfg!(target_os = "linux") {
         ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"]
@@ -110,7 +120,7 @@ async fn detect(allow_limits_fallback: bool) -> io::Result<Kind> {
         }
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "no OS sandbox (bwrap/sandbox-exec) is available; refusing to run script without filesystem isolation",
+            format!("scripts need a sandbox and none was found; {HOW_TO_FIX}"),
         ));
     };
     match probe(&kind).await {
@@ -123,7 +133,7 @@ async fn detect(allow_limits_fallback: bool) -> io::Result<Kind> {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "OS sandbox probe failed: {reason}; refusing to run script without filesystem isolation"
+                    "scripts need a sandbox and the one here does not start ({reason}); {HOW_TO_FIX}"
                 ),
             ))
         }

@@ -1637,9 +1637,8 @@ async fn enable_global_auto_approve_for_run(
         .expect("enable global auto-approve for product-live dispatch");
 }
 
-// Global auto-approve now defaults OFF (KERN-01 fail-safe), but a test that
-// needs to exercise the per-tool approval gate sets it explicitly for the
-// dispatch scope to be robust against future default changes.
+// Global auto-approve now defaults ON, so a test that needs to exercise the
+// per-tool approval gate must flip it OFF for the dispatch scope explicitly.
 async fn disable_global_auto_approve_for_run(
     runtime: &RebornRuntime,
     run_context: &LoopRunContext,

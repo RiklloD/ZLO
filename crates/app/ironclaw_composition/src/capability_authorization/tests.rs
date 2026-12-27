@@ -573,7 +573,7 @@ async fn native_memory_manifest_authorize_decision_with_settings(
 }
 
 /// Approval settings as a never-configured user actually has them: global
-/// auto-approve defaults OFF ([`ironclaw_approvals::AUTO_APPROVE_DEFAULT_ENABLED`]),
+/// auto-approve defaults ON ([`ironclaw_approvals::AUTO_APPROVE_DEFAULT_ENABLED`]),
 /// no per-tool overrides, no stored always-allow policies.
 struct DefaultApprovalSettingsProvider;
 
@@ -604,18 +604,19 @@ impl ironclaw_approvals::ApprovalSettingsProvider for DefaultApprovalSettingsPro
     }
 }
 
-/// KERN-01: a never-configured user gets the fail-safe default — global
-/// auto-approve is OFF, so `ironclaw.memory.write` gates with an approval
-/// prompt rather than being silently auto-approved.
+/// #7185: saving a durable user fact must not stop the turn on an approval
+/// prompt for a user who never touched the approval settings. On that default
+/// path `ironclaw.memory.write` is auto-approved, so the model can record a
+/// stated preference in the same turn the user states it.
 ///
 /// `ironclaw.memory.write` is deliberately NOT on the approval-gate exemption
 /// list (unlike `ironclaw.memory.profile_set`): it is an arbitrary-path write
-/// whose target is model-chosen, so it must gate unless the user explicitly
-/// opts into auto-approve. The gate seam is per-capability
+/// whose target is model-chosen, so a user who turned auto-approve OFF still
+/// gets asked — see the companion test below. The gate seam is per-capability
 /// (`ProfileApprovalGatePolicy` sees the descriptor, never the invocation
 /// input), so "ungated for curated targets only" is not expressible there.
 #[tokio::test]
-async fn standalone_memory_write_gates_under_default_settings() {
+async fn standalone_memory_write_is_auto_approved_under_default_settings() {
     let decision = native_memory_manifest_authorize_decision_with_settings(
         ironclaw_host_runtime::MEMORY_WRITE_CAPABILITY_ID,
         Arc::new(DefaultApprovalSettingsProvider),
@@ -624,9 +625,9 @@ async fn standalone_memory_write_gates_under_default_settings() {
     assert!(
         matches!(
             decision,
-            ironclaw_host_api::decision::Decision::RequireApproval { .. }
+            ironclaw_host_api::decision::Decision::Allow { .. }
         ),
-        "saving a durable memory must prompt a never-configured user (auto-approve defaults OFF); got {decision:?}"
+        "saving a durable memory must not prompt a never-configured user; got {decision:?}"
     );
 }
 
@@ -713,9 +714,8 @@ async fn standalone_authorizer_refreshes_approval_settings_on_next_invocation() 
     let policy = Arc::new(builtin_capability_policy().expect("capability policy"));
     let authorizer = capability_authorizer(None, policy, settings);
 
-    // Global auto-approve now defaults OFF (KERN-01 fail-safe), so the
-    // gating baseline is already the default; we set it explicitly anyway
-    // to make the test's intent clear and robust against future default changes.
+    // Global auto-approve now defaults ON, so explicitly disable it first to
+    // establish the gating baseline this test reads back across dispatches.
     {
         let scope = ironclaw_host_api::resource::ResourceScope::local_default(
             user_id.clone(),

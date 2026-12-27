@@ -488,34 +488,11 @@ async fn only_an_explicit_full_access_profile_bypasses_an_approval_that_ignores_
     let (_dir, engine) = engine().await;
     let follows_global = thread_on(&engine, "follows-global", None).await;
     let full_access = thread_on(&engine, "full-access", Some(ApprovalMode::FullAccess)).await;
-    // Global auto-approve defaults OFF (KERN-01 fail-safe). Enable it
-    // explicitly so the test exercises the Full-access-vs-inherited
-    // distinction rather than the default value.
-    let auto_approve_store: Arc<dyn ironclaw_approvals::AutoApproveSettingStorePort> =
-        Arc::new(in_memory_backed_auto_approve_setting_store());
-    {
-        let scope = ironclaw_host_api::resource::ResourceScope {
-            tenant_id: tenant(),
-            user_id: user(),
-            agent_id: None,
-            project_id: None,
-            mission_id: None,
-            thread_id: None,
-            invocation_id: ironclaw_host_api::ids::InvocationId::new(),
-        };
-        auto_approve_store
-            .set(ironclaw_approvals::AutoApproveSettingInput {
-                scope,
-                enabled: true,
-                updated_by: ironclaw_host_api::scope::Principal::User(user()),
-            })
-            .await
-            .expect("enable auto-approve for test");
-    }
+    // Global auto-approve ON is the never-configured default.
     let settings = || {
         production_settings(
             Arc::new(in_memory_backed_capability_permission_override_store()),
-            Arc::clone(&auto_approve_store),
+            Arc::new(in_memory_backed_auto_approve_setting_store()),
             Some(Arc::clone(&engine)),
         )
     };

@@ -227,7 +227,14 @@ fn classify_ip(ip: &IpAddr) -> IpClass {
             // Check v6-native classes (incl. loopback `::1` and ULA) before
             // unwrapping embedded IPv4, so loopback stays loopback rather than
             // mapping to `0.0.0.1`.
-            if v6.is_unspecified()
+            if let Some(v4) = nat64_embedded_v4(v6) {
+                // DNS64 answers IPv4-only names this way: public if the
+                // address inside is, and never a way to a private one.
+                match classify_ip(&IpAddr::V4(v4)) {
+                    IpClass::Public => IpClass::Public,
+                    IpClass::PrivateOrLoopback | IpClass::AlwaysBlocked => IpClass::AlwaysBlocked,
+                }
+            } else if v6.is_unspecified()
                 || v6.octets()[0] == 0xff
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
                 || is_ipv6_tunneling_prefix(v6)
@@ -249,17 +256,19 @@ fn classify_ip(ip: &IpAddr) -> IpClass {
     }
 }
 
+/// The IPv4 address inside a NAT64 one (64:ff9b::/96).
+fn nat64_embedded_v4(ip: &Ipv6Addr) -> Option<Ipv4Addr> {
+    let segments = ip.segments();
+    (segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]).then(|| {
+        let [.., a, b, c, d] = ip.octets();
+        Ipv4Addr::new(a, b, c, d)
+    })
+}
+
 fn is_ipv6_tunneling_prefix(ip: &Ipv6Addr) -> bool {
     let segments = ip.segments();
-    let nat64_well_known = segments[0] == 0x0064
-        && segments[1] == 0xff9b
-        && segments[2] == 0
-        && segments[3] == 0
-        && segments[4] == 0
-        && segments[5] == 0;
     let nat64_local_use = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1;
-    nat64_well_known
-        || nat64_local_use
+    nat64_local_use
         || segments[0] == 0x2002 // 6to4 (2002::/16)
         || (segments[0] == 0x2001 && segments[1] == 0) // Teredo (2001:0000::/32)
 }
@@ -499,7 +508,11 @@ mod tests {
             classify_ip(&"::127.0.0.1".parse().unwrap()),
             IpClass::PrivateOrLoopback
         );
-        for raw in ["2606:4700:4700::1111", "2001:4860:4860::8888"] {
+        for raw in [
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+            "64:ff9b::808:808",
+        ] {
             assert_eq!(
                 classify_ip(&raw.parse().unwrap()),
                 IpClass::Public,

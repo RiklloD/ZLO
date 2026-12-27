@@ -58,6 +58,7 @@ the source. The folder can be deleted while ZLO is not running.
 
 - A script's safety does not rest on one layer: the compiler (`caps: []`), the
   box and the host's checks each have to hold alone.
-- Where no sandbox starts, scripts run under the resource limits alone, and
-  that is logged once at `debug!`.
+- Where no sandbox starts, scripts are refused. On Linux that means installing
+  bubblewrap (`bwrap`). `ZLO_SCRIPT_ALLOW_UNSANDBOXED=1` runs them under the
+  resource limits alone instead.
 - A file added to `sdk/zlo/` has to be added to `FILES` in `src/sdk.rs`.

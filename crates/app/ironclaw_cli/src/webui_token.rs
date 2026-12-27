@@ -267,15 +267,15 @@ struct TokenFileLock {
     _file: fs::File,
 }
 
-/// Create the token directory if needed and make it private. A symlink or
-/// non-directory at the directory path is refused rather than followed.
+/// Create the token directory if needed and make it private.
 fn ensure_token_directory(parent: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    let metadata =
-        fs::symlink_metadata(parent).with_context(|| format!("stat {}", parent.display()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    // Follows a link: `~/.zlo` may live on another disk, and the home migration
+    // leaves a link of its own. Only the token and lock files may not be one.
+    let metadata = fs::metadata(parent).with_context(|| format!("stat {}", parent.display()))?;
+    if !metadata.is_dir() {
         anyhow::bail!(
-            "{} is not a plain directory; refusing to store the WebChat v2 token there",
+            "{} is not a directory; refusing to store the WebChat v2 token there",
             parent.display()
         );
     }

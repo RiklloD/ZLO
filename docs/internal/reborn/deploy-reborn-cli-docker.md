@@ -95,6 +95,9 @@ IRONCLAW_REBORN_WEBUI_USER_ID=reborn-cli
 NEARAI_API_KEY=<nearai-api-key>
 ```
 
+This profile has no process backend, so the agent has no shell there, and every
+gated tool asks first. For a shell, use one of the sandboxed profiles below.
+
 The volume-backed sandbox profiles have distinct operator intent:
 
 - `hosted-single-tenant-volume-sandboxed` is the local-Docker profile. It is

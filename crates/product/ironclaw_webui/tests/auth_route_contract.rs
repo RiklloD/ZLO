@@ -415,6 +415,78 @@ async fn session_follows_the_state_of_its_user_on_every_request() {
     );
 }
 
+/// Mint a stream ticket over the route, as a client would.
+async fn mint_ticket(app: &axum::Router, bearer: &str) -> String {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/webchat/v2/sse-ticket")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .expect("request");
+    let response = app
+        .clone()
+        .oneshot(with_peer(request))
+        .await
+        .expect("oneshot");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    body["ticket"].as_str().expect("ticket").to_string()
+}
+
+#[tokio::test]
+async fn stream_ticket_works_once_and_never_outlives_its_bearer() {
+    let accounts = StubAccounts::active();
+    let store = signed_store_for(&TenantId::new(TENANT).expect("tenant"));
+    let (app, _services) = compose(Arc::new(SessionAuthenticator::new(
+        store.clone(),
+        accounts.clone(),
+    )));
+    let bearer = store
+        .create_session(
+            TenantId::new(TENANT).expect("tenant"),
+            UserId::new("session-user").expect("user"),
+            ChronoDuration::hours(1),
+            false,
+        )
+        .await
+        .expect("create_session")
+        .expose_secret()
+        .to_string();
+    let open_stream = async |ticket: &str| {
+        let request = Request::builder()
+            .uri(format!("/api/webchat/v2/threads/t1/events?ticket={ticket}"))
+            .body(Body::empty())
+            .expect("request");
+        app.clone()
+            .oneshot(with_peer(request))
+            .await
+            .expect("oneshot")
+            .status()
+    };
+
+    let ticket = mint_ticket(&app, &bearer).await;
+    assert_eq!(open_stream(&ticket).await, StatusCode::OK);
+    assert_eq!(open_stream(&ticket).await, StatusCode::UNAUTHORIZED);
+
+    // What ends the bearer between mint and use ends the ticket too.
+    for (state, expected) in [
+        (AccountState::Inactive, StatusCode::UNAUTHORIZED),
+        (AccountState::Unreadable, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        accounts.set(AccountState::Active);
+        let ticket = mint_ticket(&app, &bearer).await;
+        accounts.set(state);
+        assert_eq!(open_stream(&ticket).await, expected);
+    }
+    accounts.set(AccountState::Active);
+    let ticket = mint_ticket(&app, &bearer).await;
+    store.revoke(&bearer).await;
+    assert_eq!(open_stream(&ticket).await, StatusCode::UNAUTHORIZED);
+}
+
 fn callers_len(services: &Arc<StubServices>) -> usize {
     services.create_thread_callers.lock().expect("lock").len()
 }
