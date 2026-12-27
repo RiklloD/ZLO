@@ -161,7 +161,6 @@ fn outbound_target_projection_error() -> ProductSurfaceError {
 fn map_outbound_repository_error(error: OutboundError) -> ProductSurfaceError {
     match error {
         OutboundError::InvalidRequest { .. }
-        | OutboundError::PreferenceTargetMissing { .. }
         | OutboundError::SubscriptionScopeMismatch
         | OutboundError::DeliveryNotFound
         | OutboundError::ReplyAttachmentIntentLimitExceeded

@@ -31,11 +31,6 @@ mod tool_result_records;
 mod tool_result_reference;
 
 pub use filesystem_service::FilesystemSessionThreadService;
-// `title::derive_thread_title` is deliberately NOT re-exported here —
-// it is an internal helper consumed only by the two backend impls in
-// this crate, and keeping it off the public surface avoids committing
-// to it via semver. Sibling modules import directly through
-// `crate::title::derive_thread_title`.
 
 pub use attachment_context::deproject_model_attachment_context;
 pub use capability_display_preview::{
@@ -48,20 +43,19 @@ pub use contract::{
     AppendCapabilityDisplayPreviewRequest, AppendFinalizedAssistantMessageRequest,
     AppendToolResultReferenceRequest, BoundedThreadMessageSnapshot, BoundedThreadMessages,
     BoundedThreadMessagesRequest, ContextImageAttachment, ContextMessage, ContextMessages,
-    ContextWindow, ContextWindowTruncation, CreateSummaryArtifactRequest,
-    DeleteToolResultRecordRequest, EnsureThreadRequest, FinalizedAssistantMessageByRunRequest,
-    FinalizedToolResultReferenceRequest, GOAL_STATEMENT_MAX_CHARS, GoalStatement, GuardedDelivery,
-    InboundMessageReplayMetadata, LatestThreadMessageRequest, ListThreadsForScopeRequest,
-    ListThreadsForScopeResponse, LoadContextMessagesRequest, LoadContextWindowRequest,
-    MessageContent, MessageDelivery, MessageDeliveryChange, MessageKind, MessageStatus,
-    PublishStructuredFinalizationMessageRequest, PutToolResultRecordRequest,
-    ReadToolResultRecordRequest, RedactMessageRequest, ReplayAcceptedInboundMessageRequest,
-    SessionThreadRecord, SummaryArtifact, SummaryContextMode, SummaryKind,
-    SummaryModelContextPolicy, TOOL_RESULT_RECORD_READ_MAX_BYTES, ThreadGoal, ThreadHistory,
-    ThreadHistoryPage, ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageRange,
-    ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope, ToolResultRecordChunk,
-    ToolResultRecordRead, ToolResultRecordSelection, UpdateAssistantDraftRequest,
-    UpdateThreadGoalRequest, UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
+    ContextWindow, ContextWindowTruncation, CreateSummaryArtifactRequest, EnsureThreadRequest,
+    FinalizedAssistantMessageByRunRequest, FinalizedToolResultReferenceRequest,
+    GOAL_STATEMENT_MAX_CHARS, GoalStatement, GuardedDelivery, InboundMessageReplayMetadata,
+    LatestThreadMessageRequest, ListThreadsForScopeRequest, ListThreadsForScopeResponse,
+    LoadContextMessagesRequest, LoadContextWindowRequest, MessageContent, MessageDelivery,
+    MessageDeliveryChange, MessageKind, MessageStatus, PublishStructuredFinalizationMessageRequest,
+    PutToolResultRecordRequest, ReadToolResultRecordRequest, RedactMessageRequest,
+    ReplayAcceptedInboundMessageRequest, SessionThreadRecord, SummaryArtifact, SummaryContextMode,
+    SummaryKind, SummaryModelContextPolicy, TOOL_RESULT_RECORD_READ_MAX_BYTES, ThreadGoal,
+    ThreadHistory, ThreadHistoryPage, ThreadHistoryPageRequest, ThreadHistoryRequest,
+    ThreadMessageRange, ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope,
+    ToolResultRecordChunk, ToolResultRecordRead, ToolResultRecordSelection,
+    UpdateAssistantDraftRequest, UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
     effective_tool_result_read_max_bytes,
 };
 pub use error::SessionThreadError;

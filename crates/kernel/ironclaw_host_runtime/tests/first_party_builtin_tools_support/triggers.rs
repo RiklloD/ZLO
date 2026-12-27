@@ -333,13 +333,6 @@ impl TriggerRepository for RemoveFailingTriggerRepository {
         self.inner.list_due_triggers(now, limit).await
     }
 
-    async fn list_active_triggers(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<ironclaw_triggers::TriggerRecord>, ironclaw_triggers::TriggerError> {
-        self.inner.list_active_triggers(limit).await
-    }
-
     async fn list_active_triggers_after(
         &self,
         after: Option<ironclaw_triggers::ActiveTriggerScanCursor>,
@@ -493,13 +486,6 @@ impl TriggerRepository for BatchRunHistoryFailingTriggerRepository {
         self.inner.list_due_triggers(now, limit).await
     }
 
-    async fn list_active_triggers(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<ironclaw_triggers::TriggerRecord>, ironclaw_triggers::TriggerError> {
-        self.inner.list_active_triggers(limit).await
-    }
-
     async fn list_active_triggers_after(
         &self,
         after: Option<ironclaw_triggers::ActiveTriggerScanCursor>,
@@ -649,13 +635,6 @@ impl TriggerRepository for FailingTriggerRepository {
         _limit: usize,
     ) -> Result<Vec<ironclaw_triggers::TriggerRecord>, ironclaw_triggers::TriggerError> {
         unreachable!("failing test repository does not list due triggers")
-    }
-
-    async fn list_active_triggers(
-        &self,
-        _limit: usize,
-    ) -> Result<Vec<ironclaw_triggers::TriggerRecord>, ironclaw_triggers::TriggerError> {
-        unreachable!("failing test repository does not list active triggers")
     }
 
     async fn list_active_triggers_after(

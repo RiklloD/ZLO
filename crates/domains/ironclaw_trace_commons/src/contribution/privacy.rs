@@ -207,18 +207,6 @@ pub trait PrivacyFilterAdapter: Send + Sync {
     ) -> Result<Option<SafePrivacyFilterRedaction>, TraceContributionError>;
 }
 
-pub struct NoopPrivacyFilterAdapter;
-
-#[async_trait]
-impl PrivacyFilterAdapter for NoopPrivacyFilterAdapter {
-    async fn redact_text(
-        &self,
-        _text: &str,
-    ) -> Result<Option<SafePrivacyFilterRedaction>, TraceContributionError> {
-        Ok(None)
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct CommandPrivacyFilterAdapter {
     command: PathBuf,

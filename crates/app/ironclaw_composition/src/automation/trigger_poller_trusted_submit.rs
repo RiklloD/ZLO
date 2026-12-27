@@ -489,9 +489,9 @@ mod tests {
         LatestThreadMessageRequest, ListThreadsForScopeRequest, ListThreadsForScopeResponse,
         LoadContextMessagesRequest, LoadContextWindowRequest, RedactMessageRequest,
         ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-        SummaryArtifact, ThreadGoal, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange,
+        SummaryArtifact, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange,
         ThreadMessageRangeRequest, ThreadMessageRecord, UpdateAssistantDraftRequest,
-        UpdateThreadGoalRequest, UpdateToolResultReferenceRequest,
+        UpdateToolResultReferenceRequest,
     };
     use ironclaw_triggers::{
         InMemoryTriggerRepository, NoopTriggerFireSettlementObserver,
@@ -1107,13 +1107,6 @@ mod tests {
             request: ListThreadsForScopeRequest,
         ) -> Result<ListThreadsForScopeResponse, SessionThreadError> {
             self.inner.list_threads_for_scope(request).await
-        }
-
-        async fn update_thread_goal(
-            &self,
-            _request: UpdateThreadGoalRequest,
-        ) -> Result<ThreadGoal, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not update thread goals")
         }
     }
 

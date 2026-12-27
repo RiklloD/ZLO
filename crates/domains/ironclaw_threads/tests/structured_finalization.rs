@@ -656,10 +656,3 @@ async fn filesystem_records_are_independent_for_two_runs_on_one_thread() {
         assert_eq!(read, value);
     }
 }
-
-#[allow(dead_code)]
-fn _arc_service_is_send_sync(
-    service: Arc<dyn SessionThreadService>,
-) -> Arc<dyn SessionThreadService> {
-    service
-}

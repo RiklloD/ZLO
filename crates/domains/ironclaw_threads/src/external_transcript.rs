@@ -144,8 +144,6 @@ pub struct MessageSearchIndexProgress {
     pub complete: bool,
     /// Messages examined this step.
     pub scanned: usize,
-    /// Messages whose projection was rewritten this step.
-    pub reprojected: usize,
 }
 
 /// Stored projection record (`search-projections/<thread>/<source>/m-<ordinal>.json`).

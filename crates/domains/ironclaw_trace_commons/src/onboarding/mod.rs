@@ -171,13 +171,6 @@ impl OnboardingHttpSink for DefaultOnboardingHttpSink {
 
 /// Public entry: resolves the scoped trace-contribution dir, then runs the
 /// onboarding flow.
-///
-/// `write_trace_policy_for_scope` is a thin wrapper around
-/// `write_json_file(&trace_policy_path(scope), policy, "trace policy")` where
-/// `trace_policy_path(scope) == trace_contribution_dir_for_scope(Some(scope)).join("policy.json")`.
-/// Since `onboard_at_dir` already writes to `<dir>/policy.json` via the same
-/// `write_json_file` call, and `dir == trace_contribution_dir_for_scope(Some(scope))`,
-/// the dir-parameterised write is equivalent and no extra step is needed here.
 pub async fn onboard(
     scope: &str,
     invite_url: &str,
@@ -188,34 +181,15 @@ pub async fn onboard(
     onboard_at_dir_with_sink(&dir, invite_url, consents, sink).await
 }
 
-/// Instance-wide enrollment: identical to [`onboard`] but writes the resulting
-/// `StandingTraceContributionPolicy` to the instance-level location
-/// (`trace_contribution_dir_for_scope(None)`), so all users without their own
-/// personal-invite enrollment inherit it via `resolve_trace_credentials`.
-///
-/// This is an admin-only operation at the call boundary (the caller must gate
-/// it: host-shell possession for the CLI, an admin identity for any future
-/// product surface); the function itself only knows it targets the base dir.
-pub async fn onboard_instance_with_sink(
-    invite_url: &str,
-    consents: OnboardConsents,
-    sink: &dyn OnboardingHttpSink,
-) -> Result<OnboardOutcome, OnboardError> {
-    let dir = trace_contribution_dir_for_scope(None);
-    onboard_at_dir_with_sink(&dir, invite_url, consents, sink).await
-}
-
 /// Default-base instance enrollment using the direct-`reqwest` sink — the
 /// admin CLI path (`ironclaw-reborn traces enroll-instance`).
 ///
 /// Resolves the contribution root itself (the scope-`None` location under the
 /// IronClaw base dir), so callers need no base-dir vocabulary of their own.
-/// This is the seam that replaced the `ironclaw_trace_commons::paths`
-/// re-export module, which existed only so the CLI could reach
-/// `ironclaw_common::paths` without declaring the dependency
-/// (PROPOSAL §6.4.14: "drop the boundary-laundering re-export modules —
-/// consumers import the owners"). Path layout under the base dir is this
-/// crate's own knowledge, so owning the resolution here is the honest form.
+///
+/// Admin-only at the call boundary: the caller must gate it (host-shell
+/// possession for the CLI); the function itself only knows it targets the
+/// scope-`None` dir.
 /// Tests that need an isolated root call [`onboard_instance_at_base`].
 pub async fn onboard_instance(
     invite_url: &str,

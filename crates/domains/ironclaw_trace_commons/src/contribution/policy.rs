@@ -208,14 +208,6 @@ impl StandingTraceContributionPolicy {
         self
     }
 
-    pub fn set_upload_token_issuer_timeout_ms(
-        mut self,
-        upload_token_issuer_timeout_ms: u64,
-    ) -> Self {
-        self.upload_token_issuer_timeout_ms = upload_token_issuer_timeout_ms;
-        self
-    }
-
     pub fn set_include_message_text(mut self, include_message_text: bool) -> Self {
         self.include_message_text = include_message_text;
         self
@@ -236,15 +228,6 @@ impl StandingTraceContributionPolicy {
         auto_submit_high_value_traces: bool,
     ) -> Self {
         self.auto_submit_high_value_traces = auto_submit_high_value_traces;
-        self
-    }
-
-    pub fn set_selected_tools<I, S>(mut self, selected_tools: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.selected_tools = selected_tools.into_iter().map(Into::into).collect();
         self
     }
 

@@ -285,7 +285,10 @@ async fn a_folder_without_a_skill_and_without_its_intent_is_still_refused() {
             SkillInstallRequest {
                 name: None,
                 content: &manifest,
-                files: &[],
+                files: &[SkillInstallFile {
+                    relative_path: "scripts/run.py",
+                    contents: b"print('new')\n",
+                }],
                 source: SkillInstallSource::User,
                 source_url: None,
             },
@@ -679,51 +682,4 @@ async fn an_interrupted_install_is_finished_on_a_real_disk() {
         .expect_err("a foreign folder is refused");
     assert_eq!(error.kind(), SkillManagementErrorKind::Conflict);
     assert_eq!(entries(&folder), ["scripts"]);
-}
-
-#[tokio::test]
-async fn install_rejects_preexisting_skill_directory_without_deleting_contents() {
-    let filesystem = Arc::new(InMemoryBackend::default());
-    filesystem
-        .write_file(
-            &VirtualPath::new("/projects/skills/existing-helper/references/guide.md").unwrap(),
-            b"# Keep\n",
-        )
-        .await
-        .unwrap();
-    let context = skill_management_context(filesystem.clone(), skill_mounts());
-
-    let error = install_skill(
-        &context,
-        SkillInstallRequest {
-            name: None,
-            content: &skill_md("existing-helper", "description", "PROMPT"),
-            files: &[SkillInstallFile {
-                relative_path: "scripts/run.py",
-                contents: b"print('new')\n",
-            }],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error.kind(), SkillManagementErrorKind::Conflict);
-    assert_file_contents(
-        filesystem.as_ref(),
-        "/projects/skills/existing-helper/references/guide.md",
-        b"# Keep\n",
-    )
-    .await;
-    assert_missing(
-        filesystem.as_ref(),
-        "/projects/skills/existing-helper/SKILL.md",
-    )
-    .await;
-    assert_missing(
-        filesystem.as_ref(),
-        "/projects/skills/existing-helper/scripts/run.py",
-    )
-    .await;
 }

@@ -82,20 +82,10 @@ pub async fn mint_profile_attribution_token_for_scope(
     scope: Option<&str>,
 ) -> anyhow::Result<ProfileAttributionToken> {
     let policy = read_trace_policy_for_scope(scope)?;
-    mint_profile_attribution_token_with_policy(&policy, scope, None).await
+    mint_profile_attribution_token_with_policy(&policy, scope).await
 }
 
-/// Agent-invoked variant: routes the upload-claim mint through the host
-/// `RuntimeHttpEgress` pipeline via the injected `sink`.
-pub async fn mint_profile_attribution_token_for_scope_via_sink(
-    scope: Option<&str>,
-    sink: &dyn ContributionHttpSink,
-) -> anyhow::Result<ProfileAttributionToken> {
-    let policy = read_trace_policy_for_scope(scope)?;
-    mint_profile_attribution_token_with_policy(&policy, scope, Some(sink)).await
-}
-
-/// Instance-aware variant of [`mint_profile_attribution_token_for_scope_via_sink`]:
+/// Instance-aware variant of [`mint_profile_attribution_token_for_scope`]:
 /// resolves the caller's enrollment (personal invite OR admin-provisioned
 /// instance enrollment) via [`resolve_trace_credentials`], so an instance-only
 /// contributor mints under the shared instance device key with a per-user
@@ -143,10 +133,9 @@ pub(crate) async fn mint_profile_attribution_token_for_user_inner(
 pub(crate) async fn mint_profile_attribution_token_with_policy(
     policy: &StandingTraceContributionPolicy,
     scope: Option<&str>,
-    sink: Option<&dyn ContributionHttpSink>,
 ) -> anyhow::Result<ProfileAttributionToken> {
     let context = profile_attribution_claim_context(scope);
-    mint_profile_attribution_token_with_context(policy, &context, sink).await
+    mint_profile_attribution_token_with_context(policy, &context, None).await
 }
 
 /// Mint a profile-attribution token using a prebuilt claim context. Shared by
@@ -178,29 +167,7 @@ pub(crate) async fn mint_profile_attribution_token_with_context(
     })
 }
 
-/// Create or update the public community profile for this scope. Mints a
-/// fresh profile-attribution token and PUTs the profile to the Trace Commons
-/// community endpoint derived from the policy's ingest URL.
-pub async fn set_community_profile_for_scope(
-    scope: Option<&str>,
-    display_handle: &str,
-    bio: Option<&str>,
-) -> anyhow::Result<()> {
-    set_community_profile_for_scope_inner(scope, display_handle, bio, None).await
-}
-
-/// Agent-invoked variant: routes BOTH the upload-claim mint AND the profile PUT
-/// through the host `RuntimeHttpEgress` pipeline via the injected `sink`.
-pub async fn set_community_profile_for_scope_via_sink(
-    scope: Option<&str>,
-    display_handle: &str,
-    bio: Option<&str>,
-    sink: &dyn ContributionHttpSink,
-) -> anyhow::Result<()> {
-    set_community_profile_for_scope_inner(scope, display_handle, bio, Some(sink)).await
-}
-
-/// Instance-aware variant of [`set_community_profile_for_scope_via_sink`]:
+/// Instance-aware variant of [`set_community_profile_for_scope`]:
 /// resolves the caller's enrollment via [`resolve_trace_credentials`] so an
 /// instance-only contributor can publish a community profile under the shared
 /// instance device key with a per-user pseudonymous subject.
@@ -275,11 +242,13 @@ pub(crate) async fn set_community_profile_for_user_inner(
     Ok(())
 }
 
-pub(crate) async fn set_community_profile_for_scope_inner(
+/// Create or update the public community profile for this scope. Mints a
+/// fresh profile-attribution token and PUTs the profile to the Trace Commons
+/// community endpoint derived from the policy's ingest URL.
+pub async fn set_community_profile_for_scope(
     scope: Option<&str>,
     display_handle: &str,
     bio: Option<&str>,
-    sink: Option<&dyn ContributionHttpSink>,
 ) -> anyhow::Result<()> {
     let handle = validate_community_profile_handle(display_handle)?;
     if let Some(bio) = bio {
@@ -287,7 +256,7 @@ pub(crate) async fn set_community_profile_for_scope_inner(
     }
     let policy = read_trace_policy_for_scope(scope)?;
     let url = community_profile_url_from_policy(&policy)?;
-    let token = mint_profile_attribution_token_with_policy(&policy, scope, sink).await?;
+    let token = mint_profile_attribution_token_with_policy(&policy, scope).await?;
     let body = serde_json::json!({
         "display_handle": handle,
         "bio": bio,
@@ -298,7 +267,7 @@ pub(crate) async fn set_community_profile_for_scope_inner(
         url,
         &token.access_token,
         Some(&body),
-        sink,
+        None,
     )
     .await
 }
@@ -309,7 +278,7 @@ pub(crate) async fn set_community_profile_for_scope_inner(
 pub async fn withdraw_community_profile_for_scope(scope: Option<&str>) -> anyhow::Result<()> {
     let policy = read_trace_policy_for_scope(scope)?;
     let url = community_profile_url_from_policy(&policy)?;
-    let token = mint_profile_attribution_token_with_policy(&policy, scope, None).await?;
+    let token = mint_profile_attribution_token_with_policy(&policy, scope).await?;
     execute_community_profile_request(
         &policy,
         ContributionHttpMethod::Delete,

@@ -1829,7 +1829,6 @@ fn loaded_skill_from_candidate(
             .cloned()
             .ok_or(SkillActivationSelectionError::TrustDataMissing)?,
         source,
-        content_hash: descriptor_context_ordering_key(descriptor),
         compiled_patterns,
         lowercased_keywords,
         lowercased_exclude_keywords,

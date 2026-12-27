@@ -476,11 +476,6 @@ pub(crate) fn trace_queue_telemetry_failure_kind(
         if let Some(remote_failure) = cause.downcast_ref::<TraceRemoteRequestFailure>() {
             return remote_failure.kind;
         }
-        if let Some(llm_error) = cause.downcast_ref::<ironclaw_llm::error::LlmError>()
-            && let Some(kind) = trace_queue_telemetry_failure_kind_for_llm_error(llm_error)
-        {
-            return kind;
-        }
         if let Some(kind) = trace_queue_telemetry_failure_kind_for_error_source(cause) {
             return kind;
         }
@@ -542,25 +537,6 @@ pub(crate) fn trace_queue_telemetry_failure_kind(
         TraceQueueTelemetryFailureKind::Queue
     } else {
         TraceQueueTelemetryFailureKind::Unknown
-    }
-}
-
-pub(crate) fn trace_queue_telemetry_failure_kind_for_llm_error(
-    error: &ironclaw_llm::error::LlmError,
-) -> Option<TraceQueueTelemetryFailureKind> {
-    match error {
-        ironclaw_llm::error::LlmError::AuthFailed { .. }
-        | ironclaw_llm::error::LlmError::SessionExpired { .. }
-        | ironclaw_llm::error::LlmError::SessionRenewalFailed { .. } => {
-            Some(TraceQueueTelemetryFailureKind::Credential)
-        }
-        ironclaw_llm::error::LlmError::RateLimited { .. } => {
-            Some(TraceQueueTelemetryFailureKind::HttpRejection)
-        }
-        ironclaw_llm::error::LlmError::RequestFailed { .. } => {
-            Some(TraceQueueTelemetryFailureKind::Network)
-        }
-        _ => None,
     }
 }
 

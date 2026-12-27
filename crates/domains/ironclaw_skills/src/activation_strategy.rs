@@ -8,19 +8,14 @@
 
 use crate::types::SkillManifest;
 
-/// Host-defined capability profile this module implements. Providers declare it
-/// in their extension manifest; see `docs/skills/activation.md`.
-pub const PROFILE_ID: &str = "skill.activation.v1";
-
 /// Sentinel binding that disables criteria-based activation entirely, leaving
 /// only explicit `$name` mentions and `skill_activate` calls. Non-production only.
 pub const ACTIVATION_DISABLED_SENTINEL: &str = "skill.activation.disabled";
 
-/// Which activation strategy is bound to [`PROFILE_ID`].
+/// Which activation strategy is bound.
 /// `Copy` so it can live in [`crate::selector::SkillSelectionOptions`], which is
 /// passed by value through the per-skill scoring loop. The third-party variant
-/// therefore carries a `&'static str` id (interned by composition at bind time)
-/// rather than an owned `String`.
+/// therefore carries a `&'static str` id rather than an owned `String`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActivationStrategy {
     /// Score from `activation.keywords`/`tags`/`patterns` only.
@@ -40,8 +35,8 @@ pub enum ActivationStrategy {
     NameAndDescription,
     /// No criteria-based activation; explicit mention or `skill_activate` only.
     Disabled,
-    /// A third-party strategy extension. Permitted in production only with an
-    /// admin override; the dispatch site fails closed if it cannot construct it.
+    /// A binding that names an extension (`ext:<id>`). Accepted, but no extension
+    /// strategy exists: it scores like [`Self::CriteriaOnly`].
     ThirdParty { extension_id: &'static str },
 }
 
@@ -58,11 +53,6 @@ pub const DESCRIPTION_WORD_SCORE: u32 = 2;
 pub const MAX_FALLBACK_SCORE: u32 = 20;
 
 impl ActivationStrategy {
-    /// Behavior-preserving default: criteria only.
-    pub fn criteria_only() -> Self {
-        Self::CriteriaOnly
-    }
-
     /// Whether this strategy may fall back to name/description scoring.
     pub fn allows_name_fallback(&self) -> bool {
         matches!(self, Self::NameAndDescription)
@@ -95,16 +85,6 @@ impl ActivationStrategy {
             }
         }
     }
-
-    /// Stable id for diagnostics and config round-tripping.
-    pub fn id(&self) -> String {
-        match self {
-            Self::CriteriaOnly => "criteria".to_string(),
-            Self::NameAndDescription => "name_and_description".to_string(),
-            Self::Disabled => ACTIVATION_DISABLED_SENTINEL.to_string(),
-            Self::ThirdParty { extension_id } => format!("ext:{extension_id}"),
-        }
-    }
 }
 
 /// Binding failed to resolve. Callers fail closed rather than silently
@@ -113,11 +93,6 @@ impl ActivationStrategy {
 pub enum ActivationBindingError {
     #[error("unknown skill-activation strategy {0:?}")]
     UnknownStrategy(String),
-    #[error(
-        "skill-activation strategy {0:?} is not permitted in a production deployment \
-         without an admin override"
-    )]
-    NotPermittedInProduction(String),
 }
 
 /// Fallback score from `name`/`description`, only when the strategy allows it and criteria matched
@@ -198,6 +173,7 @@ mod tests {
             ),
             (" Name+Description ", ActivationStrategy::NameAndDescription),
             ("disabled", ActivationStrategy::Disabled),
+            (ACTIVATION_DISABLED_SENTINEL, ActivationStrategy::Disabled),
         ] {
             assert_eq!(ActivationStrategy::parse(s).expect("parses"), want, "{s:?}");
         }
@@ -213,20 +189,6 @@ mod tests {
         ));
         // fail closed, not silently to a default
         assert!(ActivationStrategy::parse("ext:").is_err());
-    }
-
-    #[test]
-    fn binding_ids_round_trip() {
-        for s in [
-            ActivationStrategy::CriteriaOnly,
-            ActivationStrategy::NameAndDescription,
-            ActivationStrategy::Disabled,
-            ActivationStrategy::ThirdParty {
-                extension_id: "acme",
-            },
-        ] {
-            assert_eq!(ActivationStrategy::parse(&s.id()).expect("round trip"), s);
-        }
     }
 
     /// The case that motivates the module: an agent-authored skill with no

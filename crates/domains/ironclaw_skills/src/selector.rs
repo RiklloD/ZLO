@@ -587,7 +587,6 @@ mod tests {
             prompt_content: "Test prompt".to_string(),
             trust: SkillTrust::Trusted,
             source: SkillSource::User(PathBuf::from("/tmp/test")), // safety: dummy path in test, not used for I/O
-            content_hash: "sha256:000".to_string(),
             compiled_patterns: compiled,
             lowercased_keywords,
             lowercased_exclude_keywords: vec![],
@@ -1004,27 +1003,6 @@ mod tests {
             result.len(),
             1,
             "skill should activate when no exclude_keyword is present"
-        );
-    }
-
-    #[test]
-    fn test_exclude_keyword_veto_wins_over_positive_match() {
-        let skills = vec![make_skill_with_excludes(
-            "writer",
-            &["write", "draft", "compose"],
-            &["redirect"],
-            &[],
-            &[],
-        )];
-        let result = prefilter_no_markers(
-            "write and draft and compose — but redirect this somewhere else",
-            &skills,
-            3,
-            MAX_SKILL_CONTEXT_TOKENS,
-        );
-        assert!(
-            result.is_empty(),
-            "exclude_keyword veto must win even when multiple positive keywords match"
         );
     }
 

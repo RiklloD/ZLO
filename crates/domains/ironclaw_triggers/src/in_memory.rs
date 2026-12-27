@@ -282,10 +282,6 @@ impl TriggerRepository for InMemoryTriggerRepository {
             .collect())
     }
 
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
-    }
-
     async fn list_active_triggers_after(
         &self,
         after: Option<ActiveTriggerScanCursor>,

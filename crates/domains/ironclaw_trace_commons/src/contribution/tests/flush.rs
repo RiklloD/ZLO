@@ -157,38 +157,6 @@ async fn authorize_manual_review_hold_promotes_envelope_past_all_gates() {
     let _ = std::fs::remove_dir_all(trace_contribution_dir_for_scope(Some(&scope)));
 }
 #[tokio::test]
-async fn manual_review_holds_for_scope_returns_only_manual_review_holds() {
-    let scope = format!("trace-manual-holds-test-{}", Uuid::new_v4());
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
-    apply_credit_estimate_to_envelope(&mut envelope);
-
-    queue_trace_envelope_as_held_for_scope(
-        Some(&scope),
-        &envelope,
-        "manual review required because residual privacy risk is high",
-    )
-    .expect("held envelope queues");
-
-    let holds = manual_review_holds_for_scope(Some(&scope)).expect("read manual-review holds");
-    assert_eq!(holds.len(), 1, "the one ManualReview hold is returned");
-    assert_eq!(holds[0].submission_id, envelope.submission_id);
-    assert_eq!(holds[0].kind, TraceQueueHoldKind::ManualReview);
-    assert!(holds[0].reason.contains("residual privacy risk is high"));
-
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "test teardown of this test's own scope dir; a leftover dir cannot fail the test"
-    )]
-    let _ = std::fs::remove_dir_all(trace_contribution_dir_for_scope(Some(&scope)));
-}
-#[tokio::test]
 async fn queue_flush_holds_failed_submission_and_still_returns_due_credit_notice() {
     let scope = format!("trace-flush-submit-failure-test-{}", Uuid::new_v4());
     let token_env = "TRACE_COMMONS_FLUSH_HOLD_TEST_TOKEN";
