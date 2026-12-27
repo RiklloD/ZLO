@@ -182,6 +182,39 @@ impl ProjectionAccessPolicy for AllowAllProjectionAccessPolicy {
     }
 }
 
+/// Default production access policy: the requesting actor must own the
+/// stream partition of the requested scope.
+///
+/// `TurnActor` carries only `user_id`, so ownership is verified against
+/// `ProjectionScope::stream.user_id` — the user component of the
+/// `(tenant, user, agent)` stream partition key. A request whose actor does
+/// not match the scope's stream user (cross-user access, including another
+/// user's stream in a different tenant) is denied with
+/// [`ProjectionStreamError::AccessDenied`]. Tenant isolation beyond that
+/// relies on the stream partition key itself: the actor type has no tenant
+/// field, so a same-user-id scope in another tenant cannot be distinguished
+/// at this layer and must be prevented by the caller's tenancy boundary.
+///
+/// Valid callers never trip this check: product paths derive the scope's
+/// stream user from the actor itself. [`AllowAllProjectionAccessPolicy`]
+/// remains available for contract tests that deliberately exercise
+/// mismatched actor/scope combinations.
+#[derive(Default)]
+pub struct ScopeMatchingProjectionAccessPolicy;
+
+#[async_trait]
+impl ProjectionAccessPolicy for ScopeMatchingProjectionAccessPolicy {
+    async fn authorize(
+        &self,
+        request: ProjectionAccessRequest,
+    ) -> Result<(), ProjectionStreamError> {
+        if request.actor.user_id != request.scope.stream.user_id {
+            return Err(ProjectionStreamError::AccessDenied);
+        }
+        Ok(())
+    }
+}
+
 fn count<K>(map: &HashMap<K, usize>, key: &K) -> usize
 where
     K: Eq + Hash,
@@ -218,4 +251,82 @@ fn release_admission_state(
     decrement(&mut state.by_actor, actor_key);
     decrement(&mut state.by_scope, scope_key);
     state.global = state.global.saturating_sub(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironclaw_event_log::{EventStreamKey, ReadScope};
+    use ironclaw_host_api::ids::{ProjectId, TenantId, ThreadId, UserId};
+
+    fn scope_for(tenant: &str, user: &str, thread: &str) -> ProjectionScope {
+        ProjectionScope {
+            stream: EventStreamKey::new(
+                TenantId::new(tenant).expect("valid test tenant id"),
+                UserId::new(user).expect("valid test user id"),
+                None,
+            ),
+            read_scope: ReadScope {
+                project_id: Some(ProjectId::new("project-a").expect("valid test project id")),
+                mission_id: None,
+                thread_id: Some(ThreadId::new(thread).expect("valid test thread id")),
+                process_id: None,
+            },
+        }
+    }
+
+    fn access_request(actor_user: &str, scope: ProjectionScope) -> ProjectionAccessRequest {
+        ProjectionAccessRequest {
+            actor: TurnActor::new(UserId::new(actor_user).expect("valid test user id")),
+            scope,
+            view: ProjectionViewClass::ProductThread,
+            target: ProjectionTarget::Thread {
+                thread_id: ThreadId::new("thread-a").expect("valid test thread id"),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn same_actor_same_scope_is_allowed() {
+        let policy = ScopeMatchingProjectionAccessPolicy;
+        let scope = scope_for("tenant-a", "user-a", "thread-a");
+        let result = policy.authorize(access_request("user-a", scope)).await;
+        assert!(
+            result.is_ok(),
+            "same-actor request must be allowed: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cross_user_access_is_denied() {
+        let policy = ScopeMatchingProjectionAccessPolicy;
+        let scope = scope_for("tenant-a", "user-b", "thread-a");
+        let result = policy.authorize(access_request("user-a", scope)).await;
+        assert!(
+            matches!(result, Err(ProjectionStreamError::AccessDenied)),
+            "cross-user request must be denied, got: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cross_tenant_cross_user_access_is_denied() {
+        let policy = ScopeMatchingProjectionAccessPolicy;
+        let scope = scope_for("tenant-b", "user-b", "thread-a");
+        let result = policy.authorize(access_request("user-a", scope)).await;
+        assert!(
+            matches!(result, Err(ProjectionStreamError::AccessDenied)),
+            "cross-tenant/cross-user request must be denied, got: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn allow_all_policy_still_permits_mismatched_requests_for_contract_tests() {
+        let policy = AllowAllProjectionAccessPolicy;
+        let scope = scope_for("tenant-b", "user-b", "thread-a");
+        let result = policy.authorize(access_request("user-a", scope)).await;
+        assert!(
+            result.is_ok(),
+            "AllowAllProjectionAccessPolicy must keep permitting contract-test requests"
+        );
+    }
 }

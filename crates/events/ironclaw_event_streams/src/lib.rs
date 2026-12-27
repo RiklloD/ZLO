@@ -18,6 +18,7 @@ pub use admission::{
     AllowAllProjectionAccessPolicy, InMemoryProjectionStreamAdmissionPolicy,
     ProjectionAccessPolicy, ProjectionAccessRequest, ProjectionStreamAdmissionPermit,
     ProjectionStreamAdmissionPolicy, ProjectionStreamAdmissionRequest, ProjectionStreamLimits,
+    ScopeMatchingProjectionAccessPolicy,
 };
 pub use error::ProjectionStreamError;
 pub use manager::EventStreamManager;

@@ -3,12 +3,12 @@
 //! Keep this separate from `config_file.rs`: parsing/editing the operator TOML
 //! and deciding when to create a first-run file are different responsibilities.
 
-use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::config_file::create_private_dir_all;
 use crate::{REBORN_CONFIG_API_VERSION, RebornConfigFile, RebornConfigFileError, RebornProfile};
 
 #[derive(Debug, Error)]
@@ -69,7 +69,7 @@ pub fn seed_default_config_file_if_missing(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
     if let Some(parent) = parent {
-        fs::create_dir_all(parent).map_err(|source| RebornConfigSeedError::CreateParent {
+        create_private_dir_all(parent).map_err(|source| RebornConfigSeedError::CreateParent {
             path: parent.to_path_buf(),
             source,
         })?;
