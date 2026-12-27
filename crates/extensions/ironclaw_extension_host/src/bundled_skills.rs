@@ -3,7 +3,6 @@ use std::fs;
 use std::hash::Hasher;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use ironclaw_filesystem::{
     CasExpectation, DiskFilesystem, Entry, FileType, FilesystemError, RootFilesystem,
@@ -12,9 +11,12 @@ use ironclaw_host_api::path::{HostPath, VirtualPath};
 use ironclaw_loop_host::SkillFilePath;
 use ironclaw_skills::{ManagedSkillSource, SkillSummary};
 use serde::{Deserialize, Serialize};
-use tokio::time::sleep;
 
 use crate::RebornBuildError;
+
+mod install_lock;
+
+use install_lock::{InstallLock, ProcessGuard};
 
 const EMBEDDED_REBORN_SKILL_SUMMARIES_JSON: &str = include_str!(concat!(
     env!("OUT_DIR"),
@@ -25,10 +27,9 @@ const EMBEDDED_REBORN_SKILL_BUNDLES_JSON: &str = include_str!(concat!(
     "/embedded_reborn_skill_bundles.json"
 ));
 const BUNDLED_MARKER_FILE: &str = ".ironclaw-reborn-bundled.json";
-const BUNDLED_INSTALL_LOCK_FILE: &str = ".ironclaw-reborn-bundled.lock";
 const BUNDLED_MARKER_OWNER: &str = "ironclaw_composition_bundled_skill";
-const BUNDLED_INSTALL_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
-const BUNDLED_INSTALL_LOCK_RETRY: Duration = Duration::from_millis(25);
+/// Marker content hash of a skill directory that is still being written.
+const INCOMPLETE_CONTENT_HASH: &str = "incomplete";
 const SYSTEM_SKILLS_ROOT: &str = "/projects/system/skills";
 pub const LEGACY_SKILLS_BACKFILL_MARKER: &str = ".legacy-skills-backfilled";
 const LEGACY_SKILLS_BACKFILL_MAX_DEPTH: usize = 64;
@@ -240,10 +241,11 @@ pub async fn ensure_bundled_reborn_skills_installed(
 ) -> Result<(), RebornBuildError> {
     let filesystem = standalone_storage_filesystem(standalone_storage_root)?;
     let system_skills_root = system_skills_root_path()?;
-    ensure_bundled_reborn_skills_installed_in(&filesystem, &system_skills_root).await
+    let guard = ProcessGuard::acquire(standalone_storage_root).await?;
+    install_bundled_skills(&filesystem, &system_skills_root, Some(guard)).await
 }
 
-/// Install the bundled skills into ANY skill root, on any filesystem backend.
+/// Install the bundled skills into ANY skill root, on any filesystem backend with record versions.
 ///
 /// Extracted from [`ensure_bundled_reborn_skills_installed`], which builds a `DiskFilesystem` from a
 /// storage root and is only reachable from the standalone bootstrap. Hosted multi-tenant production
@@ -252,11 +254,20 @@ pub async fn ensure_bundled_reborn_skills_installed(
 /// read an empty root and correctly said "No skills installed".
 ///
 /// Every helper below already took `&dyn RootFilesystem`; only the entry point was disk-bound. The
-/// marker, install lock, and stale-skill removal are unchanged, so this stays idempotent across boots
-/// and safe when several instances share one database.
+/// marker and stale-skill removal are the same on both, so this stays idempotent across boots. The
+/// install lock keeps it safe when several instances share one database, and recovers by itself
+/// after a crash (see `bundled_skills/install_lock.rs`).
 pub async fn ensure_bundled_reborn_skills_installed_in(
     filesystem: &dyn RootFilesystem,
     system_skills_root: &VirtualPath,
+) -> Result<(), RebornBuildError> {
+    install_bundled_skills(filesystem, system_skills_root, None).await
+}
+
+async fn install_bundled_skills(
+    filesystem: &dyn RootFilesystem,
+    system_skills_root: &VirtualPath,
+    guard: Option<ProcessGuard>,
 ) -> Result<(), RebornBuildError> {
     let bundled_skills = embedded_reborn_skill_bundles()?;
     // Best-effort, and it must be: `RootFilesystem::create_dir_all` is documented as deprecated
@@ -276,16 +287,22 @@ pub async fn ensure_bundled_reborn_skills_installed_in(
              prefixes"
         );
     }
-    let install_lock = BundledSkillInstallLock::acquire(filesystem, system_skills_root).await?;
+    let mut install_lock = InstallLock::acquire(filesystem, system_skills_root, guard).await?;
     let result = async {
         let bundled_names = bundled_skills
             .iter()
             .map(|skill| skill.name.as_str())
             .collect::<HashSet<_>>();
-        remove_stale_managed_skills(filesystem, system_skills_root, &bundled_names).await?;
+        remove_stale_managed_skills(
+            filesystem,
+            system_skills_root,
+            &bundled_names,
+            &mut install_lock,
+        )
+        .await?;
 
         for skill in bundled_skills {
-            install_bundled_skill(filesystem, system_skills_root, skill).await?;
+            install_bundled_skill(filesystem, system_skills_root, skill, &mut install_lock).await?;
         }
         Ok(())
     }
@@ -393,53 +410,11 @@ fn system_skills_root_path() -> Result<VirtualPath, RebornBuildError> {
     VirtualPath::new(SYSTEM_SKILLS_ROOT).map_err(invalid_config)
 }
 
-struct BundledSkillInstallLock {
-    path: VirtualPath,
-}
-
-impl BundledSkillInstallLock {
-    async fn acquire(
-        filesystem: &dyn RootFilesystem,
-        system_skills_root: &VirtualPath,
-    ) -> Result<Self, RebornBuildError> {
-        let path = child_path(system_skills_root, BUNDLED_INSTALL_LOCK_FILE)?;
-        let started_at = Instant::now();
-        loop {
-            match filesystem
-                .put(
-                    &path,
-                    Entry::bytes(format!("{:?}", started_at).into_bytes()),
-                    CasExpectation::Absent,
-                )
-                .await
-            {
-                Ok(_) => return Ok(Self { path }),
-                Err(error)
-                    if matches!(error, FilesystemError::VersionMismatch { .. })
-                        && started_at.elapsed() < BUNDLED_INSTALL_LOCK_TIMEOUT =>
-                {
-                    sleep(BUNDLED_INSTALL_LOCK_RETRY).await;
-                }
-                Err(FilesystemError::VersionMismatch { .. }) => {
-                    return Err(invalid_config(format!(
-                        "timed out waiting for bundled skill install lock: {}",
-                        path
-                    )));
-                }
-                Err(error) => return Err(invalid_config(error)),
-            }
-        }
-    }
-
-    async fn release(self, filesystem: &dyn RootFilesystem) -> Result<(), RebornBuildError> {
-        delete_if_exists(filesystem, &self.path).await
-    }
-}
-
 async fn remove_stale_managed_skills(
     filesystem: &dyn RootFilesystem,
     system_skills_root: &VirtualPath,
     bundled_names: &HashSet<&str>,
+    install_lock: &mut InstallLock,
 ) -> Result<(), RebornBuildError> {
     let entries = filesystem
         .list_dir(system_skills_root)
@@ -449,6 +424,8 @@ async fn remove_stale_managed_skills(
         if entry.file_type != FileType::Directory {
             continue;
         }
+        // Before the read: a long run of operator skills must not look like silence.
+        install_lock.renew_if_due(filesystem).await?;
         if bundled_names.contains(entry.name.as_str())
             || read_managed_marker(filesystem, &entry.path)
                 .await?
@@ -470,9 +447,11 @@ async fn install_bundled_skill(
     filesystem: &dyn RootFilesystem,
     system_skills_root: &VirtualPath,
     skill: EmbeddedRebornSkillBundle,
+    install_lock: &mut InstallLock,
 ) -> Result<(), RebornBuildError> {
     let skill_dir = child_path(system_skills_root, &skill.name)?;
     let content_hash = bundled_skill_hash(&skill);
+    install_lock.renew_if_due(filesystem).await?;
     if path_exists(filesystem, &skill_dir).await? {
         let Some(marker) = read_managed_marker(filesystem, &skill_dir).await? else {
             tracing::warn!(
@@ -493,8 +472,17 @@ async fn install_bundled_skill(
         })?;
     }
 
-    if let Err(error) = write_bundled_skill_dir(filesystem, &skill_dir, &skill, &content_hash).await
+    if let Err(error) =
+        write_bundled_skill_dir(filesystem, &skill_dir, &skill, &content_hash, install_lock).await
     {
+        // After a takeover the directory may be the successor's work. Left as
+        // it is, its marker says incomplete and the next start writes it again.
+        if let Err(lock_error) = install_lock.renew(filesystem).await {
+            return Err(invalid_config(format!(
+                "failed to install bundled skill {}: {error}; left in place: {lock_error}",
+                skill.name
+            )));
+        }
         let cleanup_result = delete_if_exists(filesystem, &skill_dir).await;
         if let Err(cleanup_error) = cleanup_result {
             return Err(invalid_config(format!(
@@ -512,10 +500,16 @@ async fn write_bundled_skill_dir(
     skill_dir: &VirtualPath,
     skill: &EmbeddedRebornSkillBundle,
     content_hash: &str,
+    install_lock: &mut InstallLock,
 ) -> Result<(), RebornBuildError> {
+    install_lock.renew_if_due(filesystem).await?;
+    // First, so that a directory left half written by a crash is still known as
+    // managed and is replaced, not taken for an operator's own skill.
+    write_marker(filesystem, skill_dir, INCOMPLETE_CONTENT_HASH).await?;
     for file in &skill.files {
         let relative_path = validated_bundle_file_path(&file.path)?;
         let target = bundle_file_path(skill_dir, &relative_path)?;
+        install_lock.renew_if_due(filesystem).await?;
         filesystem
             .put(
                 &target,
@@ -530,6 +524,7 @@ async fn write_bundled_skill_dir(
                 ))
             })?;
     }
+    install_lock.renew_if_due(filesystem).await?;
     write_marker(filesystem, skill_dir, content_hash).await
 }
 
@@ -973,6 +968,51 @@ mod tests {
 
         assert!(!obsolete_dir.exists());
         assert!(operator_dir.join("SKILL.md").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_skill_left_half_written_by_a_crash_is_written_again() {
+        let filesystem = ironclaw_filesystem::InMemoryBackend::new();
+        let root = VirtualPath::new("/system/skills").expect("skill root");
+        let skill_dir = child_path(&root, "half").expect("skill dir");
+        let bundle = |second_path: &str| EmbeddedRebornSkillBundle {
+            name: "half".to_string(),
+            files: ["SKILL.md", second_path]
+                .into_iter()
+                .map(|path| EmbeddedRebornSkillFile {
+                    path: path.to_string(),
+                    bytes: b"bundled".to_vec(),
+                })
+                .collect(),
+        };
+        let mut lock = InstallLock::acquire(&filesystem, &root, None)
+            .await
+            .expect("lock");
+
+        // Stops after the first file and, like a crash, cleans nothing up.
+        write_bundled_skill_dir(
+            &filesystem,
+            &skill_dir,
+            &bundle("../outside"),
+            "hash",
+            &mut lock,
+        )
+        .await
+        .expect_err("the second file is refused");
+        install_bundled_skill(&filesystem, &root, bundle("scripts/run.sh"), &mut lock)
+            .await
+            .expect("install over the leftover");
+
+        let second = child_path(&skill_dir, "scripts/run.sh").expect("second file");
+        assert!(filesystem.get(&second).await.expect("read").is_some());
+        let marker = read_managed_marker(&filesystem, &skill_dir)
+            .await
+            .expect("read marker")
+            .expect("managed marker");
+        assert_eq!(
+            marker.content_hash,
+            bundled_skill_hash(&bundle("scripts/run.sh"))
+        );
     }
 
     fn assert_no_bundle_scratch_dirs(system_skills_root: &Path) {
