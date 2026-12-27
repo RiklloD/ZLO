@@ -51,7 +51,8 @@ pub trait InboundAttachmentLander: Send + Sync {
     /// The inbound workflow calls this only when durable message acceptance
     /// fails after landing. Implementations must constrain deletion to the
     /// batch represented by `attachments`; they must never sweep unrelated
-    /// workspace paths.
+    /// workspace paths. A batch that was landed more than once stays, because the
+    /// message of another landing may already reference it.
     async fn rollback(
         &self,
         thread_scope: &ThreadScope,
@@ -68,6 +69,10 @@ pub trait InboundAttachmentLander: Send + Sync {
     /// owned reference proves the snapshot usable. Implementations keep a
     /// reconciliation window and bounded filesystem scan so recent in-flight
     /// work and unrelated workspace paths are never removed.
+    ///
+    /// Several thread scopes can share one workspace, so implementations delete
+    /// a batch only when it carries a record that this exact scope landed it, and
+    /// landed it once. A batch without a record, or with a different one, stays.
     async fn cleanup_stale(
         &self,
         thread_scope: &ThreadScope,
