@@ -67,25 +67,36 @@ impl Picture {
 /// (`run_steps`) draws as its last step.
 pub(super) fn pointer_kind(tool: &str, arguments: &Value) -> &'static str {
     let last_step = || {
-        arguments
-            .get("steps")?
-            .as_array()?
-            .last()?
-            .get("tool")?
-            .as_str()
+        let step = arguments.get("steps")?.as_array()?.last()?;
+        Some((
+            step.get("tool")?.as_str()?,
+            step.get("args").unwrap_or(&Value::Null),
+        ))
     };
-    let tool = match tool {
-        "run_steps" => last_step().unwrap_or(tool),
-        _ => tool,
+    let (tool, arguments) = match tool {
+        "run_steps" => last_step().unwrap_or((tool, arguments)),
+        _ => (tool, arguments),
     };
     match tool {
-        "click" => "click",
+        "click" => click_kind(arguments),
         "double_click" => "double_click",
         "right_click" => "right_click",
         "drag" => "drag",
         "scroll" => "scroll",
         "type_text" | "press_key" | "hotkey" | "set_value" => "focus",
         _ => "move",
+    }
+}
+
+/// Cua Driver from 0.82 has one `click` tool: `button` and `count` say which
+/// click it is. Earlier versions also had `double_click` and `right_click`.
+fn click_kind(arguments: &Value) -> &'static str {
+    if arguments.get("button").and_then(Value::as_str) == Some("right") {
+        return "right_click";
+    }
+    match arguments.get("count").and_then(Value::as_u64) {
+        Some(2..) => "double_click",
+        _ => "click",
     }
 }
 
@@ -196,6 +207,19 @@ mod tests {
         assert_eq!(pointer_kind("run_steps", &steps), "drag");
         assert_eq!(pointer_kind("run_steps", &json!({"steps": []})), "move");
         assert_eq!(pointer_kind("right_click", &json!({})), "right_click");
+        let steps = json!({"steps": [{"tool": "click", "args": {"count": 2}}]});
+        assert_eq!(pointer_kind("run_steps", &steps), "double_click");
+    }
+
+    #[test]
+    fn a_click_draws_by_its_button_and_count() {
+        assert_eq!(pointer_kind("click", &json!({})), "click");
+        assert_eq!(pointer_kind("click", &json!({"count": 1})), "click");
+        assert_eq!(pointer_kind("click", &json!({"count": 2})), "double_click");
+        assert_eq!(
+            pointer_kind("click", &json!({"button": "right"})),
+            "right_click"
+        );
     }
 
     #[test]

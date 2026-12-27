@@ -103,7 +103,7 @@ impl RefusalCode {
                 "The computer-use engine was switched while this action ran: whether it took effect is unknown. Read the app's state again with the computer_use tools you are offered now before doing anything else."
             }
             Self::UnverifiedRetry => {
-                "The previous call to this tool with the exact same arguments had an unverified outcome. Read the window state first (e.g. get_window_state, get_app_state or verify_state) to check whether it already took effect before retrying, so you do not click, type, or send twice."
+                "The previous call to this tool with the exact same arguments had an unverified outcome. Read the window state first (e.g. get_window_state or get_app_state) to check whether it already took effect before retrying, so you do not click, type, or send twice."
             }
         };
         fixed.to_string()

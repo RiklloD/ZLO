@@ -384,6 +384,12 @@ while IFS= read -r line; do
         *'"name":"get_window_state"'*)
           printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"state ok"}}]}}}}\n' "$id"
           ;;
+        *'"method":"Page.captureScreenshot"'*)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"ok"}}],"structuredContent":{{"nav_epoch":1,"result":{{"data":"/9j/4AAQ"}},"status":"ok"}}}}}}\n' "$id"
+          ;;
+        *'"name":"browser_cdp"'*)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"ok"}}],"structuredContent":{{"nav_epoch":1,"result":{{"result":{{"type":"string","value":"Hello"}}}},"status":"ok"}}}}}}\n' "$id"
+          ;;
         *'"name":"scroll"'*)
           printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"Scrolled"}}],"structuredContent":{{"effect":"unverifiable","route":"synthetic_events","delivery":{{"mode":"background"}}}}}}}}\n' "$id"
           ;;
@@ -434,6 +440,12 @@ done
                         "y": { "type": "integer" }
                     }
                 }
+            },
+            {
+                "name": "browser_cdp",
+                "description": "Send one DevTools command",
+                "annotations": { "readOnlyHint": false },
+                "inputSchema": { "type": "object" }
             },
             {
                 "name": "scroll",
@@ -572,6 +584,30 @@ async fn structured_effect_guidance_unverified_retry_guard_and_non_vision_reads(
         &cu.call(&alice, "scroll", json!({"direction": "down"}), 4096)
             .await
     ));
+
+    // A page read whose text is a bare `ok` reaches the model with the answer
+    // from its structured result; a page screenshot arrives as a frame, not
+    // as base64 text.
+    let read = json!({"method": "Runtime.evaluate"});
+    match cu.call(&alice, "browser_cdp", read, 4096).await {
+        ComputerUseOutcome::Completed {
+            text, frame_seq, ..
+        } => {
+            assert!(text.contains(r#""value":"Hello""#), "{text}");
+            assert_eq!(frame_seq, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    let shot = json!({"method": "Page.captureScreenshot"});
+    match cu.call(&alice, "browser_cdp", shot, 4096).await {
+        ComputerUseOutcome::Completed {
+            text, frame_seq, ..
+        } => {
+            assert!(!text.contains("/9j/"), "{text}");
+            assert!(frame_seq.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
 
     // Trace JSONL records `effect` and `unverified_retry`.
     let trace_text = std::fs::read_to_string(&trace).unwrap();
