@@ -1,17 +1,29 @@
 /// The person's hands in the game: what is pressed on its live picture goes into the running game, in the order it was
 /// pressed. One bundle is on its way at a time, so nothing overtakes anything; what is pressed meanwhile goes with the
-/// next one.
+/// next one. What was pressed knows whom it was for, so a key is let go in the game it was held in, also when the person
+/// has gone to another one since.
 namespace zlo.games.hands
 
 /// How long a bundle may be on its way before the next one goes all the same.
 priv const LOST_NS: u64 = 1_500_000_000
+/// Between two bundles: a picture's time.
+priv const APART_NS: u64 = 16_000_000
 
 pub struct Part {
     /// The picture has the keyboard.
     pub focused: bool = false
-    /// The keys and buttons that are down, as the game names them.
-    down: Vec<str> = []
-    waiting: Vec<str> = []
+    /// The keys and buttons that are down, as the game names them, and the player they are down in.
+    down: Vec<(str, str)> = []
+}
+
+/// One press on its way, and the player of the game it is for.
+priv struct Press { game: str, client: str, event: str }
+
+/// What waits to go into a game. It outlives the studio: what is held when that closes is let go all the same.
+pub struct Line {
+    waiting: Vec<Press> = []
+    /// A bundle is on its way.
+    away: bool = false
     sent_ns: u64 = 0
 }
 
@@ -39,54 +51,95 @@ pub fn name_of(k: ui.KeyIn) -> Option<str> {
     }
 }
 
-fn put(mut s: zlo.State, event: str, moves: bool = false) {
-    zlo.games.studio.change(mut s) { mut x =>
-        // Of a move only the last place counts.
-        if moves && !x.hands.waiting.is_empty() && x.hands.waiting[x.hands.waiting.len() - 1].starts_with("{\"kind\":\"move\"") { let _ = x.hands.waiting.pop() ?? "" }
-        x.hands.waiting.push(event.clone())
-    }
+fn put(mut s: zlo.State, client: str, event: str, moves: bool = false) {
+    let .Some(x) = s.games.open else { return }
+    let .Some(l) = x.live else { return }
+    if !l.clients.any({ c => c.id == client && c.state != "gone" }) { return }
+    let game = x.id.clone()
+    let n = s.games.line.waiting.len()
+    // Of a move only the last place counts.
+    let again = moves && n > 0 && s.games.line.waiting[n - 1].is_move_of(game, client)
+    if again { s.games.line.waiting[n - 1].event = event.clone() } else { s.games.line.waiting.push(Press { game, client: client.clone(), event: event.clone() }) }
     flush(mut s)
 }
 
+fn Press.is_move_of(k: Press, game: str, client: str) -> bool { k.game == game && k.client == client && k.event.starts_with("{\"kind\":\"move\"") }
+
 fn flush(mut s: zlo.State) {
-    let .Some(x) = s.games.open else { return }
-    if x.hands.waiting.is_empty() { return }
-    if x.hands.sent_ns != 0 && s.now_ns - x.hands.sent_ns < 16_000_000 { s.later("games-press", 16, msg(.Flush)); return }
-    let .Some(c) = x.player() else { return }
-    let fields = "\"quick\":true,\"client\":${std.json.encode(c.id)},\"events\":[${std.text.join(x.hands.waiting, ",")}]"
-    let id = x.id.clone()
-    let now = std.num.max<u64>(s.now_ns, 1)
-    zlo.games.studio.change(mut s) { mut y => y.hands.waiting.clear(); y.hands.sent_ns = now }
-    zlo.games.act(mut s, id, "input", fields)
+    if s.games.line.waiting.is_empty() { return }
+    let since = s.now_ns.saturating_sub(s.games.line.sent_ns)
+    // The answer to the one before sends this one on; an answer that never comes holds nothing up for long.
+    if s.games.line.away && since < LOST_NS { s.later("games-press", LOST_NS / 1_000_000, msg(.Flush)); return }
+    if s.games.line.sent_ns != 0 && since < APART_NS { s.later("games-press", 16, msg(.Flush)); return }
+    let (game, client) = (s.games.line.waiting[0].game.clone(), s.games.line.waiting[0].client.clone())
+    let n: u64 = 0
+    let events: Vec<str> = []
+    for k in s.games.line.waiting { if k.game != game || k.client != client { break }; events.push(k.event.clone()); n += 1 }
+    s.games.line.waiting = [Press { game: k.game.clone(), client: k.client.clone(), event: k.event.clone() } for k in s.games.line.waiting[n..]]
+    s.games.line.away = true
+    s.games.line.sent_ns = std.num.max<u64>(s.now_ns, 1)
+    zlo.games.act(mut s, game, "input", "\"quick\":true,\"client\":${std.json.encode(client)},\"events\":[${std.text.join(events, ",")}]")
+}
+
+/// The game has the last bundle, or will never have it: the next one may go.
+pub fn landed(mut s: zlo.State) {
+    s.games.line.away = false
+    flush(mut s)
 }
 
 /// Lets go of everything that is held, in the game too.
 pub fn rest(mut s: zlo.State) {
-    let held: Vec<str> = if s.games.open is .Some(x) { x.hands.down.clone() } else { return }
-    if held.is_empty() { return }
-    zlo.games.studio.change(mut s) { mut x => x.hands.down.clear() }
-    for k in held { put(mut s, if k.starts_with("button") { "{\"kind\":\"up\",\"x\":0.5,\"y\":0.5,\"button\":${k[6..]}}" } else { "{\"kind\":\"up\",\"key\":${std.json.encode(k)}}" }) }
+    let held: Vec<(str, str)> = if s.games.open is .Some(x) { x.hands.down.clone() } else { return }
+    for (k, _) in held { let_go(mut s, k) }
 }
 
-fn hold(mut s: zlo.State, k: str, down: bool) -> bool {
-    let had = if s.games.open is .Some(x) { x.hands.down.contains(k) } else { return false }
-    if had == down { return false }
-    zlo.games.studio.change(mut s) { mut x => if down { x.hands.down.push(k.clone()) } else { x.hands.down.retain { d => d != k } } }
-    true
+fn let_go(mut s: zlo.State, k: str) {
+    let .Some(client) = hold(mut s, k, false) else { return }
+    put(mut s, client, if k.starts_with("button") { "{\"kind\":\"up\",\"x\":0.5,\"y\":0.5,\"button\":${k[6..]}}" } else { "{\"kind\":\"up\",\"key\":${std.json.encode(k)}}" })
 }
+
+/// Takes `k` as down, or as let go: the player that hears it, or nobody when it was so already.
+fn hold(mut s: zlo.State, k: str, down: bool) -> Option<str> {
+    let .Some(x) = s.games.open else { return .None }
+    let had: Option<str> = .None
+    for (name, client) in x.hands.down { if name == k { had = .Some(client.clone()) } }
+    if down {
+        if had is .Some(_) { return .None }
+        let .Some(c) = x.player() else { return .None }
+        let id = c.id.clone()
+        zlo.games.studio.change(mut s) { mut y => y.hands.down.push((k.clone(), id.clone())) }
+        return .Some(id)
+    }
+    if had is .Some(_) { zlo.games.studio.change(mut s) { mut y => y.hands.down.retain { d => d.0 != k } } }
+    had
+}
+
+/// A key that writes something else than a plain letter: what it is held as depends on Shift, AltGr and the layout.
+fn written(k: str) -> bool { zlo.client.words.char_count(k) == 1 && !(k.byte(0) >= 'a' && k.byte(0) <= 'z') }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
         .Focus { on } => { if !on { rest(mut s) }; zlo.games.studio.change(mut s) { mut x => x.hands.focused = on } }
-        .Down { x, y, button } => if hold(mut s, "button$button", true) { put(mut s, "{\"kind\":\"down\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":$button}") }
-        .Up { x, y, button } => if hold(mut s, "button$button", false) { put(mut s, "{\"kind\":\"up\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":$button}") }
+        .Down { x, y, button } => if hold(mut s, "button$button", true) is .Some(c) { put(mut s, c, "{\"kind\":\"down\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":$button}") }
+        .Up { x, y, button } => if hold(mut s, "button$button", false) is .Some(c) { put(mut s, c, "{\"kind\":\"up\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":$button}") }
         .Move { x, y } => {
-            let pressed = if s.games.open is .Some(o) { o.hands.down.any({ d => d.starts_with("button") }) } else { false }
-            put(mut s, "{\"kind\":\"move\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"buttons\":${if pressed { "1" } else { "0" }}}", true)
+            let pressed = if s.games.open is .Some(o) { o.hands.down.any({ d => d.0.starts_with("button") }) } else { false }
+            if front(s) is .Some(c) { put(mut s, c, "{\"kind\":\"move\",\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"buttons\":${if pressed { "1" } else { "0" }}}", true) }
         }
-        .Wheel { dx, dy } => put(mut s, "{\"kind\":\"wheel\",\"dx\":${std.json.encode(dx)},\"dy\":${std.json.encode(dy)}}")
-        .Key { name, down } => if hold(mut s, name, down) { put(mut s, "{\"kind\":\"${if down { "down" } else { "up" }}\",\"key\":${std.json.encode(name)}}") }
+        .Wheel { dx, dy } => if front(s) is .Some(c) { put(mut s, c, "{\"kind\":\"wheel\",\"dx\":${std.json.encode(dx)},\"dy\":${std.json.encode(dy)}}") }
+        .Key { name, down } => {
+            if down { if hold(mut s, name, true) is .Some(c) { put(mut s, c, "{\"kind\":\"down\",\"key\":${std.json.encode(name)}}") }; return }
+            let held: Vec<(str, str)> = if s.games.open is .Some(x) { x.hands.down.clone() } else { return }
+            if held.any({ d => d.0 == name }) { let_go(mut s, name); return }
+            // A release is named by its key alone, so the one of "!" says "1": what was written that way goes with it.
+            for (k, _) in held { if written(k) { let_go(mut s, k) } }
+        }
         .Rest => rest(mut s)
         .Flush => flush(mut s)
     }
+}
+
+fn front(s: zlo.State) -> Option<str> {
+    let .Some(x) = s.games.open else { return .None }
+    if x.player() is .Some(c) { .Some(c.id.clone()) } else { .None }
 }

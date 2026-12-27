@@ -106,7 +106,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, w
             v.on_input { move e => heard(x, move e, left, top, pw, ph) }
             badges(s, mut v, x, left, top + ph)
         }
-        if x.ready() is .Some(r) { ready(s, mut v, r, left, top, pw) }
+        cards(s, mut v, x, left, top, pw)
     }
 }
 
@@ -137,8 +137,9 @@ fn heard(x: zlo.games.studio.Studio, move e: ui.InputEvent, left: f32, top: f32,
             let .Some(name) = zlo.games.hands.name_of(key) else { return .Pass }
             .Key { name, down: true }
         }
-        .KeyUp { key } => { let .Some(name) = zlo.games.hands.name_of(key) else { return .Pass }; .Key { name, down: false } }
-        .Text { text } => if text.is_empty() { return .Pass } else { .Key { name: std.text.lower(text), down: true } }
+        .KeyUp { key } => if key is .Escape { return .Pass } else { .Key { name: zlo.games.hands.name_of(key) ?? "", down: false } }
+        // More than one character is no key: a word an input method made.
+        .Text { text } => if zlo.client.words.char_count(text) != 1 { return .Pass } else { .Key { name: if text == " " { "Space" } else { std.text.lower(text) }, down: true } }
         _ => return .Pass
     }
     .Send(msg(.Hands(move hand)))
@@ -221,25 +222,43 @@ fn badges(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, lef
     v.decorative()
 }
 
-/// "Try changes": what the agent made, at the picture's upper right.
-fn ready(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.games.Ready, left: f32, top: f32, w: f32) {
+/// What waits on the person, at the picture's upper right: what the agent made, and what was said in the game itself.
+fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio, left: f32, top: f32, w: f32) {
+    let (made, said) = (x.ready(), x.said())
+    if made is .None && said is .None { return }
     let l = s.l
     let p = l.p
     let wide = std.f32.min(300.0, w - 24.0)
-    v.col("ready-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left + w - wide - 14.0, top: top + 14.0 } }) { mut v =>
-        let glass = l.pop(ui.Style { ..zlo.mission.optics.glass(p, 14.0) }, 0.96)
-        v.col("ready", ui.Box { style: v.style(glass), w: .Fixed { pt: wide }, h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
-            v.col("said", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
-                zlo.kit.line(mut v, l, "t", "A change to try", zlo.mission.optics.name(p))
-                zlo.kit.para(mut v, l, "note", r.note, zlo.mission.optics.line(p).tint(p.muted))
-            }
-            v.row("do", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                zlo.pages.button(mut v, l, "try", zlo.pages.Press { label: "Try it", look: .Primary, on: .Some(zlo.mission.optics.glass_ink(p)) }, msg(.Try))
-                zlo.pages.button(mut v, l, "fine", zlo.pages.Press { label: "Keep it", look: .Ghost, on: .Some(zlo.mission.optics.glass_ink(p)) }, msg(.Fine))
+    let on = zlo.mission.optics.glass_ink(p)
+    v.col("cards", ui.Box { w: .Hug, h: .Hug, gap: 10.0, pad: ui.Insets { left: left + w - wide - 14.0, top: top + 14.0 } }) { mut v =>
+        if made is .Some(r) {
+            card(s, mut v, "ready", wide, "A change to try", r.note) { mut v =>
+                zlo.pages.button(mut v, l, "try", zlo.pages.Press { label: "Try it", look: .Primary, on: .Some(on) }, msg(.Try))
+                zlo.pages.button(mut v, l, "fine", zlo.pages.Press { label: "Keep it", look: .Ghost, on: .Some(on) }, msg(.Fine))
             }
         }
-        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+        // It goes to nobody by itself: a page can say things too.
+        if said is .Some(a) {
+            card(s, mut v, "said", wide, "Said in the game", zlo.mission.words.clip(a.text, 220)) { mut v =>
+                zlo.pages.button(mut v, l, "give", zlo.pages.Press { label: "Ask ${zlo.games.crew.profile_name(s, zlo.games.crew.profile_of(s, x.id))}", look: .Primary, on: .Some(on) }, msg(.Give { id: a.id.clone() }))
+                zlo.pages.button(mut v, l, "drop", zlo.pages.Press { label: "Drop it", look: .Ghost, on: .Some(on) }, msg(.Drop { id: a.id.clone() }))
+            }
+        }
     }
+}
+
+@inline
+fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, wide: f32, title: str, words: str, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let l = s.l
+    let p = l.p
+    v.col(key, ui.Box { style: v.style(l.pop(ui.Style { ..zlo.mission.optics.glass(p, 14.0) }, 0.96)), w: .Fixed { pt: wide }, h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        v.col("said", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+            zlo.kit.line(mut v, l, "t", title, zlo.mission.optics.name(p))
+            zlo.kit.para(mut v, l, "note", words, zlo.mission.optics.line(p).tint(p.muted))
+        }
+        v.row("do", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v => body(mut v) }
+    }
+    v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
 }
 
 /// While nothing runs: the way to begin, or how far the start is.

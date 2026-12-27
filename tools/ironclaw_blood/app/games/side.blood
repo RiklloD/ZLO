@@ -19,7 +19,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             v.row("head", ui.Box { h: .Fixed { pt: 34.0 }, align: .End, pad: ui.Insets { left: 8.0, bottom: 6.0 } }) { mut v => zlo.kit.line(mut v, l, "t", "Games", zlo.mission.optics.small(p).tint(p.faint)) }
             for g in s.games.list {
                 let open = if s.games.open is .Some(x) { x.id == g.id } else { false }
-                zlo.kit.row(mut v, l, "g-${g.id}", zlo.kit.Row { label: if open { "${g.name}, open" } else { "Open ${g.name}" }, h: ROW, gap: 10.0, active: open || s.games.open is .None && s.games.sky.focus == .Some(g.id.clone()), on: .Some(on) }, .Games(.Sky(if open { .Press { id: .Profile(g.id.clone()) } } else { .Press { id: .Profile(g.id.clone()) } }))) { mut v =>
+                zlo.kit.row(mut v, l, "g-${g.id}", zlo.kit.Row { label: if open { "${g.name}, open" } else { "Open ${g.name}" }, h: ROW, gap: 10.0, active: open || s.games.open is .None && s.games.sky.focus == .Some(g.id.clone()), on: .Some(on) }, to(s, g.id)) { mut v =>
                     ball(mut v, g.name, 14.0)
                     zlo.kit.line_fill(mut v, l, "t", g.name, zlo.mission.optics.word(p))
                     let sign = zlo.games.sky.sign_of(g)
@@ -34,6 +34,9 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         }
     }
 }
+
+/// What a press on a game's name does: from the sky the camera goes to it first, from a studio straight into its own.
+pub fn to(s: zlo.State, id: str) -> zlo.Msg { if s.games.open is .Some(x) { msg(if x.id == id { .Show { pane: x.pane } } else { .Other { id: id.clone() } }) } else { .Games(.Sky(.Press { id: .Profile(id.clone()) })) } }
 
 /// A game's planet, small.
 pub fn ball(mut v: ui.View<zlo.Msg>, name: str, d: f32) {

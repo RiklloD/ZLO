@@ -56,14 +56,20 @@ test "an answer to an earlier visit says nothing" {
     assert s.games.error.contains("Update ZLO") && !s.waits_for("games-list")
 }
 
+/// The engine took the bundle of presses that was on its way.
+fn took(mut s: zlo.State) {
+    s.now_ns += 20_000_000
+    zlo.games.on(mut s, .Acted { game: "game-ember", action: "input", fields: "", reads: .Nothing, got: .Ok(.Nothing) })
+}
+
 test "keys go into the game once, and are let go when the hand is" {
     let s = studio()
     s.fixture = false
     for _ in 0..3 { say(mut s, .Hands(.Key { name: "w", down: true })) }
     let first = asked(mut s)
     assert first.len() == 1 && first[0].contains("\"kind\":\"down\",\"key\":\"w\"") && first[0].contains("\"quick\":true")
+    took(mut s)
     // The window went to the back with the key still down.
-    s.now_ns += 1_000_000_000
     zlo.games.hands.rest(mut s)
     let then = asked(mut s)
     assert then.len() == 1 && then[0].contains("\"kind\":\"up\",\"key\":\"w\"")
@@ -71,17 +77,99 @@ test "keys go into the game once, and are let go when the hand is" {
     assert asked(mut s).is_empty()
 }
 
+test "presses keep their order, and a key is let go where it was held" {
+    let s = studio()
+    s.fixture = false
+    say(mut s, .Hands(.Key { name: "a", down: true }))
+    assert asked(mut s).len() == 1
+    // While that is on its way nothing overtakes it, however long the way is.
+    s.now_ns += 200_000_000
+    say(mut s, .Hands(.Key { name: "Space", down: true }))
+    say(mut s, .Hands(.Move { x: 0.1, y: 0.1 }))
+    say(mut s, .Hands(.Move { x: 0.2, y: 0.2 }))
+    assert asked(mut s).is_empty()
+    // The studio closes with both still held.
+    say(mut s, .Leave)
+    assert s.games.open is .None
+    took(mut s)
+    let rest = asked(mut s)
+    assert rest.len() == 1 && rest[0].contains("\"client\":\"p1\"")
+    let (down, move_, up) = (std.text.find(rest[0], "\"down\",\"key\":\"Space\"") ?? 9_999, std.text.find(rest[0], "\"x\":0.2") ?? 9_999, std.text.find(rest[0], "\"up\",\"key\":\"a\"") ?? 0)
+    assert down < move_ && move_ < up && !rest[0].contains("\"x\":0.1")
+    // An answer that never comes does not take the keyboard away.
+    zlo.games.studio.open(mut s, "game-ember")
+    let _ = zlo.scenes.games.set(mut s, "games-variants")
+    s.jobs.clear()
+    s.now_ns += 2_000_000_000
+    say(mut s, .Hands(.Key { name: "d", down: true }))
+    assert asked(mut s).len() == 1
+}
+
+test "what Shift made of a key is let go with it" {
+    let s = studio()
+    s.fixture = false
+    for name in ["w", "!"] { say(mut s, .Hands(.Key { name: name.clone(), down: true })); took(mut s) }
+    let _ = asked(mut s)
+    // The key of "!" is called "1" when it is let go; W is still down.
+    say(mut s, .Hands(.Key { name: "1", down: false }))
+    let up = asked(mut s)
+    assert up.len() == 1 && up[0].contains("\"up\",\"key\":\"!\"") && !up[0].contains("\"w\"")
+}
+
+test "what was said in the game waits for the person's word" {
+    let s = studio()
+    s.fixture = false
+    s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web") })
+    zlo.games.studio.change(mut s) { mut x => if x.live is .Some(old) { let l = old.clone(); l.asks = [zlo.client.games.Ask { id: "ask-7", text: "More rats", prompt: "They play. More rats" }, zlo.client.games.Ask { id: "ask-8", text: "Fewer", prompt: "Fewer" }]; x.live = .Some(l) } }
+    assert s.jobs.is_empty() && s.games.open is .Some(a) && a.said() is .Some(one) && one.id == "ask-7"
+    say(mut s, .Give { id: "ask-7" })
+    let went = false
+    for t in s.jobs { if t.job is .Games(.Hand(o)) { went = o.ask == "ask-7" && o.words == "They play. More rats" } }
+    assert went && s.games.open is .Some(b) && b.sending && b.said() is .Some(two) && two.id == "ask-8"
+    // It did not arrive: it can be sent again.
+    zlo.games.on(mut s, .Handed { game: "game-ember", got: .Err(zlo.client.Failure { kind: .Api, message: "busy" }) })
+    assert s.games.open is .Some(c) && !c.sending && c.said() is .Some(again) && again.id == "ask-7"
+    let _ = asked(mut s)
+    say(mut s, .Drop { id: "ask-7" })
+    let dropped = asked(mut s)
+    assert dropped.len() == 1 && dropped[0].starts_with("ask_taken \"ask\":\"ask-7\"") && !dropped[0].contains("thread")
+}
+
+test "words that are not plain do not stop the drawing" {
+    assert zlo.games.lab.capital("überraschung") == "Überraschung" && zlo.games.lab.capital("ü") == "Ü" && zlo.games.lab.capital("") == ""
+    assert zlo.games.book.color_of("#éa1b2") is .None && zlo.games.book.color_of("#1B1410") is .Some(_)
+}
+
 test "a game asks before its command runs the first time" {
     let s = studio()
     s.fixture = false
     say(mut s, .Play { apart: false })
     let play = asked(mut s)
-    assert play.len() == 1 && play[0].starts_with("play ") && play[0].contains("\"headless\":true") && !play[0].contains("confirm")
+    assert play.len() == 1 && play[0].starts_with("play ") && play[0].contains("\"headless\":true") && !play[0].contains("command")
     zlo.games.on(mut s, .Acted { game: "game-ember", action: "play", fields: "\"headless\":true", reads: .Started, got: .Err(zlo.client.Failure { kind: .Api, message: "node zlo/serve.mjs {port}", code: "confirm_launch" }) })
     assert s.over.confirm is .Some(q) && q.words.contains("node zlo/serve.mjs")
     zlo.pop.on(mut s, .Confirmed)
     let again = asked(mut s)
-    assert again.len() == 1 && again[0] == "play \"headless\":true,\"confirm\":true"
+    // Only what was shown is allowed, not whatever stands there by now.
+    assert again.len() == 1 && again[0] == "play \"headless\":true,\"command\":\"node zlo/serve.mjs {port}\""
+    zlo.games.on(mut s, .Acted { game: "game-ember", action: "simulate", fields: "", reads: .Lab, got: .Err(zlo.client.Failure { kind: .Api, message: "node sim.mjs", code: "confirm_launch" }) })
+    assert s.over.confirm is .Some(sim) && sim.title.contains("simulation") && sim.words.contains("node sim.mjs")
+}
+
+test "a game that could not be added can be tried again" {
+    let s = state()
+    s.games.maker = zlo.games.maker.Part { open: true, add: true, dir: "/g/none", busy: true }
+    zlo.games.on(mut s, .Acted { game: "", action: "setup", fields: "", reads: .Made, got: .Err(zlo.client.Failure { kind: .Api, message: "There is no such folder." }) })
+    assert !s.games.maker.busy && s.games.maker.error.contains("no such folder")
+}
+
+test "from one studio it is one press into another" {
+    let s = studio()
+    s.fixture = false
+    assert zlo.games.side.to(s, "game-tide") is .Games(.Studio(.Other { id })) && id == "game-tide"
+    assert zlo.games.side.to(s, "game-ember") is .Games(.Studio(.Show { .. }))
+    say(mut s, .Other { id: "game-tide" })
+    assert s.games.open is .Some(x) && x.id == "game-tide"
 }
 
 test "a number turned here is the person's until the game says the same" {

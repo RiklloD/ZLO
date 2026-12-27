@@ -31,6 +31,13 @@ test "a report and a measurement are read" {
 
 @derive(std.Json) priv struct LabOf { lab: Lab }
 
+test "an asset nobody wrote about is read too" {
+    let all = std.json.decode<AssetsOf>(r###"{"assets": [{"path": "art/hero.png", "kind": "picture", "bytes": 812, "w": 32, "h": 32}, {"path": "sfx/hit.wav", "kind": "sound", "bytes": 9000, "origin": {"origin": "made"}}], "ok": true}"###)?.assets
+    assert all.len() == 2 && all[0].path == "art/hero.png" && all[0].origin.origin.is_empty() && all[1].origin.origin == "made"
+}
+
+@derive(std.Json) priv struct AssetsOf { assets: Vec<Asset> = [] }
+
 test "what nobody has to say yet does not stop the reading" {
     let d = std.json.decode<GameDocument>("{\"rev\":4,\"same\":true}")?
     assert d.same && d.live is .None && d.project is .None

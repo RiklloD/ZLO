@@ -48,12 +48,13 @@ pub fn design(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.games.studio.Studio,
     }
 }
 
-fn color_of(hex: str) -> Option<ui.Color> {
+pub fn color_of(hex: str) -> Option<ui.Color> {
     if hex.len() != 7 || !hex.starts_with("#") { return .None }
     let n: u32 = 0
+    // By bytes: seven of them need not be seven characters.
     for i in 1u64..7 {
-        let b = std.text.ascii_lower_str(hex[i..i + 1].clone()).byte(0)
-        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else { return .None }
+        let b = hex.byte(i)
+        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { return .None }
         n = n * 16 + d
     }
     .Some(zlo.kit.rgb(n))

@@ -108,7 +108,10 @@ fn report(s: zlo.State, mut v: ui.View<zlo.Msg>, one: zlo.client.games.Lab, w: f
     if !one.caution.is_empty() { zlo.kit.para(mut v, l, "caution", one.caution, zlo.mission.optics.small(p).tint(p.faint)) }
 }
 
-pub fn capital(t: str) -> str { if t.is_empty() { return "" }; "${std.text.upper(t[..1].clone())}${t[1..]}" }
+pub fn capital(t: str) -> str {
+    let .Some(at) = zlo.client.words.char_start(t, 1) else { return std.text.upper(t) }
+    "${std.text.upper(t[..at].clone())}${t[at..]}"
+}
 
 /// How one number lay over all matches, a line for each candidate.
 fn spread(s: zlo.State, mut v: ui.View<zlo.Msg>, one: zlo.client.games.Lab, key: str, n: u64, w: f32) {

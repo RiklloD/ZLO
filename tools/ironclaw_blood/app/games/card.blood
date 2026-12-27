@@ -25,6 +25,12 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                         zlo.kit.para(mut v, l, "n", r.note, zlo.mission.optics.line(p).tint(p.muted))
                     }
                 }
+                if g.live is .Some(k) && !k.asks.is_empty() {
+                    v.col("said", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                        zlo.kit.line(mut v, l, "t", "Said in the game", zlo.mission.optics.name(p).tint(zlo.mission.optics.orange(p)))
+                        zlo.kit.para(mut v, l, "n", zlo.mission.words.clip(k.asks[0].text, 160), zlo.mission.optics.line(p).tint(p.muted))
+                    }
+                }
                 v.col("facts", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
                     fact(s, mut v, "v", "Variants", g.counts.variants, false)
                     fact(s, mut v, "m", "Moments to look at", g.counts.open_moments, false)

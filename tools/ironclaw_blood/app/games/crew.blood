@@ -28,6 +28,8 @@ pub fn profile_name(s: zlo.State, id: str) -> str {
 /// Sends `words` about a game to its agent.
 pub fn send(mut s: zlo.State, game: str, words: str, ask: str = "") {
     let .Some(channel) = zlo.compose.send.channel(s) else {
+        zlo.games.studio.gave_up(mut s, "hand")
+        zlo.games.studio.gave_up(mut s, "ask_taken")
         zlo.pop.tell(mut s, zlo.pop.Toast { text: "The agent could not be reached", detail: "ZLO is not connected to its engine yet.", tone: .Bad })
         return
     }
@@ -64,6 +66,10 @@ pub fn handed(mut s: zlo.State, game: str, move got: Result<str, zlo.client.Fail
                 act: .Some(("Open the conversation", .Games(.Studio(.Talk { thread }))))
             })
         }
-        .Err(f) => zlo.pop.tell(mut s, zlo.pop.Toast { name: "games-ask", text: "The agent did not get your words", detail: f.message.clone(), tone: .Bad })
+        .Err(f) => {
+            // What was said in the game can be sent again.
+            zlo.games.studio.gave_up(mut s, "ask_taken")
+            zlo.pop.tell(mut s, zlo.pop.Toast { name: "games-ask", text: "The agent did not get your words", detail: f.message.clone(), tone: .Bad })
+        }
     }
 }

@@ -31,6 +31,8 @@ pub struct Part {
     pub sky: zlo.games.sky.Part = zlo.games.sky.Part {}
     pub maker: zlo.games.maker.Part = zlo.games.maker.Part {}
     pub open: Option<zlo.games.studio.Studio> = .None
+    /// What is pressed, on its way into the games.
+    pub line: zlo.games.hands.Line = zlo.games.hands.Line {}
     /// The profile whose agent was last given a game.
     pub agent: str = ""
 }
@@ -45,8 +47,8 @@ pub enum Answer {
     Ask(zlo.client.games.Ask)
     /// A game that was made or taken in.
     Made { id: str }
-    /// Numbers written into the source, and those that no plain number stands for there.
-    Applied { written: u64, left: Vec<str> }
+    /// Numbers written into the source, each with its place there, and those that no plain number stands for.
+    Applied { written: Vec<str>, left: Vec<str> }
     Kept(zlo.client.games.Moment)
 }
 
@@ -63,8 +65,8 @@ pub enum Msg {
     Maker(zlo.games.maker.Msg)
     Studio(zlo.games.studio.Msg)
     Acted { game: str, action: str, fields: str, reads: Reads, got: Result<Answer, zlo.client.Failure> }
-    /// The person allowed the command that was shown.
-    Confirmed { game: str, action: str, fields: str, reads: Reads }
+    /// The person allowed this command, and no other one that may stand there by now.
+    Confirmed { game: str, action: str, fields: str, reads: Reads, command: str }
     Handed { game: str, got: Result<str, zlo.client.Failure> }
     Escape
 }
@@ -141,11 +143,17 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Sky(x) => zlo.games.sky.on(mut s, move x)
         .Maker(x) => zlo.games.maker.on(mut s, move x)
         .Studio(x) => zlo.games.studio.on(mut s, move x)
-        .Acted { game, action, fields, reads, got } => match move got {
-            .Ok(a) => zlo.games.studio.acted(mut s, game, action, fields, move a)
-            .Err(f) => refused(mut s, game, action, fields, reads, f)
+        .Acted { game, action, fields, reads, got } => {
+            if action == "input" { zlo.games.hands.landed(mut s) }
+            match move got {
+                .Ok(a) => zlo.games.studio.acted(mut s, game, action, fields, move a)
+                .Err(f) => refused(mut s, game, action, fields, reads, f)
+            }
         }
-        .Confirmed { game, action, fields, reads } => act(mut s, game, action, joined(fields, zlo.client.games.yes("confirm", true)), reads)
+        .Confirmed { game, action, fields, reads, command } => {
+            zlo.games.studio.goes_on(mut s, game, action)
+            act(mut s, game, action, joined(fields, zlo.client.games.word("command", command)), reads)
+        }
         .Handed { game, got } => zlo.games.crew.handed(mut s, game, move got)
         .Escape => escape(mut s)
     }
@@ -157,14 +165,15 @@ pub fn joined(a: str, b: str) -> str { if a.is_empty() { b.clone() } else if b.i
 fn refused(mut s: zlo.State, game: str, action: str, fields: str, reads: Reads, f: zlo.client.Failure) {
     zlo.games.studio.gave_up(mut s, action)
     if f.code == "confirm_launch" {
-        // A game's folder says what "Play" runs. The person sees that command before it runs the first time.
+        // A game's folder says what "Play" and "Simulate" run. The person sees that command before it runs the first time.
         zlo.pop.ask(mut s, zlo.pop.Confirm {
-            title: "Run this game?", words: "Playing it runs this command in its folder:\n\n${f.message}\n\nZLO asks again if the command changes."
-            yes: "Run it", danger: false, then: .Games(.Confirmed { game: game.clone(), action: action.clone(), fields: fields.clone(), reads })
+            title: match action { "play" => "Run this game?", "simulate" => "Run its simulation?", _ => "Run its tests?" }
+            words: "This runs in the game's folder:\n\n${f.message}\n\nZLO asks again if it changes."
+            yes: "Run it", danger: false, then: .Games(.Confirmed { game: game.clone(), action: action.clone(), fields: fields.clone(), reads, command: f.message.clone() })
         })
         return
     }
-    if s.games.maker.busy && action is "new" | "add" { s.games.maker.busy = false; s.games.maker.error = f.message.clone(); return }
+    if s.games.maker.busy && action is "new" | "add" | "setup" { s.games.maker.busy = false; s.games.maker.error = f.message.clone(); return }
     zlo.pop.tell(mut s, zlo.pop.Toast { name: "games", text: zlo.games.words.failed(action), detail: f.message.clone(), tone: .Bad })
 }
 
@@ -186,7 +195,7 @@ fn read_as(bytes: [u8], reads: Reads) -> Answer fails { zlo.client.Failure } {
         .Assets => .Assets(zlo.client.decode<AssetsIn>(bytes)?.assets.clone())
         .Ask => .Ask(zlo.client.decode<AskIn>(bytes)?.ask.clone())
         .Made => .Made { id: zlo.client.decode<MadeIn>(bytes)?.game.clone() }
-        .Applied => { let a = zlo.client.decode<AppliedIn>(bytes)?; .Applied { written: a.written.len(), left: [x.name.clone() for x in a.left] } }
+        .Applied => { let a = zlo.client.decode<AppliedIn>(bytes)?; .Applied { written: ["${x.name} in ${x.file}, line ${x.line}" for x in a.written], left: [x.name.clone() for x in a.left] } }
         .Kept => .Kept(zlo.client.decode<KeptIn>(bytes)?.moment.clone())
     }
 }
@@ -196,7 +205,7 @@ fn read_as(bytes: [u8], reads: Reads) -> Answer fails { zlo.client.Failure } {
 @derive(std.Json) priv struct AskIn { ask: zlo.client.games.Ask }
 @derive(std.Json) priv struct MadeIn { game: str = "" }
 @derive(std.Json) priv struct KeptIn { moment: zlo.client.games.Moment }
-@derive(std.Json) priv struct NameIn { name: str = "" }
+@derive(std.Json) priv struct NameIn { name: str = "", file: str = "", line: u64 = 0 }
 @derive(std.Json) priv struct AppliedIn { written: Vec<NameIn> = [], left: Vec<NameIn> = [] }
 
 /// Runs on a worker; answers with messages.

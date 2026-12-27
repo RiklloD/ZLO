@@ -56,6 +56,8 @@ pub struct Studio {
     pub line: str = ""
     /// The words are with the engine, or on their way to the agent.
     pub sending: bool = false
+    /// What was said in the game and is dealt with here: the engine's word on it is still on its way.
+    given: str = ""
     /// "Play" was pressed and nothing runs yet.
     pub starting_ns: u64 = 0
     pub size: u64 = 0
@@ -86,6 +88,8 @@ pub enum Msg {
     Pictured { turn: u64, client: str, got: Result<zlo.games.screen.Came, zlo.client.Failure> }
     Picture { turn: u64 }
     Leave
+    /// Into another game's studio.
+    Other { id: str }
     Show { pane: Pane }
     Under { what: Under }
     Wide
@@ -134,6 +138,9 @@ pub enum Msg {
     Net { net: zlo.client.games.Network }
     Try
     Fine
+    /// What was said in the game itself goes to the agent, or to nobody.
+    Give { id: str }
+    Drop { id: str }
     Talk { thread: str }
     Setup
     Remove
@@ -157,6 +164,12 @@ pub fn Studio.player(x: Studio) -> Option<view zlo.client.games.Player> from { x
 pub fn Studio.runs(x: Studio) -> bool { if x.player() is .Some(c) { c.state != "gone" } else { false } }
 pub fn Studio.held(x: Studio) -> bool { if x.player() is .Some(c) { c.state == "paused" } else { false } }
 pub fn Studio.ready(x: Studio) -> Option<zlo.client.games.Ready> { if x.live is .Some(l) { l.ready.clone() } else { .None } }
+/// What was said in the game itself and waits for the person's word.
+pub fn Studio.said(x: Studio) -> Option<zlo.client.games.Ask> {
+    let .Some(l) = x.live else { return .None }
+    for a in l.asks { if a.id != x.given { return .Some(a.clone()) } }
+    .None
+}
 
 pub fn Studio.moments(x: Studio) -> Vec<zlo.client.games.Moment> { if x.project is .Some(p) { p.moments.clone() } else { [] } }
 pub fn Studio.findings(x: Studio) -> Vec<zlo.client.games.Finding> { if x.project is .Some(p) { if p.findings is .Some(all) { all.clone() } else { [] } } else { [] } }
@@ -314,11 +327,18 @@ pub fn gave_up(mut s: zlo.State, action: str) {
         match action {
             "play" => x.starting_ns = 0
             "ask" | "hand" => x.sending = false
+            "ask_taken" => x.given = ""
             "simulate" => x.simulating = false
             "profile" => x.measuring = false
             _ => {}
         }
     }
+}
+
+/// The person allowed it after all: it is waited for again.
+pub fn goes_on(mut s: zlo.State, game: str, action: str) {
+    let now = std.num.max<u64>(s.now_ns, 1)
+    change(mut s) { mut x => if x.id == game { match action { "play" => x.starting_ns = now, "simulate" => x.simulating = true, _ => {} } } }
 }
 
 pub fn acted(mut s: zlo.State, game: str, action: str, fields: str, move got: zlo.games.Answer) {
@@ -340,8 +360,11 @@ pub fn acted(mut s: zlo.State, game: str, action: str, fields: str, move got: zl
         .Measured(m) => change(mut s) { mut x => x.measuring = false; x.measured = .Some(m.clone()) }
         .Assets(a) => { change(mut s) { mut x => x.assets = .Some(a.clone()) }; fetch(mut s) }
         .Applied { written, left } => {
-            let also = if left.is_empty() { "" } else { "Not written, because no plain number stands for it in the code: ${std.text.join(left, ", ")}" }
-            zlo.pop.tell(mut s, zlo.pop.Toast { name: "games", text: if written == 0 { "Nothing was written" } else { "${zlo.games.words.count(written, "number")} written into the source" }, detail: also, tone: if written == 0 { .Bad } else { .Good } })
+            let n = written.len()
+            let said: Vec<str> = [w.clone() for w in written[..std.num.min<u64>(n, 3)]]
+            if n > 3 { said.push("and ${n - 3} more") }
+            if !left.is_empty() { said.push("Not written, because no plain number stands for it in the code: ${std.text.join(left, ", ")}") }
+            zlo.pop.tell(mut s, zlo.pop.Toast { name: "games", text: if n == 0 { "Nothing was written" } else { "${zlo.games.words.count(n, "number")} written into the source" }, detail: std.text.join(said, "\n"), tone: if n == 0 { .Bad } else { .Good } })
         }
         .Kept(m) => {
             zlo.pop.tell(mut s, zlo.pop.Toast { name: "games", text: "That moment is kept", detail: "The last ${zlo.games.words.clock(m.to - m.from)} can be played again.", tone: .Good, act: .Some(("Look at it", msg(.Moment { id: m.id.clone() }))) })
@@ -349,6 +372,7 @@ pub fn acted(mut s: zlo.State, game: str, action: str, fields: str, move got: zl
         .Nothing => {}
     }
     if action == "remove" { leave(mut s); s.games.sky.focus = .None }
+    if action == "setup" { zlo.pop.tell(mut s, zlo.pop.Toast { name: "games", text: "The game is linked with ZLO", detail: "Its plugin is up to date.", tone: .Good }) }
 }
 
 /// One place back: what is drawn or written, only the game, the studio.
@@ -372,6 +396,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         }
         .Picture { turn } => if s.games.open is .Some(x) && x.turn == turn { look(mut s) }
         .Leave => if s.games.open is .Some(_) { leave(mut s) } else { let _ = zlo.games.sky.out(mut s) }
+        .Other { id } => { if s.games.open is .Some(_) { zlo.games.screen.drop(mut s) }; open(mut s, id) }
         .Show { pane } => {
             change(mut s) { mut x => x.pane = pane; x.wide = false; x.note = "" }
             if pane is .Art { if s.games.open is .Some(x) && x.assets is .None { act(mut s, "assets", "", .Assets) } }
@@ -477,8 +502,14 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         }
         .Try => try_change(mut s)
         .Fine => act(mut s, "ready", "\"clear\":true")
+        .Give { id } => {
+            let (game, prompt) = if s.games.open is .Some(x) && x.said() is .Some(a) && a.id == id && !x.sending { (x.id.clone(), a.prompt.clone()) } else { return }
+            change(mut s) { mut x => x.given = id.clone(); x.sending = true }
+            zlo.games.crew.send(mut s, game, prompt, id)
+        }
+        .Drop { id } => { change(mut s) { mut x => x.given = id.clone() }; act(mut s, "ask_taken", zlo.client.games.word("ask", id)) }
         .Talk { thread } => { zlo.pages.leave.to_thread(mut s, thread) }
-        .Setup => { let dir = if s.games.open is .Some(x) { if zlo.games.game(s, x.id) is .Some(g) { g.dir.clone() } else { return } } else { return }; act(mut s, "setup", zlo.client.games.word("dir", dir)); zlo.pop.tell(mut s, zlo.pop.Toast { name: "games", text: "The game is linked with ZLO", detail: "Its plugin is up to date.", tone: .Good }) }
+        .Setup => { let dir = if s.games.open is .Some(x) { if zlo.games.game(s, x.id) is .Some(g) { g.dir.clone() } else { return } } else { return }; act(mut s, "setup", zlo.client.games.word("dir", dir)) }
         .Remove => zlo.pop.ask(mut s, zlo.pop.Confirm { title: "Take this game out of the sky?", words: "Its folder stays as it is. You can add it again at any time.", yes: "Take it out", then: msg(.Removed) })
         .Removed => act(mut s, "remove")
     }
@@ -528,7 +559,7 @@ fn send(mut s: zlo.State) {
 /// A slider moves: the number shows at once, and goes to the game as often as it can take it.
 fn turn(mut s: zlo.State, name: str, value: str, last: bool) {
     change(mut s) { mut x => x.turned.insert(name.clone(), value.clone()); x.apart = .None }
-    let since = if s.games.open is .Some(x) { s.now_ns - x.tune_ns } else { return }
+    let since = if s.games.open is .Some(x) { s.now_ns.saturating_sub(x.tune_ns) } else { return }
     if !last && since < DRAG_MS * 1_000_000 { return }
     let now = s.now_ns
     change(mut s) { mut x => x.tune_ns = now }
@@ -552,7 +583,7 @@ fn compare(mut s: zlo.State) {
 
 /// The hand on the timeline: the game goes to where it is, a few times a second while it moves.
 fn scrub(mut s: zlo.State, at: f64, last: bool) {
-    let since = if s.games.open is .Some(x) { s.now_ns - x.scrub_ns } else { return }
+    let since = if s.games.open is .Some(x) { s.now_ns.saturating_sub(x.scrub_ns) } else { return }
     change(mut s) { mut x => x.scrub = .Some(at) }
     if !last && since < DRAG_MS * 2 * 1_000_000 { return }
     let now = s.now_ns

@@ -70,7 +70,7 @@ pub fn moon_of(id: str) -> Option<(Kind, str, str)> {
 
 /// What a game says: strongest first.
 pub fn sign_of(g: zlo.client.games.Game) -> zlo.mission.sky.Sign {
-    if g.live is .Some(p) { if p.ready is .Some(_) { return .Asks } }
+    if g.live is .Some(p) { if p.ready is .Some(_) || !p.asks.is_empty() { return .Asks } }
     if g.findings.any({ f => f.severity == "blocker" }) { return .Broken }
     if g.live is .Some(p) { if p.state is "playing" | "starting" | "replaying" | "paused" { return .Working } }
     if !g.findings.is_empty() { .News } else { .Still }
@@ -146,6 +146,7 @@ pub fn under(g: zlo.client.games.Game) -> str {
     if !g.there { return "Its folder is gone" }
     if g.live is .Some(p) {
         if p.ready is .Some(_) { return "A change to try" }
+        if !p.asks.is_empty() { return "Said in the game" }
         match p.state { "playing" | "replaying" => return "Playing", "paused" => return "Paused", "starting" => return "Starting", _ => {} }
     }
     let said: Vec<str> = []

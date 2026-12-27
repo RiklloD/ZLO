@@ -33,6 +33,7 @@ pub fn failed(action: str) -> str {
         "new" => "The game was not made"
         "add" | "setup" => "The game was not added"
         "simulate" => "The simulation stopped"
+        "ask_taken" => "It was not put away"
         "capture" => "That moment was not kept"
         "replay" => "The moment did not play again"
         "restore" => "The game could not go back"
