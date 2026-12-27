@@ -54,10 +54,9 @@
 //! serializable wall-clock timestamp is required for durable rows that
 //! survive process restarts and are written by one host and read by
 //! another. Window trimming is age-based — an entry is trimmed when its
-//! timestamp is strictly older than `now - window`. Because
-//! `DateTime<Utc>` arithmetic saturates rather than panicking, the
-//! `Instant::checked_sub` underflow hazard of the prior design does not
-//! arise.
+//! timestamp is strictly older than `now - window`. The cutoff comes from
+//! [`window_cutoff`], which refuses a window it cannot represent instead of
+//! substituting another cutoff.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
@@ -312,6 +311,26 @@ pub enum PredicateBackendError {
          of {cap}; failing closed"
     )]
     WindowOverflow { key: String, cap: usize },
+
+    /// The in-window sum for a `NumericSum` key cannot be represented as a
+    /// [`Decimal`]. Returned **fail-closed**: the sample is not recorded, and
+    /// the evaluator applies the restrictive `on_exceeded` action. A sum that
+    /// cannot be represented is never treated as being under the cap.
+    #[error(
+        "in-window sum for `{key}` is outside the representable decimal range \
+         ({reason}); failing closed"
+    )]
+    ValueSumOverflow { key: String, reason: String },
+
+    /// The requested window is longer than [`MAX_PREDICATE_WINDOW`], so no
+    /// sound cutoff can be computed for it. Returned **fail-closed** before
+    /// any state is touched. Manifest validation rejects such windows, so
+    /// this is reached only by a caller that skipped validation.
+    #[error(
+        "predicate window of {window:?} cannot be enforced (maximum {max:?}); \
+         failing closed"
+    )]
+    WindowTooLong { window: Duration, max: Duration },
 }
 
 /// Backend for the predicate evaluator's sliding-window state.
@@ -384,7 +403,9 @@ pub trait PredicateStateBackend: Send + Sync {
 
     /// Record a numeric value at `now` against `key` (idempotent
     /// against `event_id`) and return the resulting in-window sum
-    /// after trimming. Atomic against concurrent writers.
+    /// after trimming. Atomic against concurrent writers. A sum outside the
+    /// [`Decimal`] range returns [`PredicateBackendError::ValueSumOverflow`]
+    /// and does not record the value.
     async fn record_value(
         &self,
         key: &ValueKey,
@@ -464,28 +485,52 @@ impl InvocationBucket {
 /// AND an incrementally-maintained `running_sum` so the public sum is
 /// O(1) per call (henrypark133 HIGH on PR #3635 5-19 review).
 ///
-/// Invariant: `running_sum == entries.iter().map(|(_, v, _)| v).sum()`.
-/// Maintained by `push_back` (add) and `pop_front` (subtract) — the only
-/// two ways the deque mutates.
+/// Invariant: a `Some` in `running_sum` is the sum of the values in
+/// `entries`. Maintained by `push_back` (add) and `pop_front` (subtract), the
+/// only two ways the deque mutates. `None` means the sum has to be recomputed
+/// from `entries`: either nothing was summed yet, or a subtraction left the
+/// decimal range. All arithmetic is checked; none of these methods panics.
 #[derive(Debug, Default)]
 struct ValueBucket {
     entries: VecDeque<(DateTime<Utc>, Decimal, PredicateEventId)>,
     dedup_ids: HashSet<PredicateEventId>,
-    running_sum: Decimal,
+    running_sum: Option<Decimal>,
 }
 
 impl ValueBucket {
     fn pop_front(&mut self) {
         if let Some((_, v, id)) = self.entries.pop_front() {
             self.dedup_ids.remove(&id);
-            self.running_sum -= v;
+            self.running_sum = self.running_sum.and_then(|sum| sum.checked_sub(v));
         }
     }
 
-    fn push_back(&mut self, ts: DateTime<Utc>, value: Decimal, event_id: PredicateEventId) {
+    /// Sum of the current entries, or `None` when it is not representable.
+    /// O(1) unless the running sum has to be recomputed.
+    fn sum(&mut self) -> Option<Decimal> {
+        if self.running_sum.is_none() {
+            self.running_sum = self
+                .entries
+                .iter()
+                .try_fold(Decimal::ZERO, |sum, (_, value, _)| sum.checked_add(*value));
+        }
+        self.running_sum
+    }
+
+    /// Append a sample and return the new sum. Returns `None`, leaving the
+    /// bucket's entries unchanged, when the new sum is not representable.
+    #[must_use]
+    fn push_back(
+        &mut self,
+        ts: DateTime<Utc>,
+        value: Decimal,
+        event_id: PredicateEventId,
+    ) -> Option<Decimal> {
+        let sum = self.sum()?.checked_add(value)?;
         self.dedup_ids.insert(event_id.clone());
-        self.running_sum += value;
+        self.running_sum = Some(sum);
         self.entries.push_back((ts, value, event_id));
+        Some(sum)
     }
 }
 
@@ -540,6 +585,14 @@ pub const MAX_KEYS_PER_TENANT: usize = MAX_HISTORY_KEYS / 4;
 /// trait-level rustdoc on [`PredicateStateBackend`]).
 pub const MAX_SAMPLES_PER_KEY: usize = 4_096;
 
+/// Longest sliding window a predicate may declare: 3 650 days (about ten
+/// years). Far beyond any practical rate or value cap, and far below the point
+/// where `now - window` stops being representable. Longer windows are rejected
+/// by manifest validation ([`crate::evaluator::validate_window`]) and refused
+/// by [`window_cutoff`], so an unenforceable window denies instead of
+/// quietly disabling the cap.
+pub const MAX_PREDICATE_WINDOW: Duration = Duration::from_secs(3_650 * 86_400);
+
 impl InMemoryPredicateStateBackend {
     pub fn new() -> Self {
         Self {
@@ -557,13 +610,11 @@ impl Default for InMemoryPredicateStateBackend {
 }
 
 /// Compute the sliding-window cutoff `now - window` as a wall-clock
-/// timestamp. `window` is a [`std::time::Duration`] (always non-negative);
-/// `chrono::Duration::from_std` only fails if the window exceeds chrono's
-/// `i64`-millisecond range (~292 million years), which no parsed predicate
-/// window can reach — in that pathological case we saturate to `now`,
-/// meaning nothing is trimmed (conservative for a rate/value cap). Unlike
-/// the prior `Instant::checked_sub`, `DateTime<Utc>` subtraction never
-/// panics or underflows.
+/// timestamp. A window longer than [`MAX_PREDICATE_WINDOW`], or one whose
+/// cutoff is not representable, is refused with
+/// [`PredicateBackendError::WindowTooLong`]. Substituting another cutoff (such
+/// as `now`) would trim the recorded history and leave the cap unenforced, so
+/// the caller gets an error it must fail closed on.
 ///
 /// # Canonical cross-backend cutoff (do not reimplement)
 ///
@@ -573,15 +624,27 @@ impl Default for InMemoryPredicateStateBackend {
 /// this function rather than reimplementing the `Duration → wall-clock`
 /// conversion, so the overflow/boundary behaviour cannot drift per backend. A
 /// libSQL backend storing epoch-millis converts the result with
-/// [`DateTime::timestamp_millis`]; the `i64::MAX`-saturating-then-`saturating_sub`
-/// shortcut a backend might write independently is **not** equivalent — on an
-/// oversized window it trims nothing, whereas this canonical rule trims to
-/// `now`. The cross-backend parity suite (#3937) covers this boundary.
-pub fn window_cutoff(now: DateTime<Utc>, window: Duration) -> DateTime<Utc> {
-    match chrono::Duration::from_std(window) {
-        Ok(d) => now.checked_sub_signed(d).unwrap_or(now),
-        Err(_) => now,
+/// [`DateTime::timestamp_millis`]; a saturating shortcut a backend might write
+/// independently is **not** equivalent, because this rule refuses an oversized
+/// window. Backends must call it before changing any state. The shared
+/// `contract` suite covers this boundary.
+pub fn window_cutoff(
+    now: DateTime<Utc>,
+    window: Duration,
+) -> Result<DateTime<Utc>, PredicateBackendError> {
+    let too_long = PredicateBackendError::WindowTooLong {
+        window,
+        max: MAX_PREDICATE_WINDOW,
+    };
+    if window > MAX_PREDICATE_WINDOW {
+        return Err(too_long);
     }
+    // Under the ceiling the conversion always succeeds; the subtraction can
+    // fail only for a `now` at the very start of chrono's range.
+    chrono::Duration::from_std(window)
+        .ok()
+        .and_then(|window| now.checked_sub_signed(window))
+        .ok_or(too_long)
 }
 
 #[async_trait]
@@ -593,6 +656,8 @@ impl PredicateStateBackend for InMemoryPredicateStateBackend {
         now: DateTime<Utc>,
         window: Duration,
     ) -> Result<u32, PredicateBackendError> {
+        // Refuse an unenforceable window before touching any state.
+        let cutoff = window_cutoff(now, window)?;
         // Single-lock atomic record-and-read (codex Critical: must not
         // split write + read across concurrent writers).
         //
@@ -630,13 +695,12 @@ impl PredicateStateBackend for InMemoryPredicateStateBackend {
         let bucket = invocation_history.entry(key.clone()).or_default();
         // Trim entries outside the window using a wall-clock cutoff. With
         // the `DateTime<Utc>` clock, `window_cutoff` computes `now - window`
-        // via saturating `chrono` arithmetic, so the `Instant::checked_sub`
+        // via checked `chrono` arithmetic, so the `Instant::checked_sub`
         // underflow that collapsed long windows to "only now" (codex review
         // on PR #3635, Bug 2) cannot arise — year-2026 minus any realistic
         // window stays well above `DateTime::MIN`. The strict `<` keeps an
         // entry exactly at the cutoff in-window. Trimming via `pop_front`
         // keeps the `dedup_ids` set in sync.
-        let cutoff = window_cutoff(now, window);
         while let Some((front_ts, _)) = bucket.entries.front() {
             if *front_ts < cutoff {
                 bucket.pop_front();
@@ -691,6 +755,8 @@ impl PredicateStateBackend for InMemoryPredicateStateBackend {
         value: Decimal,
         window: Duration,
     ) -> Result<Decimal, PredicateBackendError> {
+        // Refuse an unenforceable window before touching any state.
+        let cutoff = window_cutoff(now, window)?;
         let mut invocation_history = match self.invocation_history.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -716,7 +782,6 @@ impl PredicateStateBackend for InMemoryPredicateStateBackend {
         let bucket = value_history.entry(key.clone()).or_default();
         // Wall-clock cutoff trim — see `record_invocation` for why the
         // `DateTime<Utc>` clock removes the Bug 2 underflow hazard.
-        let cutoff = window_cutoff(now, window);
         while let Some((ts, _, _)) = bucket.entries.front() {
             if *ts < cutoff {
                 bucket.pop_front();
@@ -724,7 +789,12 @@ impl PredicateStateBackend for InMemoryPredicateStateBackend {
                 break;
             }
         }
-        if !bucket.dedup_ids.contains(event_id) {
+        // O(1) in the common case: the bucket maintains `running_sum`
+        // incrementally on push/pop, so we don't re-walk the deque on every
+        // call (henrypark133 HIGH on PR #3635 5-19 review).
+        let sum = if bucket.dedup_ids.contains(event_id) {
+            bucket.sum()
+        } else {
             // Per-key sample cap: FAIL CLOSED on overflow (codex review on
             // PR #3635, Bug 1). Unlike `InvocationCount`, `NumericSum` has
             // no per-sample count threshold to bound the window at
@@ -747,17 +817,22 @@ impl PredicateStateBackend for InMemoryPredicateStateBackend {
                     cap: MAX_SAMPLES_PER_KEY,
                 });
             }
-            bucket.push_back(now, value, event_id.clone());
-        }
-        // O(1): the bucket maintains `running_sum` incrementally on
-        // push/pop, so we don't re-walk the deque on every call
-        // (henrypark133 HIGH on PR #3635 5-19 review). Snapshot before
-        // the potential empty-bucket removal below.
-        let sum = bucket.running_sum;
+            bucket.push_back(now, value, event_id.clone())
+        };
         if bucket.entries.is_empty() {
             value_history.remove(key);
         }
-        Ok(sum)
+        // A sum that cannot be represented is an error, never "under the
+        // cap": the evaluator denies, and the sample was not recorded.
+        sum.ok_or_else(|| PredicateBackendError::ValueSumOverflow {
+            key: format!(
+                "{}/{}#{}",
+                key.tenant_id.as_str(),
+                key.capability,
+                key.field
+            ),
+            reason: "checked decimal addition overflowed".to_string(),
+        })
     }
 
     fn evictions_observed(&self) -> u64 {
@@ -1346,6 +1421,107 @@ pub mod contract {
         );
     }
 
+    /// Contract: an in-window sum outside the decimal range is an error, not
+    /// a panic and not a number. The rejected sample leaves no trace: earlier
+    /// samples keep counting, and the key works again once they expire.
+    pub async fn value_sum_overflow_is_fail_closed<B, F>(factory: F)
+    where
+        B: PredicateStateBackend,
+        F: Fn() -> B,
+    {
+        let backend = factory();
+        let key = val_key("alpha", "cap.sum", "amount");
+        let window = Duration::from_secs(60);
+        let first = backend
+            .record_value(&key, &ev("first"), at(0), Decimal::MAX, window)
+            .await
+            .expect("a representable sum is recorded");
+        assert_eq!(first, Decimal::MAX);
+        // The second attempt proves the first one was not recorded: a recorded
+        // id would dedup instead of overflowing again.
+        for attempt in 0..2 {
+            let result = backend
+                .record_value(&key, &ev("second"), at(1), Decimal::from(1), window)
+                .await;
+            assert!(
+                matches!(result, Err(PredicateBackendError::ValueSumOverflow { .. })),
+                "attempt {attempt} must fail closed, got {result:?}"
+            );
+        }
+        let replay = backend
+            .record_value(&key, &ev("first"), at(2), Decimal::MAX, window)
+            .await
+            .expect("replay of the recorded id is a no-op");
+        assert_eq!(replay, Decimal::MAX, "earlier samples keep counting");
+        let later = backend
+            .record_value(&key, &ev("later"), at(100), Decimal::from(1), window)
+            .await
+            .expect("the key works again once the old sample expired");
+        assert_eq!(later, Decimal::from(1));
+    }
+
+    /// Contract: a window above [`MAX_PREDICATE_WINDOW`] is refused by both
+    /// record paths, and the refusal does not trim recorded history.
+    pub async fn oversized_window_is_fail_closed<B, F>(factory: F)
+    where
+        B: PredicateStateBackend,
+        F: Fn() -> B,
+    {
+        let backend = factory();
+        let inv = inv_key("alpha", "cap.window");
+        let val = val_key("alpha", "cap.window", "amount");
+        backend
+            .record_invocation(&inv, &ev("i0"), at(0), MAX_PREDICATE_WINDOW)
+            .await
+            .expect("the maximum window is accepted");
+        backend
+            .record_value(
+                &val,
+                &ev("v0"),
+                at(0),
+                Decimal::from(5),
+                MAX_PREDICATE_WINDOW,
+            )
+            .await
+            .expect("the maximum window is accepted");
+        for window in [MAX_PREDICATE_WINDOW + Duration::from_secs(1), Duration::MAX] {
+            let count = backend
+                .record_invocation(&inv, &ev("i1"), at(1), window)
+                .await;
+            assert!(
+                matches!(count, Err(PredicateBackendError::WindowTooLong { .. })),
+                "count over {window:?} must fail closed, got {count:?}"
+            );
+            let sum = backend
+                .record_value(&val, &ev("v1"), at(1), Decimal::from(5), window)
+                .await;
+            assert!(
+                matches!(sum, Err(PredicateBackendError::WindowTooLong { .. })),
+                "sum over {window:?} must fail closed, got {sum:?}"
+            );
+        }
+        let count = backend
+            .record_invocation(&inv, &ev("i2"), at(2), MAX_PREDICATE_WINDOW)
+            .await
+            .expect("ok");
+        assert_eq!(count, 2, "the refused calls left the count history intact");
+        let sum = backend
+            .record_value(
+                &val,
+                &ev("v2"),
+                at(2),
+                Decimal::from(5),
+                MAX_PREDICATE_WINDOW,
+            )
+            .await
+            .expect("ok");
+        assert_eq!(
+            sum,
+            Decimal::from(10),
+            "the refused calls left the value history intact"
+        );
+    }
+
     /// Contract: `evict_older_than` reaps rows STRICTLY older than the cutoff
     /// (`occurred_at < cutoff`, not `<=`) across BOTH the invocation and value
     /// tables, and the returned count equals the number of rows actually
@@ -1506,6 +1682,8 @@ pub mod contract {
             $emit!([$($ctx)*] event_id_dedup_isolated_across_maps);
             $emit!([$($ctx)*] tenant_key_quota_spans_invocation_and_value_maps);
             $emit!([$($ctx)*] record_invocation_overflow_is_fail_closed);
+            $emit!([$($ctx)*] value_sum_overflow_is_fail_closed);
+            $emit!([$($ctx)*] oversized_window_is_fail_closed);
             $emit!([$($ctx)*] evict_older_than_reaps_strictly_older_rows);
             $emit!([$($ctx)*] evict_older_than_retains_entry_at_exact_cutoff);
         };
@@ -1678,21 +1856,63 @@ mod tests {
         ));
     }
 
-    /// henrypark133 MEDIUM on PR #3937: pin the `Err(_) => now` overflow branch
-    /// of the canonical `window_cutoff`. A `std::time::Duration` larger than
-    /// `chrono::Duration::MAX` (~292 million years) overflows
-    /// `chrono::Duration::from_std`; the canonical rule trims to `now` (NOT
-    /// nothing — the divergence the rustdoc warns against). No other test
-    /// exercises this branch, so a refactor to a `saturating_sub`/`unwrap_or`
-    /// shortcut would silently regress without it.
+    /// The canonical `window_cutoff` accepts windows up to the ceiling and
+    /// refuses everything it cannot turn into a sound cutoff.
     #[test]
-    fn window_cutoff_oversized_window_trims_to_now() {
+    fn window_cutoff_refuses_windows_it_cannot_enforce() {
         let now = base();
         assert_eq!(
-            window_cutoff(now, Duration::MAX),
-            now,
-            "an oversized window overflows from_std and trims to now, not nothing"
+            window_cutoff(now, MAX_PREDICATE_WINDOW).expect("the ceiling itself is accepted"),
+            now - chrono::Duration::days(3_650)
         );
+        for (now, window) in [
+            (now, MAX_PREDICATE_WINDOW + Duration::from_nanos(1)),
+            (now, Duration::MAX),
+            (DateTime::<Utc>::MIN_UTC, Duration::from_secs(1)),
+        ] {
+            let result = window_cutoff(now, window);
+            assert!(
+                matches!(result, Err(PredicateBackendError::WindowTooLong { .. })),
+                "{now:?} - {window:?} must be refused, got {result:?}"
+            );
+        }
+    }
+
+    /// Bucket arithmetic is checked in both directions: a push that leaves the
+    /// decimal range changes nothing, and a pop that does so falls back to
+    /// recomputing the sum from the entries that remain.
+    #[test]
+    fn value_bucket_arithmetic_is_checked_on_push_and_pop() {
+        let mut bucket = ValueBucket::default();
+        assert_eq!(
+            bucket.push_back(at_secs(0), Decimal::MIN, ev("a")),
+            Some(Decimal::MIN)
+        );
+        assert_eq!(
+            bucket.push_back(at_secs(1), Decimal::from(-1), ev("rejected")),
+            None
+        );
+        assert_eq!(bucket.entries.len(), 1);
+        assert!(!bucket.dedup_ids.contains(&ev("rejected")));
+        assert_eq!(bucket.sum(), Some(Decimal::MIN));
+
+        assert_eq!(
+            bucket.push_back(at_secs(2), Decimal::MAX, ev("b")),
+            Some(Decimal::ZERO)
+        );
+        assert_eq!(
+            bucket.push_back(at_secs(3), Decimal::MAX, ev("c")),
+            Some(Decimal::MAX)
+        );
+        // Entries b and c remain; their sum is not representable.
+        bucket.pop_front();
+        assert_eq!(bucket.sum(), None);
+        assert_eq!(bucket.push_back(at_secs(4), Decimal::ONE, ev("d")), None);
+        assert_eq!(bucket.entries.len(), 2);
+        // Only c remains, so the bucket has a sum again.
+        bucket.pop_front();
+        assert_eq!(bucket.sum(), Some(Decimal::MAX));
+        assert_eq!(bucket.dedup_ids.len(), bucket.entries.len());
     }
 
     #[test]
@@ -2011,12 +2231,13 @@ mod tests {
         assert_eq!(bucket.entries.len(), MAX_SAMPLES_PER_KEY);
         let deque_sum: Decimal = bucket.entries.iter().map(|(_, v, _)| *v).sum();
         assert_eq!(
-            bucket.running_sum, deque_sum,
+            bucket.running_sum,
+            Some(deque_sum),
             "running_sum must stay in sync with deque content"
         );
         assert_eq!(
             bucket.running_sum,
-            Decimal::from(MAX_SAMPLES_PER_KEY as u64) * value,
+            Some(Decimal::from(MAX_SAMPLES_PER_KEY as u64) * value),
         );
     }
 

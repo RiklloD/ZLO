@@ -140,7 +140,9 @@ the `tier_specific_installers_are_documented_as_loader_contract` test in
   envelope-wrapped when untrusted (reuses the extracted
   `ironclaw_prompt_envelope` crate, which this crate already depends on).
 - A hook that demonstrates protocol violation (timeout, panic, malformed
-  decision) gets its slot poisoned for the rest of the current turn run.
+  decision) gets its slot poisoned for the rest of the current turn run: its
+  body is not invoked again, and a poisoned `Gate` keeps denying every
+  invocation its scope covers (a poisoned gate is never an allow).
   Poison is therefore RUN-scoped, and every consumer must hold a dispatcher
   *factory* rather than a dispatcher: the `after_turn` seam mints one per
   terminal run (`RebornTurnRunExecutor::with_after_turn_hook_dispatcher_factory`),

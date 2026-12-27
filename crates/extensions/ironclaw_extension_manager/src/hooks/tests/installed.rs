@@ -457,6 +457,52 @@ body = { mode = "wasm", export = "evaluate" }
     assert!(hook("good-ext/deny-run").enabled);
 }
 
+/// An installed package whose cap window is above the ceiling keeps its hook
+/// binding (the hook then denies), and the catalog says why it blocks.
+#[test]
+fn cap_with_window_above_the_ceiling_stays_bound_and_is_noted() {
+    let hooks_block = r#"
+[[hooks]]
+id = "long-window"
+kind = "before_capability"
+scope = "own_capabilities"
+body = { mode = "predicate", spec = { type = "rate_or_value_cap", when = { type = "always" }, bound = { type = "invocation_count", max = 10, window = "3651d" }, on_exceeded = { decision = "deny", reason = "rate cap" } } }
+"#;
+    let packages = registry_with(&[(
+        "capped-ext",
+        ManifestSource::InstalledLocal,
+        hooks_block.to_string(),
+    )]);
+    let catalog = crate::hooks::catalog::hook_catalog(
+        HooksActivationConfig::enabled().with_third_party_enabled(true),
+        Some(&projection(packages.clone())),
+        false,
+    );
+    let hook = catalog
+        .hooks
+        .iter()
+        .find(|hook| hook.id == "capped-ext/long-window")
+        .expect("hook listed");
+    assert!(hook.enabled);
+    assert!(
+        hook.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("exceeds the maximum"),
+        "{:?}",
+        hook.note
+    );
+
+    let expected = installed_hook_id("capped-ext", "0.1.0", "long-window");
+    assert!(
+        live_dispatcher(packages)
+            .active_bindings_snapshot(HookPointSpec::BeforeCapability)
+            .iter()
+            .any(|binding| binding.hook_id == expected),
+        "the cap must not be dropped with a quarantine"
+    );
+}
+
 /// Package hooks follow the extension lifecycle. With live sources wired, the
 /// per-run factory installs a third-party package's hooks only while the
 /// package is in the active registry: activation (publish) registers them at

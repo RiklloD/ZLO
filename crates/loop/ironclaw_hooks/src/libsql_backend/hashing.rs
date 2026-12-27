@@ -11,7 +11,7 @@
 //! [`Digest`]: crate::predicate_hash::Digest
 
 use crate::predicate_hash;
-use crate::predicate_state::{InvocationKey, ValueKey, window_cutoff};
+use crate::predicate_state::{InvocationKey, PredicateBackendError, ValueKey, window_cutoff};
 use chrono::{DateTime, Utc};
 
 /// `scope_hash` for a tenant — the trust boundary and per-tenant LRU-quota
@@ -41,11 +41,13 @@ pub(crate) fn to_epoch_millis(now: DateTime<Utc>) -> i64 {
 /// behaviour is byte-for-byte identical to the in-memory backend (and any other
 /// durable backend), then projects the resulting wall-clock instant onto the
 /// epoch-millis grain the columns store. We do NOT reimplement the
-/// `Duration → cutoff` math here: an independent `saturating_sub` shortcut
-/// diverges on a pathological oversized window (it would trim nothing, while
-/// the canonical rule trims to `now`). The trim comparison remains
+/// `Duration → cutoff` math here: the canonical rule refuses a window it cannot
+/// enforce, and that error passes through unchanged. The trim comparison remains
 /// `occurred_at < cutoff` (strictly older), so an entry exactly at the cutoff
 /// is retained — the `< cutoff, not <=` contract.
-pub(crate) fn window_cutoff_millis(now: DateTime<Utc>, window: std::time::Duration) -> i64 {
-    window_cutoff(now, window).timestamp_millis()
+pub(crate) fn window_cutoff_millis(
+    now: DateTime<Utc>,
+    window: std::time::Duration,
+) -> Result<i64, PredicateBackendError> {
+    window_cutoff(now, window).map(|cutoff| cutoff.timestamp_millis())
 }

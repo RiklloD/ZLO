@@ -11,8 +11,9 @@
 //!   result and emits an audit record.
 //!
 //! In both cases, the hook's slot in the registry is **poisoned for the rest
-//! of the current turn run**. A flapping hook does not silently downgrade to
-//! permissive behavior on the next iteration.
+//! of the current turn run**: its body is not invoked again. A poisoned gate
+//! keeps denying every invocation its scope covers, so a failed hook does not
+//! silently downgrade to permissive behavior on the next iteration.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,8 +40,9 @@ pub enum FailureCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureDisposition {
     /// Treat the hook as if it had produced the most restrictive decision it
-    /// can mint. For `Gate`, this is `Deny`. For `Mutator`, this is "no patch
-    /// applied." Hook slot poisoned for the rest of the run.
+    /// can mint. For `Gate`, this is `Deny`, for this invocation and for every
+    /// later one in its scope. For `Mutator`, this is "no patch applied." Hook
+    /// slot poisoned for the rest of the run.
     FailClosed,
     /// Drop the result, emit an audit record. Continue execution. Hook slot
     /// poisoned for the rest of the run.

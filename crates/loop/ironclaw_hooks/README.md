@@ -65,7 +65,8 @@ composition and `ironclaw_loop_host`'s kernel-facing base.
   handle.
 - Gate and mutator decisions **fail closed**; observer and effect decisions
   **fail isolated** with redacted audit; a protocol-violating hook is barred
-  (slot-poisoned) for the rest of the run — and the dispatcher is minted fresh
+  (slot-poisoned) for the rest of the run, and a barred gate keeps denying the
+  capabilities its scope covers; the dispatcher is minted fresh
   per host build, so poison does not leak across runs
   (`tests/integration/hooks.rs::poisoned_hook_slot_does_not_leak_into_the_next_run`).
 - Trust class is fixed by source; a manifest `[[hooks]]` section can describe
