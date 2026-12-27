@@ -33,26 +33,6 @@ impl NearAiMcpBootstrapConfig {
         Ok(Self { base_url, api_key })
     }
 
-    pub fn from_optional_parts(
-        base_url: Option<impl Into<String>>,
-        api_key: Option<SecretString>,
-    ) -> Result<Option<Self>, NearAiMcpBootstrapConfigError> {
-        let base_url = base_url
-            .map(Into::into)
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
-        let api_key = api_key.filter(|value| !value.expose_secret().trim().is_empty());
-        match (base_url, api_key) {
-            (Some(base_url), Some(api_key)) => Self::new(base_url, api_key).map(Some),
-            (None, None) => Ok(None),
-            (None, Some(api_key)) => Ok(Some(Self {
-                base_url: DEFAULT_NEARAI_MCP_BASE_URL.to_string(),
-                api_key,
-            })),
-            (Some(_), None) => Err(NearAiMcpBootstrapConfigError::MissingApiKey),
-        }
-    }
-
     pub fn endpoint(&self) -> Result<NearAiMcpEndpoint, String> {
         nearai_mcp_endpoint_from_base(Some(&self.base_url))
     }
@@ -62,8 +42,6 @@ impl NearAiMcpBootstrapConfig {
 pub enum NearAiMcpBootstrapConfigError {
     #[error("NEARAI_API_KEY is required when NEARAI_BASE_URL is set")]
     MissingApiKey,
-    #[error("NEAR AI session token could not be read: {reason}")]
-    SessionTokenRead { reason: String },
 }
 
 pub fn nearai_mcp_endpoint_from_env() -> Result<NearAiMcpEndpoint, String> {

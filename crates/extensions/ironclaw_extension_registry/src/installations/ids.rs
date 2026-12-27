@@ -304,7 +304,14 @@ mod tests {
             channel
         );
 
-        for invalid in ["", "Slack", "slack/connection", "-slack", "slack-"] {
+        for invalid in [
+            "",
+            "Slack",
+            "slack/connection",
+            "slack personal",
+            "-slack",
+            "slack-",
+        ] {
             let wire = serde_json::to_string(invalid).expect("serialize invalid cleanup id");
             assert!(
                 serde_json::from_str::<ExtensionRemovalCleanupAdapterId>(&wire).is_err(),

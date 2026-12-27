@@ -120,26 +120,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn cleanup_ids_reject_empty_or_untrusted_syntax() {
-        assert!(ExtensionRemovalCleanupAdapterId::new("").is_err());
-        assert!(ExtensionRemovalCleanupAdapterId::new("slack personal").is_err());
-        assert!(ExtensionRemovalChannelId::new("Slack/../../secret").is_err());
-
-        assert_eq!(
-            ExtensionRemovalCleanupAdapterId::new("slack.personal_connection")
-                .expect("valid cleanup adapter id")
-                .as_str(),
-            "slack.personal_connection"
-        );
-        assert_eq!(
-            ExtensionRemovalChannelId::new("slack")
-                .expect("valid channel id")
-                .as_str(),
-            "slack"
-        );
-    }
-
     #[derive(Clone)]
     struct RecordingAdapter {
         id: ExtensionRemovalCleanupAdapterId,

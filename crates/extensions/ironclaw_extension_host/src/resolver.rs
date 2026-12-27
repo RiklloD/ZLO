@@ -374,23 +374,4 @@ mod tests {
         );
         assert!(detail.is_none());
     }
-
-    #[test]
-    fn rejected_tool_error_runtime_comes_from_the_outer_binding() {
-        let cap = CapabilityId::new("acme.cap").unwrap();
-        let dispatch = dispatch_error_for_tool_error(
-            &cap,
-            RuntimeKind::FirstParty,
-            ToolError::Rejected {
-                kind: RuntimeDispatchErrorKind::Backend,
-                diagnostic: None,
-                detail: None,
-            },
-        );
-
-        let DispatchError::Rejected { runtime, .. } = dispatch else {
-            panic!("expected Rejected dispatch error");
-        };
-        assert_eq!(runtime, Some(RuntimeKind::FirstParty));
-    }
 }

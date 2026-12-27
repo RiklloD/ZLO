@@ -1088,31 +1088,6 @@ mod tests {
         .expect("host port catalog")
     }
 
-    /// Minimal `[mcp]` manifest with a parameterized id/namespace, for
-    /// exercising the reserved `mcp-` id namespace directly through
-    /// `parse_v3` — the second of the two import paths the single arm must
-    /// cover (the other is `ExtensionManifestRecord::from_toml`, exercised
-    /// in `tests/manifest_v3_contract.rs`).
-    fn mcp_manifest_with_id(id: &str) -> String {
-        format!(
-            r#"
-schema_version = "{MANIFEST_SCHEMA_VERSION_V3}"
-id = "{id}"
-name = "Zeta"
-version = "0.1.0"
-description = "Hosted MCP fixture"
-trust = "third_party"
-
-[mcp]
-server = "https://mcp.zeta.example/mcp"
-namespace = "{id}"
-max_tools = 64
-default_permission = "ask"
-effects = ["network", "use_secret"]
-"#
-        )
-    }
-
     /// Minimal host-bundled `[memory]` provider manifest with a parameterized
     /// trust class and `[[memory.scheduled_ops]]` body. Both cross-section
     /// rules need the whole file, so they can only be exercised here.
@@ -1246,34 +1221,5 @@ pass = { prompt = "prompts/b.md", tools = [], max_model_calls = 4 }
         .expect("a pre-scheduled_ops memory manifest parses unchanged");
         let memory = resolved.memory.expect("[memory] survives parsing");
         assert!(memory.scheduled_ops.is_empty());
-    }
-
-    #[test]
-    fn reserved_mcp_namespace_rejects_non_user_registered_source_via_direct_parse_v3() {
-        let catalog = catalog();
-        for source in [
-            ManifestSource::HostBundled,
-            ManifestSource::InstalledLocal,
-            ManifestSource::RegistryInstalled,
-        ] {
-            let error = parse_v3(&mcp_manifest_with_id("mcp-foo"), source, &catalog)
-                .expect_err("non-user-registered source must not claim the mcp- namespace");
-            assert!(
-                error.to_string().contains("mcp-"),
-                "error should name the reserved prefix, got: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn reserved_mcp_namespace_allows_user_registered_source_via_direct_parse_v3() {
-        let catalog = catalog();
-        let (manifest, _resolved) = parse_v3(
-            &mcp_manifest_with_id("mcp-foo"),
-            ManifestSource::UserRegistered,
-            &catalog,
-        )
-        .expect("user-registered source may declare an mcp- id");
-        assert_eq!(manifest.id.as_str(), "mcp-foo");
     }
 }

@@ -28,18 +28,3 @@ pub(super) fn optional_usize(
         })
         .transpose()
 }
-
-pub(super) fn optional_usize_allow_zero(
-    input: &Value,
-    field: &str,
-) -> Result<Option<usize>, CodingCapabilityError> {
-    input
-        .get(field)
-        .map(|value| {
-            value
-                .as_u64()
-                .and_then(|value| usize::try_from(value).ok())
-                .ok_or_else(input_error)
-        })
-        .transpose()
-}

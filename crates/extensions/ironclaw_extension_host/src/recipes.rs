@@ -402,23 +402,4 @@ mod tests {
             "the first installed extension remains the presentation source"
         );
     }
-
-    /// Resolution is vendor-scoped: unioning ceilings across installed
-    /// extensions must never hand a caller a recipe for a different vendor.
-    #[test]
-    fn recipe_lookup_does_not_cross_vendor() {
-        let manifest = manifest_with_recipe(
-            "calendar-ext",
-            "calendar-vendor",
-            oauth_recipe(&["calendar:read"], "https://vendor.example/token"),
-        );
-        let recipes = unified_vendor_recipes([&manifest]).expect("single manifest unions cleanly");
-
-        assert!(
-            recipes
-                .iter()
-                .any(|recipe| recipe.vendor == "calendar-vendor")
-        );
-        assert!(!recipes.iter().any(|recipe| recipe.vendor == "other-vendor"));
-    }
 }

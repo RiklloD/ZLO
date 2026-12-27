@@ -1,5 +1,3 @@
-//! Reborn first-party port of the v1 glob coding tool.
-
 use glob::Pattern;
 use ironclaw_filesystem::{DirEntry, FileType, FilesystemOperation};
 use serde_json::{Value, json};

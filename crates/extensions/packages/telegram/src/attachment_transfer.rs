@@ -15,7 +15,9 @@ use ironclaw_host_api::{
 };
 
 use crate::TELEGRAM_API_HOST;
-use crate::channel::{TELEGRAM_BOT_TOKEN_HANDLE, TELEGRAM_TOKEN_PLACEHOLDER, TelegramCallOutcome};
+use crate::channel::{
+    TELEGRAM_BOT_TOKEN_HANDLE, TELEGRAM_TOKEN_PLACEHOLDER, TelegramCallOutcome, bot_api_request,
+};
 
 /// Pure normalization result retained inside the Telegram package until the
 /// channel adapter completes the Bot API file-handle exchange.
@@ -299,17 +301,6 @@ fn provider_filename(file_path: &str) -> Option<String> {
         .next()
         .filter(|filename| !filename.is_empty())
         .map(str::to_string)
-}
-
-fn bot_api_request(method: &str, body: serde_json::Value) -> RestrictedEgressRequest {
-    RestrictedEgressRequest {
-        method: NetworkMethod::Post,
-        url: format!("https://{TELEGRAM_API_HOST}/bot{{{TELEGRAM_TOKEN_PLACEHOLDER}}}/{method}"),
-        headers: vec![("content-type".to_string(), "application/json".to_string())],
-        body: Some(body.to_string().into_bytes()),
-        credential: bot_token_handle(),
-        body_credentials: Vec::new(),
-    }
 }
 
 fn document_request(

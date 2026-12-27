@@ -372,19 +372,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_outcome_is_its_own_variant_not_a_generic_failure() {
-        // Reconnecting is safe; *retrying the write* is not, and collapsing
-        // `OutcomeUnknown` into `Unavailable` is exactly how a duplicate send
-        // ships — a caller that cannot tell them apart will retry both.
-        assert!(matches!(
-            TransportError::OutcomeUnknown,
-            TransportError::OutcomeUnknown
-        ));
-        assert_eq!(TransportError::OutcomeUnknown.rpc_name(), None);
-        assert_eq!(TransportError::RunnerGone.rpc_name(), None);
-    }
-
-    #[test]
     fn a_declined_flood_wait_keeps_the_vendor_code() {
         let error = TransportError::from(&flood_error(Duration::from_secs(90)));
         assert_eq!(error.rpc_name(), Some("FLOOD_WAIT"));

@@ -44,7 +44,7 @@ impl RebornRuntime {
     pub fn extension_installation_store_for_test(
         &self,
     ) -> Option<Arc<dyn ironclaw_extension_registry::ExtensionInstallationStorePort>> {
-        Some(self.extension_management.installation_store_for_test())
+        Some(self.extension_management.installation_store_handle())
     }
 
     /// Test-only caller for the production lifecycle install path used by the

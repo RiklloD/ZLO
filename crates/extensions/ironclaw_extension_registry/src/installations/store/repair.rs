@@ -350,8 +350,6 @@ pub(super) struct PreparationLeaseToken {
     pub(super) expected_manifest_ref: ExtensionManifestRef,
     /// The persisted identity the release matches on.
     pub(super) lease_id: uuid::Uuid,
-    /// When the lease was taken; diagnostics only, never identity.
-    pub(super) taken_at: DateTime<Utc>,
 }
 
 /// Retry delays for the in-process lease repair (five attempts, ~1.5 s total).

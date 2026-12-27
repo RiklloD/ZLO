@@ -199,11 +199,7 @@ pub use generic_host::{
 };
 pub use host_api_contracts::product_extension_host_api_contract_registry;
 // Exported for `ironclaw_extension_manager`'s two post-install classifiers.
-// The predicate deliberately lives beside the producer that emits the reason
-// strings (see `hosted_mcp_manifest`); the WS2.4 split moved both of its
-// consumers into the manager crate, so the single source of truth is reached
-// across the crate boundary rather than duplicated back into two inline string
-// comparisons — the exact drift shape the predicate was extracted to close.
+// The predicate deliberately lives beside the producer of the reason strings.
 pub use hosted_mcp_manifest::hosted_mcp_discovery_left_the_install_usable;
 pub use hosted_mcp_preparation::HostedMcpPreparationDependencies;
 pub use inbound_batches::FilesystemInboundBatchStore;
@@ -253,10 +249,7 @@ pub use nearai_mcp::{
 pub use product_lifecycle::{
     ExtensionCredentialCleanup, ExtensionLifecycleManager, ExtensionLifecycleManagerDependencies,
 };
-pub use provider_instance_readiness::{
-    ProviderInstanceReadiness, ProviderInstanceReadinessInput, ProviderInstanceReadinessPort,
-    StaticProviderInstanceReadiness, provider_instance_readiness_map,
-};
+pub use provider_instance_readiness::{ProviderInstanceReadiness, ProviderInstanceReadinessPort};
 pub use recipes::{
     InstalledManifestAuthRecipeResolver, VendorRecipeConflict, unified_vendor_recipes,
 };

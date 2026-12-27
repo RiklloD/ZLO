@@ -35,10 +35,10 @@ struct Harness {
 }
 
 async fn harness_with(bindings: ExtensionBindings, _channel: Arc<FakeChannelAdapter>) -> Harness {
-    harness_full(bindings, false).await
+    harness_full(bindings).await
 }
 
-async fn harness_full(bindings: ExtensionBindings, fail_load: bool) -> Harness {
+async fn harness_full(bindings: ExtensionBindings) -> Harness {
     let store = Arc::new(RehydratedInstallationRecordStore::default());
     let load_calls = Arc::new(AtomicUsize::new(0));
     let deps = ExtensionHostDeps {
@@ -46,7 +46,6 @@ async fn harness_full(bindings: ExtensionBindings, fail_load: bool) -> Harness {
         loader: Arc::new(FakeLoader {
             bindings,
             load_calls: Arc::clone(&load_calls),
-            fail_load,
         }),
         drain: Arc::new(RecordingDrain::default()) as Arc<_>,
         egress: Arc::new(FakeEgressFactory),
@@ -129,7 +128,6 @@ async fn harness_with_egress_and_deadline(
         loader: Arc::new(FakeLoader {
             bindings,
             load_calls: Arc::clone(&load_calls),
-            fail_load: false,
         }),
         drain: Arc::new(RecordingDrain::default()) as Arc<_>,
         egress,
@@ -1130,7 +1128,6 @@ async fn extension_capabilities_colliding_with_host_bridges_fail_activation() {
         loader: Arc::new(FakeLoader {
             bindings: tool_and_channel_bindings(channel),
             load_calls: Arc::new(AtomicUsize::new(0)),
-            fail_load: false,
         }),
         drain: Arc::new(RecordingDrain::default()),
         egress: Arc::new(FakeEgressFactory),

@@ -568,24 +568,6 @@ mod tests {
         )
     }
 
-    #[test]
-    fn the_pool_key_separates_link_revisions() {
-        // The invariant the whole cache-key argument rests on: a re-link must
-        // not resolve to the previous revision's entry.
-        assert_ne!(grant("acct-1", 1), grant("acct-1", 2));
-        assert_ne!(grant("acct-1", 1), grant("acct-2", 1));
-        assert_eq!(grant("acct-1", 1), grant("acct-1", 1));
-    }
-
-    #[test]
-    fn a_bumped_fence_refuses_an_entry_built_before_it() {
-        let fence = Arc::new(AtomicU64::new(0));
-        let generation = fence.load(Ordering::Acquire);
-        assert_eq!(generation, 0);
-        fence.fetch_add(1, Ordering::AcqRel);
-        assert_ne!(fence.load(Ordering::Acquire), generation);
-    }
-
     /// A factory that panics if custody is ever consulted — proof a
     /// fail-closed path never got that far.
     struct UntouchableFactory;

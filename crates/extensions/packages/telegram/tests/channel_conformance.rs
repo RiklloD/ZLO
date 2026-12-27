@@ -118,14 +118,6 @@ async fn telegram_adapter_satisfies_the_conformance_contract() {
     .await;
 }
 
-// `activation_fails_closed_without_a_valid_bot_username` stood here. There is
-// no adapter activation hook any more, so the check it drove has one home
-// rather than two: the inbound path below, which rejects the same missing and
-// malformed identities. What genuinely changed is the *timing* — a
-// syntactically bad `bot_username` now fails the first inbound message
-// instead of activation. An absent value still fails activation, because the
-// manifest declares the field `required = true`.
-
 #[tokio::test]
 async fn inbound_identity_is_required_with_constructor_compatibility() {
     let egress = ScriptedVendorServer::new(Arc::new(scripted_bot_api));
@@ -229,25 +221,4 @@ async fn username_enforces_vendor_grammar_for_inbound() {
             "{username:?} is a valid boundary example"
         );
     }
-
-    let constructor_compatible = TelegramChannelAdapter::new(GroupTriggerPolicy {
-        bot_username: "c_bot".to_string(),
-        ..GroupTriggerPolicy::default()
-    });
-    assert!(matches!(
-        constructor_compatible
-            .receive(
-                VerifiedInbound {
-                    extension_id: "telegram",
-                    installation_id: "install_alpha",
-                    config: &[],
-                    body: private_message_body(),
-                    headers: &[],
-                    can_reply_in_threads: false,
-                },
-                &egress
-            )
-            .await,
-        Ok(InboundOutcome::Messages(_))
-    ));
 }

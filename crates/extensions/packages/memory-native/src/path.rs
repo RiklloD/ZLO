@@ -1,9 +1,7 @@
 //! Memory path grammar, scope, and validation.
 //!
-//! The public scope/path value types and segment/relative-path validators moved
-//! to `ironclaw_memory` and are re-exported below. The repository-facing
-//! virtual-path parser and the sanitized backend-error helpers stay here because
-//! they depend on `ironclaw_filesystem`.
+//! The sanitized backend-error helpers live here because they depend on
+//! `ironclaw_filesystem`.
 
 use std::sync::OnceLock;
 

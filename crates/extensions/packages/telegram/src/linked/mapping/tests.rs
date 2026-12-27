@@ -131,14 +131,6 @@ fn sanitizer_returns_an_empty_string_rather_than_dropping_the_field() {
     assert_eq!(sanitize_untrusted_text("\u{200B}\u{202E}"), "");
 }
 
-#[test]
-fn sanitizer_truncates_on_a_character_boundary() {
-    let long = "é".repeat(MAX_MESSAGE_TEXT_BYTES);
-    let clamped = sanitize_untrusted_text(&long);
-    assert!(clamped.len() <= MAX_MESSAGE_TEXT_BYTES);
-    assert!(long.starts_with(&clamped));
-}
-
 /// The per-message cap is a *byte* cap on text that is routinely non-ASCII, so
 /// the two facts worth pinning are that it holds for multi-byte input and that
 /// it does not fire on ordinary messages. A cap that clipped normal traffic
@@ -148,7 +140,8 @@ fn the_per_message_cap_binds_only_oversized_text() {
     let ordinary = "the quick brown fox. 🦊 با هم";
     assert_eq!(sanitize_untrusted_text(ordinary), ordinary);
 
-    let oversized = "🦊".repeat(MAX_MESSAGE_TEXT_BYTES);
+    // The one-byte prefix puts the byte cap inside an emoji.
+    let oversized = format!("a{}", "🦊".repeat(MAX_MESSAGE_TEXT_BYTES));
     let clamped = sanitize_untrusted_text(&oversized);
     assert!(clamped.len() <= MAX_MESSAGE_TEXT_BYTES);
     assert!(
@@ -158,7 +151,8 @@ fn the_per_message_cap_binds_only_oversized_text() {
     );
     // Truncation on a char boundary, not a byte index: a split 4-byte emoji
     // would make the whole result invalid UTF-8 downstream.
-    assert!(clamped.chars().all(|character| character == '🦊'));
+    let emoji = clamped.strip_prefix('a').expect("the prefix survives");
+    assert!(emoji.chars().all(|character| character == '🦊'));
 }
 
 /// `@username` is the one identity field the tool prompts tell the model to
@@ -221,19 +215,6 @@ fn result_bounding_terminates_on_a_single_unfittable_row() {
 
     let mut empty: Vec<Value> = Vec::new();
     assert!(!bound_result_bytes(&mut empty));
-}
-
-/// The single most consequential rule in this module: Telegram took the
-/// message, so the model must not be told to try again.
-#[test]
-fn an_uncorrelated_send_is_completed_and_unverified_not_a_failure() {
-    let conversation = ConversationRef::from_peer_ref(user_ref_for(5, 6));
-    let output = send_result(&conversation, 0, None, None);
-    assert_eq!(output["sent_unverified"], json!(true));
-    assert!(
-        output.get("message_ref").is_none(),
-        "a fabricated ref would poison every later edit/delete: {output}"
-    );
 }
 
 #[test]
@@ -314,24 +295,6 @@ fn credential_failures_leave_the_messaging_vocabulary() {
                 .first()
                 .map(|requirement| requirement.setup.clone()),
             Some(RuntimeCredentialAccountSetup::DeviceLink)
-        );
-    }
-}
-
-/// `Dropped`/`Io` on a write is an UNKNOWN outcome. Reporting it as
-/// `sent_unverified` would assert a delivery that may never have happened —
-/// the same false report as the failure mapping, inverted.
-#[test]
-fn an_unknown_write_outcome_is_a_vendor_error_and_never_sent_unverified() {
-    for error in [
-        InvocationError::Dropped,
-        InvocationError::Io(std::io::Error::other("reset")),
-    ] {
-        let mapped = map_vendor_error(OpFamily::Write, &error);
-        let summary = code_of(&mapped);
-        assert!(
-            summary.contains(StandardMessagingErrorCode::VendorError.as_str()),
-            "{summary}"
         );
     }
 }

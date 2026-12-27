@@ -37,7 +37,7 @@ impl ExtensionRegistry {
         &self,
         package: &ExtensionPackage,
     ) -> Result<(), ExtensionError> {
-        validate_package_consistency(package)?;
+        package.validate_consistency()?;
 
         if self.packages.contains_key(&package.id) {
             return Err(ExtensionError::DuplicateExtension {
@@ -52,7 +52,7 @@ impl ExtensionRegistry {
         &self,
         package: &ExtensionPackage,
     ) -> Result<(), ExtensionError> {
-        validate_package_consistency(package)?;
+        package.validate_consistency()?;
         self.existing_package(&package.id)?;
         self.validate_capabilities_available(package, Some(&package.id))
     }
@@ -281,24 +281,12 @@ impl SharedExtensionRegistry {
         self.version.fetch_add(1, Ordering::AcqRel);
         Ok(result)
     }
-
-    pub fn replace(&self, registry: ExtensionRegistry) {
-        let mut guard = self.inner.write();
-        *guard = Arc::new(registry);
-        self.version.fetch_add(1, Ordering::AcqRel);
-    }
 }
 
 impl Default for SharedExtensionRegistry {
     fn default() -> Self {
         Self::new(ExtensionRegistry::default())
     }
-}
-
-pub(crate) fn validate_package_consistency(
-    package: &ExtensionPackage,
-) -> Result<(), ExtensionError> {
-    package.validate_consistency()
 }
 
 #[cfg(test)]
@@ -372,24 +360,6 @@ mod tests {
             registry
                 .snapshot()
                 .get_extension(&extension_id("alpha"))
-                .is_none()
-        );
-
-        let mut replacement = ExtensionRegistry::new();
-        replacement
-            .insert(test_package("gamma", &["read"]))
-            .expect("replacement insert");
-        registry.replace(replacement);
-        assert!(
-            registry
-                .snapshot()
-                .get_extension(&extension_id("gamma"))
-                .is_some()
-        );
-        assert!(
-            registry
-                .snapshot()
-                .get_extension(&extension_id("beta"))
                 .is_none()
         );
     }

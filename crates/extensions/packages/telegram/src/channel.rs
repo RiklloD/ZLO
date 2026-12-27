@@ -5,16 +5,6 @@
 //! — runs in the host's generic verifier; this adapter never sees the
 //! secret).
 //!
-//! **Vendor-side webhook wiring is not here any more.** `setWebhook` /
-//! `deleteWebhook` were the only `activate`/`cleanup` implementations in the
-//! workspace, and every input they needed was already host-known: the host
-//! owns the webhook route, so it owns the URL. They are now the manifest's
-//! `[channel.ingress.registration]` / `[channel.ingress.deregistration]`
-//! recipes, run by the generic host executor through the same restricted
-//! egress with the same host-side credential injection. Two method bodies
-//! became zero lines, and a manifest field can no longer drift from an
-//! implementation because there is no implementation.
-//!
 //! The reply half — the `message`-cadence `ReplySink` that materializes a
 //! run's terminal document through the same send path `deliver` uses — lives
 //! in `crate::reply`.
@@ -631,7 +621,7 @@ fn telegram_text_chunks(text: &str) -> Vec<String> {
 /// A Bot API request against the declared vendor host, naming the bot-token
 /// credential handle for host-side injection. Token bytes never enter
 /// adapter scope.
-fn bot_api_request(method: &str, body: serde_json::Value) -> RestrictedEgressRequest {
+pub(crate) fn bot_api_request(method: &str, body: serde_json::Value) -> RestrictedEgressRequest {
     RestrictedEgressRequest {
         method: NetworkMethod::Post,
         url: format!("https://{TELEGRAM_API_HOST}/bot{{{TELEGRAM_TOKEN_PLACEHOLDER}}}/{method}"),

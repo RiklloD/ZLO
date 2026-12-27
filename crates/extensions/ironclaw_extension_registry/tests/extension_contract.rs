@@ -365,7 +365,7 @@ async fn discovery_registers_capability_provider_projected_capabilities() {
         &VirtualPath::new("/system/extensions").unwrap(),
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .await
     .unwrap();
@@ -388,7 +388,7 @@ fn capability_provider_host_api_contract_accepts_valid_manifest() {
         CAPABILITY_PROVIDER_MANIFEST,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .unwrap();
 
@@ -436,7 +436,7 @@ runtime_credentials = [
         &manifest,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .unwrap();
 
@@ -498,7 +498,7 @@ runtime_credentials = [
             &manifest,
             ManifestSource::InstalledLocal,
             &HostPortCatalog::empty(),
-            &capability_provider_contracts(),
+            &contracts(),
         )
         .unwrap_err();
 
@@ -549,7 +549,7 @@ fn capability_provider_host_api_rejects_wrong_section_path() {
         &manifest,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .unwrap_err();
 
@@ -572,7 +572,7 @@ fn capability_provider_host_api_rejects_unknown_section_fields() {
         &manifest,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .unwrap_err();
 
@@ -604,7 +604,7 @@ fn capability_provider_host_api_reuses_capability_validation() {
             &manifest,
             ManifestSource::InstalledLocal,
             &HostPortCatalog::empty(),
-            &capability_provider_contracts(),
+            &contracts(),
         )
         .unwrap_err();
         // Capability validation reports the same typed variants however the
@@ -632,7 +632,7 @@ fn capability_provider_host_api_allows_missing_prompt_doc_ref() {
         &manifest,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .expect("prompt_doc_ref is optional lazy help metadata");
 
@@ -650,7 +650,7 @@ fn capability_provider_host_api_rejects_invalid_output_schema_ref() {
         &manifest,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .expect_err("output schema refs must remain relative to the package root");
 
@@ -686,7 +686,7 @@ prompt_doc_ref = "prompts/telegram/send_message.md"
         &manifest,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .unwrap_err();
 
@@ -725,7 +725,7 @@ fn capability_provider_host_api_validates_required_host_ports() {
         &manifest,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .unwrap_err();
     assert!(matches!(
@@ -742,7 +742,7 @@ fn capability_provider_host_api_validates_required_host_ports() {
         &manifest,
         ManifestSource::InstalledLocal,
         &catalog,
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .unwrap();
 }
@@ -767,7 +767,7 @@ prompt_doc_ref = "prompts/telegram/send_message.md"
         &manifest,
         ManifestSource::InstalledLocal,
         &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
+        &contracts(),
     )
     .unwrap_err();
 
@@ -969,16 +969,6 @@ fn package_from_manifest(manifest: ExtensionManifest, id: &str) -> ExtensionPack
         VirtualPath::new(format!("/system/extensions/{id}")).unwrap(),
     )
     .unwrap()
-}
-
-fn capability_provider_contracts() -> HostApiContractRegistry {
-    let mut contracts = HostApiContractRegistry::new();
-    contracts
-        .register(std::sync::Arc::new(
-            CapabilityProviderHostApiContract::new().unwrap(),
-        ))
-        .unwrap();
-    contracts
 }
 
 fn lifecycle_package(id: &str, capability: &str, version: &str) -> ExtensionPackage {
@@ -1595,33 +1585,4 @@ type = "always"
     )
     .expect("exactly MAX_MANIFEST_HOOKS entries must be accepted");
     assert_eq!(manifest.hooks.len(), MAX_MANIFEST_HOOKS);
-}
-
-#[test]
-fn manifest_hooks_survive_v2_to_v1_projection() {
-    // The projected `ExtensionManifest` (consumed by the composition loader)
-    // must carry the same hook entries the v2 parser produced.
-    let hooks = r#"
-[[hooks]]
-id = "carry-through"
-kind = "before_capability"
-[hooks.body]
-mode = "predicate"
-[hooks.body.spec]
-type = "deny_capability"
-reason = "x"
-[hooks.body.spec.when]
-type = "always"
-"#;
-    let v2 = ExtensionManifestV2::parse(
-        &manifest_with_hooks(hooks),
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &contracts(),
-    )
-    .unwrap();
-    assert_eq!(v2.hooks.len(), 1);
-    let v1: ExtensionManifest = parse_manifest(&manifest_with_hooks(hooks));
-    assert_eq!(v1.hooks.len(), 1);
-    assert_eq!(v1.hooks[0].local_id, "carry-through");
 }

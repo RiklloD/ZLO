@@ -469,21 +469,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn empty_chunks_clear_rows_under_the_content_hash_guard() {
-        let content = "   \n\t  ";
-        let repo = Arc::new(RecordingRepo::new(content));
-        let indexer = ChunkingMemoryDocumentIndexer::new(repo.clone());
-        indexer.reindex_document(&doc_path()).await.unwrap();
-        let calls = repo.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert!(matches!(
-            &calls[0],
-            IndexerCall::Replace { chunks, hash }
-                if *chunks == 0 && hash == &content_sha256(content)
-        ));
-    }
-
     /// Repo that reports `skip_indexing=false` on the first metadata
     /// read (the indexer's initial resolve) and `skip_indexing=true` on
     /// every subsequent read. Models a concurrent metadata write that

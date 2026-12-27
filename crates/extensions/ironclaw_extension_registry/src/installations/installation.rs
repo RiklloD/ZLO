@@ -343,8 +343,8 @@ mod tests {
 
     #[test]
     fn fresh_pending_installations_have_distinct_opaque_incarnations() {
-        let first = pending_installation("fixture", Some("hash-1"));
-        let second = pending_installation("fixture", Some("hash-1"));
+        let first = installation("fixture", Some("hash-1"));
+        let second = installation("fixture", Some("hash-1"));
         assert_ne!(first.incarnation_id(), second.incarnation_id());
     }
 

@@ -35,13 +35,6 @@ use ironclaw_memory::{
 };
 use serde_json::{Map, Value, json};
 
-// The host-facing operation shapes and the `MemoryService` trait are owned by
-// `ironclaw_memory`; consumers import them from there. The imports above are
-// private to this module — #6943 deleted the re-export shim that used to
-// republish them under `ironclaw_memory_native::` — and this module exports
-// only `NativeMemoryService`, the native adapter implemented below, plus this
-// package's own memory-guidance asset.
-
 /// The `[memory].guidance_doc` ref this package's manifest declares, paired
 /// with the text it names.
 ///
@@ -1151,12 +1144,7 @@ fn build_native_backend(
         .with_capabilities(
             MemoryBackendCapabilities::default()
                 .set_file_documents(true)
-                .set_metadata(true)
-                .set_versioning(true)
-                .set_prompt_write_safety(true)
-                .set_full_text_search(true)
-                .set_delete(true)
-                .set_transactions(true),
+                .set_full_text_search(true),
         );
     if let Some(prompt_write_safety_event_sink) = prompt_write_safety_event_sink {
         backend = backend.with_prompt_write_safety_event_sink(prompt_write_safety_event_sink);

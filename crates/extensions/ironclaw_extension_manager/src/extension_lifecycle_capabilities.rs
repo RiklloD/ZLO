@@ -1064,10 +1064,8 @@ mod tests {
     async fn test_services(
         _owner_id: &str,
         network_http_egress: Option<Arc<dyn ironclaw_network::NetworkHttpEgress>>,
-        google_oauth_configured: bool,
     ) -> ExtensionLifecycleTestServices {
-        build_lifecycle_test_services(TEST_OWNER_ID, network_http_egress, google_oauth_configured)
-            .await
+        build_lifecycle_test_services(TEST_OWNER_ID, network_http_egress).await
     }
 
     fn slack_activation_response() -> LifecycleProductResponse {
@@ -1354,7 +1352,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_agent_surface_exposes_extension_lifecycle_tools() {
-        let services = test_services("extension-tools-surface-owner", None, false).await;
+        let services = test_services("extension-tools-surface-owner", None).await;
         let runtime = services.host_runtime.as_ref();
 
         let surface = runtime
@@ -1460,7 +1458,7 @@ mod tests {
 
     #[tokio::test]
     async fn model_visible_extension_search_hides_oauth_and_keeps_generated_code_connection() {
-        let services = test_services("extension-search-model-output-owner", None, false).await;
+        let services = test_services("extension-search-model-output-owner", None).await;
 
         let search = invoke_json(
             &services,
@@ -1610,7 +1608,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_extension_lifecycle_tools_manage_visible_extension_surface() {
-        let services = test_services("extension-tools-owner", None, false).await;
+        let services = test_services("extension-tools-owner", None).await;
         let runtime = services.host_runtime.as_ref();
         let extension_management = services.extension_management.clone();
         let absent_remove = invoke_json(
@@ -1708,7 +1706,6 @@ mod tests {
         let services = test_services(
             "extension-tools-register-hosted-mcp-owner",
             Some(network.clone()),
-            false,
         )
         .await;
         let context = execution_context([EXTENSION_REGISTER_HOSTED_MCP_CAPABILITY_ID]);
@@ -1836,7 +1833,6 @@ mod tests {
         let services = test_services(
             "extension-tools-toolless-hosted-mcp-owner",
             Some(network.clone()),
-            false,
         )
         .await;
         let registered = invoke_json_with_standalone_approval(
@@ -1912,7 +1908,7 @@ mod tests {
         // extension and re-activates on the surviving token — no OAuth re-consent.
         // Removing an extension whose credential provider it exclusively owns must
         // revoke that credential so re-activation raises the auth gate again.
-        let services = test_services("extension-tools-remove-revoke-owner", None, false).await;
+        let services = test_services("extension-tools-remove-revoke-owner", None).await;
 
         install_inactive(&services, "github").await;
         let context = execution_context([EXTENSION_ACTIVATE_CAPABILITY_ID]);
@@ -1957,7 +1953,7 @@ mod tests {
         // still used by another installed extension. Gmail and Google Calendar
         // share the `google` provider; removing Gmail must leave the Google
         // credential intact so Calendar keeps working.
-        let services = test_services("extension-tools-remove-shared-owner", None, true).await;
+        let services = test_services("extension-tools-remove-shared-owner", None).await;
 
         for extension_id in ["gmail", "google-calendar"] {
             install_inactive(&services, extension_id).await;
@@ -2014,7 +2010,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_extension_activate_returns_auth_gate_for_missing_extension_credentials() {
-        let services = test_services("extension-tools-auth-gate-owner", None, false).await;
+        let services = test_services("extension-tools-auth-gate-owner", None).await;
         let extension_management = services.extension_management.clone();
 
         install_inactive(&services, "github").await;
@@ -2063,7 +2059,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_extension_search_distinguishes_configured_from_active() {
-        let services = test_services("extension-tools-active-search-owner", None, false).await;
+        let services = test_services("extension-tools-active-search-owner", None).await;
 
         let available_search = invoke_json(
             &services,
@@ -2201,7 +2197,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_extension_activate_returns_auth_gate_when_account_lacks_required_scope() {
-        let services = test_services("extension-tools-scope-gate-owner", None, true).await;
+        let services = test_services("extension-tools-scope-gate-owner", None).await;
         let extension_management = services.extension_management.clone();
 
         install_inactive(&services, "google-calendar").await;
@@ -2246,7 +2242,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_extension_activate_coalesces_gmail_oauth_scopes_into_one_auth_gate() {
-        let services = test_services("extension-tools-gmail-scope-union-owner", None, true).await;
+        let services = test_services("extension-tools-gmail-scope-union-owner", None).await;
         let extension_management = services.extension_management.clone();
 
         install_inactive(&services, "gmail").await;
@@ -2291,7 +2287,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_extension_activate_maps_corrupt_configured_account_to_backend() {
-        let services = test_services("extension-tools-corrupt-auth-owner", None, false).await;
+        let services = test_services("extension-tools-corrupt-auth-owner", None).await;
         let extension_management = services.extension_management.clone();
 
         install_inactive(&services, "github").await;
@@ -2342,7 +2338,6 @@ mod tests {
         let services = test_services(
             "extension-tools-hosted-mcp-owner",
             Some(discovery_script.clone()),
-            false,
         )
         .await;
         let extension_management = services.extension_management.clone();
@@ -2443,7 +2438,6 @@ mod tests {
         let services = test_services(
             "extension-tools-hosted-mcp-ceiling-owner",
             Some(discovery_script.clone()),
-            false,
         )
         .await;
 
@@ -2519,34 +2513,10 @@ mod tests {
     /// handler end to end for a package with no device-link facet at all
     /// (web-access, zero-config), proving the notice never leaks in for a
     /// package that never declares one.
-    ///
-    /// The positive case (a device-link package's message DOES carry the
-    /// notice on the BARE ACTIVATE arm specifically) IS reachable at this
-    /// same crate tier, direct-invoke and all — see
-    /// `standalone_extension_activate_message_carries_the_device_link_notice_for_a_device_link_package`
-    /// below. Telegram itself cannot drive it (this harness wires no native
-    /// channel adapter, so a real Telegram activation fails binding before
-    /// the notice resolver is ever reached), and
-    /// `EXTENSION_ACTIVATE_CAPABILITY_ID` is deliberately NOT model-visible
-    /// (`standalone_agent_surface_exposes_extension_lifecycle_tools` pins
-    /// `!ids.contains(&EXTENSION_ACTIVATE_CAPABILITY_ID)`), but neither fact
-    /// blocks a direct `invoke_json` call against a SYNTHETIC device-link
-    /// package built by
-    /// `lifecycle_test_support::build_lifecycle_test_services_with_device_link_channel_fixture`:
-    /// `activation_requirement_applies`
-    /// (`ironclaw_extension_host::extension_credential_requirements`) exempts
-    /// a device-link requirement from the pre-activation gate for any package
-    /// that declares a channel, regardless of vendor, and a package with no
-    /// generic host attached reaches `Active` without needing a real bound
-    /// adapter at all (`commit_activation`'s `publish_to_generic_host`
-    /// short-circuits `Ok(())` when `self.generic_host.get()` is `None` —
-    /// the same seam `ironclaw_extension_host::product_lifecycle`'s own
-    /// device-link fixtures already rely on).
     #[tokio::test]
     async fn standalone_extension_activate_message_does_not_carry_the_device_link_notice_for_a_non_device_link_package()
      {
-        let services =
-            test_services("extension-tools-activate-no-device-link-owner", None, false).await;
+        let services = test_services("extension-tools-activate-no-device-link-owner", None).await;
 
         install_inactive(&services, "web-access").await;
         let web_access = invoke_json(
@@ -2610,7 +2580,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_extension_lifecycle_tool_lists_all_and_rejects_malformed_inputs() {
-        let services = test_services("extension-tools-invalid-owner", None, false).await;
+        let services = test_services("extension-tools-invalid-owner", None).await;
         let list_all = invoke_json(
             &services,
             EXTENSION_SEARCH_CAPABILITY_ID,

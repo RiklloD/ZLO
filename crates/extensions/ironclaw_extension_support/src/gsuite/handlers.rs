@@ -79,10 +79,6 @@ pub struct GsuiteExecutor {
     credential_stager: Arc<dyn GsuiteCredentialStager>,
 }
 
-fn gsuite_latency_started_at() -> Option<std::time::Instant> {
-    started_at()
-}
-
 fn trace_gsuite_latency_ok(
     operation: &'static str,
     fields: Option<&FirstPartyToolLatencyFields<'_>>,
@@ -159,7 +155,7 @@ impl GsuiteExecutor {
             request.input,
         );
         let started = Instant::now();
-        let prepare_started_at = gsuite_latency_started_at();
+        let prepare_started_at = started_at();
         let (capability, extension, scopes) = match (|| {
             let (package, capability) = find_gsuite_capability(request.capability_id.as_str())
                 .ok_or_else(|| {
@@ -195,7 +191,7 @@ impl GsuiteExecutor {
                 return Err(error);
             }
         };
-        let resolve_credential_started_at = gsuite_latency_started_at();
+        let resolve_credential_started_at = started_at();
         let credential = match self
             .resolver
             .resolve(request.scope, &extension, &scopes)
@@ -229,7 +225,7 @@ impl GsuiteExecutor {
         };
         // Stage after parsing so a parse failure doesn't leave a staged credential
         // behind in the injection store.
-        let parse_execution_started_at = gsuite_latency_started_at();
+        let parse_execution_started_at = started_at();
         let execution = match capability_execution(capability, request.input) {
             Ok(execution) => {
                 trace_gsuite_latency_ok(
@@ -256,7 +252,7 @@ impl GsuiteExecutor {
                 return Err(error);
             }
         };
-        let stage_credential_started_at = gsuite_latency_started_at();
+        let stage_credential_started_at = started_at();
         if let Err(error) = self.stage_credential(&request, &credential).await {
             trace_gsuite_latency_error(
                 "stage_credential",
@@ -279,7 +275,7 @@ impl GsuiteExecutor {
             0,
         );
 
-        let execute_primary_started_at = gsuite_latency_started_at();
+        let execute_primary_started_at = started_at();
         let (response, network_egress_bytes) = match execution
             .execute(&request, &credential, self.credential_stager.as_ref())
             .await
@@ -308,7 +304,7 @@ impl GsuiteExecutor {
                     network_egress_bytes,
                     0,
                 );
-                let refresh_started_at = gsuite_latency_started_at();
+                let refresh_started_at = started_at();
                 if let Err(error) = self
                     .resolver
                     .refresh(
@@ -342,7 +338,7 @@ impl GsuiteExecutor {
                     0,
                 );
 
-                let resolve_refreshed_started_at = gsuite_latency_started_at();
+                let resolve_refreshed_started_at = started_at();
                 let refreshed = match self
                     .resolver
                     .resolve_account(
@@ -383,7 +379,7 @@ impl GsuiteExecutor {
                 };
                 // Parse before staging for the same reason as the primary path:
                 // a parse failure should not leave a credential staged.
-                let retry_parse_started_at = gsuite_latency_started_at();
+                let retry_parse_started_at = started_at();
                 let retry_execution = match capability_execution(capability, request.input) {
                     Ok(retry_execution) => {
                         trace_gsuite_latency_ok(
@@ -410,7 +406,7 @@ impl GsuiteExecutor {
                         return Err(error);
                     }
                 };
-                let retry_stage_started_at = gsuite_latency_started_at();
+                let retry_stage_started_at = started_at();
                 if let Err(error) = self.stage_credential(&request, &refreshed).await {
                     let error = add_network_usage(error, network_egress_bytes);
                     trace_gsuite_latency_error(
@@ -434,7 +430,7 @@ impl GsuiteExecutor {
                     0,
                 );
 
-                let execute_retry_started_at = gsuite_latency_started_at();
+                let execute_retry_started_at = started_at();
                 match retry_execution
                     .execute(&request, &refreshed, self.credential_stager.as_ref())
                     .await
@@ -509,7 +505,7 @@ impl GsuiteExecutor {
                 return Err(error);
             }
         };
-        let shape_output_started_at = gsuite_latency_started_at();
+        let shape_output_started_at = started_at();
         let output = match response_output(capability.operation, &response).await {
             Ok(output) => output,
             Err(error) => {
@@ -584,7 +580,6 @@ pub enum GsuiteCredentialDispatchReason {
         required_secrets: Vec<ironclaw_host_api::ids::SecretHandle>,
     },
     BackendAuth,
-    HostApi,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -638,7 +633,7 @@ impl GsuiteDispatchError {
     /// Returns the secret handles the runtime auth gate must prompt for, or `None`
     /// if the error is an infrastructure failure rather than a user-actionable auth condition.
     ///
-    /// `BackendAuth` and `HostApi` return `None`; all other reasons return `Some`.
+    /// `BackendAuth` returns `None`; all other reasons return `Some`.
     /// `AuthRequired` forwards its explicit handle list; the remaining auth reasons
     /// return an empty `Vec` (the caller reads [`Self::reason`] for richer context).
     /// `Recovery(Configured)` returns `None` because it signals a backend infrastructure
@@ -660,8 +655,7 @@ impl GsuiteDispatchError {
             GsuiteCredentialDispatchReason::AuthRequired { required_secrets } => {
                 Some(required_secrets.clone())
             }
-            GsuiteCredentialDispatchReason::BackendAuth
-            | GsuiteCredentialDispatchReason::HostApi => None,
+            GsuiteCredentialDispatchReason::BackendAuth => None,
         }
     }
 
@@ -956,8 +950,8 @@ impl CalendarEventPath {
     fn url(&self) -> String {
         format!(
             "{CALENDAR_API_BASE}/calendars/{}/events/{}",
-            encode_segment(&self.calendar_id),
-            encode_segment(&self.event_id)
+            encode_percent(&self.calendar_id),
+            encode_percent(&self.event_id)
         )
     }
 }
@@ -1087,7 +1081,7 @@ fn gmail_get_message_request(
         NetworkMethod::Get,
         format!(
             "{GMAIL_API_BASE}/users/me/messages/{}?format=full",
-            encode_segment(GmailMessagePath::parse(input)?.message_id.as_str())
+            encode_percent(GmailMessagePath::parse(input)?.message_id.as_str())
         ),
         Vec::new(),
     ))
@@ -1238,7 +1232,7 @@ fn gmail_trash_message_request(
         NetworkMethod::Post,
         format!(
             "{GMAIL_API_BASE}/users/me/messages/{}/trash",
-            encode_segment(GmailMessagePath::parse(input)?.message_id.as_str())
+            encode_percent(GmailMessagePath::parse(input)?.message_id.as_str())
         ),
         Vec::new(),
     ))
@@ -1295,10 +1289,6 @@ fn map_credential_error(error: GoogleCredentialError) -> GsuiteDispatchError {
             GsuiteDispatchError::new(RuntimeDispatchErrorKind::Backend)
                 .with_reason(GsuiteCredentialDispatchReason::BackendAuth)
         }
-        GoogleCredentialError::HostApi(_) => {
-            GsuiteDispatchError::new(RuntimeDispatchErrorKind::Backend)
-                .with_reason(GsuiteCredentialDispatchReason::HostApi)
-        }
     }
 }
 
@@ -1320,7 +1310,7 @@ fn add_network_usage(error: GsuiteDispatchError, network_egress_bytes: u64) -> G
 }
 
 fn calendar_events_collection_url(calendar_id: &str, query: &[String]) -> String {
-    let calendar_id = encode_segment(calendar_id);
+    let calendar_id = encode_percent(calendar_id);
     let mut url = format!("{CALENDAR_API_BASE}/calendars/{calendar_id}/events");
     if !query.is_empty() {
         url.push('?');
@@ -1560,10 +1550,6 @@ fn input_error() -> GsuiteDispatchError {
     GsuiteDispatchError::new(RuntimeDispatchErrorKind::InputEncode)
 }
 
-fn encode_segment(segment: &str) -> String {
-    encode_percent(segment)
-}
-
 fn encode_percent(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -1579,7 +1565,7 @@ fn encode_percent(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ironclaw_host_api::{error::HostApiError, http::RuntimeHttpEgressResponse};
+    use ironclaw_host_api::http::RuntimeHttpEgressResponse;
 
     use super::*;
 
@@ -1637,16 +1623,6 @@ mod tests {
         assert_eq!(
             backend_error.reason(),
             Some(&GsuiteCredentialDispatchReason::BackendAuth)
-        );
-        let host_api_error = map_credential_error(GoogleCredentialError::HostApi(
-            HostApiError::InvariantViolation {
-                reason: "bad contract".to_string(),
-            },
-        ));
-        assert_eq!(host_api_error.kind(), RuntimeDispatchErrorKind::Backend);
-        assert_eq!(
-            host_api_error.reason(),
-            Some(&GsuiteCredentialDispatchReason::HostApi)
         );
 
         let configured_recovery = map_credential_error(GoogleCredentialError::Recovery(Box::new(
@@ -1744,11 +1720,6 @@ mod tests {
             .with_reason(GsuiteCredentialDispatchReason::BackendAuth);
         assert_eq!(backend_auth.auth_requirement(), None);
         assert!(!backend_auth.is_auth_required());
-
-        // HostApi -> None.
-        let host_api = GsuiteDispatchError::new(RuntimeDispatchErrorKind::Backend)
-            .with_reason(GsuiteCredentialDispatchReason::HostApi);
-        assert_eq!(host_api.auth_requirement(), None);
 
         // No reason at all -> None.
         let no_reason = GsuiteDispatchError::new(RuntimeDispatchErrorKind::Client);

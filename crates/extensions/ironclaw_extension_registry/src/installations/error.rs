@@ -52,12 +52,8 @@ pub enum ExtensionInstallationError {
     DuplicateCredentialBinding { handle: ExtensionCredentialHandle },
     #[error("conflicting manifest references for extension {extension_id}")]
     ConflictingManifestReference { extension_id: ExtensionId },
-    #[error("conflicting preparation states for extension {extension_id}")]
-    ConflictingPreparationState { extension_id: ExtensionId },
     #[error("conflicting installation incarnations for extension {extension_id}")]
     ConflictingInstallationIncarnation { extension_id: ExtensionId },
-    #[error("conflicting admission identities for extension {extension_id}")]
-    ConflictingAdmissionIdentity { extension_id: ExtensionId },
     #[error(
         "package definition for extension {extension_id} conflicts with the admitted definition"
     )]

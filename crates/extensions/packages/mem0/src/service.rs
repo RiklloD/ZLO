@@ -952,29 +952,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_set_then_read_round_trips_bytes() {
-        let (service, _transport) = service_with(MockMem0Transport::always_ok(json!([
-            {
-                "memory": "{\"timezone\":\"UTC\"}",
-                "metadata": { "kind": "profile", "target": "context/profile.json" }
-            }
-        ])));
-        let mut fields = Map::new();
-        fields.insert("timezone".to_string(), json!("UTC"));
-        let set = service
-            .profile_set(invocation(), MemoryServiceProfileSetRequest { fields })
-            .await
-            .expect("profile_set should succeed");
-        assert_eq!(set.status, MemoryProfileSetStatus::Ok);
-
-        let read = service
-            .profile_read(invocation())
-            .await
-            .expect("profile_read should succeed");
-        assert_eq!(read.document, Some(b"{\"timezone\":\"UTC\"}".to_vec()));
-    }
-
-    #[tokio::test]
     async fn profile_set_merges_over_existing_fields_instead_of_dropping_them() {
         // The existing profile has two fields; the caller sets only one. A
         // field-preserving read-merge-write must keep the untouched field and

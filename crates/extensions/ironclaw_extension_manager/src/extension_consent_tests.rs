@@ -66,7 +66,7 @@ async fn reboot(
 /// Write the `zlo extension new` scaffold where local packages are
 /// discovered, then "boot" so the catalog picks it up.
 async fn boot_with_scaffold(owner: &str, server: &McpScript) -> ExtensionLifecycleTestServices {
-    let first = build_lifecycle_test_services(owner, egress(server), false).await;
+    let first = build_lifecycle_test_services(owner, egress(server)).await;
     let id = ExtensionId::new(PLUGIN_ID).expect("id");
     for (path, bytes) in
         ironclaw_extension_host::extension_scaffold::scaffold_extension_package(&id)
@@ -376,7 +376,7 @@ async fn changed_files_after_grant_report_tampered_until_consent_is_granted_agai
 #[tokio::test]
 async fn host_bundled_extensions_need_no_consent() {
     let owner = "consent-bundled-owner";
-    let services = build_lifecycle_test_services(owner, None, false).await;
+    let services = build_lifecycle_test_services(owner, None).await;
     let install = run(
         &services,
         owner,
@@ -410,7 +410,7 @@ async fn host_bundled_extensions_need_no_consent() {
 #[tokio::test]
 async fn folder_install_goes_through_upload_validation_and_waits_for_consent() {
     let owner = "consent-folder-owner";
-    let services = build_lifecycle_test_services(owner, None, false).await;
+    let services = build_lifecycle_test_services(owner, None).await;
 
     let scaffold_dir = tempfile::tempdir().expect("tempdir");
     let id = ExtensionId::new("acme-folder-mcp").expect("id");
@@ -839,7 +839,7 @@ fn is_content_refusal(outcome: &ironclaw_host_runtime::RuntimeCapabilityOutcome)
 #[tokio::test]
 async fn wasm_module_swapped_after_grant_is_refused_at_invocation() {
     let owner = "consent-wasm-owner";
-    let services = build_lifecycle_test_services(owner, None, false).await;
+    let services = build_lifecycle_test_services(owner, None).await;
     let install = run(
         &services,
         owner,
@@ -957,7 +957,7 @@ async fn plugin_members(services: &ExtensionLifecycleTestServices, id: &str) -> 
 async fn one_users_consent_does_not_authorize_the_package_for_another_member() {
     let alice = "consent-principal-alice";
     let bob = "consent-principal-bob";
-    let services = build_lifecycle_test_services(alice, None, false).await;
+    let services = build_lifecycle_test_services(alice, None).await;
     let install = install_wasm_plugin(&services, alice).await;
     let granted = run(
         &services,
@@ -1089,7 +1089,7 @@ async fn one_users_consent_does_not_authorize_the_package_for_another_member() {
 #[tokio::test]
 async fn a_pre_principal_grant_record_reads_as_no_grant() {
     let owner = "consent-legacy-owner";
-    let services = build_lifecycle_test_services(owner, None, false).await;
+    let services = build_lifecycle_test_services(owner, None).await;
     let install = install_wasm_plugin(&services, owner).await;
     let digest = consent_of(&install).digest.clone();
     let assets: std::collections::BTreeMap<String, String> = wasm_plugin_files()
@@ -1153,7 +1153,7 @@ const SCRIPT_PLUGIN_ID: &str = "acme-script";
 async fn a_plugin_with_a_script_runtime_is_refused_at_admission_and_activation() {
     let owner = "consent-script-owner";
     let server = mcp_server();
-    let first = build_lifecycle_test_services(owner, None, false).await;
+    let first = build_lifecycle_test_services(owner, None).await;
     let manifest = format!(
         r#"schema_version = "reborn.extension_manifest.v2"
 id = "{SCRIPT_PLUGIN_ID}"

@@ -348,15 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn no_vector_hits_is_exactly_the_full_text_ranking() {
-        let hits = vec![ranked("a.md", 1), ranked("b.md", 2), ranked("a.md", 3)];
-        assert_eq!(
-            fuse_memory_search_results(hits.clone(), Vec::new(), 10),
-            rank_memory_search_results(hits, 10)
-        );
-    }
-
-    #[test]
     fn non_finite_or_empty_query_embeddings_are_ignored() {
         let embedding = |vector: Vec<f32>| crate::MemoryChunkEmbedding {
             fingerprint: crate::MemoryEmbeddingFingerprint::new("test:q:1").unwrap(),

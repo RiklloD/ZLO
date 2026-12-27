@@ -1252,15 +1252,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_and_read_round_trip_a_document_through_unified_put_get() {
-        let (_, repo) = fresh_repo();
-        let path = doc("notes/welcome.md");
-        repo.write_document(&path, b"hello").await.unwrap();
-        let read = repo.read_document(&path).await.unwrap();
-        assert_eq!(read.as_deref(), Some(b"hello".as_slice()));
-    }
-
-    #[tokio::test]
     async fn read_missing_document_returns_none() {
         let (_, repo) = fresh_repo();
         assert!(

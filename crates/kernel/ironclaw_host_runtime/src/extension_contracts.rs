@@ -8,8 +8,7 @@
 //! host-runtime's own job.
 
 use ironclaw_extension_registry::{
-    ExtensionDiscovery, ExtensionError, ExtensionRegistry, HostApiContractRegistry,
-    TolerantBoundedDiscovery, default_host_api_contract_registry,
+    ExtensionDiscovery, ExtensionError, ExtensionRegistry, default_host_api_contract_registry,
 };
 use ironclaw_filesystem::RootFilesystem;
 use ironclaw_host_api::{
@@ -48,52 +47,6 @@ where
         ironclaw_extension_registry::ManifestSource::InstalledLocal,
         host_port_catalog,
         &contracts,
-    )
-    .await
-}
-
-/// Tolerant + bounded discovery through host-runtime's default contracts.
-///
-/// Wraps [`ExtensionDiscovery::discover_with_manifest_contracts_tolerant_bounded`]
-/// with the default host API contracts + port catalog. Bounds the read/parse
-/// work to `max_extensions` directory entries and quarantines per-package
-/// failures instead of aborting the whole discovery; only failure to LIST the
-/// root surfaces as the outer `Err`. The hook-projection composition path uses
-/// this so a single malformed third-party manifest (or thousands of extension
-/// directories) cannot drop or DoS the rest of a tenant's hook set.
-pub async fn discover_extensions_tolerant_bounded<F>(
-    fs: &F,
-    root: &VirtualPath,
-    max_extensions: usize,
-) -> Result<TolerantBoundedDiscovery, ExtensionError>
-where
-    F: RootFilesystem,
-{
-    let contracts = default_host_api_contract_registry()?;
-    discover_extensions_tolerant_bounded_with_contracts(fs, root, &contracts, max_extensions).await
-}
-
-/// Tolerant + bounded discovery through caller-supplied host API contracts.
-///
-/// The host-port catalog remains host-owned, while composition layers can add
-/// product contracts without teaching host runtime about those products.
-pub async fn discover_extensions_tolerant_bounded_with_contracts<F>(
-    fs: &F,
-    root: &VirtualPath,
-    contracts: &HostApiContractRegistry,
-    max_extensions: usize,
-) -> Result<TolerantBoundedDiscovery, ExtensionError>
-where
-    F: RootFilesystem,
-{
-    let host_port_catalog = default_host_port_catalog()?;
-    ExtensionDiscovery::discover_with_manifest_contracts_tolerant_bounded(
-        fs,
-        root,
-        ironclaw_extension_registry::ManifestSource::InstalledLocal,
-        &host_port_catalog,
-        contracts,
-        max_extensions,
     )
     .await
 }

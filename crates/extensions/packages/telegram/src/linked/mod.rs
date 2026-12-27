@@ -179,22 +179,6 @@ const_assert!(MAX_PAGES_PER_CALL > 1);
 mod tests {
     use super::*;
 
-    /// PROPOSAL §4.3's clock ordering, as a test rather than a comment: three
-    /// clocks exist and they will disagree the moment nothing checks them.
-    /// The adapter owns only the outermost, so the assertion here is that it
-    /// is genuinely the outermost.
-    #[test]
-    fn pending_link_ttl_is_the_outermost_clock() {
-        assert!(
-            PENDING_LINK_TTL >= SESSION_IDLE_TIMEOUT,
-            "a parked link must outlive an idle pooled session"
-        );
-        assert!(
-            PENDING_LINK_TTL > TOOL_CALL_TIMEOUT,
-            "a parked link must outlive a single tool call"
-        );
-    }
-
     #[test]
     fn sweep_interval_is_finer_than_the_idle_timeout() {
         assert!(

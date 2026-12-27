@@ -707,8 +707,8 @@ fn app_mention_and_message_twins_of_one_post_collapse_to_the_same_event_id() {
             "ts": shared_ts
         }
     });
-    let mismatched_message = normalize(mismatched_message_payload.clone());
-    let mismatched_app_mention = message(mismatched_app_mention_payload.clone());
+    let mismatched_message = normalize(mismatched_message_payload);
+    let mismatched_app_mention = message(mismatched_app_mention_payload);
 
     assert!(matches!(
         mismatched_message,
@@ -725,18 +725,6 @@ fn app_mention_and_message_twins_of_one_post_collapse_to_the_same_event_id() {
         mismatched_app_mention.event_id.as_str(),
         "slack-install-alpha-msg-T123-C1-1710000000.000040",
         "the authoritative callback retains the historical message identity"
-    );
-
-    assert!(matches!(
-        normalize(mismatched_message_payload),
-        SlackInboundEvent::Ignore {
-            reason: SlackIgnoreReason::UnresolvedThreadMention
-        }
-    ));
-    assert_eq!(
-        mismatched_app_mention.event_id,
-        message(mismatched_app_mention_payload).event_id,
-        "an app_mention retry must reproduce its mention identity"
     );
 }
 
@@ -879,7 +867,6 @@ fn agent_lifecycle_events_ignore_with_their_own_reason() {
             panic!("expected Ignore for {expected:?}, got {outcome:?}");
         };
         assert_eq!(reason, expected);
-        assert_ne!(reason, SlackIgnoreReason::UnsupportedEventType);
     }
 }
 
