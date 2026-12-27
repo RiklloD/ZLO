@@ -498,7 +498,7 @@ pub(crate) fn write_param(dir: &Path, param: &Param) -> Result<Option<(String, u
                     return Ok(None);
                 }
                 let new = format!("{}{value}{}", &text[..start], &text[end..]); // safety: both next to ASCII found by `find`
-                let line = text[..start].matches('\n').count() + 1;
+                let line = text[..start].matches('\n').count() + 1; // safety: as above
                 hit = Some((path.clone(), line, new));
             }
         }
