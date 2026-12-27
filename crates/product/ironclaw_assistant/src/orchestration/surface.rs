@@ -1230,15 +1230,20 @@ impl ProductSurface for OrchestratedProductSurface {
                     changed |= !roots.is_empty();
                     // Resolve ownership before consuming a handoff or reading
                     // files. A cloud turn only takes the actual message.
-                    let thread = self
-                        .engine
-                        .owned_thread(&id, &scope)
-                        .await
-                        .map_err(ProductSurfaceError::internal_from)?;
-                    let hosted = self
-                        .engine
-                        .is_hosted(&thread)
-                        .map_err(ProductSurfaceError::internal_from)?;
+                    let thread = match self.engine.owned_thread(&id, &scope).await {
+                        Ok(thread) => Some(thread),
+                        // Not this person's here: nothing of it is used, and
+                        // the surface below answers with its own check.
+                        Err(error) if error.code() == "thread_not_found" => None,
+                        Err(error) => return Err(ProductSurfaceError::internal_from(error)),
+                    };
+                    let hosted = match &thread {
+                        Some(thread) => self
+                            .engine
+                            .is_hosted(thread)
+                            .map_err(ProductSurfaceError::internal_from)?,
+                        None => false,
+                    };
                     if hosted
                         && (!body.attachments.is_empty()
                             || body.content.as_deref().is_some_and(|t| t.contains("[@")))
@@ -1248,7 +1253,7 @@ impl ProductSurface for OrchestratedProductSurface {
                             ProductSurfaceValidationCode::InvalidValue,
                         ));
                     }
-                    let handoff = if hosted {
+                    let handoff = if hosted || thread.is_none() {
                         None
                     } else {
                         match self.engine.take_next_message_context(&id).await {
@@ -1266,7 +1271,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         .model
                         .as_deref()
                         .is_none_or(|m| m.trim().is_empty() || m == "default");
-                    if unpicked {
+                    if unpicked && let Some(thread) = &thread {
                         let mut model = thread.model.clone();
                         let mut provider = thread.provider.clone();
                         if model.is_none() {
@@ -1279,7 +1284,7 @@ impl ProductSurface for OrchestratedProductSurface {
                                 Err(error) => soft("profile default model", Err::<(), _>(error)),
                             }
                         }
-                        let effort = match self.engine.turn_effort(&thread).await {
+                        let effort = match self.engine.turn_effort(thread).await {
                             Ok(effort) => effort,
                             Err(error) => {
                                 soft("thread effort", Err::<(), _>(error));
@@ -1287,7 +1292,7 @@ impl ProductSurface for OrchestratedProductSurface {
                             }
                         };
                         let model = super::runtime::native_turn_model_on(
-                            &thread,
+                            thread,
                             provider.as_deref(),
                             model,
                             effort.as_deref(),
@@ -1320,7 +1325,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         handoff: handoff.as_deref(),
                     };
                     let external = if hosted {
-                        Some(thread)
+                        thread
                     } else {
                         self.external(&id, &scope).await
                     };

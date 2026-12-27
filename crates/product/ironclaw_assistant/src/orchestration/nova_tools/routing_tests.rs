@@ -327,17 +327,23 @@ async fn a_profile_says_what_new_work_there_has() {
 /// A cloud that picks its own model is not said to run the profile's.
 #[tokio::test]
 async fn a_cloud_that_sets_its_own_model_says_so() {
+    // Only a full path is eligible, and to Windows `/srv` is not one.
+    let folder = if cfg!(windows) {
+        "C:/srv/lantern"
+    } else {
+        "/srv/lantern"
+    };
     let here = house().await;
     here.profile("p-1", "Lantern", |s| {
         s.default_provider = Some("acme".into());
         s.approval_mode = Some(ApprovalMode::FullAccess);
-        s.working_folder = Some("/srv/lantern".into());
+        s.working_folder = Some(folder.into());
     })
     .await;
     let me = scope();
     let policy = serde_json::from_value(json!({
         "tenant_id": me.tenant_id, "user_id": me.user_id, "local_slots": 1, "cloud_slots": 1,
-        "profiles": [{"profile_id": "p-1", "root": "/srv/lantern", "code_model": "big"}],
+        "profiles": [{"profile_id": "p-1", "root": folder, "code_model": "big"}],
     }))
     .unwrap();
     here.engine.register_runtime(Arc::new(Program(true, None)));
