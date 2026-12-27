@@ -50,6 +50,13 @@ export default defineConfig({
       output: {
         entryFileNames: (chunk) =>
           chunk.name === "wallet-connect" ? "wallet-connect.js" : "assets/[name]-[hash].js",
+        // Only the lazy streaming Markdown renderer parses raw HTML. Give its
+        // parser a chunk of its own so neither chunk passes the per-chunk budget.
+        codeSplitting: {
+          groups: [
+            { name: "html-parser", test: /[\\/]node_modules[\\/](?:parse5|entities)[\\/]/ },
+          ],
+        },
       },
     },
   },
