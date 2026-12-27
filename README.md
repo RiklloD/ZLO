@@ -18,7 +18,7 @@ This is my own working setup and a place to try ideas. It isn't a promise of a p
 - **Chats, profiles and models.** Pick the model per task, keep separate profiles, and delegate work to other agents through the orchestrator, including Codex and Claude Code.
 - **Tools, skills, memory and MCP** through the backend.
 - **Computer use** through my fork of the [computer-use engine](https://github.com/RiklloD/better-computer-use-plus), a one-click plugin: Settings → Plugins → Computer Use → Install.
-- **Approvals.** Each profile is either asked first or given full access. Automatic approval is off by default.
+- **Approvals.** Each profile is either asked first or given full access. Automatic approval is on by default; switch it off to be asked before each tool runs.
 - **Work on other computers.** The backend can run on another machine, such as a Mac mini or a Linux server, while ZLO on your laptop is only the window. Machines connect over Tailscale or SSH. See [Using another computer](tools/ironclaw_blood/docs/remote-computers.md).
 
 I'm changing the app as I use it. The code and development notes are a better guide to its current state than a fixed feature checklist.

@@ -51,10 +51,9 @@ pub use capability_permission::{
     CapabilityPermissionState, CapabilityPermissionStoreError,
 };
 pub use policy::{
-    DEFAULT_PERSISTENT_APPROVAL_MAX_INVOCATIONS, DEFAULT_PERSISTENT_APPROVAL_TTL_SECS,
-    MAX_PERSISTENT_APPROVAL_MAX_INVOCATIONS, PersistentApprovalAction, PersistentApprovalPolicy,
-    PersistentApprovalPolicyError, PersistentApprovalPolicyInput, PersistentApprovalPolicyKey,
-    PersistentApprovalPolicyStore, PersistentApprovalPolicyStorePort, PersistentApprovalScope,
+    PersistentApprovalAction, PersistentApprovalPolicy, PersistentApprovalPolicyError,
+    PersistentApprovalPolicyInput, PersistentApprovalPolicyKey, PersistentApprovalPolicyStore,
+    PersistentApprovalPolicyStorePort, PersistentApprovalScope,
     permission_mode_allows_persistent_approval, persistent_approval_grant_issuer,
 };
 #[cfg(any(test, feature = "test-support"))]
