@@ -500,11 +500,6 @@ const PATH_TERM_COLLISIONS: &[(&str, &str, &str)] = &[
         "credential-authority ProviderKind vocabulary (persisted identity keys), not the extensions vendor",
     ),
     (
-        "crates/ironclaw_common/src/attachment.rs",
-        "telegram",
-        "persisted credential-name / channel-id vocabulary in the shared identity crate (compat law: stored ids stay readable)",
-    ),
-    (
         "crates/ironclaw_common/src/identity.rs",
         "telegram",
         "persisted credential-name / channel-id vocabulary in the shared identity crate (compat law: stored ids stay readable)",
@@ -1501,9 +1496,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "slack",
     ),
     ("crates/ironclaw_skills/src/selector.rs", "github"),
-    ("crates/ironclaw_skills/src/types.rs", "github"),
-    ("crates/ironclaw_skills/src/types.rs", "google"),
-    ("crates/ironclaw_skills/src/types.rs", "slack"),
     ("crates/ironclaw_config/src/config_file.rs", "gmail"),
     ("crates/ironclaw_config/src/config_file.rs", "google"),
     // The retired-section gravestones: the only place this crate still
@@ -1559,7 +1551,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
 /// the gate above (an entry that no longer matches fails); this ceiling is the
 /// other half — the list cannot *grow* untracked either. Lower it in the same
 /// PR that deletes entries so the new floor is locked in.
-const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 93;
+const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 90;
 
 /// §11.2.8 vendor-scope shrink, armed at the WS0 baseline.
 ///

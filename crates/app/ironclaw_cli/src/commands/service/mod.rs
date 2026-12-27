@@ -913,7 +913,7 @@ mod tests {
     fn temp_home(home: &std::path::Path) -> [EnvGuard; 2] {
         [
             EnvGuard::set_os("HOME", home.as_ref()),
-            EnvGuard::clear_many(&["IRONCLAW_REBORN_HOME", "XDG_CONFIG_HOME"]),
+            EnvGuard::clear_many(&["ZLO_HOME", "IRONCLAW_REBORN_HOME", "XDG_CONFIG_HOME"]),
         ]
     }
 
@@ -935,7 +935,7 @@ mod tests {
         assert!(unit_path.exists(), "unit file must be written");
         let contents = std::fs::read_to_string(&unit_path).expect("read unit file");
         assert!(contents.contains("ExecStart="));
-        assert!(contents.contains("IRONCLAW_REBORN_HOME="));
+        assert!(contents.contains("ZLO_HOME="));
         let reborn_home = context.boot_config().home().path().to_path_buf();
         let expected_working_directory = reborn_home.join("workspace");
         assert!(

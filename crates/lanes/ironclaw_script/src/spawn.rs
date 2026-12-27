@@ -77,24 +77,26 @@ async fn spawn_inner(
     let (reply, started) = oneshot::channel();
     let job: Job = Box::new(move || {
         let _context = runtime.enter();
-        let result = command.spawn().and_then(|child| {
-            #[cfg(windows)]
-            let group_id = if let Some(timeout) = timeout {
-                process::group_of_limited(
-                    &child,
-                    process::Limits {
-                        memory: crate::sandbox::ADDRESS_SPACE_BYTES,
-                        cpu: timeout,
-                        processes: 1,
-                    },
-                )?
-            } else {
-                process::group_of(&child)
-            };
-            #[cfg(not(windows))]
-            let group_id = process::group_of(&child);
-            Ok((child, ProcessGroup { group: group_id }))
-        });
+        let result = match command.spawn() {
+            Ok(child) => {
+                #[cfg(windows)]
+                let group_id = match timeout {
+                    Some(timeout) => process::group_of_limited(
+                        &child,
+                        process::Limits {
+                            memory: crate::sandbox::ADDRESS_SPACE_BYTES,
+                            cpu: timeout,
+                            processes: 1,
+                        },
+                    ),
+                    None => Ok(process::group_of(&child)),
+                };
+                #[cfg(not(windows))]
+                let group_id: io::Result<Option<i32>> = Ok(process::group_of(&child));
+                group_id.map(|group| (child, ProcessGroup { group }))
+            }
+            Err(error) => Err(error),
+        };
         // When nobody waits any more, the pair comes back and is dropped,
         // which kills the child.
         drop(reply.send(result));
