@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiler the desktop app is built with. Every agent is told when a script
   beats calls or a scheduled prompt, and Nova has a project set one up when you
   ask her to watch something.
+- **Games.** A second sky in the desktop app (Ctrl+G, ⌘G on a Mac) for games
+  you are making on this computer. Play one in its studio, hold it, point at
+  what you mean and say what should be different: the agent gets the thing, its
+  state, its code and the last seconds of play. Go back in time, keep moments
+  and have them played again, turn numbers while you play and write them to the
+  source, play variants side by side, send agents to playtest, and simulate
+  thousands of matches. The design, art direction and origins of your assets
+  stay with the game's repository. Agents have all of it as `zlo_game`. Browser
+  games are supported from end to end; the plugins for Godot, Unity, Bevy and
+  Unreal are new and untested.
 - **Automations by hand and by event.** Two new kinds of schedule, `manual` and
   `event`, for prompts and scripts.
 

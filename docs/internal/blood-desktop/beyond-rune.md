@@ -219,3 +219,25 @@ out both for the same preview that checks a cron, once the typing has rested for
 - **A notice from a script** carries its own title and words, in the desktop's notification, the bell and the Notifications page.
 - Code: `app/automations/script_form.blood` (the form's half), `app/automations/runs.blood` (the open card). Scenes: `automations-script`
   and `automation-form-script`.
+
+## Games
+
+Ctrl+G (⌘G on a Mac), the gamepad in the garden's title bar, or "Games" in the command palette lead to a second solar system: a sky of its own
+in a cooler light, where each planet is a game being made on this computer. What it is for, and what was judged and rejected, is in
+[the design note](../plans/2026-12-27-game-sky.md); what the engine promises is in [the contract](../reborn/contracts/game-bridge.md).
+
+- **The sky** (`app/games/sky.blood`) is drawn with the garden's own rig and shader. A planet's moons are variants, findings and moments
+  that wait, two to four of each. Enter goes to a planet, then into its studio; Ctrl+P plays it at once. The light in the middle makes a new
+  game (`maker.blood`). The garden itself gained nothing at its lower edge.
+- **The studio** (`studio.blood`): the picture in the middle, the line to say something under it (`screen.blood`), then time, events and
+  console (`clock.blood`), the panes on the right (`panes.blood` and the file of each), and the same panes as rows under the game in the left
+  column (`side.blood`).
+- **The picture** is asked for as soon as the last one was drawn, about 28 a second, and is one image that changes, so nothing is laid out
+  again for it. Hands go to the game as they come (`hands.blood`): a key as pressed and let go, the pointer as a part of the picture.
+- **Letting go of a key** was never told on Linux by Blood's `ui`; `patches/0040-ui-linux-key-releases.patch` adds it for X11 and Wayland.
+- **An engine from before** answers `404`: the sky then says that this computer's ZLO knows no games yet.
+- **A command a repository brought** is shown whole and asked about before it runs, and again when it changes.
+- Shortcuts in the studio: Ctrl+P hold and go on, Ctrl+R again from the start, Ctrl+D keep this moment, Ctrl+I point, Ctrl+Enter only the game,
+  Ctrl+0 the source and Ctrl+1 to 9 the variants, ← and → a step while it is held, Esc back.
+- Scenes: `games`, `games-near`, `games-none`, `games-new` for the sky; `games-play`, `-point`, `-feel`, `-variants`, `-moments`, `-findings`,
+  `-lab`, `-design`, `-art`, `-speed`, `-players`, `-about`, `-rest`, `-wide`, `-events` for the studio; each also with `-light`.
