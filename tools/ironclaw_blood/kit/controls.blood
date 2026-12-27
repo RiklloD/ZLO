@@ -171,6 +171,12 @@ pub struct Field {
 
 /// A single-line text field over a plain text in the app's state.
 pub fn field<M>(mut v: ui.View<M>, l: Look, key: str, f: Field, value: str, send: |move str| -> M) {
+    field_enter(mut v, l, key, f, value, .None, send)
+}
+
+/// The same; Enter in it sends `enter`. An `on_key` after `field` hears nothing: it belongs to the
+/// field's box, and the text in it holds the keys.
+pub fn field_enter<M>(mut v: ui.View<M>, l: Look, key: str, f: Field, value: str, move enter: Option<M>, send: |move str| -> M) {
     let p = l.p
     let pt = if f.mono { l.code_pt } else { l.rem(f.pt) }
     let ink = if value.is_empty() { p.faint } else { p.text }
@@ -190,6 +196,7 @@ pub fn field<M>(mut v: ui.View<M>, l: Look, key: str, f: Field, value: str, send
             })
         }
         v.field("in", f.label, value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
+        if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
         if !f.icon.is_empty() {
             v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: f.pad } }) { mut v => icon(mut v, "i", f.icon, 16.0, p.muted) }
             v.decorative()
