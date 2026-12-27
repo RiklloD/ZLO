@@ -14,7 +14,6 @@ use ironclaw_product_contracts::profiles::{PROFILE_VIEW, PROFILES_VIEW, ProfileS
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
 };
 use serde_json::json;
 
@@ -217,7 +216,7 @@ struct Transcripts {
 }
 
 #[async_trait]
-impl ProductSurface for Transcripts {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Transcripts {
     async fn invoke(
         &self,
         _caller: ProductSurfaceCaller,
@@ -239,14 +238,6 @@ impl ProductSurface for Transcripts {
             ] })],
             next_cursor: None,
         })
-    }
-
-    async fn stream_events(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

@@ -10,7 +10,7 @@ use crate::*;
 pub(crate) struct ScopeMismatchThreadStub;
 
 #[async_trait]
-impl SessionThreadService for ScopeMismatchThreadStub {
+impl ironclaw_threads::SessionThreadServiceDouble for ScopeMismatchThreadStub {
     async fn list_thread_history(
         &self,
         request: ThreadHistoryRequest,
@@ -18,120 +18,6 @@ impl SessionThreadService for ScopeMismatchThreadStub {
         Err(SessionThreadError::ThreadScopeMismatch {
             thread_id: request.thread_id,
         })
-    }
-
-    async fn ensure_thread(
-        &self,
-        _request: EnsureThreadRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::ensure_thread should not be reached")
-    }
-
-    async fn accept_inbound_message(
-        &self,
-        _request: AcceptInboundMessageRequest,
-    ) -> Result<AcceptedInboundMessage, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::accept_inbound_message should not be reached")
-    }
-
-    async fn replay_accepted_inbound_message(
-        &self,
-        _request: ReplayAcceptedInboundMessageRequest,
-    ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::replay_accepted_inbound_message should not be reached")
-    }
-
-    async fn mark_message_submitted(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _turn_id: String,
-        _turn_run_id: String,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::mark_message_submitted should not be reached")
-    }
-
-    async fn mark_message_rejected_busy(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::mark_message_rejected_busy should not be reached")
-    }
-
-    async fn append_assistant_draft(
-        &self,
-        _request: AppendAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::append_assistant_draft should not be reached")
-    }
-
-    async fn append_tool_result_reference(
-        &self,
-        _request: AppendToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::append_tool_result_reference should not be reached")
-    }
-
-    async fn append_capability_display_preview(
-        &self,
-        _request: AppendCapabilityDisplayPreviewRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::append_capability_display_preview should not be reached")
-    }
-
-    async fn update_tool_result_reference(
-        &self,
-        _request: UpdateToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::update_tool_result_reference should not be reached")
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        _request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::update_assistant_draft should not be reached")
-    }
-
-    async fn finalize_assistant_message(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _content: MessageContent,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::finalize_assistant_message should not be reached")
-    }
-
-    async fn redact_message(
-        &self,
-        _request: RedactMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::redact_message should not be reached")
-    }
-
-    async fn load_context_window(
-        &self,
-        _request: LoadContextWindowRequest,
-    ) -> Result<ContextWindow, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::load_context_window should not be reached")
-    }
-
-    async fn load_context_messages(
-        &self,
-        _request: LoadContextMessagesRequest,
-    ) -> Result<ContextMessages, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::load_context_messages should not be reached")
-    }
-
-    async fn create_summary_artifact(
-        &self,
-        _request: CreateSummaryArtifactRequest,
-    ) -> Result<SummaryArtifact, SessionThreadError> {
-        panic!("ScopeMismatchThreadStub::create_summary_artifact should not be reached")
     }
 }
 

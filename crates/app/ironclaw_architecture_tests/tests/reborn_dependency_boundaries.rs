@@ -7,7 +7,6 @@ mod ratchet_support;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
-    process::Command,
 };
 
 use serde_json::Value;
@@ -20,6 +19,17 @@ use ratchet_support::{
     crate_dir, crate_path, owning_crate_name, production_rust_files, resolve_crate_relative,
     strip_comments_and_strings, try_crate_directory, workspace_root,
 };
+#[path = "support/shared.rs"]
+mod shared;
+use shared::cargo_metadata;
+
+fn forbidden_use(pattern: &'static str, reason: &'static str) -> ForbiddenUse {
+    ForbiddenUse {
+        pattern,
+        reason,
+        exempt: None,
+    }
+}
 
 #[test]
 fn reborn_boundary_rules_active_crates_are_workspace_members() {
@@ -1049,7 +1059,7 @@ fn rust_and_python_loc_counters_agree() {
 ///
 /// Measured 2026-11-17. None of these modules has a directory or child file,
 /// so failing closed on them reclassifies nothing today: the eight
-/// `include_bytes!(concat!(…, $path))` arms are macro-built package-asset
+/// `include_bytes!(concat!(…))` arms are macro-built package-asset
 /// tables (prompt/schema files, extension unknown to the resolver), and the
 /// webui one is the build-script-generated asset table in `OUT_DIR`.
 const UNRESOLVED_MODULE_EDGES: &[(&str, &str)] = &[
@@ -1068,6 +1078,10 @@ const UNRESOLVED_MODULE_EDGES: &[(&str, &str)] = &[
     (
         "crates/ironclaw_extension_support/src/packages/gmail.rs",
         r#"`include_bytes!(concat!("../../../packages/gmail/schemas/gmail/", $path))` is not a literal path"#,
+    ),
+    (
+        "crates/ironclaw_extension_support/src/packages/gsuite.rs",
+        r#"`include_bytes!(concat!( "../../../packages/google-calendar/", $dir, "/google-calendar/", $operation, $suffix ))` is not a literal path"#,
     ),
     (
         "crates/ironclaw_extension_support/src/packages/microsoft.rs",
@@ -1804,26 +1818,22 @@ fn dissolved_ports_module_scanner_reads_code_not_comments() {
 fn untrusted_ingress_paths_cannot_submit_host_trusted_inbound() {
     let root = workspace_root();
     let forbidden = [
-        ForbiddenUse {
-            pattern: "ConversationTrustedTriggerSubmitter",
-            reason: "untrusted ingress paths must not construct conversation-owned trusted trigger submitters",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "trusted_trigger_fire_submitter",
-            reason: "untrusted ingress paths must not build host-trusted trigger submitters",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "TrustedTriggerSubmitRequest",
-            reason: "untrusted ingress paths must not submit host-trusted trigger fires",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "TrustedTriggerFireSubmitter",
-            reason: "untrusted ingress paths must not implement host-trusted trigger submission",
-            exempt: None,
-        },
+        forbidden_use(
+            "ConversationTrustedTriggerSubmitter",
+            "untrusted ingress paths must not construct conversation-owned trusted trigger submitters",
+        ),
+        forbidden_use(
+            "trusted_trigger_fire_submitter",
+            "untrusted ingress paths must not build host-trusted trigger submitters",
+        ),
+        forbidden_use(
+            "TrustedTriggerSubmitRequest",
+            "untrusted ingress paths must not submit host-trusted trigger fires",
+        ),
+        forbidden_use(
+            "TrustedTriggerFireSubmitter",
+            "untrusted ingress paths must not implement host-trusted trigger submission",
+        ),
     ];
     let untrusted_src_roots = [
         "crates/ironclaw_capabilities/src",
@@ -2572,9 +2582,7 @@ fn source_assembles_default_planned_runtime(source: &str) -> bool {
 #[test]
 fn default_planned_runtime_call_site_detector_rejects_import_only_sources() {
     let import_only = r#"
-        use ironclaw_turn_runner::runtime::{
-            DefaultPlannedRuntimeParts, ProcessRuntimeSystem, build_default_planned_runtime,
-        };
+        use ironclaw_turn_runner::runtime::{DefaultPlannedRuntimeParts, ProcessRuntimeSystem, build_default_planned_runtime};
         // build_default_planned_runtime(parts) happens elsewhere now.
         const NOTE: &str = "DefaultPlannedRuntimeParts { .. }";
     "#;
@@ -2611,10 +2619,7 @@ fn composition_runtime_has_no_slack_output_policy() {
     );
 
     let imported_policy_installation = r#"
-        use crate::{
-            outbound::GenericDeliveryProvider,
-            slack::entity_policy::WorkspaceEntityMaskingGateway,
-        };
+        use crate::{outbound::GenericDeliveryProvider, slack::entity_policy::WorkspaceEntityMaskingGateway};
 
         async fn build_runtime(model_gateway: Arc<dyn HostManagedModelGateway>) {
             let model_gateway: Arc<dyn HostManagedModelGateway> = Arc::new(
@@ -3808,31 +3813,26 @@ fn hosted_mcp_discovery_is_never_driven_by_ambient_startup_composition() {
 #[test]
 fn reborn_product_api_crates_do_not_bind_http_ingress() {
     let forbidden = [
-        ForbiddenUse {
-            pattern: "TcpListener::bind",
-            reason: "Reborn product/API crates must expose route descriptors, not bind listeners",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "axum::serve",
-            reason: "Reborn product/API crates must not own server lifecycle",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "hyper::Server",
-            reason: "Reborn product/API crates must not own server lifecycle",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "Server::bind",
-            reason: "Reborn product/API crates must not own server lifecycle",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "axum_server::bind",
-            reason: "Reborn product/API crates must not own server lifecycle",
-            exempt: None,
-        },
+        forbidden_use(
+            "TcpListener::bind",
+            "Reborn product/API crates must expose route descriptors, not bind listeners",
+        ),
+        forbidden_use(
+            "axum::serve",
+            "Reborn product/API crates must not own server lifecycle",
+        ),
+        forbidden_use(
+            "hyper::Server",
+            "Reborn product/API crates must not own server lifecycle",
+        ),
+        forbidden_use(
+            "Server::bind",
+            "Reborn product/API crates must not own server lifecycle",
+        ),
+        forbidden_use(
+            "axum_server::bind",
+            "Reborn product/API crates must not own server lifecycle",
+        ),
     ];
 
     let root = workspace_root();
@@ -4031,11 +4031,7 @@ fn server_lifecycle_hits(source: &str, forbidden: &[ForbiddenUse]) -> Vec<Lifecy
 
 #[test]
 fn server_lifecycle_hits_self_test() {
-    let forbidden = [ForbiddenUse {
-        pattern: "TcpListener::bind",
-        reason: "fixture",
-        exempt: None,
-    }];
+    let forbidden = [forbidden_use("TcpListener::bind", "fixture")];
     // Positive: a production bind is reported, including one placed after a
     // test module.
     let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() { TcpListener::bind(x); }\n}\n\
@@ -4072,11 +4068,7 @@ fn server_lifecycle_hits_self_test() {
 
 #[test]
 fn webui_serve_loop_exemption_is_the_two_functions_not_the_file() {
-    let forbidden = [ForbiddenUse {
-        pattern: "TcpListener::bind",
-        reason: "fixture",
-        exempt: None,
-    }];
+    let forbidden = [forbidden_use("TcpListener::bind", "fixture")];
     // A bind in the sanctioned function is attributed to it; a second one in
     // another function of the same file is not, so the gate reports it.
     let lib = "pub async fn bind_webui_v2(addr: A) -> R {\n    let l = TcpListener::bind(addr)\n\
@@ -4091,51 +4083,42 @@ fn webui_serve_loop_exemption_is_the_two_functions_not_the_file() {
 #[test]
 fn reborn_openai_compat_routes_do_not_depend_on_v1_gateway_or_legacy_streams() {
     let forbidden = [
-        ForbiddenUse {
-            pattern: "src/channels/web",
-            reason: "OpenAI-compatible Reborn routes must not route through v1 gateway handlers",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "crate::channels::web",
-            reason: "OpenAI-compatible Reborn routes must not import v1 gateway modules",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "ironclaw::channels::web",
-            reason: "OpenAI-compatible Reborn routes must not import v1 gateway modules",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "GatewayState",
-            reason: "OpenAI-compatible Reborn routes must not depend on v1 gateway state",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "SseManager",
-            reason: "OpenAI-compatible Reborn streaming must use projection-stream ports, not raw legacy SSE streams",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "AppEvent",
-            reason: "OpenAI-compatible Reborn streaming must translate ProductProjectionItem state, not raw legacy AppEvent streams (the enum itself was deleted in WS1.6 — zero consumers; this entry stays as a reintroduction pin)",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "IncomingMessage",
-            reason: "OpenAI-compatible Reborn routes must enter through ProductSurface, not legacy channel ingress",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "get_or_create_assistant_conversation",
-            reason: "OpenAI-compatible Reborn retrieve/cancel must use opaque refs and projection readers, not legacy conversation reconstruction",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "ConversationManager",
-            reason: "OpenAI-compatible Reborn routes must not reconstruct legacy conversations directly",
-            exempt: None,
-        },
+        forbidden_use(
+            "src/channels/web",
+            "OpenAI-compatible Reborn routes must not route through v1 gateway handlers",
+        ),
+        forbidden_use(
+            "crate::channels::web",
+            "OpenAI-compatible Reborn routes must not import v1 gateway modules",
+        ),
+        forbidden_use(
+            "ironclaw::channels::web",
+            "OpenAI-compatible Reborn routes must not import v1 gateway modules",
+        ),
+        forbidden_use(
+            "GatewayState",
+            "OpenAI-compatible Reborn routes must not depend on v1 gateway state",
+        ),
+        forbidden_use(
+            "SseManager",
+            "OpenAI-compatible Reborn streaming must use projection-stream ports, not raw legacy SSE streams",
+        ),
+        forbidden_use(
+            "AppEvent",
+            "OpenAI-compatible Reborn streaming must translate ProductProjectionItem state, not raw legacy AppEvent streams (the enum itself was deleted in WS1.6 — zero consumers; this entry stays as a reintroduction pin)",
+        ),
+        forbidden_use(
+            "IncomingMessage",
+            "OpenAI-compatible Reborn routes must enter through ProductSurface, not legacy channel ingress",
+        ),
+        forbidden_use(
+            "get_or_create_assistant_conversation",
+            "OpenAI-compatible Reborn retrieve/cancel must use opaque refs and projection readers, not legacy conversation reconstruction",
+        ),
+        forbidden_use(
+            "ConversationManager",
+            "OpenAI-compatible Reborn routes must not reconstruct legacy conversations directly",
+        ),
     ];
 
     let root = workspace_root();
@@ -4158,96 +4141,78 @@ fn reborn_product_auth_contract_stays_reborn_native() {
             reason: "Reborn product auth must not depend on the v1 root crate",
             exempt: Some(is_reborn_tracing_target_line),
         },
-        ForbiddenUse {
-            pattern: "src/extensions",
-            reason: "v1 extension paths are inventory only, not Reborn auth implementation",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "src/channels/web",
-            reason: "v1 web routes are inventory only, not Reborn auth implementation",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "ExtensionManager",
-            reason: "Reborn product auth must not call through the v1 extension manager",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "PendingOAuth",
-            reason: "Reborn product auth must not reuse v1 pending OAuth maps",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "PendingGate",
-            reason: "Reborn product auth must not reuse v1 pending gate maps",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "SecretsStore",
-            reason: "Reborn product auth must use opaque handles, not raw v1 secrets storage",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "get_decrypted",
-            reason: "Reborn product auth must not retrieve raw secret material directly",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "auth-token",
-            reason: "Reborn manual-token setup must not fall back to v1 chat token route names",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "auth_token",
-            reason: "Reborn manual-token setup must not fall back to v1 chat token command paths",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "IncomingMessage",
-            reason: "Reborn product auth must not capture manual tokens through chat transcripts",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "ChatMessage",
-            reason: "Reborn product auth must not capture manual tokens through chat transcripts",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "secret_name",
-            reason: "Reborn product auth must use scoped credential accounts and opaque handles, not raw v1 secret names",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "SecretName",
-            reason: "Reborn product auth must use scoped credential accounts and opaque handles, not raw v1 secret names",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "reqwest",
-            reason: "Reborn product auth must not own outbound HTTP transport",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "authorization_code: String",
-            reason: "raw OAuth codes must be one-shot non-serializable provider inputs",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "pkce_verifier: String",
-            reason: "raw PKCE verifiers must be one-shot non-serializable provider inputs",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "access_token: String",
-            reason: "raw provider tokens must not enter product auth contract records",
-            exempt: None,
-        },
-        ForbiddenUse {
-            pattern: "refresh_token: String",
-            reason: "raw provider tokens must not enter product auth contract records",
-            exempt: None,
-        },
+        forbidden_use(
+            "src/extensions",
+            "v1 extension paths are inventory only, not Reborn auth implementation",
+        ),
+        forbidden_use(
+            "src/channels/web",
+            "v1 web routes are inventory only, not Reborn auth implementation",
+        ),
+        forbidden_use(
+            "ExtensionManager",
+            "Reborn product auth must not call through the v1 extension manager",
+        ),
+        forbidden_use(
+            "PendingOAuth",
+            "Reborn product auth must not reuse v1 pending OAuth maps",
+        ),
+        forbidden_use(
+            "PendingGate",
+            "Reborn product auth must not reuse v1 pending gate maps",
+        ),
+        forbidden_use(
+            "SecretsStore",
+            "Reborn product auth must use opaque handles, not raw v1 secrets storage",
+        ),
+        forbidden_use(
+            "get_decrypted",
+            "Reborn product auth must not retrieve raw secret material directly",
+        ),
+        forbidden_use(
+            "auth-token",
+            "Reborn manual-token setup must not fall back to v1 chat token route names",
+        ),
+        forbidden_use(
+            "auth_token",
+            "Reborn manual-token setup must not fall back to v1 chat token command paths",
+        ),
+        forbidden_use(
+            "IncomingMessage",
+            "Reborn product auth must not capture manual tokens through chat transcripts",
+        ),
+        forbidden_use(
+            "ChatMessage",
+            "Reborn product auth must not capture manual tokens through chat transcripts",
+        ),
+        forbidden_use(
+            "secret_name",
+            "Reborn product auth must use scoped credential accounts and opaque handles, not raw v1 secret names",
+        ),
+        forbidden_use(
+            "SecretName",
+            "Reborn product auth must use scoped credential accounts and opaque handles, not raw v1 secret names",
+        ),
+        forbidden_use(
+            "reqwest",
+            "Reborn product auth must not own outbound HTTP transport",
+        ),
+        forbidden_use(
+            "authorization_code: String",
+            "raw OAuth codes must be one-shot non-serializable provider inputs",
+        ),
+        forbidden_use(
+            "pkce_verifier: String",
+            "raw PKCE verifiers must be one-shot non-serializable provider inputs",
+        ),
+        forbidden_use(
+            "access_token: String",
+            "raw provider tokens must not enter product auth contract records",
+        ),
+        forbidden_use(
+            "refresh_token: String",
+            "raw provider tokens must not enter product auth contract records",
+        ),
     ];
 
     let root = workspace_root();
@@ -5818,28 +5783,6 @@ fn layer_allows_dependency(crate_layer: &str, dependency_layer: &str) -> bool {
     }
 }
 
-fn cargo_metadata() -> Value {
-    let manifest_path = workspace_root().join("Cargo.toml");
-    let output = Command::new("cargo")
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-            "--manifest-path",
-        ])
-        .arg(&manifest_path)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run cargo metadata: {error}"));
-
-    assert!(
-        output.status.success(),
-        "cargo metadata failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("cargo metadata output must be JSON")
-}
-
 fn extract_virtual_roots_const(source: &str) -> BTreeSet<String> {
     let const_body = source
         .split("const VIRTUAL_ROOTS: &[&str] = &[")
@@ -6223,11 +6166,10 @@ fn collect_forbidden_reborn_auth_file_uses_detects_violation() {
     collect_forbidden_reborn_auth_file_uses(
         &auth_rs,
         &root,
-        &[ForbiddenUse {
-            pattern: "reqwest",
-            reason: "provider transport must stay outside product auth composition",
-            exempt: None,
-        }],
+        &[forbidden_use(
+            "reqwest",
+            "provider transport must stay outside product auth composition",
+        )],
         &mut violations,
     );
 
@@ -6334,11 +6276,10 @@ fn collect_forbidden_uses_detects_violation() {
     collect_forbidden_uses(
         &src,
         &root,
-        &[ForbiddenUse {
-            pattern: "reqwest",
-            reason: "provider transport must stay outside product auth composition",
-            exempt: None,
-        }],
+        &[forbidden_use(
+            "reqwest",
+            "provider transport must stay outside product auth composition",
+        )],
         &mut violations,
     );
 
@@ -6433,11 +6374,7 @@ fn production_rust_files_requires_a_gating_declaration_not_a_name() {
     // Negative: a compound test-only cfg gates the file out.
     assert!(!files.contains(&src.join("gated_tests.rs")), "{files:?}");
 
-    let forbidden = [ForbiddenUse {
-        pattern: "TcpListener::bind",
-        reason: "fixture",
-        exempt: None,
-    }];
+    let forbidden = [forbidden_use("TcpListener::bind", "fixture")];
     let binds: usize = files
         .iter()
         .map(|file| {

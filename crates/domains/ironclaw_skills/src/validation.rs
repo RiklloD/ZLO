@@ -424,6 +424,24 @@ fn lint_activation_terms(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{
+        ProviderRefreshStrategy, SkillCredentialLocation, SkillCredentialSpec, SkillOAuthConfig,
+    };
+
+    fn skill_credential_spec(
+        path_patterns: Vec<String>,
+        oauth: Option<SkillOAuthConfig>,
+    ) -> SkillCredentialSpec {
+        SkillCredentialSpec {
+            path_patterns,
+            oauth,
+            name: "token".to_string(),
+            provider: "test".to_string(),
+            location: SkillCredentialLocation::Bearer,
+            hosts: vec!["api.example.com".to_string()],
+            setup_instructions: None,
+        }
+    }
 
     #[test]
     fn test_validate_skill_name_valid() {
@@ -556,7 +574,6 @@ mod tests {
 
     #[test]
     fn test_validate_credential_spec_valid() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
         let spec = SkillCredentialSpec {
             name: "github_token".to_string(),
             provider: "github".to_string(),
@@ -570,68 +587,50 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_credential_spec_empty_hosts() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec![],
-            path_patterns: Vec::new(),
-            oauth: None,
-            setup_instructions: None,
-        };
-        let errors = validate_credential_spec(&spec);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("at least one host"));
-    }
-
-    #[test]
-    fn test_validate_credential_spec_empty_provider() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: Vec::new(),
-            oauth: None,
-            setup_instructions: None,
-        };
-        let errors = validate_credential_spec(&spec);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("provider must not be empty"));
-    }
-
-    #[test]
-    fn test_validate_credential_spec_bad_name() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "BAD-NAME".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: Vec::new(),
-            oauth: None,
-            setup_instructions: None,
-        };
-        let errors = validate_credential_spec(&spec);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("lowercase alphanumeric"));
+    fn test_validate_credential_spec() {
+        for (case, name_2, provider, hosts, expected) in [
+            (
+                "empty hosts",
+                "token".to_string(),
+                "test".to_string(),
+                vec![],
+                "at least one host",
+            ),
+            (
+                "empty provider",
+                "token".to_string(),
+                "".to_string(),
+                vec!["api.example.com".to_string()],
+                "provider must not be empty",
+            ),
+            (
+                "bad name",
+                "BAD-NAME".to_string(),
+                "test".to_string(),
+                vec!["api.example.com".to_string()],
+                "lowercase alphanumeric",
+            ),
+        ] {
+            let spec = SkillCredentialSpec {
+                name: name_2,
+                provider,
+                location: SkillCredentialLocation::Bearer,
+                hosts,
+                path_patterns: Vec::new(),
+                oauth: None,
+                setup_instructions: None,
+            };
+            let errors = validate_credential_spec(&spec);
+            assert_eq!(errors.len(), 1, "{case}");
+            assert!(errors[0].contains(expected), "{case}");
+        }
     }
 
     #[test]
     fn test_validate_credential_spec_http_oauth_url_rejected() {
-        use crate::types::{
-            ProviderRefreshStrategy, SkillCredentialLocation, SkillCredentialSpec, SkillOAuthConfig,
-        };
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: Vec::new(),
-            oauth: Some(SkillOAuthConfig {
+        let spec = skill_credential_spec(
+            Vec::new(),
+            Some(SkillOAuthConfig {
                 authorization_url: "http://insecure.example.com/auth".to_string(),
                 token_url: "http://insecure.example.com/token".to_string(),
                 client_id: None,
@@ -644,8 +643,7 @@ mod tests {
                 refresh: ProviderRefreshStrategy::Standard,
                 test_url: Some("http://insecure.example.com/test".to_string()),
             }),
-            setup_instructions: None,
-        };
+        );
         let errors = validate_credential_spec(&spec);
         assert_eq!(errors.len(), 3);
         assert!(errors[0].contains("authorization_url must be HTTPS"));
@@ -655,9 +653,6 @@ mod tests {
 
     #[test]
     fn test_validate_credential_spec_https_oauth_ok() {
-        use crate::types::{
-            ProviderRefreshStrategy, SkillCredentialLocation, SkillCredentialSpec, SkillOAuthConfig,
-        };
         let spec = SkillCredentialSpec {
             name: "google_token".to_string(),
             provider: "google".to_string(),
@@ -684,7 +679,6 @@ mod tests {
 
     #[test]
     fn test_validate_credential_spec_multiple_errors() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
         let spec = SkillCredentialSpec {
             name: "INVALID".to_string(),
             provider: "".to_string(),
@@ -699,118 +693,50 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_credential_spec_path_pattern_missing_leading_slash() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: vec!["api/v1".to_string()],
-            oauth: None,
-            setup_instructions: None,
-        };
-        let errors = validate_credential_spec(&spec);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("must start with '/'"));
-    }
-
-    #[test]
-    fn test_validate_credential_spec_path_pattern_empty() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: vec![String::new()],
-            oauth: None,
-            setup_instructions: None,
-        };
-        let errors = validate_credential_spec(&spec);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("empty path pattern"));
-    }
-
-    #[test]
-    fn test_validate_credential_spec_path_pattern_traversal_segment() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: vec!["/api/../admin".to_string()],
-            oauth: None,
-            setup_instructions: None,
-        };
-        let errors = validate_credential_spec(&spec);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("must not contain '..'"));
+    fn test_validate_credential_spec_path_pattern() {
+        for (case, input, expected) in [
+            (
+                "missing leading slash",
+                "api/v1".to_string(),
+                "must start with '/'",
+            ),
+            ("empty", String::new(), "empty path pattern"),
+            (
+                "traversal segment",
+                "/api/../admin".to_string(),
+                "must not contain '..'",
+            ),
+            (
+                "rejects query string",
+                "/api/v1?key=value".to_string(),
+                "must not contain '?' or '#'",
+            ),
+            (
+                "rejects fragment",
+                "/api/v1#section".to_string(),
+                "must not contain '?' or '#'",
+            ),
+        ] {
+            let spec = skill_credential_spec(vec![input], None);
+            let errors = validate_credential_spec(&spec);
+            assert_eq!(errors.len(), 1, "{case}");
+            assert!(errors[0].contains(expected), "{case}");
+        }
     }
 
     #[test]
     fn test_validate_credential_spec_path_pattern_dot_dot_in_segment_ok() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
         // `..` inside a segment (not a complete segment) is a legitimate path char.
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: vec!["/api/..config".to_string()],
-            oauth: None,
-            setup_instructions: None,
-        };
+        let spec = skill_credential_spec(vec!["/api/..config".to_string()], None);
         assert!(validate_credential_spec(&spec).is_empty());
     }
 
     #[test]
-    fn test_validate_credential_spec_path_pattern_rejects_query_string() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: vec!["/api/v1?key=value".to_string()],
-            oauth: None,
-            setup_instructions: None,
-        };
-        let errors = validate_credential_spec(&spec);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("must not contain '?' or '#'"));
-    }
-
-    #[test]
-    fn test_validate_credential_spec_path_pattern_rejects_fragment() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: vec!["/api/v1#section".to_string()],
-            oauth: None,
-            setup_instructions: None,
-        };
-        let errors = validate_credential_spec(&spec);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("must not contain '?' or '#'"));
-    }
-
-    #[test]
     fn test_validate_credential_spec_path_pattern_valid() {
-        use crate::types::{SkillCredentialLocation, SkillCredentialSpec};
-        let spec = SkillCredentialSpec {
-            name: "token".to_string(),
-            provider: "test".to_string(),
-            location: SkillCredentialLocation::Bearer,
-            hosts: vec!["api.example.com".to_string()],
-            path_patterns: vec!["/api/v1".to_string(), "/exchange-rate".to_string()],
-            oauth: None,
-            setup_instructions: None,
-        };
+        let spec = skill_credential_spec(
+            vec!["/api/v1".to_string(), "/exchange-rate".to_string()],
+            None,
+        );
         assert!(validate_credential_spec(&spec).is_empty());
     }
 }

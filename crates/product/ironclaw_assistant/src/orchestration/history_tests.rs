@@ -23,9 +23,7 @@ use ironclaw_product_contracts::history::{
     HISTORY_SEARCH_VIEW, HistorySearchMode, HistorySearchResponse, HistoryThreadOrigin,
 };
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
-    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+    ProductSurface, ProductSurfaceCaller, ProductSurfaceQueryRequest,
 };
 use ironclaw_threads::{
     AcceptInboundMessageRequest, EnsureThreadRequest, InMemorySessionThreadService, MessageContent,
@@ -40,29 +38,7 @@ use super::surface::{OrchestratedProductSurface, scope_of};
 struct Inner;
 
 #[async_trait]
-impl ProductSurface for Inner {
-    async fn invoke(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceInvokeRequest,
-    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn query(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-}
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {}
 
 /// A CLI runtime whose sessions are scripted per thread; `history` honors
 /// the "last `limit` messages" contract, as the real readers do.

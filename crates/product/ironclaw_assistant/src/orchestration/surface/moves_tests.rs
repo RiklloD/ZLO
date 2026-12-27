@@ -412,18 +412,7 @@ async fn a_moved_threads_git_work_lands_as_a_worktree_with_its_changes() {
 struct EmptyTimeline;
 
 #[async_trait::async_trait]
-impl ironclaw_product_contracts::surface::ProductSurface for EmptyTimeline {
-    async fn invoke(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceInvokeRequest,
-    ) -> Result<
-        ironclaw_product_contracts::surface::ProductSurfaceInvokeResponse,
-        ProductSurfaceError,
-    > {
-        Err(ProductSurfaceError::not_found())
-    }
-
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for EmptyTimeline {
     async fn query(
         &self,
         _: ProductSurfaceCaller,
@@ -436,17 +425,6 @@ impl ironclaw_product_contracts::surface::ProductSurface for EmptyTimeline {
                 next_cursor: None,
             },
         )
-    }
-
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ironclaw_product_contracts::surface::ProductSurfaceStreamRequest,
-    ) -> Result<
-        ironclaw_product_contracts::surface::ProductSurfaceStreamResponse,
-        ProductSurfaceError,
-    > {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

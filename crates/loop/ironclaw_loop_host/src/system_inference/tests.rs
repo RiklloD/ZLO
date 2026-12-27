@@ -232,7 +232,18 @@ impl LoopModelBudgetAccountant for RecordingBudgetAccountant {
 }
 
 fn system_request(input_text: &str) -> SystemInferenceRequest {
+    system_inference_request(input_text, 100, 100)
+}
+
+fn system_inference_request(
+    input_text: &str,
+    max_input_tokens: u64,
+    deadline_ms: u64,
+) -> SystemInferenceRequest {
     SystemInferenceRequest {
+        input_text: input_text.to_string(),
+        max_input_tokens,
+        deadline_ms,
         task_id: SystemInferenceTaskId::new(),
         identity: SystemInferenceIdentity {
             task_kind: SystemTaskKind::Compaction,
@@ -241,10 +252,7 @@ fn system_request(input_text: &str) -> SystemInferenceRequest {
             },
             system_prompt: "summarize".to_string(),
         },
-        input_text: input_text.to_string(),
         context_messages: Vec::new(),
-        max_input_tokens: 100,
-        deadline_ms: 100,
         output_contract: None,
         cache_fork: None,
     }
@@ -625,63 +633,55 @@ async fn guarded_system_inference_maps_panic_and_releases_reservation() {
 }
 
 #[tokio::test]
-async fn guarded_system_inference_releases_reservation_when_post_accounting_fails() {
-    let context = test_run_context("system-inference-post-failure").await;
-    let gateway = Arc::new(RecordingGateway::new(
-        crate::HostManagedModelResponse::assistant_reply("summary"),
-    ));
-    let direct: Arc<dyn SystemInferencePort> = Arc::new(
-        ModelGatewayBackedSystemInferencePort::new(gateway, context.clone()),
-    );
-    let accountant = Arc::new(RecordingBudgetAccountant {
-        fail_post: true,
-        ..Default::default()
-    });
-    let port = GuardedSystemInferencePort::new(
-        direct,
-        context,
-        accountant.clone(),
-        Arc::new(NoOpPolicyGuard),
-    );
+async fn guarded_system_inference_post_accounting() {
+    for (case, input, input_2) in [
+        (
+            "releases reservation when post accounting fails",
+            "system-inference-post-failure",
+            RecordingBudgetAccountant {
+                fail_post: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "maps post accounting panic and releases reservation",
+            "system-inference-post-panic",
+            RecordingBudgetAccountant {
+                panic_post: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let context = test_run_context(input).await;
+        let gateway = Arc::new(RecordingGateway::new(
+            crate::HostManagedModelResponse::assistant_reply("summary"),
+        ));
+        let direct: Arc<dyn SystemInferencePort> = Arc::new(
+            ModelGatewayBackedSystemInferencePort::new(gateway, context.clone()),
+        );
+        let accountant = Arc::new(input_2);
+        let port = GuardedSystemInferencePort::new(
+            direct,
+            context,
+            accountant.clone(),
+            Arc::new(NoOpPolicyGuard),
+        );
 
-    let error = port
-        .call_system_inference(system_request("transcript"))
-        .await
-        .expect_err("post-accounting failure should fail inference");
+        let error = port
+            .call_system_inference(system_request("transcript"))
+            .await
+            .expect_err(case);
 
-    assert!(matches!(error, SystemInferenceError::Failed { .. }));
-    assert!(accountant.post_outcomes.lock().expect("lock").is_empty());
-    assert_eq!(accountant.release_calls.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn guarded_system_inference_maps_post_accounting_panic_and_releases_reservation() {
-    let context = test_run_context("system-inference-post-panic").await;
-    let gateway = Arc::new(RecordingGateway::new(
-        crate::HostManagedModelResponse::assistant_reply("summary"),
-    ));
-    let direct: Arc<dyn SystemInferencePort> = Arc::new(
-        ModelGatewayBackedSystemInferencePort::new(gateway, context.clone()),
-    );
-    let accountant = Arc::new(RecordingBudgetAccountant {
-        panic_post: true,
-        ..Default::default()
-    });
-    let port = GuardedSystemInferencePort::new(
-        direct,
-        context,
-        accountant.clone(),
-        Arc::new(NoOpPolicyGuard),
-    );
-
-    let error = port
-        .call_system_inference(system_request("transcript"))
-        .await
-        .expect_err("post-accounting panic should become a safe inference failure");
-
-    assert!(matches!(error, SystemInferenceError::Failed { .. }));
-    assert!(accountant.post_outcomes.lock().expect("lock").is_empty());
-    assert_eq!(accountant.release_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            matches!(error, SystemInferenceError::Failed { .. }),
+            "{case}"
+        );
+        assert!(
+            accountant.post_outcomes.lock().expect("lock").is_empty(),
+            "{case}"
+        );
+        assert_eq!(accountant.release_calls.load(Ordering::SeqCst), 1, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -693,22 +693,7 @@ async fn rejects_gateway_capability_calls() {
     let port = ModelGatewayBackedSystemInferencePort::new(gateway, context);
 
     let error = port
-        .call_system_inference(SystemInferenceRequest {
-            task_id: SystemInferenceTaskId::new(),
-            identity: SystemInferenceIdentity {
-                task_kind: SystemTaskKind::Compaction,
-                prompt_source: SystemPromptSource::Static {
-                    prompt_id: "test".to_string().try_into().unwrap(),
-                },
-                system_prompt: "summarize".to_string(),
-            },
-            input_text: "transcript".to_string(),
-            context_messages: Vec::new(),
-            max_input_tokens: 100,
-            deadline_ms: 100,
-            output_contract: None,
-            cache_fork: None,
-        })
+        .call_system_inference(system_inference_request("transcript", 100, 100))
         .await
         .expect_err("capability calls are invalid for system inference");
 
@@ -721,22 +706,7 @@ async fn oversized_input_fails_before_gateway_dispatch() {
     let port = ModelGatewayBackedSystemInferencePort::new(Arc::new(PanicGateway), context);
 
     let error = port
-        .call_system_inference(SystemInferenceRequest {
-            task_id: SystemInferenceTaskId::new(),
-            identity: SystemInferenceIdentity {
-                task_kind: SystemTaskKind::Compaction,
-                prompt_source: SystemPromptSource::Static {
-                    prompt_id: "test".to_string().try_into().unwrap(),
-                },
-                system_prompt: "summarize".to_string(),
-            },
-            input_text: "abcde".to_string(),
-            context_messages: Vec::new(),
-            max_input_tokens: 1,
-            deadline_ms: 100,
-            output_contract: None,
-            cache_fork: None,
-        })
+        .call_system_inference(system_inference_request("abcde", 1, 100))
         .await
         .expect_err("input should exceed token preflight");
 
@@ -755,22 +725,7 @@ async fn timeout_returns_timeout_error() {
     );
 
     let error = port
-        .call_system_inference(SystemInferenceRequest {
-            task_id: SystemInferenceTaskId::new(),
-            identity: SystemInferenceIdentity {
-                task_kind: SystemTaskKind::Compaction,
-                prompt_source: SystemPromptSource::Static {
-                    prompt_id: "test".to_string().try_into().unwrap(),
-                },
-                system_prompt: "summarize".to_string(),
-            },
-            input_text: "transcript".to_string(),
-            context_messages: Vec::new(),
-            max_input_tokens: 100,
-            deadline_ms: 1,
-            output_contract: None,
-            cache_fork: None,
-        })
+        .call_system_inference(system_inference_request("transcript", 100, 1))
         .await
         .expect_err("slow gateway should hit system inference timeout");
 
@@ -811,22 +766,7 @@ async fn cancelled_gateway_error_maps_to_cancelled() {
     let port = ModelGatewayBackedSystemInferencePort::new(gateway, context);
 
     let error = port
-        .call_system_inference(SystemInferenceRequest {
-            task_id: SystemInferenceTaskId::new(),
-            identity: SystemInferenceIdentity {
-                task_kind: SystemTaskKind::Compaction,
-                prompt_source: SystemPromptSource::Static {
-                    prompt_id: "test".to_string().try_into().unwrap(),
-                },
-                system_prompt: "summarize".to_string(),
-            },
-            input_text: "transcript".to_string(),
-            context_messages: Vec::new(),
-            max_input_tokens: 100,
-            deadline_ms: 100,
-            output_contract: None,
-            cache_fork: None,
-        })
+        .call_system_inference(system_inference_request("transcript", 100, 100))
         .await
         .expect_err("cancelled gateway error should be preserved");
 

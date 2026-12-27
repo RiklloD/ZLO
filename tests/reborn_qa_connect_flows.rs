@@ -133,106 +133,89 @@ async fn run_connect_flow(case: ConnectFlowCase) {
 }
 
 #[tokio::test]
-async fn reborn_qa_connect_gmail_auth_flow() {
-    run_connect_flow(ConnectFlowCase {
-        room: "room-qa-connect-gmail",
-        event_id: "event-qa-connect-gmail",
-        service_slug: "gmail",
-        user_request: "connect to Gmail",
-        connected_reply: "Gmail is connected",
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn reborn_qa_connect_google_calendar_auth_flow() {
-    run_connect_flow(ConnectFlowCase {
-        room: "room-qa-connect-google-calendar",
-        event_id: "event-qa-connect-google-calendar",
-        service_slug: "google_calendar",
-        user_request: "connect to Google Calendar",
-        connected_reply: "Google Calendar is connected",
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn reborn_qa_connect_google_drive_auth_flow() {
-    run_connect_flow(ConnectFlowCase {
-        room: "room-qa-connect-google-drive",
-        event_id: "event-qa-connect-google-drive",
-        service_slug: "google_drive",
-        user_request: "connect to Google Drive",
-        connected_reply: "Google Drive is connected",
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn reborn_qa_connect_google_sheets_auth_flow() {
-    run_connect_flow(ConnectFlowCase {
-        room: "room-qa-connect-google-sheets",
-        event_id: "event-qa-connect-google-sheets",
-        service_slug: "google_sheets",
-        user_request: "connect to Google Sheets",
-        connected_reply: "Google Sheets is connected",
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn reborn_qa_connect_slack_auth_flow() {
-    run_connect_flow(ConnectFlowCase {
-        room: "room-qa-connect-slack",
-        event_id: "event-qa-connect-slack",
-        service_slug: "slack",
-        user_request: "connect to Slack",
-        connected_reply: "Slack is connected",
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn reborn_qa_connect_slack_channel_auth_flow() {
-    run_connect_flow(ConnectFlowCase {
-        room: "room-qa-connect-slack-channel",
-        event_id: "event-qa-connect-slack-channel",
-        service_slug: "slack_product_channel",
-        user_request: "connect to Slack, using channel #product",
-        connected_reply: "Slack is connected to channel #product",
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn reborn_qa_connect_github_auth_flow() {
-    run_connect_flow(ConnectFlowCase {
-        room: "room-qa-connect-github",
-        event_id: "event-qa-connect-github",
-        service_slug: "github",
-        user_request: "connect to GitHub",
-        connected_reply: "GitHub is connected",
-    })
-    .await;
-}
-
-/// Generic in-chat gate raise/resume shape only. The real Telegram connect
-/// flow is the WebGeneratedCode pairing gate owned by the reborn channel
-/// host (issue + deep-link consume + `BlockedAuth` resume via the
-/// provider=`telegram` auth continuation); that contract is pinned in
-/// `crates/extensions/ironclaw_extension_host/src/channel_pairing.rs` — see
-/// `docs/internal/reborn/extension-runtime/overview.md` and the live Telegram adapter.
-/// No per-user Telegram credential exists in the shipped model (bot setup
-/// is admin-only), so this leg exercises the shared blocked-gate plumbing,
-/// not a Telegram credential surface.
-#[tokio::test]
-async fn reborn_qa_connect_telegram_auth_flow() {
-    run_connect_flow(ConnectFlowCase {
-        room: "room-qa-connect-telegram",
-        event_id: "event-qa-connect-telegram",
-        service_slug: "telegram",
-        user_request: "connect to Telegram",
-        connected_reply: "Telegram is connected",
-    })
-    .await;
+async fn reborn_qa_connect_auth_flow() {
+    for (room_2, event_id, service_slug, user_request, connected_reply) in [
+        // gmail
+        (
+            "room-qa-connect-gmail",
+            "event-qa-connect-gmail",
+            "gmail",
+            "connect to Gmail",
+            "Gmail is connected",
+        ),
+        // google calendar
+        (
+            "room-qa-connect-google-calendar",
+            "event-qa-connect-google-calendar",
+            "google_calendar",
+            "connect to Google Calendar",
+            "Google Calendar is connected",
+        ),
+        // google drive
+        (
+            "room-qa-connect-google-drive",
+            "event-qa-connect-google-drive",
+            "google_drive",
+            "connect to Google Drive",
+            "Google Drive is connected",
+        ),
+        // google sheets
+        (
+            "room-qa-connect-google-sheets",
+            "event-qa-connect-google-sheets",
+            "google_sheets",
+            "connect to Google Sheets",
+            "Google Sheets is connected",
+        ),
+        // slack
+        (
+            "room-qa-connect-slack",
+            "event-qa-connect-slack",
+            "slack",
+            "connect to Slack",
+            "Slack is connected",
+        ),
+        // slack channel
+        (
+            "room-qa-connect-slack-channel",
+            "event-qa-connect-slack-channel",
+            "slack_product_channel",
+            "connect to Slack, using channel #product",
+            "Slack is connected to channel #product",
+        ),
+        // github
+        (
+            "room-qa-connect-github",
+            "event-qa-connect-github",
+            "github",
+            "connect to GitHub",
+            "GitHub is connected",
+        ),
+        // Generic in-chat gate raise/resume shape only. The real Telegram connect
+        // flow is the WebGeneratedCode pairing gate owned by the reborn channel
+        // host (issue + deep-link consume + `BlockedAuth` resume via the
+        // provider=`telegram` auth continuation); that contract is pinned in
+        // `crates/extensions/ironclaw_extension_host/src/channel_pairing.rs` — see
+        // `docs/internal/reborn/extension-runtime/overview.md` and the live Telegram adapter.
+        // No per-user Telegram credential exists in the shipped model (bot setup
+        // is admin-only), so this leg exercises the shared blocked-gate plumbing,
+        // not a Telegram credential surface.
+        // telegram
+        (
+            "room-qa-connect-telegram",
+            "event-qa-connect-telegram",
+            "telegram",
+            "connect to Telegram",
+            "Telegram is connected",
+        ),
+    ] {
+        run_connect_flow(ConnectFlowCase {
+            room: room_2,
+            event_id,
+            service_slug,
+            user_request,
+            connected_reply,
+        })
+        .await;
+    }
 }

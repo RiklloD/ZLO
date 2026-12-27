@@ -111,6 +111,32 @@ fn validate_name_segment(kind: &'static str, value: &str) -> Result<(), HostApiE
     Ok(())
 }
 
+/// Serde for a string newtype: serialized as its text, revalidated through
+/// `new` when read back.
+macro_rules! validated_string_serde {
+    ($name:ident) => {
+        impl serde::Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                serializer.serialize_str(&self.0)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+                Self::new(value).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+pub(crate) use validated_string_serde;
+
 macro_rules! string_id {
     ($name:ident, $kind:literal, $validator:ident) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -146,24 +172,7 @@ macro_rules! string_id {
             }
         }
 
-        impl Serialize for $name {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: serde::Serializer,
-            {
-                serializer.serialize_str(&self.0)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where
-                D: serde::Deserializer<'de>,
-            {
-                let value = String::deserialize(deserializer)?;
-                Self::new(value).map_err(serde::de::Error::custom)
-            }
-        }
+        validated_string_serde!($name);
     };
 }
 
@@ -204,6 +213,8 @@ macro_rules! uuid_id {
         }
     };
 }
+
+pub(crate) use uuid_id;
 
 string_id!(TenantId, "tenant", validate_scope_id);
 string_id!(UserId, "user", validate_scope_id);
@@ -364,24 +375,7 @@ impl std::fmt::Display for ProviderToolName {
     }
 }
 
-impl Serialize for ProviderToolName {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for ProviderToolName {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
+validated_string_serde!(ProviderToolName);
 
 fn validate_provider_tool_name(value: &str) -> Result<(), HostApiError> {
     if value.is_empty() {
@@ -456,24 +450,7 @@ impl std::fmt::Display for CapabilityId {
     }
 }
 
-impl Serialize for CapabilityId {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for CapabilityId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
+validated_string_serde!(CapabilityId);
 
 uuid_id!(InvocationId);
 uuid_id!(ProcessId);

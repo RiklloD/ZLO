@@ -36,11 +36,9 @@ use ironclaw_threads::{
     SessionThreadService, ThreadScope,
 };
 use ironclaw_turns::{
-    AcceptedMessageRef, AgentTurnRuntimePort, AgentTurnSpawnTreeRuntimePort, CancelRunRequest,
-    CancelRunResponse, EventCursor, GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse,
-    RetryTurnRequest, RetryTurnResponse, SubmitChildRunRequest, SubmitTurnRequest,
-    SubmitTurnResponse, TurnAdmissionPolicy, TurnError, TurnRunProfile, TurnRunRecord,
-    TurnRunState, TurnScope, TurnStatus,
+    AcceptedMessageRef, AgentTurnSpawnTreeRuntimePort, EventCursor, SubmitChildRunRequest,
+    SubmitTurnResponse, TurnAdmissionPolicy, TurnError, TurnRunProfile, TurnRunRecord, TurnScope,
+    TurnStatus,
 };
 
 /// A journal stand-in that serves one scripted run record and counts every
@@ -69,38 +67,7 @@ impl ScriptedJournal {
 }
 
 #[async_trait]
-impl AgentTurnRuntimePort for ScriptedJournal {
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-        _admission_policy: &dyn TurnAdmissionPolicy,
-        _run_profile_resolver: &dyn RunProfileResolver,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        unreachable!("the fence never submits turns")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        unreachable!("the fence never resumes turns")
-    }
-
-    async fn retry_turn(&self, _request: RetryTurnRequest) -> Result<RetryTurnResponse, TurnError> {
-        unreachable!("the fence never retries turns")
-    }
-
-    async fn request_cancel(
-        &self,
-        _request: CancelRunRequest,
-    ) -> Result<CancelRunResponse, TurnError> {
-        unreachable!("the fence never cancels runs")
-    }
-
-    async fn get_run_state(&self, _request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
-        unreachable!("the fence reads run records, not run state")
-    }
-}
+impl ironclaw_turns::AgentTurnRuntimeDouble for ScriptedJournal {}
 
 #[async_trait]
 impl AgentTurnSpawnTreeRuntimePort for ScriptedJournal {

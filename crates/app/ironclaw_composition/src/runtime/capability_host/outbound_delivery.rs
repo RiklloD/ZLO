@@ -383,16 +383,36 @@ mod tests {
     }
 
     #[test]
-    fn not_found_is_a_recoverable_tool_failure_not_terminal() {
-        let outcome = outbound_delivery_outcome(
-            OutboundPreferenceOperation::ListTargets,
-            service_error(ProductSurfaceErrorCode::NotFound),
-        )
-        .expect("not found must be a model-visible failure, not terminal");
-        assert_recoverable_failure(
-            &outcome,
-            ironclaw_host_api::result_meta::FailureKind::InputEncode,
-        );
+    fn is_a_recoverable_tool_failure_not_terminal() {
+        for (case, input, input_2) in [
+            (
+                "not found",
+                ProductSurfaceErrorCode::NotFound,
+                ironclaw_host_api::result_meta::FailureKind::InputEncode,
+            ),
+            (
+                "conflict",
+                ProductSurfaceErrorCode::Conflict,
+                ironclaw_host_api::result_meta::FailureKind::OperationFailed,
+            ),
+            (
+                "rate limited",
+                ProductSurfaceErrorCode::RateLimited,
+                ironclaw_host_api::result_meta::FailureKind::Resource,
+            ),
+            (
+                "unavailable",
+                ProductSurfaceErrorCode::Unavailable,
+                ironclaw_host_api::result_meta::FailureKind::Unavailable,
+            ),
+        ] {
+            let outcome = outbound_delivery_outcome(
+                OutboundPreferenceOperation::ListTargets,
+                service_error(input),
+            )
+            .expect(case);
+            assert_recoverable_failure(&outcome, input_2);
+        }
     }
 
     #[test]
@@ -415,45 +435,6 @@ mod tests {
         )
         .expect("forbidden must be a model-visible denial, not terminal");
         assert!(matches!(outcome, Resolution::Denied(_)));
-    }
-
-    #[test]
-    fn conflict_is_a_recoverable_tool_failure_not_terminal() {
-        let outcome = outbound_delivery_outcome(
-            OutboundPreferenceOperation::ListTargets,
-            service_error(ProductSurfaceErrorCode::Conflict),
-        )
-        .expect("conflict must be a model-visible failure, not terminal");
-        assert_recoverable_failure(
-            &outcome,
-            ironclaw_host_api::result_meta::FailureKind::OperationFailed,
-        );
-    }
-
-    #[test]
-    fn rate_limited_is_a_recoverable_tool_failure_not_terminal() {
-        let outcome = outbound_delivery_outcome(
-            OutboundPreferenceOperation::ListTargets,
-            service_error(ProductSurfaceErrorCode::RateLimited),
-        )
-        .expect("rate limited must be a model-visible failure, not terminal");
-        assert_recoverable_failure(
-            &outcome,
-            ironclaw_host_api::result_meta::FailureKind::Resource,
-        );
-    }
-
-    #[test]
-    fn unavailable_is_a_recoverable_tool_failure_not_terminal() {
-        let outcome = outbound_delivery_outcome(
-            OutboundPreferenceOperation::ListTargets,
-            service_error(ProductSurfaceErrorCode::Unavailable),
-        )
-        .expect("transient unavailability must not kill the run");
-        assert_recoverable_failure(
-            &outcome,
-            ironclaw_host_api::result_meta::FailureKind::Unavailable,
-        );
     }
 
     #[test]

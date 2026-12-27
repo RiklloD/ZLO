@@ -8,7 +8,6 @@ use ironclaw_orchestrator::runtime::{TurnEventSink, TurnOutcome};
 use ironclaw_product_contracts::profiles::{PROFILE_ICON_VIEW, PROFILE_VIEW, ProfileIcon};
 use ironclaw_product_contracts::surface::{
     ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse, ProductSurfaceQueryPage,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
 };
 use serde_json::json;
 
@@ -28,7 +27,7 @@ static LATER_EXCHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 static SLOW_MODEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[async_trait]
-impl ProductSurface for Inner {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
     async fn invoke(
         &self,
         _caller: ProductSurfaceCaller,
@@ -136,14 +135,6 @@ impl ProductSurface for Inner {
             items: vec![item],
             next_cursor: None,
         })
-    }
-
-    async fn stream_events(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

@@ -742,19 +742,39 @@ mod tests {
     }
 
     #[test]
-    fn shell_command_display_text_redacts_secret_url_path_segments() {
-        let display = shell_command_display_text(
-            "curl https://example.test/reset/sk-secret/token123?debug=true",
-        );
+    fn shell_command_display_text_redacts_secret() {
+        for (case, input, expected, expected_2) in [
+            (
+                "secret url path segments",
+                "curl https://example.test/reset/sk-secret/token123?debug=true",
+                "sk-secret",
+                "token123",
+            ),
+            (
+                "percent encoded secret url path segments",
+                "curl https://example.test/reset/sk%2Dsecret/token%31%32%33?debug=true",
+                "sk%2Dsecret",
+                "token%31%32%33",
+            ),
+            (
+                "value after trailing encoded secret label",
+                "curl https://example.test/reset/token%2F/opaque-value?debug=true",
+                "token%2F",
+                "opaque-value",
+            ),
+        ] {
+            let display = shell_command_display_text(input);
 
-        assert!(
-            display
-                .text
-                .contains("https://example.test/reset/[redacted]/[redacted]?...")
-        );
-        assert!(!display.text.contains("sk-secret"));
-        assert!(!display.text.contains("token123"));
-        assert!(!display.text.contains("debug=true"));
+            assert!(
+                display
+                    .text
+                    .contains("https://example.test/reset/[redacted]/[redacted]?..."),
+                "{case}"
+            );
+            assert!(!display.text.contains(expected), "{case}");
+            assert!(!display.text.contains(expected_2), "{case}");
+            assert!(!display.text.contains("debug=true"), "{case}");
+        }
     }
 
     #[test]
@@ -782,22 +802,6 @@ mod tests {
         ));
         assert!(!display.text.contains("opaque-value"));
         assert!(!display.text.contains("other-value"));
-        assert!(!display.text.contains("debug=true"));
-    }
-
-    #[test]
-    fn shell_command_display_text_redacts_percent_encoded_secret_url_path_segments() {
-        let display = shell_command_display_text(
-            "curl https://example.test/reset/sk%2Dsecret/token%31%32%33?debug=true",
-        );
-
-        assert!(
-            display
-                .text
-                .contains("https://example.test/reset/[redacted]/[redacted]?...")
-        );
-        assert!(!display.text.contains("sk%2Dsecret"));
-        assert!(!display.text.contains("token%31%32%33"));
         assert!(!display.text.contains("debug=true"));
     }
 
@@ -884,22 +888,6 @@ mod tests {
                 .contains("https://example.test/[redacted]/[redacted]?...")
         );
         assert!(!display.text.contains("reset%2Ftoken"));
-        assert!(!display.text.contains("opaque-value"));
-        assert!(!display.text.contains("debug=true"));
-    }
-
-    #[test]
-    fn shell_command_display_text_redacts_value_after_trailing_encoded_secret_label() {
-        let display = shell_command_display_text(
-            "curl https://example.test/reset/token%2F/opaque-value?debug=true",
-        );
-
-        assert!(
-            display
-                .text
-                .contains("https://example.test/reset/[redacted]/[redacted]?...")
-        );
-        assert!(!display.text.contains("token%2F"));
         assert!(!display.text.contains("opaque-value"));
         assert!(!display.text.contains("debug=true"));
     }

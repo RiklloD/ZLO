@@ -25,7 +25,6 @@ use ironclaw_product_contracts::profiles::{
 use ironclaw_product_contracts::surface::{
     ProductSurfaceError, ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse,
     ProductSurfaceQueryPage, ProductSurfaceQueryRequest, ProductSurfaceStreamRequest,
-    ProductSurfaceStreamResponse,
 };
 
 use super::*;
@@ -53,7 +52,7 @@ struct Inner {
 }
 
 #[async_trait]
-impl ProductSurface for Inner {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
     async fn invoke(
         &self,
         _: ProductSurfaceCaller,
@@ -91,14 +90,6 @@ impl ProductSurface for Inner {
             items: vec![item],
             next_cursor: None,
         })
-    }
-
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

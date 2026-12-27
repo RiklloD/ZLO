@@ -169,6 +169,32 @@ pub trait TurnCoordinator: Send + Sync {
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`TurnCoordinator`]; see [`ironclaw_host_api::test_double`].
+    TurnCoordinatorDouble for TurnCoordinator {
+        async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError>;
+        async fn submit_turn(
+            &self,
+            request: SubmitTurnRequest
+        ) -> Result<SubmitTurnResponse, TurnError>;
+        async fn resume_turn(
+            &self,
+            request: ResumeTurnRequest
+        ) -> Result<ResumeTurnResponse, TurnError>;
+        async fn retry_turn(&self, request: RetryTurnRequest) -> Result<RetryTurnResponse, TurnError>;
+        async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError>;
+        async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError>;
+        defaults {
+            async fn abort_prepared_turn(&self, run_id: TurnRunId) -> Result<(), TurnError>;
+            async fn activate(
+                &self,
+                request: ActivateThreadRequest
+            ) -> Result<SubmitTurnResponse, TurnError>;
+        }
+    }
+}
+
 #[async_trait]
 pub trait TurnSpawnTreePort: Send + Sync {
     /// Submit a child run by deriving lineage from the persisted parent and

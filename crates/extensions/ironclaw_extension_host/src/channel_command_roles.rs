@@ -401,13 +401,18 @@ mod tests {
         }
     }
 
+    fn fake_admin_users(
+        roles: Mutex<std::collections::HashMap<String, (AdminUserRole, AdminUserStatus)>>,
+    ) -> FakeAdminUsers {
+        FakeAdminUsers { roles, fail: None }
+    }
+
     #[tokio::test]
     async fn unbound_actor_resolves_to_no_role() {
         let lookup = Arc::new(FakeLookup::new(std::collections::HashMap::new(), false));
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(std::collections::HashMap::new()),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(
+            std::collections::HashMap::new(),
+        )));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup),
@@ -443,10 +448,7 @@ mod tests {
             bound_user.as_str().to_string(),
             (AdminUserRole::Owner, AdminUserStatus::Suspended),
         );
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(roles),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(roles)));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup),
@@ -478,10 +480,7 @@ mod tests {
             bound_user.as_str().to_string(),
             (AdminUserRole::Admin, AdminUserStatus::Active),
         );
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(roles),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(roles)));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup.clone()),
@@ -530,10 +529,7 @@ mod tests {
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup.clone()),
-            Arc::new(FakeAdminUsers {
-                roles: Mutex::new(roles),
-                fail: None,
-            }),
+            Arc::new(fake_admin_users(Mutex::new(roles))),
             tenant("tenant-a"),
             operator,
         )
@@ -570,10 +566,7 @@ mod tests {
             operator.as_str().to_string(),
             (AdminUserRole::Owner, AdminUserStatus::Active),
         );
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(roles),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(roles)));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             None,
@@ -600,10 +593,9 @@ mod tests {
     #[tokio::test]
     async fn operator_fallback_lane_without_directory_record_is_implicit_owner() {
         let operator = user("operator-c");
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(std::collections::HashMap::new()),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(
+            std::collections::HashMap::new(),
+        )));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             None,
@@ -623,10 +615,9 @@ mod tests {
     #[tokio::test]
     async fn identity_lookup_failure_is_a_retryable_error() {
         let lookup = Arc::new(FakeLookup::new(std::collections::HashMap::new(), true));
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(std::collections::HashMap::new()),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(
+            std::collections::HashMap::new(),
+        )));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup),
@@ -688,10 +679,9 @@ mod tests {
             operator.clone(),
         );
         let lookup = Arc::new(FakeLookup::new(bindings, false));
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(std::collections::HashMap::new()),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(
+            std::collections::HashMap::new(),
+        )));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup),
@@ -726,10 +716,7 @@ mod tests {
             operator.as_str().to_string(),
             (AdminUserRole::Owner, AdminUserStatus::Suspended),
         );
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(roles),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(roles)));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup),
@@ -759,10 +746,9 @@ mod tests {
             bound_user,
         );
         let lookup = Arc::new(FakeLookup::new(bindings, false));
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(std::collections::HashMap::new()),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(
+            std::collections::HashMap::new(),
+        )));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup),
@@ -828,10 +814,7 @@ mod tests {
             bound_user.as_str().to_string(),
             (AdminUserRole::Member, AdminUserStatus::Active),
         );
-        let admin_users = Arc::new(FakeAdminUsers {
-            roles: Mutex::new(roles),
-            fail: None,
-        });
+        let admin_users = Arc::new(fake_admin_users(Mutex::new(roles)));
         let resolver = ChannelActorRoleResolver::new(
             "test-provider".to_string(),
             Some(lookup),

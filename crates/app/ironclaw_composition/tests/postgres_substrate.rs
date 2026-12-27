@@ -1,10 +1,12 @@
 #![deny(clippy::let_underscore_must_use)]
-use crate::postgres_support;
 use crate::support;
 
 use std::{sync::Arc, time::Duration};
 
-use deadpool_postgres::tokio_postgres;
+use crate::postgres_support::postgres_pool_or_skip;
+use crate::support::shared::{
+    EnvVarGuard, RecordingSchedulerWakeNotifier, production_runtime_policy,
+};
 use ironclaw_composition::{
     PostgresProductionSubstrateConfig, RebornCompositionError, RebornProductionRuntimePolicy,
     build_postgres_production_host_runtime_services,
@@ -13,13 +15,7 @@ use ironclaw_event_store::RebornEventStoreConfig;
 use ironclaw_host_api::process::{
     CommandExecutionOutput, CommandExecutionRequest, RuntimeProcessError, SandboxCommandTransport,
 };
-use ironclaw_host_api::runtime_policy::{
-    AuditMode, DeploymentMode, FilesystemBackendKind, NetworkMode, ProcessBackendKind,
-    RuntimeProfile, SecretMode, {ApprovalPolicy, EffectiveRuntimePolicy},
-};
 use ironclaw_host_runtime::{CapabilitySurfaceVersion, ProductionWiringConfig};
-use ironclaw_turns::{TurnRunWake, TurnRunWakeNotifier, TurnRunWakeNotifyError};
-use postgres_support::assert_postgres_accepts_connections;
 use secrecy::SecretString;
 use support::production_readiness::{
     assert_required_backend_readiness_diagnostics, required_backend_parity_config,
@@ -27,36 +23,6 @@ use support::production_readiness::{
 use tokio::sync::Mutex;
 
 static SECRETS_MASTER_KEY_ENV_LOCK: Mutex<()> = Mutex::const_new(());
-
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
-        // SAFETY: tests serialize process-env mutation with
-        // SECRETS_MASTER_KEY_ENV_LOCK and restore the prior value on drop.
-        unsafe {
-            std::env::set_var(key, value);
-        }
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        // SAFETY: EnvVarGuard is only constructed while
-        // SECRETS_MASTER_KEY_ENV_LOCK is held by this test module.
-        unsafe {
-            match &self.previous {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-}
 
 #[tokio::test]
 async fn postgres_substrate_builder_wires_production_components_without_local_only_seams() {
@@ -193,20 +159,6 @@ async fn postgres_substrate_builder_rejects_without_singleton_resource_governor_
     ));
 }
 
-fn production_runtime_policy() -> EffectiveRuntimePolicy {
-    EffectiveRuntimePolicy {
-        deployment: DeploymentMode::HostedMultiTenant,
-        requested_profile: RuntimeProfile::HostedSafe,
-        resolved_profile: RuntimeProfile::HostedSafe,
-        filesystem_backend: FilesystemBackendKind::TenantWorkspace,
-        process_backend: ProcessBackendKind::UserSandbox,
-        network_mode: NetworkMode::Brokered,
-        secret_mode: SecretMode::TenantBroker,
-        approval_policy: ApprovalPolicy::AskDestructive,
-        audit_mode: AuditMode::Standard,
-    }
-}
-
 async fn build_postgres_test_services(
     pool: deadpool_postgres::Pool,
     database_url: String,
@@ -254,81 +206,5 @@ impl SandboxCommandTransport for RecordingSandboxTransport {
             sandboxed: true,
             duration: Duration::ZERO,
         })
-    }
-}
-
-async fn postgres_pool_or_skip() -> Option<(
-    testcontainers_modules::testcontainers::ContainerAsync<
-        testcontainers_modules::postgres::Postgres,
-    >,
-    deadpool_postgres::Pool,
-    String,
-)> {
-    let (container, database_url) = start_postgres_container().await?;
-    assert_postgres_accepts_connections(&database_url).await;
-    let config: tokio_postgres::Config = database_url
-        .parse()
-        .expect("testcontainer database URL must parse");
-    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
-    let pool = deadpool_postgres::Pool::builder(manager)
-        .max_size(4)
-        .build()
-        .expect("Postgres pool must build");
-    Some((container, pool, database_url))
-}
-
-async fn start_postgres_container() -> Option<(
-    testcontainers_modules::testcontainers::ContainerAsync<
-        testcontainers_modules::postgres::Postgres,
-    >,
-    String,
-)> {
-    use testcontainers_modules::testcontainers::{ImageExt, runners::AsyncRunner};
-
-    let image = testcontainers_modules::postgres::Postgres::default()
-        .with_db_name("ironclaw_test")
-        .with_user("postgres")
-        .with_password("postgres")
-        .with_tag("16-alpine");
-
-    let container = match image.start().await {
-        Ok(container) => container,
-        Err(error) => {
-            eprintln!(
-                "skipping Postgres composition tests: docker/testcontainers unavailable ({error})"
-            );
-            return None;
-        }
-    };
-    let host = match container.get_host().await {
-        Ok(host) => host,
-        Err(error) => {
-            eprintln!(
-                "skipping Postgres composition tests: could not resolve container host ({error})"
-            );
-            return None;
-        }
-    };
-    let port = match container.get_host_port_ipv4(5432).await {
-        Ok(port) => port,
-        Err(error) => {
-            eprintln!(
-                "skipping Postgres composition tests: could not resolve container port ({error})"
-            );
-            return None;
-        }
-    };
-    Some((
-        container,
-        format!("postgres://postgres:postgres@{host}:{port}/ironclaw_test"),
-    ))
-}
-
-#[derive(Debug)]
-struct RecordingSchedulerWakeNotifier;
-
-impl TurnRunWakeNotifier for RecordingSchedulerWakeNotifier {
-    fn notify_queued_run(&self, _wake: TurnRunWake) -> Result<(), TurnRunWakeNotifyError> {
-        Ok(())
     }
 }

@@ -156,83 +156,48 @@ async fn extension_spawn_capability_uses_extension_surface_terms_before_default_
 }
 
 #[tokio::test]
-async fn active_extension_capability_allows_persistent_approval_when_manifest_allows() {
-    let capability = CapabilityId::new("gmail.send_message").expect("capability id");
-    let provider = ExtensionId::new("gmail").expect("provider id");
-    let caller = ExtensionId::new("caller").expect("caller id");
-    let source = ExtensionCapabilitySurfaceSource::from_surface(
-        ExtensionCapabilitySurface::from_active_capabilities(vec![ActiveExtensionCapability {
-            id: capability.clone(),
-            provider,
-            effects: vec![EffectKind::Network],
-            default_permission: PermissionMode::Allow,
-            runtime_credentials: Vec::new(),
-            network_targets: Vec::new(),
-            max_egress_bytes: None,
-            owner: ironclaw_extension_registry::InstallationOwner::Tenant,
-        }]),
-    );
-    let terms_provider = PolicyApprovalLeaseTermsProvider::new(
-        Arc::new(builtin_capability_policy().expect("policy parses")),
-        Arc::new(ExtensionRegistry::new()),
-        WorkspaceMountPolicy::Shared(MountView::default()),
-        MountView::default(),
-        MountView::default(),
-        source,
-    );
-    let gate = approval_gate_record(
-        ApprovalRequestId::new(),
-        Principal::Extension(caller),
-        Action::Dispatch {
-            capability,
-            estimated_resources: ResourceEstimate::default(),
-        },
-    );
+async fn active_extension_capability_allows_persistent_approval_when_manifest() {
+    for (case, default_permission) in [
+        ("allows", PermissionMode::Allow),
+        ("asks", PermissionMode::Ask),
+    ] {
+        let capability = CapabilityId::new("gmail.send_message").expect("capability id");
+        let provider = ExtensionId::new("gmail").expect("provider id");
+        let caller = ExtensionId::new("caller").expect("caller id");
+        let source = ExtensionCapabilitySurfaceSource::from_surface(
+            ExtensionCapabilitySurface::from_active_capabilities(vec![ActiveExtensionCapability {
+                id: capability.clone(),
+                provider,
+                effects: vec![EffectKind::Network],
+                default_permission,
+                runtime_credentials: Vec::new(),
+                network_targets: Vec::new(),
+                max_egress_bytes: None,
+                owner: ironclaw_extension_registry::InstallationOwner::Tenant,
+            }]),
+        );
+        let terms_provider = PolicyApprovalLeaseTermsProvider::new(
+            Arc::new(builtin_capability_policy().expect("policy parses")),
+            Arc::new(ExtensionRegistry::new()),
+            WorkspaceMountPolicy::Shared(MountView::default()),
+            MountView::default(),
+            MountView::default(),
+            source,
+        );
+        let gate = approval_gate_record(
+            ApprovalRequestId::new(),
+            Principal::Extension(caller),
+            Action::Dispatch {
+                capability,
+                estimated_resources: ResourceEstimate::default(),
+            },
+        );
 
-    terms_provider
-        .persistent_approval_allowed(&gate)
-        .await
-        .expect("active extension persistent approval should be allowed");
-}
-
-#[tokio::test]
-async fn active_extension_capability_allows_persistent_approval_when_manifest_asks() {
-    let capability = CapabilityId::new("gmail.send_message").expect("capability id");
-    let provider = ExtensionId::new("gmail").expect("provider id");
-    let caller = ExtensionId::new("caller").expect("caller id");
-    let source = ExtensionCapabilitySurfaceSource::from_surface(
-        ExtensionCapabilitySurface::from_active_capabilities(vec![ActiveExtensionCapability {
-            id: capability.clone(),
-            provider,
-            effects: vec![EffectKind::Network],
-            default_permission: PermissionMode::Ask,
-            runtime_credentials: Vec::new(),
-            network_targets: Vec::new(),
-            max_egress_bytes: None,
-            owner: ironclaw_extension_registry::InstallationOwner::Tenant,
-        }]),
-    );
-    let terms_provider = PolicyApprovalLeaseTermsProvider::new(
-        Arc::new(builtin_capability_policy().expect("policy parses")),
-        Arc::new(ExtensionRegistry::new()),
-        WorkspaceMountPolicy::Shared(MountView::default()),
-        MountView::default(),
-        MountView::default(),
-        source,
-    );
-    let gate = approval_gate_record(
-        ApprovalRequestId::new(),
-        Principal::Extension(caller),
-        Action::Dispatch {
-            capability,
-            estimated_resources: ResourceEstimate::default(),
-        },
-    );
-
-    terms_provider
-        .persistent_approval_allowed(&gate)
-        .await
-        .expect("active extension default ask should allow explicit persistent approval");
+        terms_provider
+            .persistent_approval_allowed(&gate)
+            .await
+            .expect(case);
+    }
 }
 
 /// Regression pin for the `builtin.notification_channels_set`

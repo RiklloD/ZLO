@@ -11,9 +11,8 @@ use ironclaw_secrets::{SecretCasExpectation, SecretCasWriteOutcome, SecretVersio
 
 use super::{FilesystemAuthProductServices, scope_matches};
 use crate::domain::{
-    account_is_authorized_for_requester, recovery_projection_for_single_account,
-    recovery_projection_for_unconfigured_accounts, update_account_from_request,
-    validate_credential_status_transition,
+    recovery_projection_for_single_account, recovery_projection_for_unconfigured_accounts,
+    update_account_from_request, validate_credential_status_transition,
 };
 use crate::{
     AuthProductError, CredentialAccount, CredentialAccountChoiceRequest, CredentialAccountId,
@@ -63,7 +62,7 @@ where
         if !scope_matches(&request.scope, &account.scope) {
             return Err(AuthProductError::CrossScopeDenied);
         }
-        if !account_is_authorized_for_requester(&account, request.requester_extension.as_ref()) {
+        if !account.is_authorized_for_requester(request.requester_extension.as_ref()) {
             return Err(AuthProductError::CrossScopeDenied);
         }
         Ok(Some(account))
@@ -84,10 +83,7 @@ where
             .filter(|account| {
                 account.provider == request.provider
                     && request.cursor.is_none_or(|cursor| account.id > cursor)
-                    && account_is_authorized_for_requester(
-                        account,
-                        request.requester_extension.as_ref(),
-                    )
+                    && account.is_authorized_for_requester(request.requester_extension.as_ref())
             })
             .map(|account| account.projection())
             .collect::<Vec<_>>();
@@ -146,7 +142,7 @@ where
         let selectable = configured
             .iter()
             .filter(|account| {
-                account_is_authorized_for_requester(account, request.requester_extension.as_ref())
+                account.is_authorized_for_requester(request.requester_extension.as_ref())
             })
             .collect::<Vec<_>>();
         match selectable.as_slice() {
@@ -177,7 +173,7 @@ where
         let authorized = accounts
             .iter()
             .filter(|account| {
-                account_is_authorized_for_requester(account, request.requester_extension.as_ref())
+                account.is_authorized_for_requester(request.requester_extension.as_ref())
             })
             .collect::<Vec<_>>();
         if authorized.is_empty() {
@@ -240,7 +236,7 @@ where
         if account.status != CredentialAccountStatus::Configured {
             return Err(AuthProductError::CredentialMissing);
         }
-        if !account_is_authorized_for_requester(&account, request.requester_extension.as_ref()) {
+        if !account.is_authorized_for_requester(request.requester_extension.as_ref()) {
             return Err(AuthProductError::CrossScopeDenied);
         }
         Ok(account.projection())

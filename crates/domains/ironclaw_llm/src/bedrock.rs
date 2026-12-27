@@ -915,6 +915,17 @@ mod tests {
 
     const TEST_MODEL_ID: &str = "us.anthropic.claude-test-v1";
 
+    fn tool_call(arguments: serde_json::Value, name: &str) -> ToolCall {
+        ToolCall {
+            arguments,
+            name: name.to_string(),
+            id: "call_1".to_string(),
+            reasoning: None,
+            signature: None,
+            arguments_parse_error: None,
+        }
+    }
+
     #[test]
     fn model_timeout_preserves_bedrock_identity_and_cause() {
         let error = ConverseError::ModelTimeoutException(
@@ -1218,14 +1229,7 @@ mod tests {
 
     #[test]
     fn test_convert_messages_tool_results_merge_into_user() {
-        let tc = crate::provider::ToolCall {
-            id: "call_1".to_string(),
-            name: "echo".to_string(),
-            arguments: serde_json::json!({"text": "hi"}),
-            reasoning: None,
-            signature: None,
-            arguments_parse_error: None,
-        };
+        let tc = tool_call(serde_json::json!({"text": "hi"}), "echo");
         let tc2 = crate::provider::ToolCall {
             id: "call_2".to_string(),
             name: "time".to_string(),
@@ -1259,14 +1263,7 @@ mod tests {
             ChatMessage::user("fetch weather"),
             ChatMessage::assistant_with_tool_calls(
                 None,
-                vec![crate::provider::ToolCall {
-                    id: "call_1".to_string(),
-                    name: "weather".to_string(),
-                    arguments: serde_json::json!({}),
-                    reasoning: None,
-                    signature: None,
-                    arguments_parse_error: None,
-                }],
+                vec![tool_call(serde_json::json!({}), "weather")],
             ),
             ChatMessage::tool_result("call_1", "weather", "sunny"),
             ChatMessage::host_reminder("Current date/time at loop start: 10:00"),
@@ -1299,14 +1296,7 @@ mod tests {
 
     #[test]
     fn test_convert_messages_assistant_with_tool_calls() {
-        let tc = crate::provider::ToolCall {
-            id: "call_1".to_string(),
-            name: "search".to_string(),
-            arguments: serde_json::json!({"query": "test"}),
-            reasoning: None,
-            signature: None,
-            arguments_parse_error: None,
-        };
+        let tc = tool_call(serde_json::json!({"query": "test"}), "search");
 
         let messages = vec![
             ChatMessage::user("Search for test"),
@@ -1325,14 +1315,7 @@ mod tests {
 
     #[test]
     fn test_convert_messages_empty_assistant_content_with_tool_calls() {
-        let tc = crate::provider::ToolCall {
-            id: "call_1".to_string(),
-            name: "echo".to_string(),
-            arguments: serde_json::json!({}),
-            reasoning: None,
-            signature: None,
-            arguments_parse_error: None,
-        };
+        let tc = tool_call(serde_json::json!({}), "echo");
 
         let messages = vec![
             ChatMessage::user("Go"),
@@ -1666,14 +1649,7 @@ mod tests {
 
     #[test]
     fn test_strip_tool_blocks_removes_tool_content() {
-        let tc = crate::provider::ToolCall {
-            id: "call_1".to_string(),
-            name: "echo".to_string(),
-            arguments: serde_json::json!({"text": "hi"}),
-            reasoning: None,
-            signature: None,
-            arguments_parse_error: None,
-        };
+        let tc = tool_call(serde_json::json!({"text": "hi"}), "echo");
 
         let mut messages = vec![
             ChatMessage::user("Do things"),
@@ -1751,14 +1727,7 @@ mod tests {
 
     #[test]
     fn test_complete_with_tools_empty_tools_strips_history() {
-        let tc = crate::provider::ToolCall {
-            id: "call_1".to_string(),
-            name: "time".to_string(),
-            arguments: serde_json::json!({}),
-            reasoning: None,
-            signature: None,
-            arguments_parse_error: None,
-        };
+        let tc = tool_call(serde_json::json!({}), "time");
 
         let mut messages = vec![
             ChatMessage::user("Do something"),
@@ -1790,14 +1759,7 @@ mod tests {
         // Edge case: assistant message with ONLY tool_calls (no text) becomes
         // empty after stripping. convert_messages() should skip it, and the
         // subsequent tool-result-turned-user message should merge correctly.
-        let tc = crate::provider::ToolCall {
-            id: "call_1".to_string(),
-            name: "search".to_string(),
-            arguments: serde_json::json!({"q": "test"}),
-            reasoning: None,
-            signature: None,
-            arguments_parse_error: None,
-        };
+        let tc = tool_call(serde_json::json!({"q": "test"}), "search");
 
         let mut messages = vec![
             ChatMessage::user("Find it"),
@@ -1847,14 +1809,7 @@ mod tests {
             parameters: serde_json::json!({"type": "object"}),
         }];
 
-        let tc = crate::provider::ToolCall {
-            id: "call_1".to_string(),
-            name: "echo".to_string(),
-            arguments: serde_json::json!({}),
-            reasoning: None,
-            signature: None,
-            arguments_parse_error: None,
-        };
+        let tc = tool_call(serde_json::json!({}), "echo");
 
         let mut messages = vec![
             ChatMessage::user("Do it"),

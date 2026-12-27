@@ -2366,62 +2366,30 @@ mod tests {
     /// (path/code/expected) survives instead of the whole observation
     /// falling back to the safe summary.
     #[test]
-    fn best_effort_observation_repairs_control_char_issue_received() {
-        let envelope = ToolResultReferenceEnvelope::new_best_effort_model_observation(
-            "result:control-char-received",
-            ToolResultSafeSummary::new("tool failed").expect("summary"),
-            Some(invalid_input_observation_with_issue(serde_json::json!({
-                "path": "result_ref",
-                "code": "invalid_value",
-                "expected": "valid result reference format",
-                "received": "bad\u{0}ref",
-                "schema_path": "properties/result_ref"
-            }))),
-        )
+    fn best_effort_observation_repairs_issue_received() {
+        for (case, input, received) in [
+            (
+                "control char",
+                "result:control-char-received",
+                "bad\u{0}ref".to_string(),
+            ),
+            // An oversized-but-content-clean `received` passes the content scan but
+            // still fails the retry's length check, so it must also count as
+            // needing repair — otherwise the whole observation still drops.
+            ("oversized", "result:oversized-received", "a".repeat(600)),
+        ] {
+            let envelope = ToolResultReferenceEnvelope::new_best_effort_model_observation(input, ToolResultSafeSummary::new("tool failed").expect("summary"), Some(invalid_input_observation_with_issue(serde_json::json!({"path": "result_ref", "code": "invalid_value", "expected": "valid result reference format", "received": received, "schema_path": "properties/result_ref"}))))
         .expect("envelope construction is fail-open");
 
-        let observation = envelope
-            .model_observation
-            .expect("repaired observation is retained, not dropped whole");
-        let issue = &observation["detail"]["issues"][0];
-        assert!(
-            issue.get("received").is_none(),
-            "unsafe received is dropped"
-        );
-        assert_eq!(issue["path"], "result_ref");
-        assert_eq!(issue["code"], "invalid_value");
-        assert_eq!(issue["expected"], "valid result reference format");
-    }
-
-    /// An oversized-but-content-clean `received` passes the content scan but
-    /// still fails the retry's length check, so it must also count as
-    /// needing repair — otherwise the whole observation still drops.
-    #[test]
-    fn best_effort_observation_repairs_oversized_issue_received() {
-        let envelope = ToolResultReferenceEnvelope::new_best_effort_model_observation(
-            "result:oversized-received",
-            ToolResultSafeSummary::new("tool failed").expect("summary"),
-            Some(invalid_input_observation_with_issue(serde_json::json!({
-                "path": "result_ref",
-                "code": "invalid_value",
-                "expected": "valid result reference format",
-                "received": "a".repeat(600),
-                "schema_path": "properties/result_ref"
-            }))),
-        )
-        .expect("envelope construction is fail-open");
-
-        let observation = envelope
-            .model_observation
-            .expect("repaired observation is retained, not dropped whole");
-        let issue = &observation["detail"]["issues"][0];
-        assert!(
-            issue.get("received").is_none(),
-            "oversized received is dropped"
-        );
-        assert_eq!(issue["path"], "result_ref");
-        assert_eq!(issue["code"], "invalid_value");
-        assert_eq!(issue["expected"], "valid result reference format");
+            let observation = envelope
+                .model_observation
+                .expect("repaired observation is retained, not dropped whole");
+            let issue = &observation["detail"]["issues"][0];
+            assert!(issue.get("received").is_none(), "{case}");
+            assert_eq!(issue["path"], "result_ref", "{case}");
+            assert_eq!(issue["code"], "invalid_value", "{case}");
+            assert_eq!(issue["expected"], "valid result reference format", "{case}");
+        }
     }
 
     /// Same repair for sensitive marker phrases the token-based producer

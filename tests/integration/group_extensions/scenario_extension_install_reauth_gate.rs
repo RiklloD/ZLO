@@ -25,6 +25,7 @@
 
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
 use super::reborn_support::reply::RebornScriptedReply;
+use super::{install_thread, remove_thread};
 use ironclaw_turns::TurnStatus;
 use serde_json::json;
 
@@ -102,17 +103,13 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
 
     // Removal is the sole disable/reset action. It clears the setup-needed
     // membership so a later install is a real fresh lifecycle attempt.
-    let first_remove = g
-        .thread("notion-reauth-remove-before-retry")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_remove",
-                json!({"extension_id": "notion"}),
-            ),
-            RebornScriptedReply::text("notion removed"),
-        ])
-        .build()
-        .await?;
+    let first_remove = remove_thread(
+        g,
+        "notion-reauth-remove-before-retry",
+        "notion",
+        "notion removed",
+    )
+    .await?;
     first_remove.submit_turn("remove notion").await?;
     first_remove
         .assert_tool_result_contains("\"removed\":true")
@@ -126,17 +123,13 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     // not a silent success). Without this arm, phase 3's post-seed success
     // cannot distinguish "fresh credential unwedged it" from "the gate only
     // ever fires once".
-    let retrier = g
-        .thread("notion-reauth-retry")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "notion"}),
-            ),
-            RebornScriptedReply::text("notion still needs reauthorization"),
-        ])
-        .build()
-        .await?;
+    let retrier = install_thread(
+        g,
+        "notion-reauth-retry",
+        "notion",
+        "notion still needs reauthorization",
+    )
+    .await?;
     let (retry_run_id, retry_gate_ref) = retrier
         .submit_turn_until_auth_blocked("set up notion again")
         .await?;
@@ -163,34 +156,21 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .wait_for_status(retry_run_id, TurnStatus::Completed)
         .await?;
 
-    let second_remove = g
-        .thread("notion-reauth-remove-before-restore")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_remove",
-                json!({"extension_id": "notion"}),
-            ),
-            RebornScriptedReply::text("notion removed again"),
-        ])
-        .build()
-        .await?;
+    let second_remove = remove_thread(
+        g,
+        "notion-reauth-remove-before-restore",
+        "notion",
+        "notion removed again",
+    )
+    .await?;
     second_remove.submit_turn("remove notion again").await?;
     second_remove
         .assert_tool_result_contains("\"removed\":true")
         .await?;
 
     // ── Phase 3: reconfigure (fresh credential) unwedges activation ─────────
-    let restorer = g
-        .thread("notion-reauth-restore")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "notion"}),
-            ),
-            RebornScriptedReply::text("notion reauthorized"),
-        ])
-        .build()
-        .await?;
+    let restorer =
+        install_thread(g, "notion-reauth-restore", "notion", "notion reauthorized").await?;
     restorer
         .seed_capability_credential_account("notion", "itest notion reconfigure", &[])
         .await?;

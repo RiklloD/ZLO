@@ -8,14 +8,12 @@ use std::sync::{
 
 use async_trait::async_trait;
 use ironclaw_filesystem::{
-    BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat, FilesystemError, Filter,
-    InMemoryBackend, IndexKey, IndexSpec, OrderedPage, Page, RecordVersion, RootFilesystem,
-    ScopedFilesystem, SeqNo, StorageTxn, VersionedEntry,
+    CasExpectation, DirEntry, Entry, FilesystemError, Filter, InMemoryBackend, IndexKey,
+    OrderedPage, RootFilesystem, ScopedFilesystem, VersionedEntry,
 };
 use ironclaw_host_api::{
-    ids::{AgentId, ProjectId, TenantId, ThreadId, UserId},
-    mount::{MountGrant, MountPermissions, MountView},
-    path::{MountAlias, ScopedPath, VirtualPath},
+    ids::ThreadId,
+    path::{ScopedPath, VirtualPath},
 };
 use ironclaw_threads::{
     AcceptInboundMessageRequest, AppendFinalizedAssistantMessageRequest, BoundedThreadMessages,
@@ -25,6 +23,9 @@ use ironclaw_threads::{
     SummaryModelContextPolicy, ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageId,
     ThreadMessageRangeRequest, ThreadScope,
 };
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{scope, scoped_threads_fs_at};
 
 #[tokio::test]
 async fn filesystem_store_bounded_read_uses_capped_query_page() {
@@ -608,36 +609,14 @@ impl QueryTrackingBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for QueryTrackingBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
+impl ironclaw_filesystem::RootFilesystemDouble for QueryTrackingBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
         self.list_dir_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.list_dir(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
     }
 
     async fn query_ordered(
@@ -657,30 +636,6 @@ impl RootFilesystem for QueryTrackingBackend {
         self.ordered_rows_read
             .fetch_add(rows.len(), Ordering::SeqCst);
         Ok(rows)
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
-        self.inner.begin(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError> {
-        self.inner.reserve_sequence(path).await
     }
 }
 
@@ -878,28 +833,4 @@ impl RangeFixture {
     fn message_path(&self, name: &str) -> ScopedPath {
         ScopedPath::new(format!("{}/messages/{name}.json", self.thread_root())).unwrap()
     }
-}
-
-fn scope(label: &str) -> ThreadScope {
-    ThreadScope {
-        tenant_id: TenantId::new(format!("tenant-{label}")).unwrap(),
-        agent_id: AgentId::new(format!("agent-{label}")).unwrap(),
-        project_id: Some(ProjectId::new(format!("project-{label}")).unwrap()),
-        owner_user_id: Some(UserId::new(format!("user-{label}")).unwrap()),
-        mission_id: None,
-    }
-}
-
-fn scoped_threads_fs_at<F>(backend: Arc<F>, tenant: &str, user: &str) -> Arc<ScopedFilesystem<F>>
-where
-    F: RootFilesystem,
-{
-    let target = format!("/tenants/{tenant}/users/{user}/threads");
-    let mounts = MountView::new(vec![MountGrant::new(
-        MountAlias::new("/threads").expect("alias"),
-        VirtualPath::new(target).expect("target"),
-        MountPermissions::read_write_list_delete(),
-    )])
-    .expect("mount view");
-    Arc::new(ScopedFilesystem::with_fixed_view(backend, mounts))
 }

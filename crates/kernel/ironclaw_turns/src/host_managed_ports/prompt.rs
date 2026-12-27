@@ -503,6 +503,21 @@ mod tests {
         }
     }
 
+    fn loop_prompt_bundle_request(
+        max_messages: Option<u32>,
+        inline_messages: Vec<LoopInlineMessage>,
+    ) -> LoopPromptBundleRequest {
+        LoopPromptBundleRequest {
+            max_messages,
+            inline_messages,
+            mode: PromptMode::TextOnly,
+            context_cursor: None,
+            surface_version: None,
+            checkpoint_state_ref: None,
+            capability_view: None,
+        }
+    }
+
     #[tokio::test]
     async fn host_managed_prompt_port_materializes_inline_messages() {
         let context = test_context();
@@ -515,18 +530,13 @@ mod tests {
         .with_instruction_materialization_store(store.clone());
 
         let bundle = port
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                capability_view: None,
-                inline_messages: vec![LoopInlineMessage {
+            .build_prompt_bundle(loop_prompt_bundle_request(
+                Some(8),
+                vec![LoopInlineMessage {
                     role: LoopInlineMessageRole::User,
                     safe_body: LoopInlineMessageBody::new("safe inline nudge").unwrap(),
                 }],
-            })
+            ))
             .await
             .unwrap();
 
@@ -551,21 +561,16 @@ mod tests {
         .with_instruction_materialization_store(store.clone());
 
         let bundle = port
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(0),
-                capability_view: None,
-                inline_messages: vec![LoopInlineMessage {
+            .build_prompt_bundle(loop_prompt_bundle_request(
+                Some(0),
+                vec![LoopInlineMessage {
                     role: LoopInlineMessageRole::System,
                     safe_body: LoopInlineMessageBody::new(
                         "safe failure explanation context".to_string(),
                     )
                     .unwrap(),
                 }],
-            })
+            ))
             .await
             .expect("inline-only prompt should not ask context port");
 
@@ -650,15 +655,7 @@ mod tests {
         .with_instruction_materialization_store(store.clone());
 
         let bundle = port
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                capability_view: None,
-                inline_messages: vec![],
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(Some(8), vec![]))
             .await
             .expect("bundle should succeed for summary-only identity message");
 
@@ -703,15 +700,7 @@ mod tests {
         .with_instruction_materialization_store(store.clone());
 
         let bundle = port
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                capability_view: None,
-                inline_messages: vec![],
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(Some(8), vec![]))
             .await
             .expect("bundle should succeed for summary-only body message");
 
@@ -755,15 +744,7 @@ mod tests {
         );
 
         let bundle = port
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                capability_view: None,
-                inline_messages: vec![],
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(Some(8), vec![]))
             .await
             .expect("bundle should preserve compaction metadata");
 
@@ -787,15 +768,7 @@ mod tests {
         );
 
         let bundle = port
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                capability_view: None,
-                inline_messages: vec![],
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(Some(8), vec![]))
             .await
             .expect("bundle should preserve the recent truncation watermark");
 
@@ -824,15 +797,7 @@ mod tests {
         .with_instruction_materialization_store(store.clone());
 
         let bundle_with = port_with
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                capability_view: None,
-                inline_messages: vec![],
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(Some(8), vec![]))
             .await
             .unwrap();
 
@@ -863,15 +828,7 @@ mod tests {
         );
 
         let bundle_without = port_without
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                capability_view: None,
-                inline_messages: vec![],
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(Some(8), vec![]))
             .await
             .unwrap();
 
@@ -904,15 +861,7 @@ mod tests {
         .with_runtime_context(runtime_ctx);
 
         let result = port
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                capability_view: None,
-                inline_messages: vec![],
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(Some(8), vec![]))
             .await;
 
         let err = result.expect_err(

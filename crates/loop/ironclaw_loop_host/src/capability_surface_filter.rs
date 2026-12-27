@@ -980,28 +980,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invoke_denied_when_not_in_allowlist() {
-        let inner = Arc::new(SpyPort::default());
-        let filter = CapabilitySurfacePolicyFilter::new(
-            inner.clone(),
-            Arc::new(CapabilitySurfacePolicy::allow_only([capability_id(
-                "demo.allowed",
-            )])),
-        );
+    async fn invoke_denied_when_not_in_allowlist_cases() {
+        for (case, input, input_2) in [
+            (
+                "invoke denied when not in allowlist",
+                "demo.denied",
+                "input:denied",
+            ),
+            (
+                "capability info invocation requires staged effective target",
+                capability_info::CAPABILITY_ID,
+                "input:provider",
+            ),
+        ] {
+            let inner = Arc::new(SpyPort::default());
+            let filter = CapabilitySurfacePolicyFilter::new(
+                inner.clone(),
+                Arc::new(CapabilitySurfacePolicy::allow_only([capability_id(
+                    "demo.allowed",
+                )])),
+            );
 
-        let outcome = filter
-            .invoke_capability(invocation("demo.denied", "input:denied"))
-            .await
-            .expect("outcome");
+            let outcome = filter
+                .invoke_capability(invocation(input, input_2))
+                .await
+                .expect("outcome");
 
-        assert_eq!(denied_reason(&outcome), Some("surface_profile_denied"));
-        assert!(
-            inner
-                .invocations
-                .lock()
-                .expect("invocation lock")
-                .is_empty()
-        );
+            assert_eq!(
+                denied_reason(&outcome),
+                Some("surface_profile_denied"),
+                "{case}"
+            );
+            assert!(
+                inner
+                    .invocations
+                    .lock()
+                    .expect("invocation lock")
+                    .is_empty(),
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1130,31 +1148,6 @@ mod tests {
                 .expect("provider calls lock")
                 .len(),
             1
-        );
-    }
-
-    #[tokio::test]
-    async fn capability_info_invocation_requires_staged_effective_target() {
-        let inner = Arc::new(SpyPort::default());
-        let filter = CapabilitySurfacePolicyFilter::new(
-            inner.clone(),
-            Arc::new(CapabilitySurfacePolicy::allow_only([capability_id(
-                "demo.allowed",
-            )])),
-        );
-
-        let outcome = filter
-            .invoke_capability(invocation(capability_info::CAPABILITY_ID, "input:provider"))
-            .await
-            .expect("outcome");
-
-        assert_eq!(denied_reason(&outcome), Some("surface_profile_denied"));
-        assert!(
-            inner
-                .invocations
-                .lock()
-                .expect("invocation lock")
-                .is_empty()
         );
     }
 
@@ -1503,37 +1496,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn short_inner_outcomes_without_suspension_are_rejected() {
-        let inner = Arc::new(SpyPort::default());
-        *inner.batch_outcome.lock().expect("batch outcome lock") =
-            Some(ironclaw_host_api::resolution::ResolutionBatch {
-                resolutions: vec![completed("result:first")],
-                stopped_on_suspension: false,
-            });
-        let filter = CapabilitySurfacePolicyFilter::new(
-            inner,
-            Arc::new(CapabilitySurfacePolicy::allow_only([
-                capability_id("demo.first"),
-                capability_id("demo.second"),
-            ])),
-        );
+    async fn inner_suspension_cases() {
+        for (case, input, stopped_on_suspension, stop_on_first_suspension, expected) in [
+            (
+                "short inner outcomes without suspension are rejected",
+                completed("result:first"),
+                false,
+                true,
+                "capability surface filter received too few inner outcomes without suspension",
+            ),
+            (
+                "inner suspension without requested early stop is rejected",
+                approval_required("gate:first"),
+                true,
+                false,
+                "capability surface filter received invalid inner suspension state",
+            ),
+            (
+                "inner suspension requires a final parking resolution",
+                completed("result:first"),
+                true,
+                true,
+                "capability surface filter received invalid inner suspension state",
+            ),
+        ] {
+            let inner = Arc::new(SpyPort::default());
+            *inner.batch_outcome.lock().expect("batch outcome lock") =
+                Some(ironclaw_host_api::resolution::ResolutionBatch {
+                    resolutions: vec![input],
+                    stopped_on_suspension,
+                });
+            let filter = CapabilitySurfacePolicyFilter::new(
+                inner,
+                Arc::new(CapabilitySurfacePolicy::allow_only([
+                    capability_id("demo.first"),
+                    capability_id("demo.second"),
+                ])),
+            );
 
-        let error = filter
-            .invoke_capability_batch(LoopRequestBatch {
-                invocations: vec![
-                    invocation("demo.first", "input:first"),
-                    invocation("demo.second", "input:second"),
-                ],
-                stop_on_first_suspension: true,
-            })
-            .await
-            .expect_err("short non-suspended outcomes violate the inner port contract");
+            let error = filter
+                .invoke_capability_batch(LoopRequestBatch {
+                    invocations: vec![
+                        invocation("demo.first", "input:first"),
+                        invocation("demo.second", "input:second"),
+                    ],
+                    stop_on_first_suspension,
+                })
+                .await
+                .expect_err(case);
 
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Internal);
-        assert_eq!(
-            error.safe_summary,
-            "capability surface filter received too few inner outcomes without suspension"
-        );
+            assert_eq!(error.kind, AgentLoopHostErrorKind::Internal, "{case}");
+            assert_eq!(error.safe_summary, expected, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -1572,74 +1586,6 @@ mod tests {
             Some("surface_profile_denied")
         );
         assert!(outcome.stopped_on_suspension);
-    }
-
-    #[tokio::test]
-    async fn inner_suspension_without_requested_early_stop_is_rejected() {
-        let inner = Arc::new(SpyPort::default());
-        *inner.batch_outcome.lock().expect("batch outcome lock") =
-            Some(ironclaw_host_api::resolution::ResolutionBatch {
-                resolutions: vec![approval_required("gate:first")],
-                stopped_on_suspension: true,
-            });
-        let filter = CapabilitySurfacePolicyFilter::new(
-            inner,
-            Arc::new(CapabilitySurfacePolicy::allow_only([
-                capability_id("demo.first"),
-                capability_id("demo.second"),
-            ])),
-        );
-
-        let error = filter
-            .invoke_capability_batch(LoopRequestBatch {
-                invocations: vec![
-                    invocation("demo.first", "input:first"),
-                    invocation("demo.second", "input:second"),
-                ],
-                stop_on_first_suspension: false,
-            })
-            .await
-            .expect_err("inner suspension requires a caller-requested early stop");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Internal);
-        assert_eq!(
-            error.safe_summary,
-            "capability surface filter received invalid inner suspension state"
-        );
-    }
-
-    #[tokio::test]
-    async fn inner_suspension_requires_a_final_parking_resolution() {
-        let inner = Arc::new(SpyPort::default());
-        *inner.batch_outcome.lock().expect("batch outcome lock") =
-            Some(ironclaw_host_api::resolution::ResolutionBatch {
-                resolutions: vec![completed("result:first")],
-                stopped_on_suspension: true,
-            });
-        let filter = CapabilitySurfacePolicyFilter::new(
-            inner,
-            Arc::new(CapabilitySurfacePolicy::allow_only([
-                capability_id("demo.first"),
-                capability_id("demo.second"),
-            ])),
-        );
-
-        let error = filter
-            .invoke_capability_batch(LoopRequestBatch {
-                invocations: vec![
-                    invocation("demo.first", "input:first"),
-                    invocation("demo.second", "input:second"),
-                ],
-                stop_on_first_suspension: true,
-            })
-            .await
-            .expect_err("inner suspension must end with a parking resolution");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Internal);
-        assert_eq!(
-            error.safe_summary,
-            "capability surface filter received invalid inner suspension state"
-        );
     }
 
     #[tokio::test]

@@ -103,6 +103,31 @@ fn origin() -> LoopInputCursorToken {
     LoopInputCursorToken::origin()
 }
 
+fn enqueue_queued_message_request(
+    run_id: ironclaw_turns::TurnRunId,
+    input: LoopInput,
+) -> EnqueueQueuedMessageRequest {
+    EnqueueQueuedMessageRequest {
+        run_id,
+        input,
+        turn_id: TurnId::new(),
+        scope: ghost_scope(),
+        thread_id: ThreadId::new("ghost").unwrap(),
+        message_id: ThreadMessageId::new(),
+        ack_effect: None,
+    }
+}
+
+fn ensure_thread_request(scope: ThreadScope) -> EnsureThreadRequest {
+    EnsureThreadRequest {
+        scope,
+        thread_id: None,
+        created_by_actor_id: "actor-iq".into(),
+        title: None,
+        metadata_json: None,
+    }
+}
+
 #[test]
 fn legacy_queue_document_without_consumed_ring_still_loads() {
     let model: RunQueueModel = serde_json::from_value(serde_json::json!({
@@ -164,15 +189,7 @@ async fn durable_queue_survives_store_reconstruction() {
             Arc::clone(&thread_service),
         );
         queue
-            .enqueue_queued_message(EnqueueQueuedMessageRequest {
-                run_id,
-                turn_id: TurnId::new(),
-                scope: ghost_scope(),
-                thread_id: ThreadId::new("ghost").unwrap(),
-                message_id: ThreadMessageId::new(),
-                input: input.clone(),
-                ack_effect: None,
-            })
+            .enqueue_queued_message(enqueue_queued_message_request(run_id, input.clone()))
             .await
             .expect("enqueue")
     };
@@ -197,13 +214,7 @@ async fn durable_consumed_dedup_survives_store_reconstruction() {
     let thread_service = Arc::new(InMemorySessionThreadService::default());
     let scope = ghost_scope();
     let thread = thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-iq".into(),
-            title: None,
-            metadata_json: None,
-        })
+        .ensure_thread(ensure_thread_request(scope.clone()))
         .await
         .unwrap();
     let accepted = thread_service
@@ -308,13 +319,7 @@ async fn conformance_enqueue_poll_ack<Q: ConformanceQueue>(
 ) {
     let scope = ghost_scope();
     let thread = thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-iq".into(),
-            title: None,
-            metadata_json: None,
-        })
+        .ensure_thread(ensure_thread_request(scope.clone()))
         .await
         .unwrap();
     let accepted = thread_service
@@ -417,13 +422,7 @@ async fn conformance_reject_unconsumed<Q: ConformanceQueue>(
 ) {
     let scope = ghost_scope();
     let thread = thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-iq".into(),
-            title: None,
-            metadata_json: None,
-        })
+        .ensure_thread(ensure_thread_request(scope.clone()))
         .await
         .unwrap();
     let run_id = TurnRunId::new();
@@ -568,13 +567,7 @@ async fn conformance_settlement_records_unread_steers_as_a_handoff<Q: Conformanc
 ) {
     let scope = ghost_scope();
     let thread = thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-iq".into(),
-            title: None,
-            metadata_json: None,
-        })
+        .ensure_thread(ensure_thread_request(scope.clone()))
         .await
         .unwrap();
     let turn_scope = TurnScope::new(
@@ -1105,15 +1098,10 @@ async fn ack_is_non_fatal_and_idempotent_when_status_flip_fails() {
     let queue = FilesystemHostInputQueue::new(make_fs(backend), owner_scope(), thread_service);
     let run_id = TurnRunId::new();
     let envelope = queue
-        .enqueue_queued_message(EnqueueQueuedMessageRequest {
+        .enqueue_queued_message(enqueue_queued_message_request(
             run_id,
-            turn_id: TurnId::new(),
-            scope: ghost_scope(),
-            thread_id: ThreadId::new("ghost").unwrap(),
-            message_id: ThreadMessageId::new(),
-            input: steering("msg:ghost"),
-            ack_effect: None,
-        })
+            steering("msg:ghost"),
+        ))
         .await
         .expect("enqueue");
 
@@ -1139,15 +1127,7 @@ async fn ack_is_non_fatal_and_idempotent_when_status_flip_fails() {
 /// identically (the parity contract at the top of this file).
 async fn conformance_enqueue_dedups_identical_input<Q: ConformanceQueue>(queue: Q) {
     let run_id = TurnRunId::new();
-    let request = || EnqueueQueuedMessageRequest {
-        run_id,
-        turn_id: TurnId::new(),
-        scope: ghost_scope(),
-        thread_id: ThreadId::new("ghost").unwrap(),
-        message_id: ThreadMessageId::new(),
-        input: steering("msg:dup"),
-        ack_effect: None,
-    };
+    let request = || enqueue_queued_message_request(run_id, steering("msg:dup"));
     let first = queue
         .enqueue_queued_message(request())
         .await
@@ -1187,15 +1167,7 @@ async fn conformance_ack_rejects_unknown_sequence<Q: ConformanceQueue>(queue: Q)
     let run_id = TurnRunId::new();
     // Create the queue with a single live entry at sequence 1.
     queue
-        .enqueue_queued_message(EnqueueQueuedMessageRequest {
-            run_id,
-            turn_id: TurnId::new(),
-            scope: ghost_scope(),
-            thread_id: ThreadId::new("ghost").unwrap(),
-            message_id: ThreadMessageId::new(),
-            input: steering("msg:live"),
-            ack_effect: None,
-        })
+        .enqueue_queued_message(enqueue_queued_message_request(run_id, steering("msg:live")))
         .await
         .expect("enqueue");
 
@@ -1243,15 +1215,8 @@ async fn in_memory_ack_rejects_unknown_sequence_instead_of_poisoning_state() {
 /// failed flip at a time.
 async fn conformance_enqueue_bounds_per_run_capacity<Q: ConformanceQueue>(queue: Q) {
     let run_id = TurnRunId::new();
-    let request = |tag: &str| EnqueueQueuedMessageRequest {
-        run_id,
-        turn_id: TurnId::new(),
-        scope: ghost_scope(),
-        thread_id: ThreadId::new("ghost").unwrap(),
-        message_id: ThreadMessageId::new(),
-        input: steering(&format!("msg:{tag}")),
-        ack_effect: None,
-    };
+    let request =
+        |tag: &str| enqueue_queued_message_request(run_id, steering(&format!("msg:{tag}")));
     let half = crate::input_queue::MAX_QUEUED_INPUTS_PER_RUN / 2;
     for index in 0..half {
         queue
@@ -1305,13 +1270,7 @@ async fn conformance_consumed_dedup_does_not_exhaust_capacity<Q: ConformanceQueu
 ) {
     let scope = ghost_scope();
     let thread = thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-iq".into(),
-            title: None,
-            metadata_json: None,
-        })
+        .ensure_thread(ensure_thread_request(scope.clone()))
         .await
         .unwrap();
     let run_id = TurnRunId::new();
@@ -1425,13 +1384,7 @@ async fn conformance_terminal_reconcile_settles_and_stays_settled<Q: Conformance
 ) {
     let scope = ghost_scope();
     let thread = thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-iq".into(),
-            title: None,
-            metadata_json: None,
-        })
+        .ensure_thread(ensure_thread_request(scope.clone()))
         .await
         .unwrap();
     let run_id = TurnRunId::new();
@@ -1517,13 +1470,7 @@ async fn conformance_ack_and_reject_settle_exactly_once<Q: ConformanceQueue>(
 ) {
     let scope = ghost_scope();
     let thread = thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-iq".into(),
-            title: None,
-            metadata_json: None,
-        })
+        .ensure_thread(ensure_thread_request(scope.clone()))
         .await
         .unwrap();
     let run_id = TurnRunId::new();
@@ -1721,15 +1668,10 @@ async fn durable_reject_unconsumed_retains_document_until_flips_settle() {
         FilesystemHostInputQueue::new(Arc::clone(&filesystem), owner_scope(), thread_service);
     let run_id = TurnRunId::new();
     queue
-        .enqueue_queued_message(EnqueueQueuedMessageRequest {
+        .enqueue_queued_message(enqueue_queued_message_request(
             run_id,
-            turn_id: TurnId::new(),
-            scope: ghost_scope(),
-            thread_id: ThreadId::new("ghost").unwrap(),
-            message_id: ThreadMessageId::new(),
-            input: steering("msg:unflippable"),
-            ack_effect: None,
-        })
+            steering("msg:unflippable"),
+        ))
         .await
         .expect("enqueue");
 
@@ -1751,15 +1693,7 @@ async fn durable_reject_unconsumed_retains_document_until_flips_settle() {
     );
     // The closed tombstone refuses a late enqueue for the terminal run.
     let late = queue
-        .enqueue_queued_message(EnqueueQueuedMessageRequest {
-            run_id,
-            turn_id: TurnId::new(),
-            scope: ghost_scope(),
-            thread_id: ThreadId::new("ghost").unwrap(),
-            message_id: ThreadMessageId::new(),
-            input: steering("msg:late"),
-            ack_effect: None,
-        })
+        .enqueue_queued_message(enqueue_queued_message_request(run_id, steering("msg:late")))
         .await;
     assert!(
         matches!(late, Err(HostInputQueueError::RunClosed)),
@@ -1789,13 +1723,7 @@ async fn durable_reject_unconsumed_reclaims_settled_document() {
     );
     let scope = ghost_scope();
     let thread = thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-iq".into(),
-            title: None,
-            metadata_json: None,
-        })
+        .ensure_thread(ensure_thread_request(scope.clone()))
         .await
         .unwrap();
     let run_id = TurnRunId::new();

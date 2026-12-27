@@ -290,50 +290,35 @@ async fn memory_write_daily_log_rejects_invalid_timezone() {
 }
 
 #[tokio::test]
-async fn memory_write_rejects_local_filesystem_paths() {
-    let runtime = runtime_with_filesystem(InMemoryBackend::new());
-    let context = execution_context_with_mounts(
-        [MEMORY_WRITE_CAPABILITY_ID],
-        memory_mounts(MountPermissions::read_write_list_delete()),
-    );
+async fn memory_write_rejects_paths() {
+    for (case, input, input_2) in [
+        (
+            "local filesystem",
+            "/Users/example/notes.md",
+            "C:/Users/example/notes.md",
+        ),
+        ("traversal", "daily/../SECRET.md", r"daily\..\SECRET.md"),
+    ] {
+        let runtime = runtime_with_filesystem(InMemoryBackend::new());
+        let context = execution_context_with_mounts(
+            [MEMORY_WRITE_CAPABILITY_ID],
+            memory_mounts(MountPermissions::read_write_list_delete()),
+        );
 
-    for target in ["/Users/example/notes.md", "C:/Users/example/notes.md"] {
-        let failure = invoke_with_context(
-            &runtime,
-            MEMORY_WRITE_CAPABILITY_ID,
-            json!({
-                "target": target,
-                "content": "should not write"
-            }),
-            context.clone(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(failure, FailureKind::InputEncode);
-    }
-}
-
-#[tokio::test]
-async fn memory_write_rejects_traversal_paths() {
-    let runtime = runtime_with_filesystem(InMemoryBackend::new());
-    let context = execution_context_with_mounts(
-        [MEMORY_WRITE_CAPABILITY_ID],
-        memory_mounts(MountPermissions::read_write_list_delete()),
-    );
-
-    for target in ["daily/../SECRET.md", r"daily\..\SECRET.md"] {
-        let failure = invoke_with_context(
-            &runtime,
-            MEMORY_WRITE_CAPABILITY_ID,
-            json!({
-                "target": target,
-                "content": "should not write"
-            }),
-            context.clone(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(failure, FailureKind::InputEncode);
+        for target in [input, input_2] {
+            let failure = invoke_with_context(
+                &runtime,
+                MEMORY_WRITE_CAPABILITY_ID,
+                json!({
+                    "target": target,
+                    "content": "should not write"
+                }),
+                context.clone(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(failure, FailureKind::InputEncode, "{case}");
+        }
     }
 }
 

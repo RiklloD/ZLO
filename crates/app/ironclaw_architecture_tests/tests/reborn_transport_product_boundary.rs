@@ -34,15 +34,13 @@ mod ratchet_support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use std::process::Command;
-use std::sync::OnceLock;
-
-use serde_json::Value;
-
 use ratchet_support::{
     TypeDefOccurrence, collect_type_defs, is_rust_identifier, production_rust_files,
     strip_cfg_test_blocks, strip_comments_and_strings, workspace_root,
 };
+#[path = "support/shared.rs"]
+mod shared;
+use shared::workspace_metadata;
 
 const PRODUCT: &str = "ironclaw_assistant";
 const PRODUCT_CONTRACTS: &str = "ironclaw_product_contracts";
@@ -289,36 +287,6 @@ const NORMALIZATION_THAT_STAYED_IN_PRODUCT: &[&str] = &[
     "DecodeInboundAttachments",
     "ProductInboundCommand",
 ];
-
-/// Workspace package metadata, resolved once per test binary.
-///
-/// Same reason as `reborn_extension_host_port_inversion.rs`: WS7 moves these
-/// crates into family directories, and a literal `crates/<name>` would then
-/// resolve to nothing. Through cargo, a crate that is not a workspace member
-/// is a panic and one that moved is simply followed.
-fn workspace_metadata() -> &'static Value {
-    static METADATA: OnceLock<Value> = OnceLock::new();
-    METADATA.get_or_init(|| {
-        let manifest_path = workspace_root().join("Cargo.toml");
-        let output = Command::new("cargo")
-            .args([
-                "metadata",
-                "--format-version",
-                "1",
-                "--no-deps",
-                "--manifest-path",
-            ])
-            .arg(&manifest_path)
-            .output()
-            .unwrap_or_else(|error| panic!("failed to run cargo metadata: {error}"));
-        assert!(
-            output.status.success(),
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).expect("cargo metadata output must be JSON")
-    })
-}
 
 /// A workspace crate's directory, taken from its manifest's real location.
 fn crate_dir(name: &str) -> PathBuf {
@@ -619,8 +587,8 @@ fn import_scanner_reads_symbols_out_of_real_use_shapes() {
         use ironclaw_assistant::Single;
         fn f(x: &ironclaw_assistant::Qualified) -> ironclaw_assistant::AlsoQualified { }
         use ironclaw_product_contracts::surface::NotProduct;
-        use ironclaw_product_contracts::inbound_requests::{AlsoNotProduct};
-        use ironclaw_assistant::{nested_module::{NestedSymbol}};
+        use ironclaw_product_contracts::inbound_requests::AlsoNotProduct;
+        use ironclaw_assistant::nested_module::NestedSymbol;
         use ironclaw_assistant::{qualified_module::QualifiedInGroup, FlatMate};
         use my_ironclaw_product::NotOurs;
         // use ironclaw_assistant::Commented;

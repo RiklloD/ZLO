@@ -171,6 +171,22 @@ impl TraceUploadCredentialProvider for FailingTestUploadCredentialProvider {
         .into())
     }
 }
+pub(super) async fn redacted(raw: RawTraceContribution) -> TraceContributionEnvelope {
+    DeterministicTraceRedactor::default()
+        .redact_trace(raw)
+        .await
+        .expect("redaction should succeed")
+}
+
+/// The sample trace with default options, redacted.
+pub(super) async fn redacted_sample() -> TraceContributionEnvelope {
+    redacted(RawTraceContribution::from_recorded_trace(
+        &sample_trace(),
+        RecordedTraceContributionOptions::default(),
+    ))
+    .await
+}
+
 pub(super) fn sample_trace() -> TraceFile {
     TraceFile {
         model_name: "test-model".to_string(),

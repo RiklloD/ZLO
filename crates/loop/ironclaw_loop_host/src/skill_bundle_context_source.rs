@@ -623,51 +623,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adapter_maps_list_source_errors() {
-        let source = Arc::new(
-            StaticSkillBundleSource::new(Vec::new())
-                .with_list_error(SkillBundleSourceError::SourceUnavailable),
-        );
-        let adapter = SkillBundleContextSource::new(source);
+    async fn adapter_maps_cases() {
+        for (case, list_error, expected) in [
+            (
+                "list source errors",
+                SkillBundleSourceError::SourceUnavailable,
+                HostSkillContextBuildError::SourceUnavailable,
+            ),
+            (
+                "bundle scan limit to budget error",
+                SkillBundleSourceError::BundleScanLimitExceeded,
+                HostSkillContextBuildError::ContextBudgetExceeded,
+            ),
+            (
+                "duplicate source kind to internal error",
+                SkillBundleSourceError::DuplicateSourceKind,
+                HostSkillContextBuildError::Internal,
+            ),
+        ] {
+            let source =
+                Arc::new(StaticSkillBundleSource::new(Vec::new()).with_list_error(list_error));
+            let adapter = SkillBundleContextSource::new(source);
 
-        let error = adapter
-            .load_skill_context_candidates(&run_context().await)
-            .await
-            .unwrap_err();
+            let error = adapter
+                .load_skill_context_candidates(&run_context().await)
+                .await
+                .unwrap_err();
 
-        assert_eq!(error, HostSkillContextBuildError::SourceUnavailable);
-    }
-
-    #[tokio::test]
-    async fn adapter_maps_bundle_scan_limit_to_budget_error() {
-        let source = Arc::new(
-            StaticSkillBundleSource::new(Vec::new())
-                .with_list_error(SkillBundleSourceError::BundleScanLimitExceeded),
-        );
-        let adapter = SkillBundleContextSource::new(source);
-
-        let error = adapter
-            .load_skill_context_candidates(&run_context().await)
-            .await
-            .unwrap_err();
-
-        assert_eq!(error, HostSkillContextBuildError::ContextBudgetExceeded);
-    }
-
-    #[tokio::test]
-    async fn adapter_maps_duplicate_source_kind_to_internal_error() {
-        let source = Arc::new(
-            StaticSkillBundleSource::new(Vec::new())
-                .with_list_error(SkillBundleSourceError::DuplicateSourceKind),
-        );
-        let adapter = SkillBundleContextSource::new(source);
-
-        let error = adapter
-            .load_skill_context_candidates(&run_context().await)
-            .await
-            .unwrap_err();
-
-        assert_eq!(error, HostSkillContextBuildError::Internal);
+            assert_eq!(error, expected, "{case}");
+        }
     }
 
     #[tokio::test]

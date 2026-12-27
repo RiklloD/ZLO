@@ -624,31 +624,9 @@ impl ReconcileFailingGovernor {
     }
 }
 
-impl ResourceGovernor for ReconcileFailingGovernor {
-    fn set_limit(
-        &self,
-        account: ResourceAccount,
-        limits: ironclaw_resources::ResourceLimits,
-    ) -> Result<(), ironclaw_resources::ResourceError> {
-        self.inner.set_limit(account, limits)
-    }
-
-    fn reserve_with_outcome(
-        &self,
-        scope: ironclaw_host_api::resource::ResourceScope,
-        estimate: ironclaw_host_api::resource::ResourceEstimate,
-    ) -> Result<ironclaw_resources::ReservationOutcome, ironclaw_resources::ResourceError> {
-        self.inner.reserve_with_outcome(scope, estimate)
-    }
-
-    fn reserve_with_id_and_outcome(
-        &self,
-        scope: ironclaw_host_api::resource::ResourceScope,
-        estimate: ironclaw_host_api::resource::ResourceEstimate,
-        reservation_id: ironclaw_host_api::ids::ResourceReservationId,
-    ) -> Result<ironclaw_resources::ReservationOutcome, ironclaw_resources::ResourceError> {
-        self.inner
-            .reserve_with_id_and_outcome(scope, estimate, reservation_id)
+impl ironclaw_resources::ResourceGovernorDouble for ReconcileFailingGovernor {
+    fn inner(&self) -> Option<&dyn ResourceGovernor> {
+        Some(&self.inner)
     }
 
     fn reconcile(
@@ -658,29 +636,6 @@ impl ResourceGovernor for ReconcileFailingGovernor {
     ) -> Result<ironclaw_host_api::resource::ResourceReceipt, ironclaw_resources::ResourceError>
     {
         Err(ironclaw_resources::ResourceError::UnknownReservation { id: reservation_id })
-    }
-
-    fn validate_reservation(
-        &self,
-        reservation: &ironclaw_host_api::resource::ResourceReservation,
-    ) -> Result<(), ironclaw_resources::ResourceError> {
-        self.inner.validate_reservation(reservation)
-    }
-
-    fn release(
-        &self,
-        reservation_id: ironclaw_host_api::ids::ResourceReservationId,
-    ) -> Result<ironclaw_host_api::resource::ResourceReceipt, ironclaw_resources::ResourceError>
-    {
-        self.inner.release(reservation_id)
-    }
-
-    fn account_snapshot(
-        &self,
-        account: &ResourceAccount,
-    ) -> Result<Option<ironclaw_resources::AccountSnapshot>, ironclaw_resources::ResourceError>
-    {
-        self.inner.account_snapshot(account)
     }
 }
 
@@ -771,31 +726,9 @@ impl ReleaseFailsOnceGovernor {
     }
 }
 
-impl ResourceGovernor for ReleaseFailsOnceGovernor {
-    fn set_limit(
-        &self,
-        account: ResourceAccount,
-        limits: ironclaw_resources::ResourceLimits,
-    ) -> Result<(), ironclaw_resources::ResourceError> {
-        self.inner.set_limit(account, limits)
-    }
-
-    fn reserve_with_outcome(
-        &self,
-        scope: ironclaw_host_api::resource::ResourceScope,
-        estimate: ironclaw_host_api::resource::ResourceEstimate,
-    ) -> Result<ironclaw_resources::ReservationOutcome, ironclaw_resources::ResourceError> {
-        self.inner.reserve_with_outcome(scope, estimate)
-    }
-
-    fn reserve_with_id_and_outcome(
-        &self,
-        scope: ironclaw_host_api::resource::ResourceScope,
-        estimate: ironclaw_host_api::resource::ResourceEstimate,
-        reservation_id: ironclaw_host_api::ids::ResourceReservationId,
-    ) -> Result<ironclaw_resources::ReservationOutcome, ironclaw_resources::ResourceError> {
-        self.inner
-            .reserve_with_id_and_outcome(scope, estimate, reservation_id)
+impl ironclaw_resources::ResourceGovernorDouble for ReleaseFailsOnceGovernor {
+    fn inner(&self) -> Option<&dyn ResourceGovernor> {
+        Some(&self.inner)
     }
 
     fn reconcile(
@@ -805,13 +738,6 @@ impl ResourceGovernor for ReleaseFailsOnceGovernor {
     ) -> Result<ironclaw_host_api::resource::ResourceReceipt, ironclaw_resources::ResourceError>
     {
         Err(ironclaw_resources::ResourceError::UnknownReservation { id: reservation_id })
-    }
-
-    fn validate_reservation(
-        &self,
-        reservation: &ironclaw_host_api::resource::ResourceReservation,
-    ) -> Result<(), ironclaw_resources::ResourceError> {
-        self.inner.validate_reservation(reservation)
     }
 
     fn release(
@@ -828,14 +754,6 @@ impl ResourceGovernor for ReleaseFailsOnceGovernor {
         }
         drop(released);
         self.inner.release(reservation_id)
-    }
-
-    fn account_snapshot(
-        &self,
-        account: &ResourceAccount,
-    ) -> Result<Option<ironclaw_resources::AccountSnapshot>, ironclaw_resources::ResourceError>
-    {
-        self.inner.account_snapshot(account)
     }
 }
 

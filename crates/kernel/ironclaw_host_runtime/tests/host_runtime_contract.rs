@@ -4,12 +4,16 @@ use crate::support;
 
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
 use support::host_runtime_harness::RecordingInvocationApprovalStores;
-use support::legacy_capability_fixture_to_v2;
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::support::shared::{
+    capability_id, capability_provider_contracts, dispatch_result,
+    execution_context_with_dispatch_grant, execution_context_without_grants, extension_id,
+    local_manifest_trust_policy, local_test_runtime_policy,
+    registry_with_echo_capability_permission, trust_decision_with_dispatch_authority,
+};
 use async_trait::async_trait;
-use chrono::Utc;
 use ironclaw_approvals::{ApprovalRequestStorePort, ApprovalResolver, LeaseApproval};
 use ironclaw_authorization::{
     CapabilityLeaseStatus, CapabilityLeaseStorePort, GrantAuthorizer,
@@ -28,9 +32,7 @@ use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_api::{
     action::{Action, NetworkPolicy},
     approval::ApprovalRequest,
-    capability::{
-        CapabilityDescriptor, CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints,
-    },
+    capability::{CapabilityDescriptor, CapabilitySet, EffectKind, GrantConstraints},
     decision::{Decision, DenyReason, Obligations},
     dispatch::{
         CapabilityDispatchResult, DispatchAuthRequirement, DispatchError, DispatchFailureDetail,
@@ -38,8 +40,8 @@ use ironclaw_host_api::{
     },
     host_port::HostPortCatalog,
     ids::{
-        ApprovalRequestId, CapabilityGrantId, CapabilityId, ExtensionId, InvocationId, PackageId,
-        ProcessId, ResourceReservationId, RunId, SecretHandle, UserId,
+        ApprovalRequestId, CapabilityId, ExtensionId, InvocationId, ProcessId,
+        ResourceReservationId, RunId, SecretHandle, UserId,
     },
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
@@ -61,18 +63,34 @@ use ironclaw_processes::{
     ProcessResultStore, ProcessResultStorePort, ProcessServices, ProcessStart, ProcessStatus,
     capability_process_record, submit_capability_process,
 };
-use ironclaw_trust::{
-    AdminConfig, AdminEntry, AuthorityCeiling, EffectiveTrustClass, HostTrustAssignment,
-    HostTrustPolicy, TrustDecision, TrustProvenance,
-};
+use ironclaw_trust::TrustDecision;
 use serde_json::json;
 
-fn local_test_runtime_policy() -> ironclaw_host_api::runtime_policy::EffectiveRuntimePolicy {
-    ironclaw_runtime_policy::resolve(ironclaw_runtime_policy::ResolveRequest::new(
-        ironclaw_host_api::runtime_policy::DeploymentMode::LocalSingleUser,
-        ironclaw_host_api::runtime_policy::RuntimeProfile::LocalHost,
-    ))
-    .unwrap()
+fn lease_approval() -> LeaseApproval {
+    LeaseApproval {
+        issued_by: Principal::HostRuntime,
+        constraints: GrantConstraints {
+            allowed_effects: vec![EffectKind::DispatchCapability],
+            mounts: MountView::default(),
+            network: NetworkPolicy::default(),
+            secrets: Vec::new(),
+            resource_ceiling: None,
+            expires_at: None,
+            max_invocations: Some(1),
+        },
+    }
+}
+
+fn process_invocation_start(
+    invocation_id: InvocationId,
+    scope: ResourceScope,
+) -> ProcessInvocationStart {
+    ProcessInvocationStart {
+        invocation_id,
+        scope,
+        capability_id: capability_id(),
+        authenticated_actor_user_id: None,
+    }
 }
 
 #[test]
@@ -783,12 +801,7 @@ async fn default_runtime_auth_resume_with_no_declared_credential_fails_instead_o
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            capability_id: capability_id(),
-            scope: scope.clone(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .expect("seed running invocation");
     run_state
@@ -910,22 +923,7 @@ async fn default_runtime_approval_resume_completes_and_consumes_grant() {
     };
 
     let lease = ApprovalResolver::new(approval_requests.as_ref(), leases.as_ref())
-        .approve_dispatch(
-            &scope,
-            gate.approval_request_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, gate.approval_request_id, lease_approval())
         .await
         .expect("approve dispatch");
 
@@ -1006,22 +1004,7 @@ async fn default_runtime_approval_resume_repeated_approval_requirement_fails_wit
     };
 
     ApprovalResolver::new(approval_requests.as_ref(), leases.as_ref())
-        .approve_dispatch(
-            &scope,
-            gate.approval_request_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, gate.approval_request_id, lease_approval())
         .await
         .expect("approve dispatch");
 
@@ -1074,12 +1057,7 @@ async fn default_runtime_auth_resume_completes_blocked_auth_run() {
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            capability_id: capability_id(),
-            scope: scope.clone(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .expect("seed running invocation");
     run_state
@@ -1152,12 +1130,7 @@ async fn default_runtime_auth_resume_repeated_auth_requirement_reuses_stable_gat
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            capability_id: capability_id(),
-            scope: scope.clone(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .expect("seed running invocation");
     run_state
@@ -1241,22 +1214,7 @@ async fn default_runtime_approval_resume_dispatch_error_fails_and_terminalizes_r
     };
 
     ApprovalResolver::new(approval_requests.as_ref(), leases.as_ref())
-        .approve_dispatch(
-            &scope,
-            gate.approval_request_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, gate.approval_request_id, lease_approval())
         .await
         .expect("approve dispatch");
 
@@ -1322,12 +1280,7 @@ async fn default_runtime_auth_resume_dispatch_error_fails_and_terminalizes_run_s
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            capability_id: capability_id(),
-            scope: scope.clone(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .expect("seed running invocation");
     run_state
@@ -1413,22 +1366,7 @@ async fn default_runtime_approval_resume_surfaces_unavailable_when_fail_transiti
     };
 
     ApprovalResolver::new(approval_requests.as_ref(), leases.as_ref())
-        .approve_dispatch(
-            &scope,
-            gate.approval_request_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, gate.approval_request_id, lease_approval())
         .await
         .expect("approve dispatch");
 
@@ -1488,12 +1426,7 @@ async fn default_runtime_auth_resume_surfaces_unavailable_when_fail_transition_f
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     inner_run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            capability_id: capability_id(),
-            scope: scope.clone(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .expect("seed running invocation");
     inner_run_state
@@ -1786,12 +1719,10 @@ async fn default_runtime_status_filters_to_running_records_only() {
 
     for invocation_id in [running_id, completed_id, failed_id] {
         run_state
-            .start(ironclaw_processes::ProcessInvocationStart {
+            .start(process_invocation_start(
                 invocation_id,
-                capability_id: capability_id(),
-                scope: context.resource_scope.clone(),
-                authenticated_actor_user_id: None,
-            })
+                context.resource_scope.clone(),
+            ))
             .await
             .unwrap();
     }
@@ -1949,12 +1880,10 @@ async fn default_runtime_status_reports_running_invocations_only() {
 
     let context = execution_context_with_dispatch_grant();
     run_state
-        .start(ironclaw_processes::ProcessInvocationStart {
-            invocation_id: context.invocation_id,
-            capability_id: capability_id(),
-            scope: context.resource_scope.clone(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(
+            context.invocation_id,
+            context.resource_scope.clone(),
+        ))
         .await
         .unwrap();
 
@@ -2001,12 +1930,10 @@ async fn default_runtime_cancel_reports_running_invocations_as_unsupported() {
 
     let context = execution_context_with_dispatch_grant();
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id: context.invocation_id,
-            capability_id: capability_id(),
-            scope: context.resource_scope.clone(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(
+            context.invocation_id,
+            context.resource_scope.clone(),
+        ))
         .await
         .unwrap();
 
@@ -2193,12 +2120,10 @@ async fn default_runtime_status_does_not_duplicate_process_backed_invocations() 
     let context = execution_context_with_dispatch_grant();
     let process_id = ProcessId::new();
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id: context.invocation_id,
-            capability_id: capability_id(),
-            scope: context.resource_scope.clone(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(
+            context.invocation_id,
+            context.resource_scope.clone(),
+        ))
         .await
         .unwrap();
     submit_capability_process(process_store.as_ref(), process_start(&context, process_id))
@@ -2329,42 +2254,9 @@ impl FailingDispatchTransitionRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for FailingDispatchTransitionRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ironclaw_host_api::approval::ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
-    }
-
-    async fn complete(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.complete(scope, invocation_id).await
+impl ironclaw_processes::ProcessInvocationStateDouble for FailingDispatchTransitionRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(self.inner.as_ref())
     }
 
     async fn fail(
@@ -2377,21 +2269,6 @@ impl ProcessInvocationStatePort for FailingDispatchTransitionRunStateStore {
             "simulated dispatch transition failure: /private/users/secret/runstate.db".to_string(),
         ))
     }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.get(scope, invocation_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.records_for_scope(scope).await
-    }
 }
 
 /// Wraps an [`ironclaw_processes::ProcessInvocationStateStore<ironclaw_filesystem::InMemoryBackend>`] but fails every `records_for_scope`
@@ -2402,59 +2279,9 @@ struct FailingRecordsRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for FailingRecordsRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ironclaw_host_api::approval::ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
-    }
-
-    async fn complete(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.complete(scope, invocation_id).await
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.fail(scope, invocation_id, error_kind).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.get(scope, invocation_id).await
+impl ironclaw_processes::ProcessInvocationStateDouble for FailingRecordsRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(self.inner.as_ref())
     }
 
     async fn records_for_scope(
@@ -2477,51 +2304,9 @@ struct FailingGetRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for FailingGetRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
-    }
-
-    async fn complete(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.complete(scope, invocation_id).await
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.fail(scope, invocation_id, error_kind).await
+impl ironclaw_processes::ProcessInvocationStateDouble for FailingGetRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(self.inner.as_ref())
     }
 
     async fn get(
@@ -2532,13 +2317,6 @@ impl ProcessInvocationStatePort for FailingGetRunStateStore {
         Err(ProcessInvocationError::Backend(
             "simulated read failure: /tmp/runstate.db connection refused".to_string(),
         ))
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.records_for_scope(scope).await
     }
 }
 
@@ -2555,51 +2333,9 @@ struct InvisibleApprovalRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for InvisibleApprovalRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
-    }
-
-    async fn complete(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.complete(scope, invocation_id).await
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.fail(scope, invocation_id, error_kind).await
+impl ironclaw_processes::ProcessInvocationStateDouble for InvisibleApprovalRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(self.inner.as_ref())
     }
 
     async fn get(
@@ -2608,31 +2344,6 @@ impl ProcessInvocationStatePort for InvisibleApprovalRunStateStore {
         _invocation_id: InvocationId,
     ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
         Ok(None)
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.records_for_scope(scope).await
-    }
-}
-
-fn dispatch_result() -> CapabilityDispatchResult {
-    CapabilityDispatchResult {
-        capability_id: capability_id(),
-        provider: extension_id(),
-        runtime: RuntimeKind::Wasm,
-        output: json!({"ok": true}),
-        display_preview: None,
-        usage: ResourceUsage::default(),
-        receipt: ResourceReceipt {
-            id: ResourceReservationId::new(),
-            scope: ResourceScope::system(),
-            status: ReservationStatus::Reconciled,
-            estimate: ResourceEstimate::default(),
-            actual: Some(ResourceUsage::default()),
-        },
     }
 }
 
@@ -2814,98 +2525,6 @@ fn registry_with_echo_capability() -> ExtensionRegistry {
     registry_with_echo_capability_permission("allow")
 }
 
-fn registry_with_echo_capability_permission(permission: &str) -> ExtensionRegistry {
-    let manifest = format!(
-        r#"
-id = "echo"
-name = "Echo"
-version = "0.1.0"
-description = "Echo test extension"
-trust = "third_party"
-
-[runtime]
-kind = "wasm"
-module = "echo.wasm"
-
-[[capabilities]]
-id = "echo.say"
-description = "Echoes input"
-effects = ["dispatch_capability"]
-default_permission = "{permission}"
-parameters_schema = {{}}
-"#
-    );
-    let manifest = parse_manifest(&manifest);
-    let package = ExtensionPackage::from_manifest(
-        manifest,
-        VirtualPath::new("/system/extensions/echo").unwrap(),
-    )
-    .unwrap()
-    .with_unverified_contents_for_test();
-    let mut registry = ExtensionRegistry::new();
-    registry.insert(package).unwrap();
-    registry
-}
-
-fn parse_manifest(manifest: &str) -> ExtensionManifest {
-    let manifest = legacy_capability_fixture_to_v2(manifest);
-    ExtensionManifest::parse(
-        &manifest,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap()
-}
-
-fn execution_context_with_dispatch_grant() -> ExecutionContext {
-    let mut grants = CapabilitySet::default();
-    grants.grants.push(CapabilityGrant {
-        id: CapabilityGrantId::new(),
-        capability: capability_id(),
-        grantee: Principal::Extension(ExtensionId::new("caller").unwrap()),
-        issued_by: Principal::HostRuntime,
-        constraints: GrantConstraints {
-            allowed_effects: vec![EffectKind::DispatchCapability],
-            mounts: MountView::default(),
-            network: NetworkPolicy::default(),
-            secrets: Vec::new(),
-            resource_ceiling: None,
-            expires_at: None,
-            max_invocations: None,
-        },
-    });
-    let mut context = ExecutionContext::local_default(
-        UserId::new("user").unwrap(),
-        ExtensionId::new("caller").unwrap(),
-        RuntimeKind::Wasm,
-        TrustClass::UserTrusted,
-        grants,
-        MountView::default(),
-    )
-    .unwrap();
-    context.run_id = Some(RunId::new());
-    context
-}
-
-/// A context with no pre-existing dispatch grant — the approval/auth resume
-/// tests use this so the initial dispatch requires approval instead of
-/// bypassing it, mirroring `execution_context_without_grants` in
-/// `host_runtime_persistent_approvals_contract.rs`.
-fn execution_context_without_grants() -> ExecutionContext {
-    let mut context = ExecutionContext::local_default(
-        UserId::new("user").unwrap(),
-        ExtensionId::new("caller").unwrap(),
-        RuntimeKind::Wasm,
-        TrustClass::UserTrusted,
-        CapabilitySet::default(),
-        MountView::default(),
-    )
-    .unwrap();
-    context.run_id = Some(RunId::new());
-    context
-}
-
 fn visible_capability_request(context: ExecutionContext) -> VisibleCapabilityRequest {
     VisibleCapabilityRequest::new(context, SurfaceKind::new("agent_loop").unwrap())
         .with_policy(CapabilitySurfacePolicy::allow_all())
@@ -2913,49 +2532,4 @@ fn visible_capability_request(context: ExecutionContext) -> VisibleCapabilityReq
             extension_id(),
             trust_decision_with_dispatch_authority(),
         )]))
-}
-
-fn local_manifest_trust_policy() -> HostTrustPolicy {
-    HostTrustPolicy::new(vec![Box::new(AdminConfig::with_entries(vec![
-        AdminEntry::for_local_manifest(
-            PackageId::new("echo").unwrap(),
-            "/system/extensions/echo/manifest.toml".to_string(),
-            None,
-            HostTrustAssignment::user_trusted(),
-            vec![EffectKind::DispatchCapability],
-            None,
-        ),
-    ]))])
-    .unwrap()
-}
-
-fn trust_decision_with_dispatch_authority() -> TrustDecision {
-    TrustDecision {
-        effective_trust: EffectiveTrustClass::user_trusted(),
-        authority_ceiling: AuthorityCeiling {
-            allowed_effects: vec![EffectKind::DispatchCapability],
-            max_resource_ceiling: None,
-        },
-        provenance: TrustProvenance::Default,
-        evaluated_at: Utc::now(),
-    }
-}
-
-fn capability_id() -> CapabilityId {
-    CapabilityId::new("echo.say").unwrap()
-}
-
-fn extension_id() -> ExtensionId {
-    ExtensionId::new("echo").unwrap()
-}
-
-fn capability_provider_contracts() -> ironclaw_extension_registry::HostApiContractRegistry {
-    let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
-    contracts
-        .register(std::sync::Arc::new(
-            ironclaw_extension_registry::CapabilityProviderHostApiContract::new()
-                .expect("capability provider contract"),
-        ))
-        .expect("register capability provider contract");
-    contracts
 }

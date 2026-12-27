@@ -1601,33 +1601,41 @@ data: }
     }
 
     #[tokio::test]
-    async fn get_content_rejects_missing_response_id() {
-        let executor = WebAccessExecutor::default();
-        let capability = capability_id(WEB_GET_CONTENT_CAPABILITY_ID);
-        let scope = scope();
-        let input = json!({});
+    async fn get_content_cases() {
+        for (case, input_2, expected) in [
+            (
+                "rejects missing response id",
+                json!({}),
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+            (
+                "returns unknown response id error",
+                json!({"response_id":"missing"}),
+                RuntimeDispatchErrorKind::OperationFailed,
+            ),
+            (
+                "rejects cached request with fetch only fields",
+                json!({"response_id": "cached", "urls": ["https://example.com"]}),
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+            (
+                "rejects fetch request with cached selector fields",
+                json!({"url": "https://example.com", "url_index": 0}),
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+        ] {
+            let executor = WebAccessExecutor::default();
+            let capability = capability_id(WEB_GET_CONTENT_CAPABILITY_ID);
+            let scope = scope();
+            let input = input_2;
 
-        let error = executor
-            .get_content(request(&capability, &scope, &input, None))
-            .await
-            .unwrap_err();
+            let error = executor
+                .get_content(request(&capability, &scope, &input, None))
+                .await
+                .unwrap_err();
 
-        assert_eq!(error.kind(), RuntimeDispatchErrorKind::InputEncode);
-    }
-
-    #[tokio::test]
-    async fn get_content_returns_unknown_response_id_error() {
-        let executor = WebAccessExecutor::default();
-        let capability = capability_id(WEB_GET_CONTENT_CAPABILITY_ID);
-        let scope = scope();
-        let input = json!({"response_id":"missing"});
-
-        let error = executor
-            .get_content(request(&capability, &scope, &input, None))
-            .await
-            .unwrap_err();
-
-        assert_eq!(error.kind(), RuntimeDispatchErrorKind::OperationFailed);
+            assert_eq!(error.kind(), expected, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -1708,36 +1716,6 @@ data: }
     }
 
     #[tokio::test]
-    async fn get_content_rejects_cached_request_with_fetch_only_fields() {
-        let executor = WebAccessExecutor::default();
-        let capability = capability_id(WEB_GET_CONTENT_CAPABILITY_ID);
-        let scope = scope();
-        let input = json!({"response_id": "cached", "urls": ["https://example.com"]});
-
-        let error = executor
-            .get_content(request(&capability, &scope, &input, None))
-            .await
-            .unwrap_err();
-
-        assert_eq!(error.kind(), RuntimeDispatchErrorKind::InputEncode);
-    }
-
-    #[tokio::test]
-    async fn get_content_rejects_fetch_request_with_cached_selector_fields() {
-        let executor = WebAccessExecutor::default();
-        let capability = capability_id(WEB_GET_CONTENT_CAPABILITY_ID);
-        let scope = scope();
-        let input = json!({"url": "https://example.com", "url_index": 0});
-
-        let error = executor
-            .get_content(request(&capability, &scope, &input, None))
-            .await
-            .unwrap_err();
-
-        assert_eq!(error.kind(), RuntimeDispatchErrorKind::InputEncode);
-    }
-
-    #[tokio::test]
     async fn get_content_rejects_duplicate_fetch_max_character_aliases() {
         let executor = WebAccessExecutor::default();
         let capability = capability_id(WEB_GET_CONTENT_CAPABILITY_ID);
@@ -1778,18 +1756,45 @@ data: }
     }
 
     #[tokio::test]
-    async fn get_content_fetch_returns_network_denied_when_egress_is_none() {
-        let executor = WebAccessExecutor::default();
-        let capability = capability_id(WEB_GET_CONTENT_CAPABILITY_ID);
-        let scope = scope();
-        let input = json!({"url": "https://example.com"});
+    async fn get_content_fetch_returns_network_denied_when_egress_is_none_cases() {
+        for (case, input_2, input_3, expected) in [
+            (
+                "get content fetch returns network denied when egress is none",
+                WEB_GET_CONTENT_CAPABILITY_ID,
+                json!({"url": "https://example.com"}),
+                RuntimeDispatchErrorKind::NetworkDenied,
+            ),
+            (
+                "dispatch returns undeclared capability for unknown id",
+                "web-access.unknown",
+                json!({}),
+                RuntimeDispatchErrorKind::UndeclaredCapability,
+            ),
+            (
+                "brave provider returns undeclared capability",
+                WEB_SEARCH_CAPABILITY_ID,
+                json!({"query":"rust", "provider":"brave"}),
+                RuntimeDispatchErrorKind::UndeclaredCapability,
+            ),
+            (
+                "search returns network denied when egress is none",
+                WEB_SEARCH_CAPABILITY_ID,
+                json!({"query":"rust"}),
+                RuntimeDispatchErrorKind::NetworkDenied,
+            ),
+        ] {
+            let executor = WebAccessExecutor::default();
+            let capability = capability_id(input_2);
+            let scope = scope();
+            let input = input_3;
 
-        let error = executor
-            .dispatch(request(&capability, &scope, &input, None))
-            .await
-            .unwrap_err();
+            let error = executor
+                .dispatch(request(&capability, &scope, &input, None))
+                .await
+                .unwrap_err();
 
-        assert_eq!(error.kind(), RuntimeDispatchErrorKind::NetworkDenied);
+            assert_eq!(error.kind(), expected, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -2066,51 +2071,6 @@ data: }
         // The oversized entry should be immediately evicted.
         assert!(cache.get("web_big").is_none());
         assert_eq!(cache.total_content_bytes, 0);
-    }
-
-    #[tokio::test]
-    async fn dispatch_returns_undeclared_capability_for_unknown_id() {
-        let executor = WebAccessExecutor::default();
-        let capability = capability_id("web-access.unknown");
-        let scope = scope();
-        let input = json!({});
-
-        let error = executor
-            .dispatch(request(&capability, &scope, &input, None))
-            .await
-            .unwrap_err();
-
-        assert_eq!(error.kind(), RuntimeDispatchErrorKind::UndeclaredCapability);
-    }
-
-    #[tokio::test]
-    async fn brave_provider_returns_undeclared_capability() {
-        let executor = WebAccessExecutor::default();
-        let capability = capability_id(WEB_SEARCH_CAPABILITY_ID);
-        let scope = scope();
-        let input = json!({"query":"rust", "provider":"brave"});
-
-        let error = executor
-            .dispatch(request(&capability, &scope, &input, None))
-            .await
-            .unwrap_err();
-
-        assert_eq!(error.kind(), RuntimeDispatchErrorKind::UndeclaredCapability);
-    }
-
-    #[tokio::test]
-    async fn search_returns_network_denied_when_egress_is_none() {
-        let executor = WebAccessExecutor::default();
-        let capability = capability_id(WEB_SEARCH_CAPABILITY_ID);
-        let scope = scope();
-        let input = json!({"query":"rust"});
-
-        let error = executor
-            .dispatch(request(&capability, &scope, &input, None))
-            .await
-            .unwrap_err();
-
-        assert_eq!(error.kind(), RuntimeDispatchErrorKind::NetworkDenied);
     }
 
     #[tokio::test]

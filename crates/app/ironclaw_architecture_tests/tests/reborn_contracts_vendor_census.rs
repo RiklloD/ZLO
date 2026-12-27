@@ -67,7 +67,6 @@ mod ratchet_support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::Value;
 
@@ -81,6 +80,9 @@ use ratchet_support::{
     crate_path, is_test_support_root, production_rust_files, resolve_crate_relative,
     strip_cfg_test_blocks, workspace_root,
 };
+#[path = "support/shared.rs"]
+mod shared;
+use shared::cargo_metadata;
 
 /// LLM-vendor vocabulary, lower-case. Deliberately a **literal list**, not
 /// derived from manifests: the whole finding behind D-E is that the
@@ -318,27 +320,6 @@ fn vendor_hits(text: &str, term: &str) -> Vec<usize> {
         }
     }
     hits
-}
-
-fn cargo_metadata() -> Value {
-    let manifest_path = workspace_root().join("Cargo.toml");
-    let output = Command::new("cargo")
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-            "--manifest-path",
-        ])
-        .arg(&manifest_path)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run cargo metadata: {error}"));
-    assert!(
-        output.status.success(),
-        "cargo metadata failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("cargo metadata output must be JSON")
 }
 
 /// `src` roots of every crate declaring `layer = "contracts"`, resolved through

@@ -11,7 +11,6 @@ mod support;
 use async_trait::async_trait;
 use axum::body::Body;
 use http::Request;
-use http_body_util::BodyExt;
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, ThreadId, UserId};
 use ironclaw_host_api::product_adapter::auth::{AuthRequirement, ProtocolAuthEvidence};
 use ironclaw_openai_compat::{
@@ -35,8 +34,12 @@ use ironclaw_product_contracts::inbound::{
 use ironclaw_product_contracts::outbound::ProductOutboundEnvelope;
 use ironclaw_product_contracts::projection::ProjectionSubscriptionRequest;
 use ironclaw_product_contracts::surface::ProductSurface;
-use ironclaw_turns::{AcceptedMessageRef, TurnActor, TurnRunId, TurnScope};
+use ironclaw_turns::{TurnActor, TurnRunId, TurnScope};
 use serde_json::{Value, json};
+use support::shared::{
+    accepted_ack, assert_error_body_excludes_redaction_sentinels, deferred_busy_ack, get_request,
+    json_body, rejected_busy_ack,
+};
 use support::{
     FakeProductSurface, RecordedProductSurfaceSubmit, in_memory_openai_compat_ref_store,
 };
@@ -680,69 +683,46 @@ async fn responses_create_ack_error_paths_are_sanitized() {
 }
 
 #[tokio::test]
-async fn responses_binding_required_rejection_carries_input_param() {
-    // BindingRequired on the Responses surface must carry param="input" so API
-    // consumers can identify which request field is the root cause.
-    let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(
-        ProductRejectionKind::BindingRequired,
-    )));
-    let service = OpenAiResponsesWorkflow::new(
-        workflow,
-        in_memory_openai_compat_ref_store(),
-        Arc::new(StaticResponsesReader::completed("ok")),
-    );
-    let router =
-        openai_compat_router_with_state(OpenAiCompatRouterState::with_responses(Arc::new(service)))
-            .layer(axum::Extension(caller()));
-
-    let response = router
-        .oneshot(response_create_request(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "input": "hello"}),
-            None,
+async fn responses_rejection_carries_input_param() {
+    for (case, input, expected) in [
+        (
+            "binding required",
+            ProductRejectionKind::BindingRequired,
+            http::StatusCode::NOT_FOUND,
+        ),
+        // InvalidRequest on the Responses surface must carry param="input" so API
+        (
+            "invalid request",
+            ProductRejectionKind::InvalidRequest,
+            http::StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        // BindingRequired on the Responses surface must carry param="input" so API
+        // consumers can identify which request field is the root cause.
+        let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(input)));
+        let service = OpenAiResponsesWorkflow::new(
+            workflow,
+            in_memory_openai_compat_ref_store(),
+            Arc::new(StaticResponsesReader::completed("ok")),
+        );
+        let router = openai_compat_router_with_state(OpenAiCompatRouterState::with_responses(
+            Arc::new(service),
         ))
-        .await
-        .expect("response");
+        .layer(axum::Extension(caller()));
 
-    assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
-    let body = json_body(response).await;
-    assert_eq!(
-        body["error"]["param"], "input",
-        "BindingRequired on responses must carry param=input"
-    );
-}
+        let response = router
+            .oneshot(response_create_request(
+                "/api/v1/responses",
+                json!({"model": "gpt-reborn", "input": "hello"}),
+                None,
+            ))
+            .await
+            .expect("response");
 
-#[tokio::test]
-async fn responses_invalid_request_rejection_carries_input_param() {
-    // InvalidRequest on the Responses surface must carry param="input" so API
-    // consumers can identify which request field is the root cause.
-    let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(
-        ProductRejectionKind::InvalidRequest,
-    )));
-    let service = OpenAiResponsesWorkflow::new(
-        workflow,
-        in_memory_openai_compat_ref_store(),
-        Arc::new(StaticResponsesReader::completed("ok")),
-    );
-    let router =
-        openai_compat_router_with_state(OpenAiCompatRouterState::with_responses(Arc::new(service)))
-            .layer(axum::Extension(caller()));
-
-    let response = router
-        .oneshot(response_create_request(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "input": "hello"}),
-            None,
-        ))
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
-    let body = json_body(response).await;
-    assert_eq!(
-        body["error"]["param"], "input",
-        "InvalidRequest on responses must carry param=input"
-    );
+        assert_eq!(response.status(), expected, "{case}");
+        let body = json_body(response).await;
+        assert_eq!(body["error"]["param"], "input", "{case}");
+    }
 }
 
 #[tokio::test]
@@ -1258,30 +1238,12 @@ fn raw_post_owned(path: &str, body: String) -> Request<Body> {
         .expect("request")
 }
 
-fn get_request(path: &str) -> Request<Body> {
-    Request::builder()
-        .method("GET")
-        .uri(path)
-        .body(Body::empty())
-        .expect("request")
-}
-
 fn post_empty(path: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri(path)
         .body(Body::empty())
         .expect("request")
-}
-
-async fn json_body(response: axum::response::Response) -> Value {
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("body")
-        .to_bytes();
-    serde_json::from_slice(&bytes).expect("json")
 }
 
 fn submitted_user_message_text(envelope: &RecordedProductSurfaceSubmit) -> String {
@@ -1352,30 +1314,6 @@ fn completed_response(id: OpenAiResponseId, text: &str) -> OpenAiResponseObject 
             input_tokens_details: None,
             cost: None,
         }),
-    }
-}
-
-fn accepted_ack() -> ProductInboundAck {
-    ProductInboundAck::Accepted {
-        accepted_message_ref: AcceptedMessageRef::new("msg:test").expect("accepted ref"),
-        submitted_run_id: TurnRunId::new(),
-        submission: None,
-    }
-}
-
-fn deferred_busy_ack() -> ProductInboundAck {
-    ProductInboundAck::DeferredBusy {
-        accepted_message_ref: AcceptedMessageRef::new("msg:busy").expect("accepted ref"),
-        active_run_id: TurnRunId::new(),
-        busy: None,
-    }
-}
-
-fn rejected_busy_ack() -> ProductInboundAck {
-    ProductInboundAck::RejectedBusy {
-        accepted_message_ref: AcceptedMessageRef::new("msg:rejected-busy").expect("accepted ref"),
-        active_run_id: None,
-        busy: None,
     }
 }
 
@@ -2293,22 +2231,4 @@ async fn responses_function_call_output_without_external_tools_is_rejected() {
     assert_eq!(body["error"]["param"], "input");
     // Only the create was submitted.
     assert_eq!(workflow.accepted_count(), 1);
-}
-
-fn assert_error_body_excludes_redaction_sentinels(rendered: &str) {
-    for forbidden in [
-        "RAW_TOOL_INPUT_SENTINEL",
-        "provider stack",
-        "/host/path",
-        "/Users/alice",
-        "SECRET_SENTINEL",
-        "secret-token",
-        "sk-live",
-        "runtime trace",
-    ] {
-        assert!(
-            !rendered.contains(forbidden),
-            "error body leaked forbidden detail {forbidden:?}: {rendered}"
-        );
-    }
 }

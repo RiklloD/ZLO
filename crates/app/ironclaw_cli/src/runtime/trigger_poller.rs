@@ -237,35 +237,64 @@ mod tests {
     }
 
     #[test]
-    fn trigger_poller_settings_max_concurrent_fires_greater_than_1_is_error() {
-        let section = TriggerPollerConfigSection::default()
-            .set_enabled(true)
-            .set_max_concurrent_fires_per_trigger(2);
-        let config = make_config_with_trigger_poller(section);
+    fn trigger_poller_settings_is_error() {
+        for (case, section_2, expected) in [
+            (
+                "max concurrent fires greater than 1",
+                TriggerPollerConfigSection::default()
+                    .set_enabled(true)
+                    .set_max_concurrent_fires_per_trigger(2),
+                "max_concurrent_fires_per_trigger",
+            ),
+            (
+                "config poll interval zero",
+                TriggerPollerConfigSection::default()
+                    .set_enabled(true)
+                    .set_poll_interval_secs(0),
+                "poll_interval_secs",
+            ),
+            (
+                "config fires per tick zero",
+                TriggerPollerConfigSection::default()
+                    .set_enabled(true)
+                    .set_fires_per_tick(0),
+                "fires_per_tick",
+            ),
+            (
+                "config startup jitter above cap",
+                TriggerPollerConfigSection::default()
+                    .set_enabled(true)
+                    .set_startup_jitter_max_secs(3601),
+                "startup_jitter_max_secs",
+            ),
+            (
+                "config tick jitter above cap",
+                TriggerPollerConfigSection::default()
+                    .set_enabled(true)
+                    .set_tick_jitter_max_secs(3601),
+                "tick_jitter_max_secs",
+            ),
+            // 0 has distinct semantic meaning in some systems (unlimited
+            // concurrency); confirm the V1 guard rejects it explicitly.
+            (
+                "max concurrent fires zero",
+                TriggerPollerConfigSection::default()
+                    .set_enabled(true)
+                    .set_max_concurrent_fires_per_trigger(0),
+                "max_concurrent_fires_per_trigger",
+            ),
+        ] {
+            let section = section_2;
+            let config = make_config_with_trigger_poller(section);
 
-        let err = trigger_poller_settings(Some(&config), RuntimeInputCaller::Run)
-            .expect_err("max_concurrent_fires_per_trigger=2 must be rejected");
+            let err =
+                trigger_poller_settings(Some(&config), RuntimeInputCaller::Run).expect_err(case);
 
-        assert!(
-            err.to_string().contains("max_concurrent_fires_per_trigger"),
-            "error must mention the field, got: {err}",
-        );
-    }
-
-    #[test]
-    fn trigger_poller_settings_config_poll_interval_zero_is_error() {
-        let section = TriggerPollerConfigSection::default()
-            .set_enabled(true)
-            .set_poll_interval_secs(0);
-        let config = make_config_with_trigger_poller(section);
-
-        let err = trigger_poller_settings(Some(&config), RuntimeInputCaller::Run)
-            .expect_err("poll_interval_secs=0 must be rejected");
-
-        assert!(
-            err.to_string().contains("poll_interval_secs"),
-            "error must mention the field, got: {err}",
-        );
+            assert!(
+                err.to_string().contains(expected),
+                "error must mention the field, got: {err}"
+            );
+        }
     }
 
     #[test]
@@ -324,68 +353,84 @@ mod tests {
         );
     }
 
-    #[test]
-    fn trigger_poller_settings_env_interval_zero_is_error() {
-        let _lock = lock_runtime_env();
-        let _enabled = EnvGuard::clear("IRONCLAW_TRIGGER_POLLER_ENABLED");
-        let _interval = EnvGuard::set("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS", "0");
-
-        let err = trigger_poller_settings(None, RuntimeInputCaller::Run)
-            .expect_err("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS=0 must be rejected");
-
-        assert!(
-            err.to_string()
-                .contains("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS"),
-            "error must mention the env var, got: {err}",
-        );
+    fn env_guard(key: &'static str, value: Option<&str>) -> EnvGuard {
+        match value {
+            Some(value) => EnvGuard::set(key, value),
+            None => EnvGuard::clear(key),
+        }
     }
 
     #[test]
-    fn trigger_poller_settings_env_interval_non_numeric_preserves_parse_error() {
-        let _lock = lock_runtime_env();
-        let _enabled = EnvGuard::clear("IRONCLAW_TRIGGER_POLLER_ENABLED");
-        let _interval = EnvGuard::set("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS", "10s");
+    fn trigger_poller_settings_env_is_error() {
+        for (case, enabled, interval, expected) in [
+            (
+                "interval zero",
+                None,
+                Some("0"),
+                "IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS",
+            ),
+            // ENABLED="   " (all-whitespace) hits the same fatal path as "".
+            (
+                "enabled whitespace",
+                Some("   "),
+                None,
+                "IRONCLAW_TRIGGER_POLLER_ENABLED",
+            ),
+            // INTERVAL_SECS="" follows the same strict contract.
+            (
+                "interval empty",
+                None,
+                Some(""),
+                "IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS",
+            ),
+        ] {
+            let _lock = lock_runtime_env();
+            let _enabled = env_guard("IRONCLAW_TRIGGER_POLLER_ENABLED", enabled);
+            let _interval = env_guard("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS", interval);
 
-        let err = trigger_poller_settings(None, RuntimeInputCaller::Run)
-            .expect_err("non-numeric env interval must be rejected");
+            let err = trigger_poller_settings(None, RuntimeInputCaller::Run).expect_err(case);
 
-        let msg = err.to_string();
-        assert!(
-            msg.contains("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS") && msg.contains("10s"),
-            "error must surface env var name and offending value, got: {msg}",
-        );
+            assert!(
+                err.to_string().contains(expected),
+                "error must mention the env var, got: {err}"
+            );
+        }
     }
 
     #[test]
-    fn trigger_poller_settings_env_enabled_invalid_value_is_error() {
-        let _lock = lock_runtime_env();
-        let _enabled = EnvGuard::set("IRONCLAW_TRIGGER_POLLER_ENABLED", "yes");
-        let _interval = EnvGuard::clear("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS");
+    fn trigger_poller_settings_env_error() {
+        for (case, enabled, interval, expected, expected_2) in [
+            (
+                "interval non numeric",
+                None,
+                Some("10s"),
+                "IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS",
+                "10s",
+            ),
+            (
+                "enabled invalid value",
+                Some("yes"),
+                None,
+                "IRONCLAW_TRIGGER_POLLER_ENABLED",
+                "yes",
+            ),
+            (
+                "interval above cap",
+                None,
+                Some("86400"),
+                "IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS",
+                "86400",
+            ),
+        ] {
+            let _lock = lock_runtime_env();
+            let _enabled = env_guard("IRONCLAW_TRIGGER_POLLER_ENABLED", enabled);
+            let _interval = env_guard("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS", interval);
 
-        let err = trigger_poller_settings(None, RuntimeInputCaller::Run)
-            .expect_err("IRONCLAW_TRIGGER_POLLER_ENABLED=yes must be rejected");
+            let err = trigger_poller_settings(None, RuntimeInputCaller::Run).expect_err(case);
 
-        let msg = err.to_string();
-        assert!(
-            msg.contains("IRONCLAW_TRIGGER_POLLER_ENABLED") && msg.contains("yes"),
-            "error must surface env var name and offending value, got: {msg}",
-        );
-    }
-
-    #[test]
-    fn trigger_poller_settings_config_fires_per_tick_zero_is_error() {
-        let section = TriggerPollerConfigSection::default()
-            .set_enabled(true)
-            .set_fires_per_tick(0);
-        let config = make_config_with_trigger_poller(section);
-
-        let err = trigger_poller_settings(Some(&config), RuntimeInputCaller::Run)
-            .expect_err("fires_per_tick=0 must be rejected");
-
-        assert!(
-            err.to_string().contains("fires_per_tick"),
-            "error must mention the field, got: {err}",
-        );
+            let msg = err.to_string();
+            assert!(msg.contains(expected) && msg.contains(expected_2), "{case}");
+        }
     }
 
     #[test]
@@ -421,54 +466,6 @@ mod tests {
         assert!(
             msg.contains("fires_per_tick") && msg.contains("10000"),
             "error must mention the field and the offending value, got: {msg}",
-        );
-    }
-
-    #[test]
-    fn trigger_poller_settings_config_startup_jitter_above_cap_is_error() {
-        let section = TriggerPollerConfigSection::default()
-            .set_enabled(true)
-            .set_startup_jitter_max_secs(3601);
-        let config = make_config_with_trigger_poller(section);
-
-        let err = trigger_poller_settings(Some(&config), RuntimeInputCaller::Run)
-            .expect_err("startup_jitter_max_secs above the cap must be rejected");
-
-        assert!(
-            err.to_string().contains("startup_jitter_max_secs"),
-            "error must mention the field, got: {err}",
-        );
-    }
-
-    #[test]
-    fn trigger_poller_settings_config_tick_jitter_above_cap_is_error() {
-        let section = TriggerPollerConfigSection::default()
-            .set_enabled(true)
-            .set_tick_jitter_max_secs(3601);
-        let config = make_config_with_trigger_poller(section);
-
-        let err = trigger_poller_settings(Some(&config), RuntimeInputCaller::Run)
-            .expect_err("tick_jitter_max_secs above the cap must be rejected");
-
-        assert!(
-            err.to_string().contains("tick_jitter_max_secs"),
-            "error must mention the field, got: {err}",
-        );
-    }
-
-    #[test]
-    fn trigger_poller_settings_env_interval_above_cap_is_error() {
-        let _lock = lock_runtime_env();
-        let _enabled = EnvGuard::clear("IRONCLAW_TRIGGER_POLLER_ENABLED");
-        let _interval = EnvGuard::set("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS", "86400");
-
-        let err = trigger_poller_settings(None, RuntimeInputCaller::Run)
-            .expect_err("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS above the cap must be rejected");
-
-        let msg = err.to_string();
-        assert!(
-            msg.contains("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS") && msg.contains("86400"),
-            "error must surface env var name and value, got: {msg}",
         );
     }
 
@@ -535,23 +532,6 @@ mod tests {
             .expect("jitter at the cap must be accepted");
         assert_eq!(settings.startup_jitter_max, Duration::from_secs(3600));
         assert_eq!(settings.tick_jitter_max, Duration::from_secs(3600));
-    }
-
-    #[test]
-    fn trigger_poller_settings_max_concurrent_fires_zero_is_error() {
-        // 0 has distinct semantic meaning in some systems (unlimited
-        // concurrency); confirm the V1 guard rejects it explicitly.
-        let section = TriggerPollerConfigSection::default()
-            .set_enabled(true)
-            .set_max_concurrent_fires_per_trigger(0);
-        let config = make_config_with_trigger_poller(section);
-
-        let err = trigger_poller_settings(Some(&config), RuntimeInputCaller::Run)
-            .expect_err("max_concurrent_fires_per_trigger=0 must be rejected");
-        assert!(
-            err.to_string().contains("max_concurrent_fires_per_trigger"),
-            "error must mention the field, got: {err}",
-        );
     }
 
     #[test]
@@ -628,40 +608,6 @@ mod tests {
 
         assert!(
             err.to_string().contains("IRONCLAW_TRIGGER_POLLER_ENABLED"),
-            "error must mention the env var, got: {err}",
-        );
-    }
-
-    #[test]
-    fn trigger_poller_settings_env_enabled_whitespace_is_error() {
-        // ENABLED="   " (all-whitespace) hits the same fatal path as "".
-        let _lock = lock_runtime_env();
-        let _enabled = EnvGuard::set("IRONCLAW_TRIGGER_POLLER_ENABLED", "   ");
-        let _interval = EnvGuard::clear("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS");
-
-        let err = trigger_poller_settings(None, RuntimeInputCaller::Run)
-            .expect_err("whitespace-only IRONCLAW_TRIGGER_POLLER_ENABLED must be rejected");
-
-        assert!(
-            err.to_string().contains("IRONCLAW_TRIGGER_POLLER_ENABLED"),
-            "error must mention the env var, got: {err}",
-        );
-    }
-
-    #[test]
-    fn trigger_poller_settings_env_interval_empty_is_error() {
-        // INTERVAL_SECS="" follows the same strict contract.
-        let _lock = lock_runtime_env();
-        let _enabled = EnvGuard::clear("IRONCLAW_TRIGGER_POLLER_ENABLED");
-        let _interval = EnvGuard::set("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS", "");
-
-        let err = trigger_poller_settings(None, RuntimeInputCaller::Run).expect_err(
-            "empty IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS must be rejected, not silently dropped",
-        );
-
-        assert!(
-            err.to_string()
-                .contains("IRONCLAW_TRIGGER_POLLER_INTERVAL_SECS"),
             "error must mention the env var, got: {err}",
         );
     }

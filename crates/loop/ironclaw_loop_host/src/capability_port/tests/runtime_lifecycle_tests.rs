@@ -17,11 +17,10 @@ use ironclaw_host_api::{
     runtime::RuntimeKind,
 };
 use ironclaw_host_runtime::{
-    CancelRuntimeWorkOutcome, CancelRuntimeWorkRequest, HostRuntime, HostRuntimeError,
-    HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalGate, RuntimeApprovalResume,
-    RuntimeAuthGate, RuntimeAuthResume, RuntimeBlockedReason, RuntimeCapabilityCompleted,
-    RuntimeCapabilityFailure, RuntimeCapabilityOutcome, RuntimeGateId, RuntimeInvocation,
-    RuntimeProcessHandle, RuntimeResourceGate, RuntimeStatusRequest, VisibleCapabilitySurface,
+    HostRuntimeError, RuntimeApprovalGate, RuntimeApprovalResume, RuntimeAuthGate,
+    RuntimeAuthResume, RuntimeBlockedReason, RuntimeCapabilityCompleted, RuntimeCapabilityFailure,
+    RuntimeCapabilityOutcome, RuntimeGateId, RuntimeInvocation, RuntimeProcessHandle,
+    RuntimeResourceGate, VisibleCapabilitySurface,
 };
 use ironclaw_loop_contracts::{
     AgentLoopHostError, AgentLoopHostErrorKind, CapabilityApprovalResume, CapabilityAuthResume,
@@ -1114,7 +1113,7 @@ impl ApprovalResumeRecordingRuntime {
 }
 
 #[async_trait]
-impl HostRuntime for ApprovalResumeRecordingRuntime {
+impl ironclaw_host_runtime::HostRuntimeDouble for ApprovalResumeRecordingRuntime {
     async fn invoke_capability(
         &self,
         request: RuntimeInvocation,
@@ -1182,24 +1181,6 @@ impl HostRuntime for ApprovalResumeRecordingRuntime {
             capabilities: vec![self.capability.clone()],
         })
     }
-
-    async fn cancel_work(
-        &self,
-        _request: CancelRuntimeWorkRequest,
-    ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
-        unreachable!("approval resume recording runtime should not cancel work")
-    }
-
-    async fn runtime_status(
-        &self,
-        _request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        unreachable!("approval resume recording runtime should not report status")
-    }
-
-    async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {
-        unreachable!("approval resume recording runtime should not report health")
-    }
 }
 
 struct QueuedHostRuntime {
@@ -1264,7 +1245,7 @@ impl QueuedHostRuntime {
 }
 
 #[async_trait]
-impl HostRuntime for QueuedHostRuntime {
+impl ironclaw_host_runtime::HostRuntimeDouble for QueuedHostRuntime {
     async fn invoke_capability(
         &self,
         _request: RuntimeInvocation,
@@ -1274,13 +1255,6 @@ impl HostRuntime for QueuedHostRuntime {
             .expect("outcomes lock")
             .pop_front()
             .expect("queued host runtime outcome")
-    }
-
-    async fn resume_capability(
-        &self,
-        _request: RuntimeApprovalResume,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        unreachable!("queued host runtime should not resume")
     }
 
     async fn auth_resume_capability(
@@ -1321,24 +1295,6 @@ impl HostRuntime for QueuedHostRuntime {
             version: CapabilitySurfaceVersion::new("surface-v1").expect("valid version"),
             capabilities: self.capabilities.clone(),
         })
-    }
-
-    async fn cancel_work(
-        &self,
-        _request: CancelRuntimeWorkRequest,
-    ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
-        unreachable!("queued host runtime should not cancel work")
-    }
-
-    async fn runtime_status(
-        &self,
-        _request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        unreachable!("queued host runtime should not report status")
-    }
-
-    async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {
-        unreachable!("queued host runtime should not report health")
     }
 }
 

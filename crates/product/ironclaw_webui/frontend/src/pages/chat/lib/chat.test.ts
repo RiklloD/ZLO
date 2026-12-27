@@ -17,6 +17,29 @@ import {
   persistInspectorDebugPreference,
 } from "../inspector/inspector-shell";
 
+// The idle `useChat` result; a test names only what it changes.
+const chatState = (overrides: DynamicTestOptions = {}) => ({
+  messages: [{ id: "message-1" }],
+  isProcessing: false,
+  pendingGate: null,
+  suggestions: [],
+  sseStatus: "open",
+  historyLoading: false,
+  hasMore: false,
+  cooldownSeconds: 0,
+  recoveryNotice: null,
+  activeRun: null,
+  send: async () => ({}),
+  cancelRun: async () => {},
+  retryMessage: () => {},
+  approve: () => {},
+  recoverHistory: () => {},
+  loadMore: () => {},
+  setSuggestions: () => {},
+  submitAuthToken: async () => {},
+  ...overrides,
+});
+
 function chatSourceForTest() {
   return componentSourceForTest(
     new URL("../chat.tsx", import.meta.url),
@@ -195,26 +218,7 @@ function renderWithPendingNotification(messages, activeThreadId = "thread-1") {
       turnRunId: "run-1",
     },
     onNotificationRendered: (source) => acknowledgements.push(source),
-    hookState: {
-      messages,
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ messages }),
   });
   return JSON.parse(JSON.stringify(acknowledgements));
 }
@@ -273,26 +277,7 @@ test("a pending notification is not acknowledged from another active thread", ()
 test("Chat cancel button routes through active thread run cancellation", async () => {
   const cancelReasons = [];
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async (reason) => cancelReasons.push(reason),
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" }, cancelRun: async (reason) => cancelReasons.push(reason) }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -316,28 +301,9 @@ test("Chat shows a localized error toast when run cancellation fails", async () 
   const { tree, components } = renderChat({
     toastCalls,
     consoleErrors,
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {
+    hookState: chatState({ isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" }, cancelRun: async () => {
         throw cancellationError;
-      },
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -374,28 +340,9 @@ test("Chat redacts malformed cancellation errors in request diagnostics", async 
   );
   const { tree, components } = renderChat({
     consoleErrors,
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {
+    hookState: chatState({ isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" }, cancelRun: async () => {
         throw cancellationError;
-      },
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -413,26 +360,7 @@ test("Chat redacts malformed cancellation errors in request diagnostics", async 
 
 test("Chat leaves the composer editable while a run is processing", () => {
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" } }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -445,26 +373,7 @@ test("Chat leaves the composer editable while a run is processing", () => {
 
 test("Chat shows typing indicator before assistant text streams", () => {
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1", role: "user", content: "hello" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ messages: [{ id: "message-1", role: "user", content: "hello" }], isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" } }),
   });
 
   assert.ok(findComponent(tree, components.TypingIndicator));
@@ -472,8 +381,7 @@ test("Chat shows typing indicator before assistant text streams", () => {
 
 test("Chat keeps typing indicator while the active run streams assistant text", () => {
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [
+    hookState: chatState({ messages: [
         { id: "message-1", role: "user", content: "hello" },
         {
           id: "text-text:run-1",
@@ -482,25 +390,7 @@ test("Chat keeps typing indicator while the active run streams assistant text", 
           isFinalReply: false,
           turnRunId: "run-1",
         },
-      ],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      ], isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" } }),
   });
 
   assert.ok(findComponent(tree, components.TypingIndicator));
@@ -508,8 +398,7 @@ test("Chat keeps typing indicator while the active run streams assistant text", 
 
 test("Chat keeps typing indicator for a historical assistant draft without an active run", () => {
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [
+    hookState: chatState({ messages: [
         { id: "message-1", role: "user", content: "hello" },
         {
           id: "msg-draft",
@@ -518,25 +407,7 @@ test("Chat keeps typing indicator for a historical assistant draft without an ac
           isFinalReply: false,
           turnRunId: "run-old",
         },
-      ],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      ], isProcessing: true }),
   });
 
   assert.ok(findComponent(tree, components.TypingIndicator));
@@ -545,29 +416,10 @@ test("Chat keeps typing indicator for a historical assistant draft without an ac
 test("Chat admits composer sends while a run is processing (queued)", async () => {
   let sendCalls = 0;
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => {
+    hookState: chatState({ isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" }, send: async () => {
         sendCalls += 1;
         return {};
-      },
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -582,26 +434,7 @@ test("Chat admits composer sends while a run is processing (queued)", async () =
 
 test("Chat cancel button ignores active runs from another thread", () => {
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-2", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-2", status: "running" } }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -619,29 +452,10 @@ test("Chat keeps composer send blocked while a gate owns the run decision", asyn
   };
   let sendCount = 0;
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "blocked" },
-      send: async () => {
+    hookState: chatState({ pendingGate, activeRun: { runId: "run-1", threadId: "thread-1", status: "blocked" }, send: async () => {
         sendCount += 1;
         return {};
-      },
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -663,29 +477,10 @@ test("Chat keeps the new-conversation composer sendable while a prior run is set
   let sentBody = null;
   const { tree, components } = renderChat({
     activeThreadId: null,
-    hookState: {
-      messages: [],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async (content, options) => {
+    hookState: chatState({ messages: [], isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" }, send: async (content, options) => {
         sentBody = { content, options };
         return { thread_id: "thread-2" };
-      },
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const emptyState = findComponent(tree, components.EmptyState);
@@ -712,29 +507,10 @@ test("Chat lets a message through while an approval is pending (it steers and de
   };
   let sent = [];
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "blocked" },
-      send: async (text) => {
+    hookState: chatState({ pendingGate, activeRun: { runId: "run-1", threadId: "thread-1", status: "blocked" }, send: async (text) => {
         sent.push(text);
         return {};
-      },
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -766,29 +542,10 @@ test("Chat renders the pairing card from a channel-connection gate and blocks co
   const { tree, components } = renderChat({
     runEffects: true,
     threadStateUpdates,
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "awaiting_gate" },
-      send: async () => {
+    hookState: chatState({ pendingGate, activeRun: { runId: "run-1", threadId: "thread-1", status: "awaiting_gate" }, send: async () => {
         sendCount += 1;
         return {};
-      },
-      cancelRun: async (reason) => cancelReasons.push(reason),
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      }, cancelRun: async (reason) => cancelReasons.push(reason) }),
   });
 
   const pairingCard = findComponent(tree, components.OnboardingPairingCard);
@@ -843,26 +600,7 @@ test("Chat aligns the composer notice and card for a non-pairing gate carrying c
     },
   };
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "awaiting_gate" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ pendingGate, activeRun: { runId: "run-1", threadId: "thread-1", status: "awaiting_gate" } }),
   });
 
   // The manual_token gate renders the token-paste card, not the pairing panel.
@@ -885,27 +623,7 @@ test("Chat aligns the composer notice and card for a non-pairing gate carrying c
 test("Chat renders a timeline load failure as an alert instead of the empty landing", () => {
   const historyLoadError = "chat.history.loadFailed";
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [],
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      historyLoadError,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ messages: [], historyLoadError }),
   });
 
   const alert = findNode(tree, (node) =>
@@ -918,26 +636,7 @@ test("Chat renders a timeline load failure as an alert instead of the empty land
 
 test("Chat does not render a top-level logs header for the active thread run", () => {
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" } }),
   });
 
   assert.equal(
@@ -965,26 +664,7 @@ test("Chat does not render a top-level logs header for the active thread run", (
 test("Chat hides the floating thread logs shortcut when the preference is off", () => {
   const { tree, components } = renderChat({
     showChatLogsShortcut: false,
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ isProcessing: true, activeRun: { runId: "run-1", threadId: "thread-1", status: "running" } }),
   });
 
   const messageList = findComponent(tree, components.MessageList);
@@ -1003,26 +683,7 @@ test("Chat threads the server command inventory down to MessageList so a command
   const { tree, components } = renderChat({
     activeThreadId: "thread-1",
     contextOverrides: { useChatCommands: () => commands },
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState(),
   });
 
   const messageList = findComponent(tree, components.MessageList);
@@ -1043,26 +704,7 @@ test("Chat deny gate callback routes through approve compatibility path", () => 
     parameters: "",
   };
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "blocked" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: (...args) => approveCalls.push(args),
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ pendingGate, activeRun: { runId: "run-1", threadId: "thread-1", status: "blocked" }, approve: (...args) => approveCalls.push(args) }),
   });
 
   const approvalCard = findComponent(tree, components.ApprovalCard);
@@ -1081,33 +723,13 @@ test("Chat intercepts known slash text as a command on an active thread", async 
       useChatCommands: () => [{ name: "status", usage: "/status" }],
       matchCommand: (text) => (text.startsWith("/status") ? { name: "status" } : null),
     },
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async (content) => {
+    hookState: chatState({ send: async (content) => {
         sends.push(content);
         return {};
-      },
-      runCommand: async (text) => {
+      }, runCommand: async (text) => {
         commandRuns.push(text);
         return {};
-      },
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -1138,29 +760,9 @@ test("Chat navigates an active-thread command to a different response thread", a
       useChatCommands: () => [{ name: "new", usage: "/new" }],
       matchCommand: (text) => (text === "/new" ? { name: "new" } : null),
     },
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async () => {
+    hookState: chatState({ send: async () => {
         throw new Error("new command must not submit a turn");
-      },
-      runCommand: async () => ({ thread_id: "thread-2" }),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      }, runCommand: async () => ({ thread_id: "thread-2" }) }),
   });
 
   const chatInput = findComponent(tree, components.ChatInput);
@@ -1183,29 +785,9 @@ test("Chat drops a stale command navigation after the user opens another thread"
       useChatCommands: () => [{ name: "new", usage: "/new" }],
       matchCommand: (text) => (text === "/new" ? { name: "new" } : null),
     },
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async () => {
+    hookState: chatState({ send: async () => {
         throw new Error("new command must not submit a turn");
-      },
-      runCommand,
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      }, runCommand }),
   });
   // The command resolves only after the user has already opened thread-2:
   // mid-flight, re-render the same component instance (shared `refs`) at the
@@ -1248,33 +830,13 @@ test("Chat landing view renders no command menu and submits a known command as a
       useChatCommands: () => commands,
       matchCommand: (text) => (text.startsWith("/status") ? { name: "status" } : null),
     },
-    hookState: {
-      messages: [],
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async (content) => {
+    hookState: chatState({ messages: [], send: async (content) => {
         sends.push(content);
         return { thread_id: "thread-new" };
-      },
-      runCommand: async (text) => {
+      }, runCommand: async (text) => {
         commandRuns.push(text);
         return {};
-      },
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const landing = findComponent(tree, components.EmptyState);
@@ -1305,33 +867,13 @@ test("Chat landing view submits unknown slash text as an ordinary message", asyn
       useChatCommands: () => [{ name: "status", usage: "/status" }],
       matchCommand: (text) => (text.startsWith("/status") ? { name: "status" } : null),
     },
-    hookState: {
-      messages: [],
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async (content) => {
+    hookState: chatState({ messages: [], send: async (content) => {
         sends.push(content);
         return { thread_id: "thread-new" };
-      },
-      runCommand: async (text) => {
+      }, runCommand: async (text) => {
         commandRuns.push(text);
         return {};
-      },
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+      } }),
   });
 
   const landing = findComponent(tree, components.EmptyState);
@@ -1354,26 +896,7 @@ test("Chat does not double-navigate when multiple sends resolve before either ca
   const { tree, components } = renderChat({
     activeThreadId: null,
     onSelectThread: (threadId, options) => selections.push({ threadId, options }),
-    hookState: {
-      messages: [],
-      isProcessing: false,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "closed",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: null,
-      send: async (content) => ({ thread_id: `thread-for-${content}` }),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ messages: [], sseStatus: "closed", send: async (content) => ({ thread_id: `thread-for-${content}` }) }),
   });
 
   // No messages yet -> the landing composer (EmptyState), not the
@@ -1418,33 +941,14 @@ test("Chat does not double-navigate when a stale send resolves after the first n
   const selections = [];
   let resolveFirst;
   let resolveSecond;
-  const hookState = {
-    messages: [],
-    isProcessing: false,
-    pendingGate: null,
-    suggestions: [],
-    sseStatus: "closed",
-    historyLoading: false,
-    hasMore: false,
-    cooldownSeconds: 0,
-    recoveryNotice: null,
-    activeRun: null,
-    send: async (content) =>
+  const hookState = chatState({ messages: [], sseStatus: "closed", send: async (content) =>
       content === "weather in NY"
         ? new Promise((resolve) => {
             resolveFirst = resolve;
           })
         : new Promise((resolve) => {
             resolveSecond = resolve;
-          }),
-    cancelRun: async () => {},
-    retryMessage: () => {},
-    approve: () => {},
-    recoverHistory: () => {},
-    loadMore: () => {},
-    setSuggestions: () => {},
-    submitAuthToken: async () => {},
-  };
+          }) });
   const refs = [];
 
   // Render 1: the empty-thread landing view (activeThreadId = null). Both
@@ -1506,33 +1010,14 @@ test("Chat does not let a stale send from an earlier empty-thread cycle hijack a
   const selections = [];
   let resolveFirst;
   let resolveSecond;
-  const hookState = {
-    messages: [],
-    isProcessing: false,
-    pendingGate: null,
-    suggestions: [],
-    sseStatus: "closed",
-    historyLoading: false,
-    hasMore: false,
-    cooldownSeconds: 0,
-    recoveryNotice: null,
-    activeRun: null,
-    send: async (content) =>
+  const hookState = chatState({ messages: [], sseStatus: "closed", send: async (content) =>
       content === "weather in NY"
         ? new Promise((resolve) => {
             resolveFirst = resolve;
           })
         : new Promise((resolve) => {
             resolveSecond = resolve;
-          }),
-    cancelRun: async () => {},
-    retryMessage: () => {},
-    approve: () => {},
-    recoverHistory: () => {},
-    loadMore: () => {},
-    setSuggestions: () => {},
-    submitAuthToken: async () => {},
-  };
+          }) });
   const refs = [];
 
   // Render 1: the empty-thread landing view (activeThreadId = null). Both
@@ -1610,26 +1095,7 @@ test("Chat renders the device-link card for a device_link gate and no other auth
   };
   const cancelReasons = [];
   const { tree, components } = renderChat({
-    hookState: {
-      messages: [{ id: "message-1" }],
-      isProcessing: false,
-      pendingGate,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "awaiting_gate" },
-      send: async () => ({}),
-      cancelRun: async (reason) => cancelReasons.push(reason),
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
+    hookState: chatState({ pendingGate, activeRun: { runId: "run-1", threadId: "thread-1", status: "awaiting_gate" }, cancelRun: async (reason) => cancelReasons.push(reason) }),
   });
 
   const card = findComponent(tree, components.AuthDeviceLinkCard);

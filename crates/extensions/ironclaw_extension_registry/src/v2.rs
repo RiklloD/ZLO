@@ -2105,41 +2105,26 @@ mod tests {
     }
 
     #[test]
-    fn validate_runtime_credential_provider_scopes_rejects_empty_scope() {
-        let err = validate_runtime_credential_provider_scopes(
-            &capability_id(),
-            &product_auth_source(),
+    fn validate_runtime_credential_provider_scopes_rejects_scope() {
+        for input in [
+            // empty
             vec!["".to_string()],
-        )
-        .unwrap_err();
-
-        assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    }
-
-    #[test]
-    fn validate_runtime_credential_provider_scopes_rejects_whitespace_padded_scope() {
-        let err = validate_runtime_credential_provider_scopes(
-            &capability_id(),
-            &product_auth_source(),
+            // whitespace padded
             vec![" https://www.googleapis.com/auth/drive".to_string()],
-        )
-        .unwrap_err();
-
-        assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    }
-
-    #[test]
-    fn validate_runtime_credential_provider_scopes_rejects_duplicate_scope() {
-        let err = validate_runtime_credential_provider_scopes(
-            &capability_id(),
-            &product_auth_source(),
+            // duplicate
             vec![
                 "https://www.googleapis.com/auth/drive".to_string(),
                 "https://www.googleapis.com/auth/drive".to_string(),
             ],
-        )
-        .unwrap_err();
+        ] {
+            let err = validate_runtime_credential_provider_scopes(
+                &capability_id(),
+                &product_auth_source(),
+                input,
+            )
+            .unwrap_err();
 
-        assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
+            assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
+        }
     }
 }

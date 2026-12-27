@@ -14,20 +14,22 @@
 
 #![deny(clippy::let_underscore_must_use)]
 
+use crate::support::{send_empty, send_get, send_json};
 use std::sync::Arc;
 
+use crate::support::shared::{
+    alice_profile, build_router, session_store, state_from_location, tenant,
+};
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{Method, Request, StatusCode, header};
 use chrono::Duration as ChronoDuration;
 use http_body_util::BodyExt;
-use ironclaw_host_api::ids::TenantId;
 use ironclaw_webui::{
     EmailUserDirectory, OAuthError, OAuthProvider, OAuthProviderName, OAuthRouterConfig,
-    OAuthUserProfile, SignedTokenSessionStore, signed_session_store, webui_v2_auth_router,
+    OAuthUserProfile, webui_v2_auth_router,
 };
 use parking_lot::Mutex;
-use secrecy::SecretString;
 use serde::Deserialize;
 use tower::ServiceExt;
 
@@ -115,48 +117,6 @@ impl OAuthProvider for StubProvider {
     }
 }
 
-fn tenant() -> TenantId {
-    TenantId::new("tenant-a").expect("tenant")
-}
-
-fn alice_profile() -> OAuthUserProfile {
-    OAuthUserProfile {
-        provider_user_id: "google-sub-123".to_string(),
-        email: Some("alice@example.com".to_string()),
-        email_verified: true,
-        verified_emails: vec!["alice@example.com".to_string()],
-        display_name: Some("Alice".to_string()),
-    }
-}
-
-fn session_store() -> Arc<SignedTokenSessionStore> {
-    signed_session_store(
-        &SecretString::from("operator-secret".to_string()),
-        &tenant(),
-    )
-}
-
-fn build_router(
-    providers: Vec<Arc<dyn OAuthProvider>>,
-    session_store: Arc<SignedTokenSessionStore>,
-) -> axum::Router {
-    // These tests drive the route table directly via `oneshot` and
-    // deliberately bypass the descriptor-driven rate-limit /
-    // body-limit middleware that lives in the composition layer.
-    // The `.router` field is sufficient for the per-handler
-    // assertions below; end-to-end coverage of the descriptor-
-    // mounted shape lives in `tests/session_round_trip.rs`.
-    let config = OAuthRouterConfig::new(
-        tenant(),
-        session_store,
-        Arc::new(EmailUserDirectory),
-        providers,
-        "https://gateway.example",
-    )
-    .with_session_lifetime(ChronoDuration::hours(1));
-    webui_v2_auth_router(config).router
-}
-
 async fn body_string(body: Body) -> String {
     let bytes = body.collect().await.expect("collect body").to_bytes();
     String::from_utf8(bytes.to_vec()).expect("utf-8")
@@ -180,16 +140,7 @@ async fn providers_lists_configured_google() {
         vec![StubProvider::google_with_profile(alice_profile()) as Arc<dyn OAuthProvider>],
         session_store(),
     );
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/providers")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(&router, "/auth/providers").await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp.into_body()).await;
     let payload: ProvidersResponse = serde_json::from_str(&body).expect("json");
@@ -199,16 +150,7 @@ async fn providers_lists_configured_google() {
 #[tokio::test]
 async fn providers_returns_empty_when_none_configured() {
     let router = build_router(Vec::new(), session_store());
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/providers")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(&router, "/auth/providers").await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp.into_body()).await;
     let payload: ProvidersResponse = serde_json::from_str(&body).expect("json");
@@ -229,16 +171,7 @@ async fn login_redirects_to_provider_with_state_and_callback_url() {
         session_store(),
     );
 
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google?redirect_after=%2F")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(&router, "/auth/login/google?redirect_after=%2F").await;
     assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
     let location = resp
         .headers()
@@ -257,73 +190,48 @@ async fn login_redirects_to_provider_with_state_and_callback_url() {
 }
 
 #[tokio::test]
-async fn login_from_non_canonical_host_redirects_before_state_creation() {
-    let provider = StubProvider::google_with_profile(alice_profile());
-    let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
+async fn login_from_non_canonical_host_redirects_before_state_creation_cases() {
+    for (case, input, expected) in [
+        (
+            "login from non canonical host redirects before state creation",
+            "/auth/login/google?redirect_after=%2F",
+            "https://gateway.example/auth/login/google?redirect_after=%2F",
+        ),
+        (
+            "canonical login redirect does not echo unsafe redirect after",
+            "/auth/login/google?redirect_after=%2F%2Fevil.example%2Fv2",
+            "https://gateway.example/auth/login/google",
+        ),
+    ] {
+        let provider = StubProvider::google_with_profile(alice_profile());
+        let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
 
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google?redirect_after=%2F")
-                .header(header::HOST, "preview.example")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
-    let location = resp
-        .headers()
-        .get(header::LOCATION)
-        .expect("Location header")
-        .to_str()
-        .expect("utf-8");
-    assert_eq!(
-        location,
-        "https://gateway.example/auth/login/google?redirect_after=%2F"
-    );
-}
-
-#[tokio::test]
-async fn canonical_login_redirect_does_not_echo_unsafe_redirect_after() {
-    let provider = StubProvider::google_with_profile(alice_profile());
-    let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
-
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google?redirect_after=%2F%2Fevil.example%2Fv2")
-                .header(header::HOST, "preview.example")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
-    let location = resp
-        .headers()
-        .get(header::LOCATION)
-        .expect("Location header")
-        .to_str()
-        .expect("utf-8");
-    assert_eq!(location, "https://gateway.example/auth/login/google");
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(input)
+                    .header(header::HOST, "preview.example")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT, "{case}");
+        let location = resp
+            .headers()
+            .get(header::LOCATION)
+            .expect("Location header")
+            .to_str()
+            .expect("utf-8");
+        assert_eq!(location, expected, "{case}");
+    }
 }
 
 #[tokio::test]
 async fn login_unknown_provider_returns_404() {
     let router = build_router(Vec::new(), session_store());
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/github")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(&router, "/auth/login/github").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
@@ -333,33 +241,11 @@ async fn login_invalid_provider_slug_returns_404() {
         vec![StubProvider::google_with_profile(alice_profile()) as Arc<dyn OAuthProvider>],
         session_store(),
     );
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/Google")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(&router, "/auth/login/Google").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 // ─── callback success ─────────────────────────────────────────────────
-
-/// Extract the CSRF state token from a Location URL returned by
-/// `/auth/login/google`. The stub provider builds the auth URL with
-/// `state=<value>` as a query param.
-fn state_from_location(location: &str) -> String {
-    let query = location.split_once('?').expect("query").1;
-    for pair in query.split('&') {
-        if let Some(value) = pair.strip_prefix("state=") {
-            return urlencoding::decode(value).expect("urldecode").into_owned();
-        }
-    }
-    panic!("no state in {location}");
-}
 
 #[tokio::test]
 async fn callback_success_creates_session_and_redirects_with_login_ticket() {
@@ -371,17 +257,7 @@ async fn callback_success_creates_session_and_redirects_with_login_ticket() {
     );
 
     // 1. Login → capture state.
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google?redirect_after=%2F")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/google?redirect_after=%2F").await;
     let location = login
         .headers()
         .get(header::LOCATION)
@@ -394,20 +270,14 @@ async fn callback_success_creates_session_and_redirects_with_login_ticket() {
     // 2. Callback with that state — must succeed and redirect with
     //    a one-time `login_ticket` without leaking the bearer in the
     //    Location header.
-    let callback = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=auth-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        &router,
+        format!(
+            "/auth/callback/google?code=auth-code&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     let landing = callback
         .headers()
@@ -469,17 +339,7 @@ async fn callback_preserves_legacy_v2_redirect_after_through_ticket_exchange() {
     let provider = StubProvider::google_with_profile(alice_profile());
     let router = build_router(vec![provider as Arc<dyn OAuthProvider>], store.clone());
 
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google?redirect_after=%2Fv2")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/google?redirect_after=%2Fv2").await;
     let state = state_from_location(
         login
             .headers()
@@ -489,20 +349,14 @@ async fn callback_preserves_legacy_v2_redirect_after_through_ticket_exchange() {
             .expect("utf-8"),
     );
 
-    let callback = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=legacy-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        &router,
+        format!(
+            "/auth/callback/google?code=legacy-code&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     let landing = callback
         .headers()
@@ -535,19 +389,13 @@ fn ticket_from_landing(landing: &str) -> String {
 }
 
 async fn exchange_ticket(router: axum::Router, ticket: &str) -> axum::response::Response {
-    router
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/session/exchange")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::json!({ "ticket": ticket }).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot")
+    send_json(
+        &router,
+        Method::POST,
+        "/auth/session/exchange",
+        serde_json::json!({ "ticket": ticket }).to_string(),
+    )
+    .await
 }
 
 async fn redeem_ticket(router: axum::Router, ticket: &str) -> String {
@@ -566,16 +414,7 @@ async fn callback_with_unknown_state_redirects_with_error_code() {
     let provider = StubProvider::google_with_profile(alice_profile());
     let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
 
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/callback/google?code=c&state=does-not-exist")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(&router, "/auth/callback/google?code=c&state=does-not-exist").await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp
         .headers()
@@ -594,17 +433,7 @@ async fn callback_with_state_replay_fails_closed() {
     let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
 
     // 1. Login → capture state.
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/google").await;
     let state = state_from_location(
         login
             .headers()
@@ -616,20 +445,14 @@ async fn callback_with_state_replay_fails_closed() {
 
     // 2. First callback consumes the state, mints a session, and
     //    redirects with a one-time login ticket.
-    let first = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=auth-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let first = send_get(
+        &router,
+        format!(
+            "/auth/callback/google?code=auth-code&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(first.status(), StatusCode::SEE_OTHER);
     let first_location = first
         .headers()
@@ -646,19 +469,14 @@ async fn callback_with_state_replay_fails_closed() {
     //    pending-flow store's single-use semantics must drop the
     //    second `take` to `None`, so the callback hits the
     //    `invalid_state` branch — no new session, no provider call.
-    let replay = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=auth-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let replay = send_get(
+        &router,
+        format!(
+            "/auth/callback/google?code=auth-code&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(replay.status(), StatusCode::SEE_OTHER);
     let replay_location = replay
         .headers()
@@ -674,16 +492,11 @@ async fn callback_with_provider_error_param_redirects_with_denied() {
     let provider = StubProvider::google_with_profile(alice_profile());
     let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
 
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/callback/google?error=access_denied&error_description=User+denied")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(
+        &router,
+        "/auth/callback/google?error=access_denied&error_description=User+denied",
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp
         .headers()
@@ -695,51 +508,54 @@ async fn callback_with_provider_error_param_redirects_with_denied() {
 }
 
 #[tokio::test]
-async fn callback_when_provider_rejects_hosted_domain_yields_unauthorized() {
-    let provider = StubProvider::google_with_error(OAuthError::Denied("hd mismatch".into()));
-    let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
+async fn callback_when_provider_cases() {
+    for (case, input, expected) in [
+        (
+            "rejects hosted domain yields unauthorized",
+            OAuthError::Denied("hd mismatch".into()),
+            "/?login_error=unauthorized",
+        ),
+        // Provider exchange failures map to
+        // `?login_error=exchange_failed`. Drive a provider whose
+        // `exchange_code` returns `OAuthError::CodeExchange` (network
+        // failure / non-2xx Google response shape) — distinct from the
+        // `Denied` branch that already had coverage.
+        (
+            "exchange fails redirects exchange failed",
+            OAuthError::CodeExchange("simulated token-endpoint 500".into()),
+            "/?login_error=exchange_failed",
+        ),
+    ] {
+        let provider = StubProvider::google_with_error(input);
+        let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
 
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google")
-                .body(Body::empty())
-                .expect("request"),
+        let login = send_get(&router, "/auth/login/google").await;
+        let state = state_from_location(
+            login
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+        );
+
+        let callback = send_get(
+            &router,
+            format!(
+                "/auth/callback/google?code=c&state={}",
+                urlencoding::encode(&state)
+            ),
         )
-        .await
-        .expect("oneshot");
-    let state = state_from_location(
-        login
+        .await;
+        assert_eq!(callback.status(), StatusCode::SEE_OTHER, "{case}");
+        let location = callback
             .headers()
             .get(header::LOCATION)
             .unwrap()
             .to_str()
-            .unwrap(),
-    );
-
-    let callback = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=c&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(callback.status(), StatusCode::SEE_OTHER);
-    let location = callback
-        .headers()
-        .get(header::LOCATION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert_eq!(location, "/?login_error=unauthorized");
+            .unwrap();
+        assert_eq!(location, expected, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -749,17 +565,11 @@ async fn login_open_redirect_attempt_falls_back_to_default() {
 
     // Protocol-relative redirect target: sanitize_redirect must
     // strip it, and the callback must land on the default `/`.
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google?redirect_after=%2F%2Fevil.example%2Fpath")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(
+        &router,
+        "/auth/login/google?redirect_after=%2F%2Fevil.example%2Fpath",
+    )
+    .await;
     let state = state_from_location(
         login
             .headers()
@@ -769,19 +579,14 @@ async fn login_open_redirect_attempt_falls_back_to_default() {
             .unwrap(),
     );
 
-    let callback = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=c&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        &router,
+        format!(
+            "/auth/callback/google?code=c&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     let location = callback
         .headers()
@@ -801,17 +606,7 @@ async fn logout_with_bearer_revokes_session() {
     let router = build_router(vec![provider as Arc<dyn OAuthProvider>], store.clone());
 
     // Drive a successful callback to mint a real session token.
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/google").await;
     let state = state_from_location(
         login
             .headers()
@@ -820,20 +615,14 @@ async fn logout_with_bearer_revokes_session() {
             .to_str()
             .unwrap(),
     );
-    let callback = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=c&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        &router,
+        format!(
+            "/auth/callback/google?code=c&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     let landing = callback
         .headers()
         .get(header::LOCATION)
@@ -864,16 +653,7 @@ async fn logout_with_bearer_revokes_session() {
 async fn logout_without_bearer_returns_no_content() {
     let provider = StubProvider::google_with_profile(alice_profile());
     let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/logout")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_empty(&router, Method::POST, "/auth/logout").await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 }
 
@@ -904,17 +684,7 @@ async fn callback_missing_code_or_state_redirects_invalid_request() {
         "/auth/callback/google?state=abc",       // no code
         "/auth/callback/google?code=abc",        // no state
     ] {
-        let resp = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri(uri)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let resp = send_get(&router, uri).await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER, "uri={uri}");
         let location = resp
             .headers()
@@ -943,17 +713,7 @@ async fn callback_with_state_for_different_provider_redirects_provider_mismatch(
         session_store(),
     );
 
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/google").await;
     let state = state_from_location(
         login
             .headers()
@@ -965,19 +725,14 @@ async fn callback_with_state_for_different_provider_redirects_provider_mismatch(
 
     // Cross-provider replay: same router, same state, different
     // `{provider}` URL segment.
-    let replay = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/github?code=c&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let replay = send_get(
+        &router,
+        format!(
+            "/auth/callback/github?code=c&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(replay.status(), StatusCode::SEE_OTHER);
     let location = replay
         .headers()
@@ -986,61 +741,6 @@ async fn callback_with_state_for_different_provider_redirects_provider_mismatch(
         .to_str()
         .unwrap();
     assert_eq!(location, "/?login_error=provider_mismatch");
-}
-
-// Provider exchange failures map to
-// `?login_error=exchange_failed`. Drive a provider whose
-// `exchange_code` returns `OAuthError::CodeExchange` (network
-// failure / non-2xx Google response shape) — distinct from the
-// `Denied` branch that already had coverage.
-#[tokio::test]
-async fn callback_when_provider_exchange_fails_redirects_exchange_failed() {
-    let provider = StubProvider::google_with_error(OAuthError::CodeExchange(
-        "simulated token-endpoint 500".into(),
-    ));
-    let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
-
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    let state = state_from_location(
-        login
-            .headers()
-            .get(header::LOCATION)
-            .unwrap()
-            .to_str()
-            .unwrap(),
-    );
-
-    let callback = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=c&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(callback.status(), StatusCode::SEE_OTHER);
-    let location = callback
-        .headers()
-        .get(header::LOCATION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert_eq!(location, "/?login_error=exchange_failed");
 }
 
 // Same as above, but the provider returns `ProfileFetch` (the
@@ -1052,17 +752,7 @@ async fn callback_when_profile_fetch_fails_redirects_exchange_failed() {
     ));
     let router = build_router(vec![provider as Arc<dyn OAuthProvider>], session_store());
 
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/google")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/google").await;
     let state = state_from_location(
         login
             .headers()
@@ -1072,19 +762,14 @@ async fn callback_when_profile_fetch_fails_redirects_exchange_failed() {
             .unwrap(),
     );
 
-    let callback = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/google?code=c&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        &router,
+        format!(
+            "/auth/callback/google?code=c&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(
         callback
             .headers()
@@ -1145,17 +830,7 @@ mod user_directory_branches {
     }
 
     async fn drive_callback(router: axum::Router) -> String {
-        let login = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/auth/login/google")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let login = send_get(&router, "/auth/login/google").await;
         let state = state_from_location(
             login
                 .headers()
@@ -1164,19 +839,14 @@ mod user_directory_branches {
                 .to_str()
                 .unwrap(),
         );
-        let callback = router
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri(format!(
-                        "/auth/callback/google?code=c&state={}",
-                        urlencoding::encode(&state)
-                    ))
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let callback = send_get(
+            &router,
+            format!(
+                "/auth/callback/google?code=c&state={}",
+                urlencoding::encode(&state)
+            ),
+        )
+        .await;
         assert_eq!(callback.status(), StatusCode::SEE_OTHER);
         callback
             .headers()
@@ -1222,17 +892,7 @@ mod session_store_failure {
     async fn callback_when_session_store_create_fails_redirects_server_error() {
         let router = build_router_with_lifetime(ChronoDuration::zero());
 
-        let login = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/auth/login/google")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let login = send_get(&router, "/auth/login/google").await;
         let state = state_from_location(
             login
                 .headers()
@@ -1241,19 +901,14 @@ mod session_store_failure {
                 .to_str()
                 .unwrap(),
         );
-        let callback = router
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri(format!(
-                        "/auth/callback/google?code=c&state={}",
-                        urlencoding::encode(&state)
-                    ))
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let callback = send_get(
+            &router,
+            format!(
+                "/auth/callback/google?code=c&state={}",
+                urlencoding::encode(&state)
+            ),
+        )
+        .await;
         assert_eq!(callback.status(), StatusCode::SEE_OTHER);
         assert_eq!(
             callback

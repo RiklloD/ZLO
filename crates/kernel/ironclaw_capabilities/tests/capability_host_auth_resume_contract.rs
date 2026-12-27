@@ -70,6 +70,24 @@ fn dispatch_lease_approval() -> LeaseApproval {
     }
 }
 
+fn process_invocation_start(
+    invocation_id: ironclaw_host_api::ids::InvocationId,
+    scope: ResourceScope,
+) -> ProcessInvocationStart {
+    ProcessInvocationStart {
+        invocation_id,
+        scope,
+        capability_id: capability_id(),
+        authenticated_actor_user_id: None,
+    }
+}
+
+fn capability_set() -> CapabilitySet {
+    CapabilitySet {
+        grants: vec![dispatch_grant()],
+    }
+}
+
 #[tokio::test]
 async fn auth_resume_json_accepts_blocked_auth_run_and_dispatches() {
     let registry = registry_with_echo_capability();
@@ -78,9 +96,7 @@ async fn auth_resume_json_accepts_blocked_auth_run_and_dispatches() {
     let run_state = ironclaw_processes::in_memory_backed_process_invocation_state_store();
 
     // Simulate a run that was previously blocked at an auth gate.
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     let estimate = ResourceEstimate::default();
@@ -88,12 +104,7 @@ async fn auth_resume_json_accepts_blocked_auth_run_and_dispatches() {
 
     // Manually start and block the run at auth so auth_resume_json can act on it.
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state
@@ -123,9 +134,7 @@ async fn auth_resume_preserves_original_actor_and_rejects_forged_actor() {
     let dispatcher = recording_dispatcher();
     let run_state = ironclaw_processes::in_memory_backed_process_invocation_state_store();
 
-    let mut alice_context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let mut alice_context = execution_context(capability_set());
     let alice = UserId::new("slack-alice").expect("valid authenticated actor user id");
     alice_context.authenticated_actor_user_id = Some(alice.clone());
     let scope = alice_context.resource_scope.clone();
@@ -259,20 +268,13 @@ async fn auth_resume_json_rejects_run_in_running_status() {
     let dispatcher = recording_dispatcher();
     let run_state = ironclaw_processes::in_memory_backed_process_invocation_state_store();
 
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
 
     // Only start the run (Running status), do NOT block_auth.
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
 
@@ -450,9 +452,7 @@ async fn auth_resume_json_with_approval_request_id_claims_active_lease_and_dispa
     // Phase 4: auth_resume_json with the SAME context (preserving correlation_id)
     // and the approval_request_id. Lease is Active → claim → dispatch succeeds.
     let mut resume_context = original_context.clone();
-    resume_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    resume_context.grants = capability_set();
     let resume_authorizer_2 = GrantAuthorizer::new();
     let resume_host = capability_host(&registry, &dispatcher, &resume_authorizer_2)
         .with_invocation_state(&run_state)
@@ -504,19 +504,12 @@ async fn auth_resume_json_rejects_capability_id_mismatch_against_run_record() {
     let run_state = ironclaw_processes::in_memory_backed_process_invocation_state_store();
 
     // Start the run with the canonical capability_id.
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
 
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(), // echo.say
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state
@@ -576,19 +569,12 @@ async fn auth_resume_json_rejects_approval_not_yet_approved() {
     let leases = in_memory_backed_capability_lease_store();
 
     // Start and block at auth.
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
 
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state
@@ -667,19 +653,12 @@ async fn auth_resume_json_returns_store_missing_when_approval_requests_absent() 
     let dispatcher = recording_dispatcher();
     let run_state = ironclaw_processes::in_memory_backed_process_invocation_state_store();
 
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
 
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state
@@ -800,9 +779,7 @@ async fn auth_resume_after_real_approval_bounce_reuses_claimed_lease() {
     // A non-terminal auth bounce must NOT revoke: the lease stays Claimed so the
     // subsequent auth_resume can reuse it (revoking here was the original bug).
     let mut resume_context = original_context.clone();
-    resume_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    resume_context.grants = capability_set();
     let resume_authorizer = GrantAuthorizer::new();
     let resume_host = capability_host(&registry, &dispatcher, &resume_authorizer)
         .with_invocation_state(&run_state)
@@ -977,9 +954,7 @@ async fn auth_resume_json_terminal_dispatch_failure_revokes_claimed_lease() {
     // Phase 3: resume_json — first call returns AuthRequired → lease Claimed
     // (via the non-terminal BlockAuth guard that already exists in resume_json).
     let mut resume_context = original_context.clone();
-    resume_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    resume_context.grants = capability_set();
     let resume_authorizer = GrantAuthorizer::new();
     let resume_host = capability_host(&registry, &dispatcher, &resume_authorizer)
         .with_invocation_state(&run_state)
@@ -1096,9 +1071,7 @@ async fn auth_resume_json_non_terminal_auth_bounce_leaves_lease_claimed() {
 
     // Phase 3: resume_json → auth bounce → lease Claimed (existing non-terminal guard).
     let mut resume_context = original_context.clone();
-    resume_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    resume_context.grants = capability_set();
     let resume_authorizer = GrantAuthorizer::new();
     let resume_host = capability_host(&registry, &dispatcher, &resume_authorizer)
         .with_invocation_state(&run_state)
@@ -1200,28 +1173,9 @@ async fn concurrent_auth_resume_claim_loser_returns_lease_error_without_failing_
     }
 
     #[async_trait]
-    impl CapabilityLeaseStorePort for ClaimFailingLeaseStore {
-        async fn issue(
-            &self,
-            lease: CapabilityLease,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.issue(lease).await
-        }
-
-        async fn revoke(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.revoke(scope, lease_id).await
-        }
-
-        async fn get(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Option<CapabilityLease> {
-            self.inner.get(scope, lease_id).await
+    impl ironclaw_authorization::CapabilityLeaseStoreDouble for ClaimFailingLeaseStore {
+        fn inner(&self) -> Option<&dyn CapabilityLeaseStorePort> {
+            Some(&self.inner)
         }
 
         async fn claim(
@@ -1241,44 +1195,6 @@ async fn concurrent_auth_resume_claim_loser_returns_lease_error_without_failing_
             self.inner
                 .claim(scope, lease_id, invocation_fingerprint)
                 .await
-        }
-
-        async fn consume(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.consume(scope, lease_id).await
-        }
-
-        async fn begin_dispatch_claimed(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-            invocation_fingerprint: &InvocationFingerprint,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner
-                .begin_dispatch_claimed(scope, lease_id, invocation_fingerprint)
-                .await
-        }
-
-        async fn abort_dispatch_claimed(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.abort_dispatch_claimed(scope, lease_id).await
-        }
-
-        async fn leases_for_scope(&self, scope: &ResourceScope) -> Vec<CapabilityLease> {
-            self.inner.leases_for_scope(scope).await
-        }
-
-        async fn active_leases_for_context(
-            &self,
-            context: &ExecutionContext,
-        ) -> Vec<CapabilityLease> {
-            self.inner.active_leases_for_context(context).await
         }
     }
 
@@ -1333,9 +1249,7 @@ async fn concurrent_auth_resume_claim_loser_returns_lease_error_without_failing_
     leases.arm_claim_failure();
 
     let mut resume_context = original_context.clone();
-    resume_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    resume_context.grants = capability_set();
     let authorizer = GrantAuthorizer::new();
     let host = capability_host(&registry, &dispatcher, &authorizer)
         .with_invocation_state(&run_state)
@@ -1383,19 +1297,12 @@ async fn auth_resume_json_returns_store_missing_when_capability_leases_absent() 
     let approval_requests = ironclaw_approvals::in_memory_backed_approval_request_store();
 
     // Start and block at auth.
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
 
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state
@@ -1453,19 +1360,12 @@ async fn auth_resume_json_rejected_prior_approval_fails_blocked_auth_run() {
     let leases = in_memory_backed_capability_lease_store();
 
     // Start and block at auth.
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
 
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state
@@ -1620,66 +1520,9 @@ async fn concurrent_auth_resume_reuse_loser_does_not_double_dispatch() {
     }
 
     #[async_trait]
-    impl CapabilityLeaseStorePort for BarrierLeaseStore {
-        async fn issue(
-            &self,
-            lease: CapabilityLease,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.issue(lease).await
-        }
-
-        async fn revoke(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.revoke(scope, lease_id).await
-        }
-
-        async fn get(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Option<CapabilityLease> {
-            self.inner.get(scope, lease_id).await
-        }
-
-        async fn claim(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-            invocation_fingerprint: &InvocationFingerprint,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner
-                .claim(scope, lease_id, invocation_fingerprint)
-                .await
-        }
-
-        async fn consume(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.consume(scope, lease_id).await
-        }
-
-        async fn begin_dispatch_claimed(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-            invocation_fingerprint: &InvocationFingerprint,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner
-                .begin_dispatch_claimed(scope, lease_id, invocation_fingerprint)
-                .await
-        }
-
-        async fn abort_dispatch_claimed(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.abort_dispatch_claimed(scope, lease_id).await
+    impl ironclaw_authorization::CapabilityLeaseStoreDouble for BarrierLeaseStore {
+        fn inner(&self) -> Option<&dyn CapabilityLeaseStorePort> {
+            Some(&self.inner)
         }
 
         async fn leases_for_scope(&self, scope: &ResourceScope) -> Vec<CapabilityLease> {
@@ -1692,13 +1535,6 @@ async fn concurrent_auth_resume_reuse_loser_does_not_double_dispatch() {
                 self.scan_barrier.wait().await;
             }
             leases
-        }
-
-        async fn active_leases_for_context(
-            &self,
-            context: &ExecutionContext,
-        ) -> Vec<CapabilityLease> {
-            self.inner.active_leases_for_context(context).await
         }
     }
 
@@ -1787,9 +1623,7 @@ async fn concurrent_auth_resume_reuse_loser_does_not_double_dispatch() {
 
     // ── Phase 3: resume_json (call 0) → AuthRequired → lease Claimed ────────
     let mut resume_context = original_context.clone();
-    resume_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    resume_context.grants = capability_set();
     let resume_authorizer = GrantAuthorizer::new();
     {
         let resume_host = capability_host(&registry, &*gating_dispatcher, &resume_authorizer)
@@ -1843,9 +1677,7 @@ async fn concurrent_auth_resume_reuse_loser_does_not_double_dispatch() {
     let task_a_leases = StdArc::clone(&leases);
     let task_a_authorizer = GrantAuthorizer::new();
     let mut task_a_context = original_context.clone();
-    task_a_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    task_a_context.grants = capability_set();
     let task_a_estimate = estimate.clone();
     let task_a_input = input.clone();
 
@@ -1871,9 +1703,7 @@ async fn concurrent_auth_resume_reuse_loser_does_not_double_dispatch() {
     let task_b_leases = StdArc::clone(&leases);
     let task_b_authorizer = GrantAuthorizer::new();
     let mut task_b_context = original_context.clone();
-    task_b_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    task_b_context.grants = capability_set();
     let task_b_estimate = estimate.clone();
     let task_b_input = input.clone();
 
@@ -2029,9 +1859,7 @@ async fn auth_resume_json_authorization_deny_revokes_dispatching_lease() {
 
     // ── Phase 3: resume_json → AuthRequired bounce → lease Claimed ──────────
     let mut resume_context = original_context.clone();
-    resume_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    resume_context.grants = capability_set();
     let resume_authorizer = GrantAuthorizer::new();
     let resume_dispatcher = auth_required_dispatcher();
     let resume_host = capability_host(&registry, &resume_dispatcher, &resume_authorizer)
@@ -2147,9 +1975,7 @@ async fn auth_resume_json_authorization_require_approval_revokes_dispatching_lea
 
     // ── Phase 3: resume_json → AuthRequired → lease Claimed ─────────────────
     let mut resume_context = original_context.clone();
-    resume_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    resume_context.grants = capability_set();
     let resume_grant_authorizer = GrantAuthorizer::new();
     let resume_host = capability_host(&registry, &always_auth_required, &resume_grant_authorizer)
         .with_invocation_state(&run_state)
@@ -2238,9 +2064,7 @@ async fn auth_resume_json_returns_store_missing_when_run_state_absent() {
 
     let err = host
         .auth_resume_json(
-            execution_context(CapabilitySet {
-                grants: vec![dispatch_grant()],
-            }),
+            execution_context(capability_set()),
             capability_id(),
             ResourceEstimate::default(),
             serde_json::json!({"message": "no run_state store"}),
@@ -2272,9 +2096,7 @@ async fn auth_resume_json_unknown_invocation_when_run_record_missing() {
     let run_state = ironclaw_processes::in_memory_backed_process_invocation_state_store();
     // No run record seeded — the store is empty.
 
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
 
     let host =
         capability_host(&registry, &dispatcher, &authorizer).with_invocation_state(&run_state);
@@ -2320,12 +2142,7 @@ async fn setup_blocked_auth_run_with_stores(
     let scope = &context.resource_scope;
     let invocation_id = context.invocation_id;
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state
@@ -2346,9 +2163,7 @@ async fn auth_resume_json_approval_request_mismatch_action() {
     let approval_requests = ironclaw_approvals::in_memory_backed_approval_request_store();
     let leases = in_memory_backed_capability_lease_store();
 
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     setup_blocked_auth_run_with_stores(&run_state, &approval_requests, &leases, &context).await;
@@ -2429,9 +2244,7 @@ async fn auth_resume_json_approval_request_mismatch_correlation_id() {
     let approval_requests = ironclaw_approvals::in_memory_backed_approval_request_store();
     let leases = in_memory_backed_capability_lease_store();
 
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     setup_blocked_auth_run_with_stores(&run_state, &approval_requests, &leases, &context).await;
@@ -2518,9 +2331,7 @@ async fn auth_resume_json_approval_request_mismatch_requested_by() {
     let approval_requests = ironclaw_approvals::in_memory_backed_approval_request_store();
     let leases = in_memory_backed_capability_lease_store();
 
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     setup_blocked_auth_run_with_stores(&run_state, &approval_requests, &leases, &context).await;
@@ -2644,28 +2455,9 @@ async fn concurrent_auth_resume_fresh_active_lease_loser_does_not_double_dispatc
     }
 
     #[async_trait]
-    impl CapabilityLeaseStorePort for GatedLeaseStore {
-        async fn issue(
-            &self,
-            lease: CapabilityLease,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.issue(lease).await
-        }
-
-        async fn revoke(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.revoke(scope, lease_id).await
-        }
-
-        async fn get(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Option<CapabilityLease> {
-            self.inner.get(scope, lease_id).await
+    impl ironclaw_authorization::CapabilityLeaseStoreDouble for GatedLeaseStore {
+        fn inner(&self) -> Option<&dyn CapabilityLeaseStorePort> {
+            Some(&self.inner)
         }
 
         async fn claim(
@@ -2686,44 +2478,6 @@ async fn concurrent_auth_resume_fresh_active_lease_loser_does_not_double_dispatc
                 self.claim_release.notified().await;
             }
             result
-        }
-
-        async fn consume(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.consume(scope, lease_id).await
-        }
-
-        async fn begin_dispatch_claimed(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-            invocation_fingerprint: &InvocationFingerprint,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner
-                .begin_dispatch_claimed(scope, lease_id, invocation_fingerprint)
-                .await
-        }
-
-        async fn abort_dispatch_claimed(
-            &self,
-            scope: &ResourceScope,
-            lease_id: CapabilityGrantId,
-        ) -> Result<CapabilityLease, CapabilityLeaseError> {
-            self.inner.abort_dispatch_claimed(scope, lease_id).await
-        }
-
-        async fn leases_for_scope(&self, scope: &ResourceScope) -> Vec<CapabilityLease> {
-            self.inner.leases_for_scope(scope).await
-        }
-
-        async fn active_leases_for_context(
-            &self,
-            context: &ExecutionContext,
-        ) -> Vec<CapabilityLease> {
-            self.inner.active_leases_for_context(context).await
         }
     }
 
@@ -2793,9 +2547,7 @@ async fn concurrent_auth_resume_fresh_active_lease_loser_does_not_double_dispatc
     leases.arm();
 
     let mut task_a_context = original_context.clone();
-    task_a_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    task_a_context.grants = capability_set();
     let task_a_registry = StdArc::clone(&registry);
     let task_a_dispatcher = StdArc::clone(&dispatcher);
     let task_a_run_state = StdArc::clone(&run_state);
@@ -2829,9 +2581,7 @@ async fn concurrent_auth_resume_fresh_active_lease_loser_does_not_double_dispatc
     //    begin_dispatch_claimed (Claimed→Dispatching) → dispatch → Ok.
     // B is the WINNER.
     let mut winner_context = original_context.clone();
-    winner_context.grants = CapabilitySet {
-        grants: vec![dispatch_grant()],
-    };
+    winner_context.grants = capability_set();
     let winner_result = capability_host(&registry, &*dispatcher, &GrantAuthorizer::new())
         .with_invocation_state(&*run_state)
         .with_approval_requests(&*approval_requests)
@@ -2925,21 +2675,14 @@ async fn auth_resume_json_unknown_capability_does_not_strand_active_approval_lea
     let leases = in_memory_backed_capability_lease_store();
 
     // Seed the run in BlockedAuth state (as it would be after a prior auth gate).
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     let estimate = ResourceEstimate::default();
     let input = json!({"message": "unknown capability lease strand test"});
 
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state
@@ -3051,21 +2794,14 @@ async fn auth_resume_json_unknown_capability_does_not_strand_claimed_approval_le
     let approval_requests = ironclaw_approvals::in_memory_backed_approval_request_store();
     let leases = in_memory_backed_capability_lease_store();
 
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
+    let context = execution_context(capability_set());
     let scope = context.resource_scope.clone();
     let invocation_id = context.invocation_id;
     let estimate = ResourceEstimate::default();
     let input = json!({"message": "claimed lease strand test"});
 
     run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
+        .start(process_invocation_start(invocation_id, scope.clone()))
         .await
         .unwrap();
     run_state

@@ -1895,12 +1895,32 @@ slack_user_id = "U123"
     }
 
     #[test]
-    fn webui_oauth_callback_origin_maps_unspecified_bind_to_localhost() {
-        assert_eq!(
-            webui_oauth_callback_origin(SocketAddr::from(([0, 0, 0, 0], 3000)), None, None)
-                .as_deref(),
-            Some("http://localhost:3000")
-        );
+    fn webui_oauth_callback_origin_cases() {
+        for (case, input, input_2) in [
+            (
+                "maps unspecified bind to localhost",
+                None,
+                "http://localhost:3000",
+            ),
+            (
+                "uses https canonical host",
+                Some("app.example.com"),
+                "https://app.example.com",
+            ),
+            (
+                "uses http for loopback canonical host",
+                Some("127.0.0.1:3000"),
+                "http://127.0.0.1:3000",
+            ),
+            ("brackets ipv6 canonical host", Some("::1"), "http://[::1]"),
+        ] {
+            assert_eq!(
+                webui_oauth_callback_origin(SocketAddr::from(([0, 0, 0, 0], 3000)), None, input)
+                    .as_deref(),
+                Some(input_2),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -1922,41 +1942,6 @@ slack_user_id = "U123"
         assert_eq!(
             webui_oauth_callback_origin(SocketAddr::from(([192, 168, 1, 42], 3000)), None, None),
             None
-        );
-    }
-
-    #[test]
-    fn webui_oauth_callback_origin_uses_https_canonical_host() {
-        assert_eq!(
-            webui_oauth_callback_origin(
-                SocketAddr::from(([0, 0, 0, 0], 3000)),
-                None,
-                Some("app.example.com"),
-            )
-            .as_deref(),
-            Some("https://app.example.com")
-        );
-    }
-
-    #[test]
-    fn webui_oauth_callback_origin_uses_http_for_loopback_canonical_host() {
-        assert_eq!(
-            webui_oauth_callback_origin(
-                SocketAddr::from(([0, 0, 0, 0], 3000)),
-                None,
-                Some("127.0.0.1:3000"),
-            )
-            .as_deref(),
-            Some("http://127.0.0.1:3000")
-        );
-    }
-
-    #[test]
-    fn webui_oauth_callback_origin_brackets_ipv6_canonical_host() {
-        assert_eq!(
-            webui_oauth_callback_origin(SocketAddr::from(([0, 0, 0, 0], 3000)), None, Some("::1"))
-                .as_deref(),
-            Some("http://[::1]")
         );
     }
 

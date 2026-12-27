@@ -21,14 +21,7 @@ async fn queue_flush_compacts_duplicate_envelopes_and_orphan_holds_before_submit
         .set_min_submission_score(0.0);
     write_trace_policy_for_scope(Some(&scope), &policy).expect("policy writes");
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut older = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut older = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut older);
     older.created_at = Utc::now() - chrono::Duration::minutes(5);
     let older_path = queue_trace_envelope_for_scope(Some(&scope), &older).expect("older queued");
@@ -138,14 +131,7 @@ async fn queue_flush_quarantines_malformed_envelope_and_submits_later_valid_enve
     let malformed_body = r#"{"redacted_content":"[REDACTED local-only body]","#;
     std::fs::write(&malformed_path, malformed_body).expect("malformed fixture writes");
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
     queue_trace_envelope_for_scope(Some(&scope), &envelope).expect("valid envelope queues");
 
@@ -198,14 +184,7 @@ async fn queue_compaction_keeps_same_trace_when_semantic_metadata_differs() {
         .set_min_submission_score(0.0);
     write_trace_policy_for_scope(Some(&scope), &policy).expect("policy writes");
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut base = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut base = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut base);
     base.created_at = Utc::now() - chrono::Duration::minutes(5);
     let base_path = queue_trace_envelope_for_scope(Some(&scope), &base).expect("base queued");
@@ -259,14 +238,7 @@ async fn queue_compaction_failure_records_sanitized_queue_telemetry() {
         .set_min_submission_score(0.0);
     write_trace_policy_for_scope(Some(&scope), &policy).expect("policy writes");
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut older = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut older = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut older);
     older.created_at = Utc::now() - chrono::Duration::minutes(5);
     let older_path = queue_trace_envelope_for_scope(Some(&scope), &older).expect("older queued");
@@ -321,14 +293,7 @@ async fn queue_diagnostics_reports_schema_policy_and_redaction_warnings() {
     )
     .expect("policy writes");
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     envelope.schema_version = "ironclaw.trace_contribution.v0".to_string();
     envelope.consent.policy_version = "2025-01-01".to_string();
     envelope.privacy.redaction_pipeline_version = "legacy-redactor".to_string();
@@ -409,14 +374,7 @@ async fn queue_telemetry_classifies_endpoint_credential_and_network_failures() {
             .set_min_submission_score(0.0),
     )
     .expect("credential policy writes");
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
     queue_trace_envelope_for_scope(Some(&credential_scope), &envelope)
         .expect("queued envelope writes");
@@ -530,14 +488,7 @@ async fn trace_queue_worker_tick_flushes_scopes_and_returns_credit_notices_for_d
         .set_credit_notice_interval_hours(168);
     write_trace_policy_for_scope(Some(&scope), &policy).expect("policy writes");
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
     queue_trace_envelope_for_scope(Some(&scope), &envelope).expect("queued envelope writes");
 

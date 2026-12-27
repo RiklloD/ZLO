@@ -136,96 +136,13 @@ impl GateOutcome {
 
 #[cfg(test)]
 mod tests {
-    use ironclaw_host_api::ids::{TenantId, ThreadId};
-    use ironclaw_host_api::turn::{RunProfileId, RunProfileVersion, TurnId, TurnRunId, TurnScope};
-    use ironclaw_loop_contracts::{
-        AgentLoopDriverDescriptor, CancellationPolicy, CapabilitySurfaceProfileId,
-        CheckpointPolicy, CheckpointSchemaId, ConcurrencyClass, ContextProfileId, LoopDriverId,
-        LoopRunContext, ModelProfileId, RedactedRunProfileProvenance, ResolvedRunProfile,
-        ResourceBudgetPolicy, ResourceBudgetTier, RunClassId, RunProfileFingerprint,
-        RuntimeProfileConstraints, SchedulingClass, SteeringPolicy,
-    };
+    use crate::test_support::test_run_context;
 
     use super::*;
     use crate::state::LoopExecutionState;
 
     fn sample_gate() -> GateStrategyState {
         GateStrategyState::default()
-    }
-
-    fn test_run_context() -> LoopRunContext {
-        let scope = TurnScope::new(
-            TenantId::new("tenant-default-gate").expect("valid"),
-            None,
-            None,
-            ThreadId::new("thread-default-gate").expect("valid"),
-        );
-        let descriptor = AgentLoopDriverDescriptor {
-            id: LoopDriverId::new("default_gate_test_driver").expect("valid"),
-            version: RunProfileVersion::new(1),
-            checkpoint_schema_id: Some(
-                CheckpointSchemaId::new("default_gate_test_checkpoint").expect("valid"),
-            ),
-            checkpoint_schema_version: Some(RunProfileVersion::new(1)),
-        };
-        let resolved_run_profile = ResolvedRunProfile {
-            run_class_id: RunClassId::new("default_gate_test_class").expect("valid"),
-            profile_id: RunProfileId::default_profile(),
-            profile_version: RunProfileVersion::new(1),
-            loop_driver: descriptor.clone(),
-            checkpoint_schema_id: descriptor
-                .checkpoint_schema_id
-                .clone()
-                .expect("descriptor checkpoint id"),
-            checkpoint_schema_version: descriptor
-                .checkpoint_schema_version
-                .expect("descriptor checkpoint version"),
-            model_profile_id: ModelProfileId::new("default_gate_test_model").expect("valid"),
-            capability_surface_profile_id: CapabilitySurfaceProfileId::new(
-                "default_gate_test_capabilities",
-            )
-            .expect("valid"),
-            context_profile_id: ContextProfileId::new("default_gate_test_context").expect("valid"),
-            steering_policy: SteeringPolicy {
-                allow_steering: false,
-                allow_interrupt: true,
-                allow_driver_specific_nudges: false,
-            },
-            cancellation_policy: CancellationPolicy {
-                allow_cancel: true,
-                require_checkpoint_before_cancel: false,
-            },
-            checkpoint_policy: CheckpointPolicy {
-                require_before_model: false,
-                require_before_side_effect: false,
-                require_before_block: true,
-                max_checkpoint_bytes: 64 * 1024,
-                require_final_checkpoint: false,
-                allow_no_reply_completion: false,
-                before_model_checkpoint_interval: 1,
-            },
-            resource_budget_policy: ResourceBudgetPolicy {
-                tier: ResourceBudgetTier::new("default_gate_test_tier").expect("valid"),
-                max_model_calls: 32,
-                max_capability_invocations: 64,
-                max_wall_clock_seconds: None,
-            },
-            personal_context_policy: ironclaw_loop_contracts::PersonalContextPolicy::Excluded,
-            runtime_constraints: RuntimeProfileConstraints {
-                allow_raw_runtime_backend_selection: false,
-                allow_broad_capability_surface: false,
-            },
-            runner_pool_id: None,
-            scheduling_class: SchedulingClass::new("interactive").expect("valid"),
-            concurrency_class: ConcurrencyClass::new("thread_serial").expect("valid"),
-            resolution_fingerprint: RunProfileFingerprint::new("default-gate-test-fingerprint")
-                .expect("valid"),
-            provenance: RedactedRunProfileProvenance {
-                sources: vec![],
-                effective_privileges: vec![],
-            },
-        };
-        LoopRunContext::new(scope, TurnId::new(), TurnRunId::new(), resolved_run_profile)
     }
 
     #[test]
@@ -314,25 +231,21 @@ mod tests {
     }
 
     #[test]
-    fn approval_gate_rejects_skip_and_continue_outcome() {
-        let outcome = GateOutcome::SkipAndContinue {
-            gate: sample_gate(),
-        };
-        assert_eq!(
-            outcome.validate_for_gate_kind(GateKind::Approval),
-            Err(LoopFailureKind::DriverBug)
-        );
-    }
-
-    #[test]
-    fn await_dependent_run_gate_rejects_skip_and_continue_outcome() {
-        let outcome = GateOutcome::SkipAndContinue {
-            gate: sample_gate(),
-        };
-        assert_eq!(
-            outcome.validate_for_gate_kind(GateKind::AwaitDependentRun),
-            Err(LoopFailureKind::DriverBug)
-        );
+    fn gate_rejects_skip_and_continue_outcome() {
+        for (case, input) in [
+            ("approval", GateKind::Approval),
+            ("await dependent run", GateKind::AwaitDependentRun),
+            ("external tool", GateKind::ExternalTool),
+        ] {
+            let outcome = GateOutcome::SkipAndContinue {
+                gate: sample_gate(),
+            };
+            assert_eq!(
+                outcome.validate_for_gate_kind(input),
+                Err(LoopFailureKind::DriverBug),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -347,7 +260,7 @@ mod tests {
     #[tokio::test]
     async fn default_gate_handling_strategy_blocks_for_every_kind() {
         let strategy = DefaultGateHandlingStrategy;
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-gate"));
         state.gate_state = sample_gate();
 
         for kind in [
@@ -371,7 +284,7 @@ mod tests {
     #[tokio::test]
     async fn unbound_gate_handling_fails_gates_typed_except_external_tool() {
         let strategy = GateNotSupportedStrategy;
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-gate"));
         state.gate_state = sample_gate();
 
         for kind in [
@@ -402,17 +315,6 @@ mod tests {
                 GateOutcome::Block { .. }
             ),
             "the external-tool gate parks: its resolver is the submitting client"
-        );
-    }
-
-    #[test]
-    fn external_tool_gate_rejects_skip_and_continue_outcome() {
-        let outcome = GateOutcome::SkipAndContinue {
-            gate: sample_gate(),
-        };
-        assert_eq!(
-            outcome.validate_for_gate_kind(GateKind::ExternalTool),
-            Err(LoopFailureKind::DriverBug)
         );
     }
 }

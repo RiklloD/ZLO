@@ -89,6 +89,21 @@ fn lease_store_failing_issue_write() -> CapabilityLeaseStore<FaultInjecting<InMe
     CapabilityLeaseStore::new(Arc::new(ScopedFilesystem::with_fixed_view(backend, mounts)))
 }
 
+fn grant_constraints(
+    allowed_effects: Vec<EffectKind>,
+    max_invocations: Option<u64>,
+) -> GrantConstraints {
+    GrantConstraints {
+        allowed_effects,
+        max_invocations,
+        mounts: Default::default(),
+        network: Default::default(),
+        secrets: Vec::new(),
+        resource_ceiling: None,
+        expires_at: None,
+    }
+}
+
 #[tokio::test]
 async fn approving_pending_dispatch_request_issues_scoped_capability_lease() {
     let approvals = in_memory_backed_approval_request_store();
@@ -109,15 +124,7 @@ async fn approving_pending_dispatch_request_issues_scoped_capability_lease() {
             request_id,
             LeaseApproval {
                 issued_by: Principal::User(scope.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             },
         )
         .await
@@ -247,15 +254,7 @@ async fn approving_pending_request_marks_request_approved_even_when_lease_issue_
             request_id,
             LeaseApproval {
                 issued_by: Principal::User(scope.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             },
         )
         .await
@@ -301,15 +300,7 @@ async fn approving_pending_request_issues_no_lease_when_approval_update_fails() 
             request_id,
             LeaseApproval {
                 issued_by: Principal::User(scope.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             },
         )
         .await
@@ -360,15 +351,7 @@ async fn approving_pending_request_issues_no_lease_when_status_was_resolved_conc
             request_id,
             LeaseApproval {
                 issued_by: Principal::User(scope.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             },
         )
         .await
@@ -402,15 +385,7 @@ async fn lease_from_approved_request_is_resume_only_and_not_plain_authority() {
             approval.id,
             LeaseApproval {
                 issued_by: Principal::User(context.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: descriptor.effects.clone(),
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(descriptor.effects.clone(), None),
             },
         )
         .await
@@ -450,15 +425,7 @@ async fn approving_dispatch_without_fingerprint_fails_without_lease_or_status_ch
             request_id,
             LeaseApproval {
                 issued_by: Principal::User(scope.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             },
         )
         .await
@@ -501,15 +468,7 @@ async fn approving_pending_dispatch_request_emits_redacted_approval_audit_event(
             request_id,
             LeaseApproval {
                 issued_by: Principal::User(scope.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             },
         )
         .await
@@ -645,15 +604,7 @@ async fn approval_audit_event_sink_failure_does_not_change_resolution_outcome() 
             request_id,
             LeaseApproval {
                 issued_by: Principal::User(scope.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             },
         )
         .await
@@ -771,15 +722,7 @@ async fn approving_request_from_other_tenant_fails_closed() {
             request_id,
             LeaseApproval {
                 issued_by: Principal::User(tenant_b.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: Default::default(),
-                    network: Default::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], None),
             },
         )
         .await
@@ -811,15 +754,7 @@ async fn concurrent_approve_dispatch_on_same_request_is_first_write_wins() {
 
     let lease_approval = || LeaseApproval {
         issued_by: Principal::User(scope.user_id.clone()),
-        constraints: GrantConstraints {
-            allowed_effects: vec![EffectKind::DispatchCapability],
-            mounts: Default::default(),
-            network: Default::default(),
-            secrets: Vec::new(),
-            resource_ceiling: None,
-            expires_at: None,
-            max_invocations: Some(1),
-        },
+        constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
     };
 
     let approvals_a = approvals.clone();

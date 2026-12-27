@@ -505,6 +505,7 @@ pub(super) fn uninstall_with_runner(runner: &mut dyn ServiceCommandRunner) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_env::EnvGuard;
 
     #[derive(Default)]
     struct RecordingRunner {
@@ -589,22 +590,13 @@ mod tests {
     fn install_reloads_when_label_is_already_loaded() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let home_tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", home_tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", home_tmp.path().as_ref());
         let (_ctx_tmp, context) = RebornCliContext::test_context();
         let mut runner = RecordingRunner {
             launchctl_list: format!("123\t0\t{SERVICE_LABEL}\n"),
             ..RecordingRunner::default()
         };
         let result = install_with_runner(&context, &sample_invocation(), &mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         let replaced = result.expect("install must succeed");
         assert_eq!(
@@ -628,30 +620,6 @@ mod tests {
         );
     }
 
-    /// RAII `$HOME` override; caller holds `lock_runtime_env()`.
-    struct HomeGuard(Option<std::ffi::OsString>);
-
-    impl HomeGuard {
-        fn set(path: &Path) -> Self {
-            let prior = std::env::var_os("HOME");
-            // SAFETY: serialized by `lock_runtime_env`; restored on drop.
-            unsafe { std::env::set_var("HOME", path) };
-            Self(prior)
-        }
-    }
-
-    impl Drop for HomeGuard {
-        fn drop(&mut self) {
-            // SAFETY: serialized by `lock_runtime_env`.
-            unsafe {
-                match self.0.take() {
-                    Some(value) => std::env::set_var("HOME", value),
-                    None => std::env::remove_var("HOME"),
-                }
-            }
-        }
-    }
-
     fn write_legacy_plist(home: &Path) -> PathBuf {
         let dir = home.join("Library/LaunchAgents");
         std::fs::create_dir_all(&dir).expect("LaunchAgents");
@@ -664,7 +632,7 @@ mod tests {
     fn a_pre_zlo_job_is_still_managed_until_install_replaces_it() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let home_tmp = tempfile::tempdir().expect("tempdir");
-        let _home = HomeGuard::set(home_tmp.path());
+        let _home = EnvGuard::set_os("HOME", home_tmp.path().as_ref());
         write_legacy_plist(home_tmp.path());
         let mut runner = RecordingRunner {
             launchctl_list: format!("123\t0\t{LEGACY_SERVICE_LABEL}\n"),
@@ -688,7 +656,7 @@ mod tests {
     fn install_retires_a_pre_zlo_job_and_starts_its_replacement() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let home_tmp = tempfile::tempdir().expect("tempdir");
-        let _home = HomeGuard::set(home_tmp.path());
+        let _home = EnvGuard::set_os("HOME", home_tmp.path().as_ref());
         let legacy = write_legacy_plist(home_tmp.path());
         let (_ctx_tmp, context) = RebornCliContext::test_context();
         let mut runner = RecordingRunner {
@@ -734,9 +702,7 @@ mod tests {
         // `replaced_existing = true` this scenario produces.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let home_tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", home_tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", home_tmp.path().as_ref());
         let (_ctx_tmp, context) = RebornCliContext::test_context();
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
@@ -746,13 +712,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = install_with_runner(&context, &sample_invocation(), &mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         let replaced = result.expect("install over a loaded label must succeed");
         assert!(
@@ -789,19 +748,10 @@ mod tests {
     fn install_skips_reload_when_label_is_not_loaded() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let home_tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", home_tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", home_tmp.path().as_ref());
         let (_ctx_tmp, context) = RebornCliContext::test_context();
         let mut runner = RecordingRunner::default();
         let result = install_with_runner(&context, &sample_invocation(), &mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         let replaced = result.expect("install must succeed");
         assert_eq!(
@@ -830,9 +780,7 @@ mod tests {
         // OLD definition until `service restart`.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let home_tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", home_tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", home_tmp.path().as_ref());
         let (_ctx_tmp, context) = RebornCliContext::test_context();
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
@@ -845,13 +793,6 @@ mod tests {
         .expect("write pre-existing plist");
         let mut runner = RecordingRunner::default();
         let result = install_with_runner(&context, &sample_invocation(), &mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         let replaced = result.expect("install over an existing plist must succeed");
         assert!(
@@ -883,39 +824,46 @@ mod tests {
     }
 
     #[test]
-    fn plist_content_includes_label() {
-        let plist = plist_content(
-            &sample_invocation(),
-            Path::new("/home/op/.ironclaw/reborn"),
-            Path::new("/home/op/.ironclaw/reborn/logs/serve.stdout.log"),
-            Path::new("/home/op/.ironclaw/reborn/logs/serve.stderr.log"),
-        );
-        assert!(plist.contains("<key>Label</key>"));
-        assert!(plist.contains(SERVICE_LABEL));
-    }
-
-    #[test]
-    fn plist_content_includes_program_arguments() {
-        let plist = plist_content(
-            &sample_invocation(),
-            Path::new("/home/op/.ironclaw/reborn"),
-            Path::new("/tmp/o.log"),
-            Path::new("/tmp/e.log"),
-        );
-        assert!(plist.contains("<string>/usr/local/bin/ironclaw</string>"));
-        assert!(plist.contains("<string>serve</string>"));
-    }
-
-    #[test]
-    fn plist_content_includes_environment_variables() {
-        let plist = plist_content(
-            &sample_invocation(),
-            Path::new("/home/op/.ironclaw/reborn"),
-            Path::new("/tmp/o.log"),
-            Path::new("/tmp/e.log"),
-        );
-        assert!(plist.contains("<key>IRONCLAW_REBORN_HOME</key>"));
-        assert!(plist.contains("<string>/home/op/.ironclaw/reborn</string>"));
+    fn plist_content_includes_cases() {
+        for (case, input, input_2, expected, expected_2) in [
+            (
+                "label",
+                "/home/op/.ironclaw/reborn/logs/serve.stdout.log",
+                "/home/op/.ironclaw/reborn/logs/serve.stderr.log",
+                "<key>Label</key>",
+                SERVICE_LABEL,
+            ),
+            (
+                "program arguments",
+                "/tmp/o.log",
+                "/tmp/e.log",
+                "<string>/usr/local/bin/ironclaw</string>",
+                "<string>serve</string>",
+            ),
+            (
+                "environment variables",
+                "/tmp/o.log",
+                "/tmp/e.log",
+                "<key>IRONCLAW_REBORN_HOME</key>",
+                "<string>/home/op/.ironclaw/reborn</string>",
+            ),
+            (
+                "stdout and stderr log paths",
+                "/home/op/.ironclaw/reborn/logs/serve.stdout.log",
+                "/home/op/.ironclaw/reborn/logs/serve.stderr.log",
+                "<string>/home/op/.ironclaw/reborn/logs/serve.stdout.log</string>",
+                "<string>/home/op/.ironclaw/reborn/logs/serve.stderr.log</string>",
+            ),
+        ] {
+            let plist = plist_content(
+                &sample_invocation(),
+                Path::new("/home/op/.ironclaw/reborn"),
+                Path::new(input),
+                Path::new(input_2),
+            );
+            assert!(plist.contains(expected), "{case}");
+            assert!(plist.contains(expected_2), "{case}");
+        }
     }
 
     #[test]
@@ -930,18 +878,6 @@ mod tests {
         assert!(plist.contains("<key>KeepAlive</key>"));
         // Two `<true/>` markers: one for RunAtLoad, one for KeepAlive.
         assert_eq!(plist.matches("<true/>").count(), 2);
-    }
-
-    #[test]
-    fn plist_content_includes_stdout_and_stderr_log_paths() {
-        let plist = plist_content(
-            &sample_invocation(),
-            Path::new("/home/op/.ironclaw/reborn"),
-            Path::new("/home/op/.ironclaw/reborn/logs/serve.stdout.log"),
-            Path::new("/home/op/.ironclaw/reborn/logs/serve.stderr.log"),
-        );
-        assert!(plist.contains("<string>/home/op/.ironclaw/reborn/logs/serve.stdout.log</string>"));
-        assert!(plist.contains("<string>/home/op/.ironclaw/reborn/logs/serve.stderr.log</string>"));
     }
 
     /// Pins the crash-loop fix: without WorkingDirectory, launchd runs with
@@ -989,17 +925,9 @@ mod tests {
     #[test]
     fn plist_path_ends_with_expected_suffix() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored before returning.
-        unsafe { std::env::set_var("HOME", "/home/op") };
+        let _home = EnvGuard::set_os("HOME", "/home/op".as_ref());
         let path = plist_path();
-        // SAFETY: see above.
-        unsafe {
-            match prior {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-        }
+
         assert_eq!(
             path.expect("must resolve"),
             PathBuf::from("/home/op/Library/LaunchAgents/com.zlo.serve.plist")
@@ -1026,9 +954,7 @@ mod tests {
     fn uninstall_boots_out_loaded_keepalive_job_before_removing_plist() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1037,13 +963,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = uninstall_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("uninstall succeeds");
         assert!(!file.exists());
@@ -1068,9 +987,7 @@ mod tests {
     fn uninstall_bootout_failure_preserves_plist() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1080,13 +997,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = uninstall_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         assert!(result.is_err());
         assert!(file.exists(), "failed bootout must not remove the plist");
@@ -1096,18 +1006,9 @@ mod tests {
     fn uninstall_is_idempotent_when_plist_is_absent() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let mut runner = RecordingRunner::default();
         let result = uninstall_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("repeated uninstall succeeds");
         assert_eq!(runner.labels, ["launchctl list"]);
@@ -1117,21 +1018,12 @@ mod tests {
     fn uninstall_boots_out_loaded_label_when_plist_is_absent() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let mut runner = RecordingRunner {
             launchctl_list: format!("123\t0\t{SERVICE_LABEL}\n"),
             ..RecordingRunner::default()
         };
         let result = uninstall_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("loaded orphan uninstall succeeds");
         assert_eq!(
@@ -1149,9 +1041,7 @@ mod tests {
     fn uninstall_preserves_plist_when_launchctl_list_fails() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1160,13 +1050,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = uninstall_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         assert!(result.is_err());
         assert!(file.exists(), "failed list must not delete the plist");
@@ -1177,9 +1060,7 @@ mod tests {
     fn stop_unloads_loaded_job_with_dash_pid() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1188,13 +1069,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = stop_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("stop of a loaded-not-running job succeeds");
         assert_eq!(
@@ -1208,18 +1082,9 @@ mod tests {
     fn stop_is_idempotent_when_plist_is_absent() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let mut runner = RecordingRunner::default();
         let result = stop_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("absent stop succeeds");
         assert!(runner.labels.is_empty());
@@ -1229,9 +1094,7 @@ mod tests {
     fn status_propagates_launchctl_list_failure() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1240,13 +1103,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = status_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         assert!(result.is_err());
     }
@@ -1255,18 +1111,9 @@ mod tests {
     fn status_queries_launchctl_unconditionally_and_reports_not_installed_when_absent_everywhere() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let mut runner = RecordingRunner::default();
         let result = status_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("status succeeds when not installed");
         assert_eq!(
@@ -1303,9 +1150,7 @@ mod tests {
     fn start_on_already_loaded_label_skips_bare_load_and_goes_straight_to_start() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1314,13 +1159,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = start_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("start on an already-loaded label must succeed");
         assert_eq!(
@@ -1334,21 +1172,12 @@ mod tests {
     fn start_on_not_loaded_label_loads_then_starts() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
         let mut runner = RecordingRunner::default();
         let result = start_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("start on a not-loaded label must succeed");
         assert_eq!(
@@ -1364,9 +1193,7 @@ mod tests {
     fn restart_running_service_stops_then_starts() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1375,13 +1202,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = restart_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("restart of a running service must succeed");
         assert_eq!(
@@ -1407,21 +1227,12 @@ mod tests {
     fn restart_stopped_service_just_starts() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
         let mut runner = RecordingRunner::default();
         let result = restart_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("restart of a stopped service must succeed without error");
         assert_eq!(
@@ -1441,9 +1252,7 @@ mod tests {
     fn restart_loaded_not_running_reloads_instead_of_bare_load() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1452,13 +1261,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = restart_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         result.expect("restart of a loaded-not-running job must succeed");
         assert_eq!(
@@ -1482,18 +1284,9 @@ mod tests {
     fn restart_not_installed_errors_with_install_guidance() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let mut runner = RecordingRunner::default();
         let result = restart_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         let error = result.expect_err("restart without an installed service must error");
         assert!(error.to_string().contains("service install"));
@@ -1504,9 +1297,7 @@ mod tests {
     fn restart_reports_stopped_when_start_fails_after_successful_stop() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let file = plist_path().expect("plist path");
         std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
         std::fs::write(&file, "plist").expect("write plist");
@@ -1516,13 +1307,6 @@ mod tests {
             ..RecordingRunner::default()
         };
         let result = restart_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
 
         let error = result.expect_err("failed start after successful stop must error");
         assert!(
@@ -1551,18 +1335,10 @@ mod tests {
     fn current_state_reports_not_installed_when_absent_everywhere() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
         let mut runner = RecordingRunner::default();
         let state = current_state_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
+
         assert_eq!(
             state.expect("current_state must succeed"),
             super::super::ServiceState::NotInstalled
@@ -1570,58 +1346,35 @@ mod tests {
     }
 
     #[test]
-    fn current_state_reports_stopped_when_loaded_but_not_running() {
-        let _lock = crate::runtime::test_env::lock_runtime_env();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
-        let file = plist_path().expect("plist path");
-        std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
-        std::fs::write(&file, "plist").expect("write plist");
-        let mut runner = RecordingRunner {
-            launchctl_list: format!("-\t0\t{SERVICE_LABEL}\n"),
-            ..RecordingRunner::default()
-        };
-        let state = current_state_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
+    fn current_state_reports_running() {
+        for (case, launchctl_list_2, expected) in [
+            (
+                "stopped when loaded but not running",
+                format!("-\t0\t{SERVICE_LABEL}\n"),
+                super::super::ServiceState::Stopped,
+            ),
+            (
+                "running when pid present",
+                format!("123\t0\t{SERVICE_LABEL}\n"),
+                super::super::ServiceState::Running,
+            ),
+        ] {
+            let _lock = crate::runtime::test_env::lock_runtime_env();
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+            let file = plist_path().expect("plist path");
+            std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
+            std::fs::write(&file, "plist").expect("write plist");
+            let mut runner = RecordingRunner {
+                launchctl_list: launchctl_list_2,
+                ..RecordingRunner::default()
+            };
+            let state = current_state_with_runner(&mut runner);
+            assert_eq!(
+                state.expect("current_state must succeed"),
+                expected,
+                "{case}"
+            );
         }
-        assert_eq!(
-            state.expect("current_state must succeed"),
-            super::super::ServiceState::Stopped
-        );
-    }
-
-    #[test]
-    fn current_state_reports_running_when_pid_present() {
-        let _lock = crate::runtime::test_env::lock_runtime_env();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
-        let file = plist_path().expect("plist path");
-        std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
-        std::fs::write(&file, "plist").expect("write plist");
-        let mut runner = RecordingRunner {
-            launchctl_list: format!("123\t0\t{SERVICE_LABEL}\n"),
-            ..RecordingRunner::default()
-        };
-        let state = current_state_with_runner(&mut runner);
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
-        assert_eq!(
-            state.expect("current_state must succeed"),
-            super::super::ServiceState::Running
-        );
     }
 }

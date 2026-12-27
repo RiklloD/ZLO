@@ -237,11 +237,39 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_loopback_http() {
-        assert!(matches!(
-            ParsedInvite::parse("http://issuer.example.com/onboard#INVAAAA"),
-            Err(InviteParseError::InsecureScheme)
-        ));
+    fn rejects_non_loopback_http_cases() {
+        for (case, input) in [
+            (
+                "non loopback http",
+                "http://issuer.example.com/onboard#INVAAAA",
+            ),
+            (
+                "non loopback ipv6 http",
+                "http://[2001:db8::1]/onboard#INVAAAA",
+            ),
+            // 169.254.169.254 is the cloud-metadata address (link-local, IPv4).
+            (
+                "cloud metadata ip 169 254 169 254",
+                "https://169.254.169.254/onboard#INVAAAA",
+            ),
+            // Any 169.254.x.x (link-local range) must be rejected.
+            (
+                "link local ipv4 169 254 x x",
+                "https://169.254.1.1/onboard#INVAAAA",
+            ),
+            // fe80::1 is in the link-local fe80::/10 range.
+            ("link local ipv6 fe80", "https://[fe80::1]/onboard#INVAAAA"),
+            // 224.0.0.1 is a multicast address.
+            ("multicast ipv4", "https://224.0.0.1/onboard#INVAAAA"),
+        ] {
+            assert!(
+                matches!(
+                    ParsedInvite::parse(input),
+                    Err(InviteParseError::InsecureScheme)
+                ),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -264,14 +292,6 @@ mod tests {
         let p = ParsedInvite::parse("https://[2001:db8::1]/onboard#INVAAAA").unwrap();
         assert_eq!(p.origin, "https://[2001:db8::1]");
         assert_eq!(p.issuer_host, "2001:db8::1");
-    }
-
-    #[test]
-    fn rejects_non_loopback_ipv6_http() {
-        assert!(matches!(
-            ParsedInvite::parse("http://[2001:db8::1]/onboard#INVAAAA"),
-            Err(InviteParseError::InsecureScheme)
-        ));
     }
 
     #[test]
@@ -395,42 +415,6 @@ mod tests {
     }
 
     // ── Finding 3: block cloud-metadata / link-local / multicast IPs ──────────
-
-    #[test]
-    fn rejects_cloud_metadata_ip_169_254_169_254() {
-        // 169.254.169.254 is the cloud-metadata address (link-local, IPv4).
-        assert!(matches!(
-            ParsedInvite::parse("https://169.254.169.254/onboard#INVAAAA"),
-            Err(InviteParseError::InsecureScheme)
-        ));
-    }
-
-    #[test]
-    fn rejects_link_local_ipv4_169_254_x_x() {
-        // Any 169.254.x.x (link-local range) must be rejected.
-        assert!(matches!(
-            ParsedInvite::parse("https://169.254.1.1/onboard#INVAAAA"),
-            Err(InviteParseError::InsecureScheme)
-        ));
-    }
-
-    #[test]
-    fn rejects_link_local_ipv6_fe80() {
-        // fe80::1 is in the link-local fe80::/10 range.
-        assert!(matches!(
-            ParsedInvite::parse("https://[fe80::1]/onboard#INVAAAA"),
-            Err(InviteParseError::InsecureScheme)
-        ));
-    }
-
-    #[test]
-    fn rejects_multicast_ipv4() {
-        // 224.0.0.1 is a multicast address.
-        assert!(matches!(
-            ParsedInvite::parse("https://224.0.0.1/onboard#INVAAAA"),
-            Err(InviteParseError::InsecureScheme)
-        ));
-    }
 
     #[test]
     fn allows_private_ipv4_10_x_x_x() {

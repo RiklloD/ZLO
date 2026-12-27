@@ -15,43 +15,19 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
-use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
+use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId};
 use ironclaw_product_contracts::triage::{
     OPERATOR_TRIAGE_PATH, PrepareTriageResponse, TRIAGE_PROMPT_FILE_NAME, TriageClient,
 };
 use ironclaw_webui::{
-    TriageError, TriageService, WebuiAuthentication, WebuiAuthenticator, WebuiServeConfig,
-    triage_route_mount, webui_v2_app,
+    TriageError, TriageService, WebuiServeConfig, triage_route_mount, webui_v2_app,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::harness;
+use crate::support::shared::{MEMBER, OPERATOR, TwoBearers};
 use harness::{AGENT, PROJECT, StubServices, TENANT};
-
-const OPERATOR: &str = "operator-token-0123456789";
-const MEMBER: &str = "member-token-0123456789";
-
-struct TwoBearers;
-
-#[async_trait]
-impl WebuiAuthenticator for TwoBearers {
-    async fn authenticate(&self, token: &str) -> Option<WebuiAuthentication> {
-        match token {
-            OPERATOR => Some(WebuiAuthentication::operator(
-                UserId::new("operator").expect("user"),
-            )),
-            MEMBER => Some(WebuiAuthentication::user(
-                UserId::new("member").expect("user"),
-            )),
-            _ => None,
-        }
-    }
-
-    fn mounts_operator_webui_config_routes(&self) -> bool {
-        true
-    }
-}
 
 /// Records every client it is handed; fails when told to.
 #[derive(Default)]

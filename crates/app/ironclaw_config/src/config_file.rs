@@ -2250,22 +2250,45 @@ backend = "   "
     }
 
     #[test]
-    fn rejects_url_shaped_storage_backend_without_echoing_credentials() {
-        let toml = r#"
+    fn rejects_storage_cases() {
+        for (case, toml_2, expected) in [
+            (
+                "url shaped storage backend without echoing credentials",
+                r#"
 [storage]
 backend = "postgres://user:password@db.example.com/ironclaw"
-"#;
-        let err = RebornConfigFile::parse_text(toml, &attributed())
-            .expect_err("backend must not accept raw URLs");
-        assert!(matches!(err, RebornConfigFileError::InvalidField { .. }));
-        assert!(
-            err.to_string().contains("storage.backend"),
-            "error should identify storage.backend: {err}"
-        );
-        assert!(
-            !err.to_string().contains("password"),
-            "error must not echo credential-bearing backend value: {err}"
-        );
+"#,
+                "storage.backend",
+            ),
+            (
+                "inline postgres url in storage url env",
+                r#"
+[storage]
+backend = "postgres"
+url_env = "postgres://user:password@db.example.com/ironclaw?sslmode=require"
+"#,
+                "storage.url_env",
+            ),
+            (
+                "inline secret in storage secret master key env",
+                r#"
+[storage]
+backend = "postgres"
+url_env = "IRONCLAW_REBORN_POSTGRES_URL"
+secret_master_key_env = "postgres://user:password.example.com/ironclaw"
+"#,
+                "storage.secret_master_key_env",
+            ),
+        ] {
+            let toml = toml_2;
+            let err = RebornConfigFile::parse_text(toml, &attributed()).expect_err(case);
+            assert!(
+                matches!(err, RebornConfigFileError::InvalidField { .. }),
+                "{case}"
+            );
+            assert!(err.to_string().contains(expected), "{case}");
+            assert!(!err.to_string().contains("password"), "{case}");
+        }
     }
 
     #[test]
@@ -2297,47 +2320,6 @@ url_env = "   "
         assert!(
             err.to_string().contains("storage.url_env"),
             "error should identify storage.url_env: {err}"
-        );
-    }
-
-    #[test]
-    fn rejects_inline_postgres_url_in_storage_url_env() {
-        let toml = r#"
-[storage]
-backend = "postgres"
-url_env = "postgres://user:password@db.example.com/ironclaw?sslmode=require"
-"#;
-        let err = RebornConfigFile::parse_text(toml, &attributed())
-            .expect_err("storage url_env must not accept raw URLs");
-        assert!(matches!(err, RebornConfigFileError::InvalidField { .. }));
-        assert!(
-            err.to_string().contains("storage.url_env"),
-            "error should identify storage.url_env: {err}"
-        );
-        assert!(
-            !err.to_string().contains("password"),
-            "error must not echo credential-bearing URL: {err}"
-        );
-    }
-
-    #[test]
-    fn rejects_inline_secret_in_storage_secret_master_key_env() {
-        let toml = r#"
-[storage]
-backend = "postgres"
-url_env = "IRONCLAW_REBORN_POSTGRES_URL"
-secret_master_key_env = "postgres://user:password.example.com/ironclaw"
-"#;
-        let err = RebornConfigFile::parse_text(toml, &attributed())
-            .expect_err("storage secret_master_key_env must not accept raw secrets");
-        assert!(matches!(err, RebornConfigFileError::InvalidField { .. }));
-        assert!(
-            err.to_string().contains("storage.secret_master_key_env"),
-            "error should identify storage.secret_master_key_env: {err}"
-        );
-        assert!(
-            !err.to_string().contains("password"),
-            "error must not echo credential-bearing value: {err}"
         );
     }
 

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
@@ -12,6 +11,8 @@ import {
   isWebGeneratedCodeConnection,
 } from "../lib/extensions-schema";
 import { resolveFocusTarget } from "../lib/focus-target";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import { findHandler } from "../../../lib/vm-component-harness";
 
 // Wire-shaped surface fixtures: a channel extension declares a channel
 // surface; a plain tool extension declares only a tool surface.
@@ -46,21 +47,7 @@ const botAndPersonalSurfaces = [
 ];
 
 function configureModalSourceForTest() {
-  const source = readFileSync(new URL("./configure-modal.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { ConfigureModal, ModalShell, SetupReadiness, AdminSetupFieldsNotice };`;
+  return `${moduleSourceForVm(new URL("./configure-modal.tsx", import.meta.url))}\nglobalThis.__testExports = { ConfigureModal, ModalShell, SetupReadiness, AdminSetupFieldsNotice };`;
 }
 
 function renderModal({
@@ -501,25 +488,6 @@ function assertAdminSetupFieldsNotice(view) {
     /extensions\.setupFieldsAdminRequired/,
   );
 }
-
-// Walks the rendered html-template tree and returns the first captured
-// function value whose source contains the given marker (e.g. the
-// `() => handleOauth(secret)` click closure). Lets tests drive captured
-// handlers without a DOM.
-function findHandler(node, bodyMarker, seen = new Set()) {
-  if (typeof node === "function") {
-    return String(node).includes(bodyMarker) ? node : null;
-  }
-  if (!node || typeof node !== "object" || seen.has(node)) return null;
-  seen.add(node);
-  const children = Array.isArray(node) ? node : Object.values(node);
-  for (const child of children) {
-    const found = findHandler(child, bodyMarker, seen);
-    if (found) return found;
-  }
-  return null;
-}
-
 
 function capturedValuesAfter(node, marker, seen = new Set()) {
   if (!node || typeof node !== "object" || seen.has(node)) return [];

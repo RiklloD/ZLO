@@ -12,23 +12,17 @@ use std::sync::Arc;
 mod support;
 
 use async_trait::async_trait;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use http_body_util::BodyExt;
-use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
-use ironclaw_host_api::product_adapter::auth::{AuthRequirement, ProtocolAuthEvidence};
+use axum::http::StatusCode;
 use ironclaw_openai_compat::{
-    OpenAiCompatActorScope, OpenAiCompatAuthenticatedCaller, OpenAiCompatInternalRefs,
-    OpenAiCompatProductActionRef, OpenAiCompatProjectionRef, OpenAiCompatRouterState,
-    OpenAiCompatTurnRunRef, OpenAiResponseId, OpenAiResponseObject, OpenAiResponseOutputItem,
-    OpenAiResponseOutputItemStatus, OpenAiResponseProjection, OpenAiResponseReadRequest,
-    OpenAiResponseStatus, OpenAiResponseUsage, OpenAiResponseWaitRequest,
-    OpenAiResponsesMessageRole, OpenAiResponsesProjectionReader, OpenAiResponsesWorkflow,
-    openai_compat_router_with_state,
+    OpenAiCompatInternalRefs, OpenAiCompatProductActionRef, OpenAiCompatProjectionRef,
+    OpenAiCompatRouterState, OpenAiCompatTurnRunRef, OpenAiResponseObject,
+    OpenAiResponseProjection, OpenAiResponseReadRequest, OpenAiResponseWaitRequest,
+    OpenAiResponsesProjectionReader, OpenAiResponsesWorkflow, openai_compat_router_with_state,
 };
 use ironclaw_product_contracts::inbound::ProductInboundPayload;
 use ironclaw_turns::TurnRunId;
 use serde_json::{Value, json};
+use support::shared::{caller, completed_response, json_body, response_create_request};
 use support::{
     FakeProductSurface, RecordedProductSurfaceSubmit, in_memory_openai_compat_ref_store,
 };
@@ -146,47 +140,11 @@ fn test_router(workflow: Arc<FakeProductSurface>) -> axum::Router {
         .layer(axum::Extension(caller()))
 }
 
-fn response_create_request(body: Value) -> Request<Body> {
-    Request::builder()
-        .method("POST")
-        .uri("/v1/responses")
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("request")
-}
-
-async fn json_body(response: axum::response::Response) -> Value {
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("body")
-        .to_bytes();
-    serde_json::from_slice(&bytes).expect("json")
-}
-
 fn submitted_user_message_json(envelope: &RecordedProductSurfaceSubmit) -> Value {
     let ProductInboundPayload::UserMessage(payload) = envelope.payload() else {
         panic!("expected user message payload");
     };
     serde_json::from_str(&payload.text).expect("submitted payload json")
-}
-
-fn caller() -> OpenAiCompatAuthenticatedCaller {
-    OpenAiCompatAuthenticatedCaller::new(
-        OpenAiCompatActorScope::new(
-            TenantId::new("tenant-a").expect("tenant"),
-            UserId::new("test-user").expect("user"),
-            Some(AgentId::new("agent-a").expect("agent")),
-            Some(ProjectId::new("project-a").expect("project")),
-        ),
-        ProtocolAuthEvidence::test_verified_for_tenant(
-            AuthRequirement::BearerToken,
-            "test-user",
-            TenantId::new("tenant-a").expect("tenant"),
-        ),
-    )
-    .expect("caller")
 }
 
 struct StaticResponsesReader;
@@ -224,30 +182,5 @@ impl OpenAiResponsesProjectionReader for StaticResponsesReader {
                 .requested_model
                 .unwrap_or_else(|| "default".to_string()),
         ))
-    }
-}
-
-fn completed_response(id: OpenAiResponseId, model: String) -> OpenAiResponseObject {
-    OpenAiResponseObject {
-        id,
-        object: "response".to_string(),
-        created_at: 1_777_777_777,
-        status: OpenAiResponseStatus::Completed,
-        model,
-        output: vec![OpenAiResponseOutputItem::Message {
-            id: "msg_1".to_string(),
-            status: Some(OpenAiResponseOutputItemStatus::Completed),
-            role: OpenAiResponsesMessageRole::Assistant,
-            content: json!([{"type": "output_text", "text": "ok"}]),
-        }],
-        error: None,
-        incomplete_details: None,
-        usage: Some(OpenAiResponseUsage {
-            input_tokens_details: None,
-            cost: None,
-            input_tokens: 1,
-            output_tokens: 1,
-            total_tokens: 2,
-        }),
     }
 }

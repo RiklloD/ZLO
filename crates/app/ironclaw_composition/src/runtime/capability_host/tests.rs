@@ -246,12 +246,72 @@ mod tests {
         }
     }
 
+    async fn stage_input(
+        capability_io: &StagedCapabilityIo,
+        run_context: &LoopRunContext,
+        input: serde_json::Value,
+    ) -> CapabilityInputRef {
+        capability_io
+            .register_provider_tool_call_input(run_context, &provider_tool_call(input))
+            .await
+            .expect("input stages")
+    }
+
     /// A multi-user WebChat run carries an actor but NO explicit thread owner
     /// (`ActorFallback`): its runtime scope — grants, mounts, gate dance — must
     /// follow that actor (the authenticated caller), never the host fallback.
     /// The actor-first rung of `LoopRunContext::acting_user_id` is what keeps a
     /// caller's grants scoped to the caller and not the operator; this is
     /// legitimate run-user resolution, not owner-vs-actor divergence.
+    /// The factory as one standalone runtime wires it, with no optional service.
+    fn port_factory_for_test(
+        stores: &crate::factory::RebornRuntimeStores,
+        fallback_user_id: UserId,
+        input_resolver: Arc<dyn LoopCapabilityInputResolver>,
+        result_writer: Arc<dyn LoopCapabilityResultWriter>,
+    ) -> RefreshingLoopCapabilityPortFactory {
+        RefreshingLoopCapabilityPortFactory {
+            runtime: Arc::clone(&stores.host_runtime),
+            fallback_user_id,
+            policy: Arc::clone(stores.capability_policy_for_test()),
+            workspace_mounts: stores.workspace_mount_policy_for_test().clone(),
+            memory_mounts: stores.memory_mounts_for_test().clone(),
+            system_extensions_lifecycle_mounts: stores
+                .system_extensions_lifecycle_mounts_for_test()
+                .clone(),
+            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
+            input_resolver,
+            result_writer,
+            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
+            skill_activation_source: None,
+            project_service: Arc::clone(&stores.project_service),
+            thread_service: Arc::new(InMemorySessionThreadService::default()),
+            trajectory_observer: None,
+            outbound_preferences_service: None,
+            orchestrator: None,
+            nova_surface: None,
+            extension_registry: Arc::new(
+                ironclaw_extension_registry::SharedExtensionRegistry::new(
+                    ironclaw_extension_registry::ExtensionRegistry::new(),
+                ),
+            ),
+            supermemory: None,
+            computer_use: None,
+            outbound_preference_write_requires_approval: false,
+            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
+            approval_requests: stores.approval_requests_for_test().clone(),
+            capability_leases: stores.capability_leases_for_test().clone(),
+            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
+                crate::wrap_scoped(Arc::clone(stores.extension_filesystem_for_test())),
+            )),
+            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
+                crate::wrap_scoped(Arc::clone(stores.extension_filesystem_for_test())),
+            )),
+            external_tool_catalog: Arc::new(ironclaw_turns::InMemoryExternalToolCatalog::new()),
+            unavailable_capability_ids: HashSet::new(),
+        }
+    }
+
     #[tokio::test]
     async fn visible_capability_request_uses_run_actor_for_runtime_scope() {
         let run_context = run_context("actor-runtime-scope")
@@ -974,13 +1034,12 @@ mod tests {
             fallback_user_id.clone(),
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
 
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
@@ -1071,13 +1130,12 @@ mod tests {
             unrelated_fallback,
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
         capability_io
@@ -1152,13 +1210,12 @@ mod tests {
             runtime_owner_id,
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
 
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
@@ -1213,13 +1270,12 @@ mod tests {
             fallback_user_id,
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
 
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
@@ -1267,13 +1323,12 @@ mod tests {
             fallback_user_id,
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
 
@@ -1348,13 +1403,12 @@ mod tests {
             fallback_user_id,
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
         let write = capability_io
@@ -1456,13 +1510,12 @@ mod tests {
             fallback_user_id,
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
         let output = serde_json::json!({"content": "hello"});
@@ -1569,13 +1622,12 @@ mod tests {
             fallback_user_id,
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"query": "large nested result"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"query": "large nested result"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
         let capability_id = CapabilityId::new("builtin.json").expect("capability id");
         let items = (0..4_000)
@@ -1679,10 +1731,6 @@ mod tests {
         )
         .await
         .expect("standalone services build");
-        let runtime = services.host_runtime.clone();
-        let runtime_surfaces = services
-            .local_runtime_for_test()
-            .expect("local runtime substrate");
         let fallback_user_id =
             UserId::new("result-read-continuation-owner").expect("fallback user id");
         let run_context = run_context("result-read-continuation").await;
@@ -1723,13 +1771,12 @@ mod tests {
         let full_text = serde_json::to_string(&output).expect("serialize reference output");
         assert!(full_text.len() > cap, "fixture must exceed the preview cap");
 
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
         let write_result = capability_io
@@ -1815,44 +1862,13 @@ mod tests {
         // `result_read` capability and confirm the two chunks concatenate
         // with no gap or overlap.
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id: fallback_user_id.clone(),
-            policy: Arc::clone(runtime_surfaces.capability_policy_for_test()),
-            workspace_mounts: runtime_surfaces.workspace_mount_policy_for_test().clone(),
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            project_service: Arc::clone(&runtime_surfaces.project_service),
             thread_service: thread_service.clone(),
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: Arc::new(ironclaw_turns::InMemoryExternalToolCatalog::new()),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(
+                &services,
+                fallback_user_id.clone(),
+                input_resolver,
+                result_writer,
+            )
         };
         let port = factory
             .create_capability_port(&run_context)
@@ -1937,13 +1953,12 @@ mod tests {
             fallback_user_id,
             None,
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"query": "items"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"query": "items"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
         let capability_id = CapabilityId::new("ironclaw.memory.search").expect("capability id");
 
@@ -2017,13 +2032,12 @@ mod tests {
 
         // Singleton boundary: one oversized element still counts as an array
         // of 1, not a scalar.
-        let singleton_input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"query": "one big item"})),
-            )
-            .await
-            .expect("singleton input stages");
+        let singleton_input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"query": "one big item"}),
+        )
+        .await;
         let singleton_output = serde_json::json!([
             "x".repeat(ironclaw_threads::TOOL_RESULT_RECORD_READ_MAX_BYTES + 1000)
         ]);
@@ -2103,10 +2117,6 @@ mod tests {
         )
         .await
         .expect("standalone services build");
-        let runtime = services.host_runtime.clone();
-        let runtime_surfaces = services
-            .local_runtime_for_test()
-            .expect("local runtime substrate");
         let fallback_user_id =
             UserId::new("result-read-no-amplification-owner").expect("fallback user id");
         let run_context = run_context("result-read-no-amplification").await;
@@ -2141,13 +2151,12 @@ mod tests {
         let content = "a".repeat(cap + 100);
         let output = serde_json::Value::String(content);
 
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
         let invocation_id = InvocationId::new();
         let capability_id = CapabilityId::new("builtin.echo").expect("capability id");
         let write_result = capability_io
@@ -2200,44 +2209,13 @@ mod tests {
             .expect("finalized reference exists");
 
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id: fallback_user_id.clone(),
-            policy: Arc::clone(runtime_surfaces.capability_policy_for_test()),
-            workspace_mounts: runtime_surfaces.workspace_mount_policy_for_test().clone(),
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            project_service: Arc::clone(&runtime_surfaces.project_service),
             thread_service: thread_service.clone(),
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: Arc::new(ironclaw_turns::InMemoryExternalToolCatalog::new()),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(
+                &services,
+                fallback_user_id.clone(),
+                input_resolver,
+                result_writer,
+            )
         };
         let port = factory
             .create_capability_port(&run_context)
@@ -2321,13 +2299,12 @@ mod tests {
     async fn capability_io_resolves_input_refs_repeatedly() {
         let capability_io = StagedCapabilityIo::default();
         let run_context = run_context("repeat-input").await;
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"message": "hello"})),
-            )
-            .await
-            .expect("input stages");
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"message": "hello"}),
+        )
+        .await;
 
         let first = capability_io
             .resolve_capability_input(&run_context, &input_ref)
@@ -3103,10 +3080,6 @@ mod tests {
         )
         .await
         .expect("standalone services build");
-        let runtime_surfaces = services
-            .local_runtime_for_test()
-            .expect("local runtime substrate");
-        let runtime = services.host_runtime.clone();
         let run_context = run_context("external-tool-provider-name").await;
         let catalog = Arc::new(ironclaw_turns::InMemoryExternalToolCatalog::new());
         catalog
@@ -3135,44 +3108,14 @@ mod tests {
             crate::builtin_capability_policy::builtin_capability_policy().expect("policy parses"),
         );
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id: UserId::new("external-tool-provider-name-user").expect("user id"),
             policy,
-            workspace_mounts: runtime_surfaces.workspace_mount_policy_for_test().clone(),
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            project_service: Arc::clone(&runtime_surfaces.project_service),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
             external_tool_catalog: catalog,
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(
+                &services,
+                UserId::new("external-tool-provider-name-user").expect("user id"),
+                input_resolver,
+                result_writer,
+            )
         };
         let port = factory
             .create_capability_port(&run_context)
@@ -3382,10 +3325,6 @@ mod tests {
         )
         .await
         .expect("standalone services build");
-        let runtime = services.host_runtime.clone();
-        let runtime_surfaces = services
-            .local_runtime_for_test()
-            .expect("local runtime substrate");
         let fallback_user_id = UserId::new("result-read-owner").expect("user id");
         let run_context = run_context("result-read").await;
         let thread_scope =
@@ -3445,44 +3384,8 @@ mod tests {
         let input_resolver: Arc<dyn LoopCapabilityInputResolver> = capability_io.clone();
         let result_writer: Arc<dyn LoopCapabilityResultWriter> = capability_io.clone();
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id,
-            policy: Arc::clone(runtime_surfaces.capability_policy_for_test()),
-            workspace_mounts: runtime_surfaces.workspace_mount_policy_for_test().clone(),
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            project_service: Arc::clone(&runtime_surfaces.project_service),
             thread_service: thread_service.clone(),
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: Arc::new(ironclaw_turns::InMemoryExternalToolCatalog::new()),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(&services, fallback_user_id, input_resolver, result_writer)
         };
         let port = factory
             .create_capability_port(&run_context)
@@ -3833,57 +3736,13 @@ mod tests {
         )
         .await
         .expect("standalone services build");
-        let runtime = services.host_runtime.clone();
-        let runtime_surfaces = services
-            .local_runtime_for_test()
-            .expect("local runtime substrate");
         let fallback_user_id = UserId::new("result-read-validation-owner").expect("user id");
         let run_context = run_context("result-read-validation").await;
         let capability_io = Arc::new(StagedCapabilityIo::default());
         let input_resolver: Arc<dyn LoopCapabilityInputResolver> = capability_io.clone();
         let result_writer: Arc<dyn LoopCapabilityResultWriter> = capability_io.clone();
-        let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id,
-            policy: Arc::clone(runtime_surfaces.capability_policy_for_test()),
-            workspace_mounts: runtime_surfaces.workspace_mount_policy_for_test().clone(),
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            project_service: Arc::clone(&runtime_surfaces.project_service),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: std::sync::Arc::new(
-                ironclaw_turns::InMemoryExternalToolCatalog::new(),
-            ),
-            unavailable_capability_ids: HashSet::new(),
-        };
+        let factory =
+            port_factory_for_test(&services, fallback_user_id, input_resolver, result_writer);
         let port = factory
             .create_capability_port(&run_context)
             .await
@@ -4239,10 +4098,6 @@ mod tests {
         )
         .await
         .expect("standalone services build");
-        let runtime = services.host_runtime.clone();
-        let runtime_surfaces = services
-            .local_runtime_for_test()
-            .expect("local runtime substrate");
         let fallback_user_id = UserId::new("result-read-cross-thread-owner").expect("user id");
 
         // Thread A and thread B share the same tenant/agent/project/owner
@@ -4335,44 +4190,8 @@ mod tests {
         let input_resolver: Arc<dyn LoopCapabilityInputResolver> = capability_io.clone();
         let result_writer: Arc<dyn LoopCapabilityResultWriter> = capability_io.clone();
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id,
-            policy: Arc::clone(runtime_surfaces.capability_policy_for_test()),
-            workspace_mounts: runtime_surfaces.workspace_mount_policy_for_test().clone(),
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            project_service: Arc::clone(&runtime_surfaces.project_service),
             thread_service: thread_service.clone(),
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: Arc::new(ironclaw_turns::InMemoryExternalToolCatalog::new()),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(&services, fallback_user_id, input_resolver, result_writer)
         };
         // Build the port scoped to thread B's run context: the reference
         // above was only finalized under thread A.
@@ -4423,7 +4242,6 @@ mod tests {
         )
         .await
         .expect("standalone services build");
-        let runtime = services.host_runtime.clone();
         let runtime_surfaces = services
             .local_runtime_for_test()
             .expect("local runtime substrate");
@@ -4500,44 +4318,17 @@ mod tests {
                 crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
             ));
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id: fallback_user_id.clone(),
             policy,
-            workspace_mounts: runtime_surfaces.workspace_mount_policy_for_test().clone(),
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            trajectory_observer: None,
             outbound_preferences_service: Some(outbound_preferences_service),
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
             outbound_preference_write_requires_approval: true,
             approval_settings,
-            project_service: Arc::clone(&runtime_surfaces.project_service),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
             gate_record_store: Arc::clone(&gate_record_store),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: std::sync::Arc::new(
-                ironclaw_turns::InMemoryExternalToolCatalog::new(),
-            ),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(
+                &services,
+                fallback_user_id.clone(),
+                input_resolver,
+                result_writer,
+            )
         };
 
         // owner == actor since the ephemeral-per-ping remodel: one run user.
@@ -5184,10 +4975,6 @@ mod tests {
         )
         .await
         .expect("standalone services build");
-        let runtime = services.host_runtime.clone();
-        let runtime_surfaces = services
-            .local_runtime_for_test()
-            .expect("local runtime substrate");
         let policy = Arc::new(
             crate::builtin_capability_policy::builtin_capability_policy().expect("policy parses"),
         );
@@ -5195,46 +4982,13 @@ mod tests {
         let input_resolver: Arc<dyn LoopCapabilityInputResolver> = capability_io.clone();
         let result_writer: Arc<dyn LoopCapabilityResultWriter> = capability_io;
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id: UserId::new("outbound-delivery-fallback-user").expect("user id"),
             policy,
-            workspace_mounts: runtime_surfaces.workspace_mount_policy_for_test().clone(),
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            project_service: Arc::clone(&runtime_surfaces.project_service),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: std::sync::Arc::new(
-                ironclaw_turns::InMemoryExternalToolCatalog::new(),
-            ),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(
+                &services,
+                UserId::new("outbound-delivery-fallback-user").expect("user id"),
+                input_resolver,
+                result_writer,
+            )
         };
         let run_context = run_context("outbound-delivery-hidden")
             .await
@@ -5306,7 +5060,6 @@ mod tests {
         )
         .await
         .expect("standalone-unrestricted services build"); // safety: test-only assertion in #[cfg(test)] module.
-        let runtime = services.host_runtime.clone(); // safety: test-only assertion in #[cfg(test)] module.
         let runtime_surfaces = services
             .local_runtime_for_test()
             .expect("local runtime substrate"); // safety: test-only assertion in #[cfg(test)] module.
@@ -5318,46 +5071,15 @@ mod tests {
         let input_resolver: Arc<dyn LoopCapabilityInputResolver> = capability_io.clone();
         let result_writer: Arc<dyn LoopCapabilityResultWriter> = capability_io.clone();
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id: UserId::new("local-yolo-host-user").expect("user id"), // safety: literal test id is valid.
+            // safety: literal test id is valid.
             policy,
             workspace_mounts,
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            project_service: Arc::clone(&runtime_surfaces.project_service),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: std::sync::Arc::new(
-                ironclaw_turns::InMemoryExternalToolCatalog::new(),
-            ),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(
+                &services,
+                UserId::new("local-yolo-host-user").expect("user id"),
+                input_resolver,
+                result_writer,
+            )
         };
         let run_context = run_context("host-mount-read").await;
         enable_global_auto_approve_for_run(
@@ -5483,13 +5205,12 @@ mod tests {
             "provider tool shell description should disclose configured local-host authority: {}",
             shell_tool.description
         );
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({"path": "/host/safe.txt"})),
-            )
-            .await
-            .expect("input ref"); // safety: test-only assertion in #[cfg(test)] module.
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"path": "/host/safe.txt"}),
+        )
+        .await; // safety: test-only assertion in #[cfg(test)] module.
 
         let outcome = port
             .invoke_capability(LoopRequest {
@@ -5515,15 +5236,12 @@ mod tests {
             serde_json::json!("     1│ safe host file")
         );
 
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(
-                    serde_json::json!({"path": format!("{raw_workspace}/note.txt")}),
-                ),
-            )
-            .await
-            .expect("input ref"); // safety: test-only assertion in #[cfg(test)] module.
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"path": format!("{raw_workspace}/note.txt")}),
+        )
+        .await; // safety: test-only assertion in #[cfg(test)] module.
 
         let outcome = port
             .invoke_capability(LoopRequest {
@@ -5564,7 +5282,6 @@ mod tests {
         )
         .await
         .expect("standalone services build"); // safety: test-only assertion in #[cfg(test)] module.
-        let runtime = services.host_runtime.clone(); // safety: test-only assertion in #[cfg(test)] module.
         let runtime_surfaces = services
             .local_runtime_for_test()
             .expect("local runtime substrate"); // safety: test-only assertion in #[cfg(test)] module.
@@ -5576,46 +5293,15 @@ mod tests {
         let input_resolver: Arc<dyn LoopCapabilityInputResolver> = capability_io.clone();
         let result_writer: Arc<dyn LoopCapabilityResultWriter> = capability_io.clone();
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id: UserId::new("standalone-skill-port-user").expect("user id"), // safety: literal test id is valid.
+            // safety: literal test id is valid.
             policy,
             workspace_mounts,
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            project_service: Arc::clone(&runtime_surfaces.project_service),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: std::sync::Arc::new(
-                ironclaw_turns::InMemoryExternalToolCatalog::new(),
-            ),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(
+                &services,
+                UserId::new("standalone-skill-port-user").expect("user id"),
+                input_resolver,
+                result_writer,
+            )
         };
         let run_context = run_context("skill-install-write").await;
         enable_global_auto_approve_for_run(
@@ -5634,13 +5320,12 @@ mod tests {
             .expect("visible surface"); // safety: test-only assertion in #[cfg(test)] module.
         let content =
             "---\nname: qa-smoke-skill\ndescription: qa smoke skill\n---\nqa skill loaded\n";
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(serde_json::json!({ "content": content })),
-            )
-            .await
-            .expect("input ref"); // safety: test-only assertion in #[cfg(test)] module.
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({ "content": content }),
+        )
+        .await; // safety: test-only assertion in #[cfg(test)] module.
 
         let outcome = port
             .invoke_capability(LoopRequest {
@@ -5708,7 +5393,6 @@ mod tests {
         )
         .await
         .expect("standalone services build"); // safety: test-only assertion in #[cfg(test)] module.
-        let runtime = services.host_runtime.clone(); // safety: test-only assertion in #[cfg(test)] module.
         let runtime_surfaces = services
             .local_runtime_for_test()
             .expect("local runtime substrate"); // safety: test-only assertion in #[cfg(test)] module.
@@ -5720,46 +5404,15 @@ mod tests {
         let input_resolver: Arc<dyn LoopCapabilityInputResolver> = capability_io.clone();
         let result_writer: Arc<dyn LoopCapabilityResultWriter> = capability_io.clone();
         let factory = RefreshingLoopCapabilityPortFactory {
-            runtime,
-            fallback_user_id: UserId::new("standalone-no-host-user").expect("user id"), // safety: literal test id is valid.
+            // safety: literal test id is valid.
             policy,
             workspace_mounts,
-            memory_mounts: runtime_surfaces.memory_mounts_for_test().clone(),
-            system_extensions_lifecycle_mounts: runtime_surfaces
-                .system_extensions_lifecycle_mounts_for_test()
-                .clone(),
-            extension_surface_source: ExtensionCapabilitySurfaceSource::default(),
-            input_resolver,
-            result_writer,
-            milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-            skill_activation_source: None,
-            trajectory_observer: None,
-            outbound_preferences_service: None,
-            orchestrator: None,
-            nova_surface: None,
-            extension_registry: Arc::new(
-                ironclaw_extension_registry::SharedExtensionRegistry::new(
-                    ironclaw_extension_registry::ExtensionRegistry::new(),
-                ),
-            ),
-            supermemory: None,
-            computer_use: None,
-            outbound_preference_write_requires_approval: false,
-            approval_settings: Arc::new(ironclaw_approvals::EmptyApprovalSettingsProvider),
-            project_service: Arc::clone(&runtime_surfaces.project_service),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            approval_requests: runtime_surfaces.approval_requests_for_test().clone(),
-            capability_leases: runtime_surfaces.capability_leases_for_test().clone(),
-            gate_record_store: Arc::new(ironclaw_approvals::GateRecordStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            replay_payload_store: Arc::new(ironclaw_capabilities::ReplayPayloadStore::new(
-                crate::wrap_scoped(Arc::clone(runtime_surfaces.extension_filesystem_for_test())),
-            )),
-            external_tool_catalog: std::sync::Arc::new(
-                ironclaw_turns::InMemoryExternalToolCatalog::new(),
-            ),
-            unavailable_capability_ids: HashSet::new(),
+            ..port_factory_for_test(
+                &services,
+                UserId::new("standalone-no-host-user").expect("user id"),
+                input_resolver,
+                result_writer,
+            )
         };
         let run_context = run_context("no-host-disclosure").await;
         enable_global_auto_approve_for_run(
@@ -5826,15 +5479,12 @@ mod tests {
             shell_tool.description
         );
 
-        let input_ref = capability_io
-            .register_provider_tool_call_input(
-                &run_context,
-                &provider_tool_call(
-                    serde_json::json!({"path": format!("{raw_workspace}/note.txt")}),
-                ),
-            )
-            .await
-            .expect("input ref"); // safety: test-only assertion in #[cfg(test)] module.
+        let input_ref = stage_input(
+            &capability_io,
+            &run_context,
+            serde_json::json!({"path": format!("{raw_workspace}/note.txt")}),
+        )
+        .await; // safety: test-only assertion in #[cfg(test)] module.
         let outcome = port
             .invoke_capability(LoopRequest {
                 activity_id: ironclaw_host_api::turn::CapabilityActivityId::new(),

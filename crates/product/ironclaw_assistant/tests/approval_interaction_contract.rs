@@ -48,8 +48,7 @@ use ironclaw_host_api::{
 };
 use ironclaw_turns::{
     CancelRunRequest, CancelRunResponse, GateResumeDisposition, GetRunStateRequest,
-    ResumeTurnPrecondition, ResumeTurnRequest, ResumeTurnResponse, SubmitTurnRequest,
-    SubmitTurnResponse, TurnCoordinator, TurnError, TurnRunState,
+    ResumeTurnPrecondition, ResumeTurnRequest, ResumeTurnResponse, TurnError, TurnRunState,
 };
 
 #[derive(Default)]
@@ -513,16 +512,9 @@ impl FakeTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for FakeTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for FakeTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
-    }
-
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        panic!("approval interactions must not submit a turn")
     }
 
     async fn resume_turn(
@@ -560,13 +552,6 @@ impl TurnCoordinator for FakeTurnCoordinator {
             .expect("lock")
             .insert(cache_key, response.clone());
         Ok(response)
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        panic!("approval interactions must not retry a turn")
     }
 
     async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
@@ -856,18 +841,32 @@ fn service_fixture_for_request_status(
     (service, resolver, coordinator, run_id, gate_ref)
 }
 
+fn resolve_approval_interaction_request(
+    run_id_hint: Option<TurnRunId>,
+    gate_ref: TurnGateRef,
+    decision: ApprovalInteractionDecision,
+    idempotency_key: IdempotencyKey,
+) -> ResolveApprovalInteractionRequest {
+    ResolveApprovalInteractionRequest {
+        run_id_hint,
+        gate_ref,
+        decision,
+        idempotency_key,
+        scope: scope(),
+        actor: actor("user-alpha"),
+    }
+}
+
 #[tokio::test]
 async fn approve_resolves_pending_gate_then_resumes_blocked_approval() {
     let (service, resolver, coordinator, run_id, gate_ref) = service_fixture("send the email");
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
-            gate_ref: gate_ref.clone(),
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("approve-once").expect("idempotency"),
-        })
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
+            gate_ref.clone(),
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("approve-once").expect("idempotency"),
+        ))
         .await
         .expect("approve");
 
@@ -919,14 +918,12 @@ async fn always_allow_resolves_gate_and_persists_reusable_policy() {
     let service = service.with_persistent_policy_store(policy_store);
 
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::AlwaysAllow,
-            idempotency_key: IdempotencyKey::new("approve-always").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::AlwaysAllow,
+            IdempotencyKey::new("approve-always").expect("idempotency"),
+        ))
         .await
         .expect("always allow");
 
@@ -978,14 +975,12 @@ async fn always_allow_clears_existing_ask_each_time_override() {
         .with_tool_permission_override_store(override_store);
 
     service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::AlwaysAllow,
-            idempotency_key: IdempotencyKey::new("approve-always-clears-ask").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::AlwaysAllow,
+            IdempotencyKey::new("approve-always-clears-ask").expect("idempotency"),
+        ))
         .await
         .expect("always allow");
 
@@ -1038,14 +1033,12 @@ async fn always_allow_persists_provider_grantee_when_resolver_supplies_one() {
         .with_tool_permission_override_store(override_store);
 
     service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::AlwaysAllow,
-            idempotency_key: IdempotencyKey::new("approve-always-provider").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::AlwaysAllow,
+            IdempotencyKey::new("approve-always-provider").expect("idempotency"),
+        ))
         .await
         .expect("always allow");
 
@@ -1300,14 +1293,12 @@ async fn always_allow_without_policy_store_rejects_before_approval_side_effects(
     let (service, resolver, coordinator, run_id, gate_ref) = service_fixture("send the email");
 
     let err = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::AlwaysAllow,
-            idempotency_key: IdempotencyKey::new("approve-always-no-store").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::AlwaysAllow,
+            IdempotencyKey::new("approve-always-no-store").expect("idempotency"),
+        ))
         .await
         .expect_err("always allow without store");
 
@@ -1330,15 +1321,12 @@ async fn always_allow_policy_write_failure_still_returns_approved_after_resume()
     let service = service.with_persistent_policy_store(policy_store);
 
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::AlwaysAllow,
-            idempotency_key: IdempotencyKey::new("approve-always-store-fails")
-                .expect("idempotency"),
-        })
+            ApprovalInteractionDecision::AlwaysAllow,
+            IdempotencyKey::new("approve-always-store-fails").expect("idempotency"),
+        ))
         .await
         .expect("always allow best-effort persistence");
 
@@ -1578,14 +1566,12 @@ async fn always_allow_resolution_failure_preserves_existing_policy() {
 async fn approve_without_run_id_hint_uses_parked_turn_run_id() {
     let (service, _resolver, coordinator, run_id, gate_ref) = service_fixture("send the email");
     service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: None,
+        .resolve(resolve_approval_interaction_request(
+            None,
             gate_ref,
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("approve-no-hint").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("approve-no-hint").expect("idempotency"),
+        ))
         .await
         .expect("approve without hint");
 
@@ -1597,14 +1583,12 @@ async fn approve_spawn_capability_routes_to_spawn_resolver_then_resumes_blocked_
     let (service, resolver, coordinator, run_id, gate_ref) =
         service_fixture_for_request(spawn_approval_request("start the worker"));
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("approve-spawn").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("approve-spawn").expect("idempotency"),
+        ))
         .await
         .expect("approve spawn");
 
@@ -1622,14 +1606,12 @@ async fn unsupported_approval_action_returns_invalid_request_without_resolution(
     let (service, resolver, coordinator, run_id, gate_ref) =
         service_fixture_for_request(unsupported_approval_request("external write"));
     let err = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("unsupported-action").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("unsupported-action").expect("idempotency"),
+        ))
         .await
         .expect_err("unsupported action");
 
@@ -1652,14 +1634,12 @@ async fn already_approved_gate_retries_lease_issue_then_resumes() {
     );
 
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("retry-approved").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("retry-approved").expect("idempotency"),
+        ))
         .await
         .expect("retry approved");
 
@@ -1682,14 +1662,12 @@ async fn already_approved_replay_reaches_turn_coordinator_when_run_is_not_parked
     coordinator.set_status(TurnStatus::Queued);
 
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("replay-approved").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("replay-approved").expect("idempotency"),
+        ))
         .await
         .expect("replay approved");
 
@@ -1723,14 +1701,12 @@ async fn already_approved_always_allow_replay_rejects_without_persisting_policy(
     let service = service.with_persistent_policy_store(policy_store);
 
     let err = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::AlwaysAllow,
-            idempotency_key: IdempotencyKey::new("replay-approved-always").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::AlwaysAllow,
+            IdempotencyKey::new("replay-approved-always").expect("idempotency"),
+        ))
         .await
         .expect_err("replay approved always allow");
 
@@ -1819,14 +1795,12 @@ async fn already_denied_gate_resumes_without_reissuing_denial() {
     );
 
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("retry-denied").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::Deny { feedback: None },
+            IdempotencyKey::new("retry-denied").expect("idempotency"),
+        ))
         .await
         .expect("retry denied");
 
@@ -1862,15 +1836,12 @@ async fn already_denied_replay_returns_stale_when_resume_turn_fails_precondition
         });
 
         let error = service
-            .resolve(ResolveApprovalInteractionRequest {
-                scope: scope(),
-                actor: actor("user-alpha"),
-                run_id_hint: Some(run_id),
+            .resolve(resolve_approval_interaction_request(
+                Some(run_id),
                 gate_ref,
-                decision: ApprovalInteractionDecision::Deny { feedback: None },
-                idempotency_key: IdempotencyKey::new("replay-denied-cancelled")
-                    .expect("idempotency"),
-            })
+                ApprovalInteractionDecision::Deny { feedback: None },
+                IdempotencyKey::new("replay-denied-cancelled").expect("idempotency"),
+            ))
             .await
             .expect_err("fresh key on non-parked run must return StaleGate");
 
@@ -1919,14 +1890,12 @@ async fn discarded_gate_returns_stale_without_resolution() {
         );
 
         let error = service
-            .resolve(ResolveApprovalInteractionRequest {
-                scope: scope(),
-                actor: actor("user-alpha"),
-                run_id_hint: Some(run_id),
+            .resolve(resolve_approval_interaction_request(
+                Some(run_id),
                 gate_ref,
-                decision: decision.clone(),
-                idempotency_key: IdempotencyKey::new(key).expect("idempotency"),
-            })
+                decision.clone(),
+                IdempotencyKey::new(key).expect("idempotency"),
+            ))
             .await
             .expect_err("discarded gate must return StaleGate");
 
@@ -1971,14 +1940,12 @@ async fn expired_gate_returns_stale_without_resolution() {
         );
 
         let error = service
-            .resolve(ResolveApprovalInteractionRequest {
-                scope: scope(),
-                actor: actor("user-alpha"),
-                run_id_hint: Some(run_id),
+            .resolve(resolve_approval_interaction_request(
+                Some(run_id),
                 gate_ref,
-                decision: decision.clone(),
-                idempotency_key: IdempotencyKey::new(key).expect("idempotency"),
-            })
+                decision.clone(),
+                IdempotencyKey::new(key).expect("idempotency"),
+            ))
             .await
             .expect_err("expired gate must return StaleGate");
 
@@ -2001,14 +1968,12 @@ async fn expired_gate_returns_stale_without_resolution() {
 async fn deny_marks_pending_gate_denied_then_resumes_run_with_disposition() {
     let (service, resolver, coordinator, run_id, gate_ref) = service_fixture("delete a file");
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("deny-once").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::Deny { feedback: None },
+            IdempotencyKey::new("deny-once").expect("idempotency"),
+        ))
         .await
         .expect("deny");
 
@@ -2040,16 +2005,14 @@ async fn deny_with_feedback_records_it_with_the_denial_and_resumes_with_it() {
     let feedback =
         ironclaw_host_api::turn::DenialFeedback::new("archive it instead").expect("valid feedback");
     let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::Deny {
+            ApprovalInteractionDecision::Deny {
                 feedback: Some(feedback.clone()),
             },
-            idempotency_key: IdempotencyKey::new("deny-feedback").expect("idempotency"),
-        })
+            IdempotencyKey::new("deny-feedback").expect("idempotency"),
+        ))
         .await
         .expect("deny");
 
@@ -2089,14 +2052,12 @@ async fn idempotent_deny_replay_returns_same_resumed_response_as_first_deny() {
 
     // ── First call: fresh Deny on a parked, pending gate ──────────────────────
     let first_response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
-            gate_ref: gate_ref.clone(),
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("idem-deny-replay").expect("idempotency"),
-        })
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
+            gate_ref.clone(),
+            ApprovalInteractionDecision::Deny { feedback: None },
+            IdempotencyKey::new("idem-deny-replay").expect("idempotency"),
+        ))
         .await
         .expect("first deny");
 
@@ -2145,14 +2106,12 @@ async fn idempotent_deny_replay_returns_same_resumed_response_as_first_deny() {
     );
 
     let second_response = service2
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("idem-deny-replay").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::Deny { feedback: None },
+            IdempotencyKey::new("idem-deny-replay").expect("idempotency"),
+        ))
         .await
         .expect("idempotent replay must succeed");
 
@@ -2186,15 +2145,12 @@ async fn replay_denied_gate_returns_transient_when_resume_turn_errors() {
     });
 
     let error = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("replay-denied-resume-error")
-                .expect("idempotency"),
-        })
+            ApprovalInteractionDecision::Deny { feedback: None },
+            IdempotencyKey::new("replay-denied-resume-error").expect("idempotency"),
+        ))
         .await
         .expect_err("resume_turn failure must propagate");
 
@@ -2229,14 +2185,12 @@ async fn deny_marks_pending_gate_denied_then_propagates_resume_error_without_can
     });
 
     let error = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("deny-resume-error").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::Deny { feedback: None },
+            IdempotencyKey::new("deny-resume-error").expect("idempotency"),
+        ))
         .await
         .expect_err("resume failure must propagate");
 
@@ -2281,14 +2235,12 @@ async fn missing_gate_returns_deterministic_not_found_without_resolution() {
     );
 
     let err = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("missing").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("missing").expect("idempotency"),
+        ))
         .await
         .expect_err("missing gate");
 
@@ -2323,14 +2275,12 @@ async fn resolve_rejects_malformed_approval_gate_ref_without_side_effects() {
     );
 
     let err = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: None,
-            gate_ref: bad_gate_ref,
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("malformed-gate").expect("idempotency"),
-        })
+        .resolve(resolve_approval_interaction_request(
+            None,
+            bad_gate_ref,
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("malformed-gate").expect("idempotency"),
+        ))
         .await
         .expect_err("malformed approval gate");
 
@@ -2352,14 +2302,12 @@ async fn stale_gate_returns_conflict_without_resolution() {
     coordinator.set_status(TurnStatus::Queued);
 
     let err = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
+        .resolve(resolve_approval_interaction_request(
+            Some(run_id),
             gate_ref,
-            decision: ApprovalInteractionDecision::ApproveOnce,
-            idempotency_key: IdempotencyKey::new("stale").expect("idempotency"),
-        })
+            ApprovalInteractionDecision::ApproveOnce,
+            IdempotencyKey::new("stale").expect("idempotency"),
+        ))
         .await
         .expect_err("stale gate");
 

@@ -384,7 +384,11 @@ impl CasMissRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for CasMissRepository {
+impl ironclaw_triggers::TriggerRepositoryDouble for CasMissRepository {
+    fn inner(&self) -> Option<&dyn TriggerRepository> {
+        Some(&self.inner)
+    }
+
     async fn migrate_legacy_delivery_target(
         &self,
         expected: &TriggerRecord,
@@ -418,160 +422,6 @@ impl TriggerRepository for CasMissRepository {
         }
         self.inner
             .migrate_legacy_delivery_target(expected, migrated_prompt)
-            .await
-    }
-
-    async fn upsert_trigger(&self, record: TriggerRecord) -> Result<(), TriggerError> {
-        self.inner.upsert_trigger(record).await
-    }
-
-    async fn get_trigger(
-        &self,
-        tenant_id: TenantId,
-        trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner.get_trigger(tenant_id, trigger_id).await
-    }
-
-    async fn list_triggers(&self, tenant_id: TenantId) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.inner.list_triggers(tenant_id).await
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        tenant_id: TenantId,
-        creator_user_id: UserId,
-        agent_id: Option<AgentId>,
-        project_id: Option<ironclaw_host_api::ids::ProjectId>,
-        limit: usize,
-        excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.inner
-            .list_scoped_triggers(
-                tenant_id,
-                creator_user_id,
-                agent_id,
-                project_id,
-                limit,
-                excluded_states,
-            )
-            .await
-    }
-
-    async fn remove_trigger(
-        &self,
-        tenant_id: TenantId,
-        trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner.remove_trigger(tenant_id, trigger_id).await
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        tenant_id: TenantId,
-        creator_user_id: UserId,
-        agent_id: Option<AgentId>,
-        project_id: Option<ironclaw_host_api::ids::ProjectId>,
-        trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner
-            .remove_scoped_trigger(tenant_id, creator_user_id, agent_id, project_id, trigger_id)
-            .await
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        tenant_id: TenantId,
-        creator_user_id: UserId,
-        agent_id: Option<AgentId>,
-        project_id: Option<ironclaw_host_api::ids::ProjectId>,
-        trigger_id: TriggerId,
-        state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner
-            .set_scoped_trigger_state(
-                tenant_id,
-                creator_user_id,
-                agent_id,
-                project_id,
-                trigger_id,
-                state,
-            )
-            .await
-    }
-
-    async fn list_due_triggers(
-        &self,
-        now: ironclaw_host_api::Timestamp,
-        limit: usize,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.inner.list_due_triggers(now, limit).await
-    }
-
-    async fn list_active_triggers_after(
-        &self,
-        after: Option<ironclaw_triggers::ActiveTriggerScanCursor>,
-        limit: usize,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.inner.list_active_triggers_after(after, limit).await
-    }
-
-    async fn claim_due_fire(
-        &self,
-        request: ironclaw_triggers::ClaimDueFireRequest,
-    ) -> Result<ironclaw_triggers::ClaimDueFireOutcome, TriggerError> {
-        self.inner.claim_due_fire(request).await
-    }
-
-    async fn mark_fire_accepted(
-        &self,
-        request: ironclaw_triggers::FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner.mark_fire_accepted(request).await
-    }
-
-    async fn mark_fire_replayed(
-        &self,
-        request: ironclaw_triggers::FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner.mark_fire_replayed(request).await
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        request: ironclaw_triggers::FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner.mark_fire_retryable_failed(request).await
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        request: ironclaw_triggers::FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner.mark_fire_permanently_failed(request).await
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        request: ironclaw_triggers::FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner.mark_fire_terminally_failed(request).await
-    }
-
-    async fn clear_active_fire(
-        &self,
-        request: ironclaw_triggers::ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        self.inner.clear_active_fire(request).await
-    }
-
-    async fn find_trigger_run_by_thread_id(
-        &self,
-        tenant_id: TenantId,
-        thread_id: &ironclaw_host_api::ids::ThreadId,
-    ) -> Result<Option<(TriggerRecord, ironclaw_triggers::TriggerRunRecord)>, TriggerError> {
-        self.inner
-            .find_trigger_run_by_thread_id(tenant_id, thread_id)
             .await
     }
 }

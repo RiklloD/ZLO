@@ -655,50 +655,7 @@ fn uninstall_with_runner_and_remover(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// RAII guard pointing `$HOME` at a tempdir and clearing
-    /// `$XDG_CONFIG_HOME` for the guard's lifetime, so `unit_path()`
-    /// resolves under the tempdir instead of a real XDG path that may
-    /// already exist on the host (CI runners have been observed setting
-    /// `XDG_CONFIG_HOME=$HOME/.config`, which `config_home()` correctly
-    /// prefers over `$HOME` — see `unit_path_honors_xdg_config_home_when_set_and_nonempty`
-    /// below). Restores both on drop. Caller must hold `lock_runtime_env()`.
-    struct TempHomeGuard {
-        prior_home: Option<std::ffi::OsString>,
-        prior_xdg: Option<std::ffi::OsString>,
-    }
-
-    impl TempHomeGuard {
-        fn set(tmp: &Path) -> Self {
-            let prior_home = std::env::var_os("HOME");
-            let prior_xdg = std::env::var_os("XDG_CONFIG_HOME");
-            // SAFETY: caller holds `lock_runtime_env()` for this guard's lifetime.
-            unsafe {
-                std::env::set_var("HOME", tmp);
-                std::env::remove_var("XDG_CONFIG_HOME");
-            }
-            Self {
-                prior_home,
-                prior_xdg,
-            }
-        }
-    }
-
-    impl Drop for TempHomeGuard {
-        fn drop(&mut self) {
-            // SAFETY: see `set`.
-            unsafe {
-                match self.prior_home.take() {
-                    Some(v) => std::env::set_var("HOME", v),
-                    None => std::env::remove_var("HOME"),
-                }
-                match self.prior_xdg.take() {
-                    Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
-                    None => std::env::remove_var("XDG_CONFIG_HOME"),
-                }
-            }
-        }
-    }
+    use crate::runtime::test_env::EnvGuard;
 
     #[derive(Default)]
     struct RecordingRunner {
@@ -810,7 +767,7 @@ mod tests {
     }
 
     /// Resolves a `RebornCliContext` from the currently-set `$HOME` (set by
-    /// [`TempHomeGuard::set`]) — used by `install_with_runner` call sites
+    /// [`EnvGuard`]) — used by `install_with_runner` call sites
     /// below, which now need `context` to derive the unit's
     /// WorkingDirectory.
     fn sample_context() -> RebornCliContext {
@@ -832,7 +789,8 @@ mod tests {
     fn a_pre_zlo_unit_is_still_managed_until_install_replaces_it() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         write_legacy_unit(tmp.path());
         let mut runner = RecordingRunner {
             active_state_output: Some("active\n".to_string()),
@@ -857,7 +815,8 @@ mod tests {
     fn install_retires_a_pre_zlo_unit_and_starts_its_replacement() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let legacy = write_legacy_unit(tmp.path());
         let context = sample_context();
         let mut runner = RecordingRunner {
@@ -943,7 +902,8 @@ mod tests {
     fn reinstall_rewrites_legacy_executable_path() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(
@@ -1036,25 +996,10 @@ mod tests {
     #[test]
     fn unit_path_ends_with_expected_suffix() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
-        let prior_home = std::env::var_os("HOME");
-        let prior_xdg = std::env::var_os("XDG_CONFIG_HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored before returning.
-        unsafe {
-            std::env::set_var("HOME", "/home/op");
-            std::env::remove_var("XDG_CONFIG_HOME");
-        }
+        let _home = EnvGuard::set_os("HOME", "/home/op".as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let path = unit_path();
-        // SAFETY: see above.
-        unsafe {
-            match prior_home {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-            match prior_xdg {
-                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
-                None => std::env::remove_var("XDG_CONFIG_HOME"),
-            }
-        }
+
         assert_eq!(
             path.expect("must resolve"),
             PathBuf::from("/home/op/.config/systemd/user/zlo.service")
@@ -1070,25 +1015,10 @@ mod tests {
         // under `$HOME/.config`, which a systemd install with a customized
         // `XDG_CONFIG_HOME` would never look at.
         let _lock = crate::runtime::test_env::lock_runtime_env();
-        let prior_home = std::env::var_os("HOME");
-        let prior_xdg = std::env::var_os("XDG_CONFIG_HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored before returning.
-        unsafe {
-            std::env::set_var("HOME", "/home/op");
-            std::env::set_var("XDG_CONFIG_HOME", "/custom/xdg-config");
-        }
+        let _home = EnvGuard::set_os("HOME", "/home/op".as_ref());
+        let _xdg = EnvGuard::set_os("XDG_CONFIG_HOME", "/custom/xdg-config".as_ref());
         let path = unit_path();
-        // SAFETY: see above.
-        unsafe {
-            match prior_home {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-            match prior_xdg {
-                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
-                None => std::env::remove_var("XDG_CONFIG_HOME"),
-            }
-        }
+
         assert_eq!(
             path.expect("must resolve"),
             PathBuf::from("/custom/xdg-config/systemd/user/zlo.service")
@@ -1100,25 +1030,10 @@ mod tests {
         // An empty `XDG_CONFIG_HOME` must be treated as unset (XDG base
         // directory spec), not as a literal empty-string base path.
         let _lock = crate::runtime::test_env::lock_runtime_env();
-        let prior_home = std::env::var_os("HOME");
-        let prior_xdg = std::env::var_os("XDG_CONFIG_HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored before returning.
-        unsafe {
-            std::env::set_var("HOME", "/home/op");
-            std::env::set_var("XDG_CONFIG_HOME", "");
-        }
+        let _home = EnvGuard::set_os("HOME", "/home/op".as_ref());
+        let _xdg = EnvGuard::set_os("XDG_CONFIG_HOME", "".as_ref());
         let path = unit_path();
-        // SAFETY: see above.
-        unsafe {
-            match prior_home {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-            match prior_xdg {
-                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
-                None => std::env::remove_var("XDG_CONFIG_HOME"),
-            }
-        }
+
         assert_eq!(
             path.expect("must resolve"),
             PathBuf::from("/home/op/.config/systemd/user/zlo.service")
@@ -1129,7 +1044,8 @@ mod tests {
     fn install_propagates_daemon_reload_failure_before_enable() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner {
             fail_args: Some(vec!["--user", "daemon-reload"]),
             ..RecordingRunner::default()
@@ -1151,7 +1067,8 @@ mod tests {
     fn install_propagates_enable_failure() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner {
             fail_nth_args: Some((vec!["--user", "enable", SYSTEMD_UNIT], 1)),
             ..RecordingRunner::default()
@@ -1180,7 +1097,8 @@ mod tests {
     fn uninstall_disables_before_removing_and_reloading() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "unit").expect("write unit");
@@ -1214,7 +1132,8 @@ mod tests {
         // the same rollback path as the other two.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "unit").expect("write unit");
@@ -1245,7 +1164,8 @@ mod tests {
     fn failed_reinstall_restores_previous_unit() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "previous unit").expect("write previous unit");
@@ -1284,7 +1204,8 @@ mod tests {
     fn failed_reinstall_does_not_enable_previously_disabled_unit() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "previous unit").expect("write previous unit");
@@ -1322,7 +1243,8 @@ mod tests {
     fn absent_uninstall_queries_manager_then_no_ops_when_not_found() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner::default();
         let result = uninstall_with_runner(&mut runner);
 
@@ -1334,7 +1256,8 @@ mod tests {
     fn absent_uninstall_disables_loaded_or_enabled_manager_state() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner {
             unit_state_output: Some("LoadState=loaded\nUnitFileState=enabled\n".to_string()),
             ..RecordingRunner::default()
@@ -1362,7 +1285,8 @@ mod tests {
     fn enable_failure_reports_compensating_reload_failure_with_primary_error() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner {
             fail_args: Some(vec!["--user", "enable", SYSTEMD_UNIT]),
             fail_nth_args: Some((vec!["--user", "daemon-reload"], 2)),
@@ -1395,7 +1319,8 @@ mod tests {
         // asserts the primary is preserved as the combined error's source.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner {
             fail_args: Some(vec!["--user", "enable", SYSTEMD_UNIT]),
             fail_nth_args: Some((vec!["--user", "daemon-reload"], 2)),
@@ -1418,7 +1343,8 @@ mod tests {
     fn uninstall_reload_failure_restores_unit_for_recovery() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "previous unit").expect("write unit");
@@ -1463,7 +1389,8 @@ mod tests {
         // red-before-green regression check.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "previous unit").expect("write unit");
@@ -1513,7 +1440,8 @@ mod tests {
     fn stop_propagates_service_manager_failure_when_unit_exists() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(file, "unit").expect("write unit");
@@ -1537,7 +1465,8 @@ mod tests {
         // `systemctl stop`.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner {
             unit_state_output: Some("LoadState=loaded\nUnitFileState=enabled\n".to_string()),
             ..RecordingRunner::default()
@@ -1562,7 +1491,8 @@ mod tests {
         // file AND the manager both show nothing.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner::default();
         let result = status_with_runner(&mut runner);
 
@@ -1627,7 +1557,8 @@ mod tests {
     fn status_propagates_capture_failure() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(file, "unit").expect("write unit");
@@ -1652,7 +1583,8 @@ mod tests {
     fn installed_and_running_reports_both_true_for_an_active_unit() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "unit").expect("write unit");
@@ -1669,7 +1601,8 @@ mod tests {
     fn installed_and_running_reports_installed_not_running_for_an_inactive_unit() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "unit").expect("write unit");
@@ -1686,7 +1619,8 @@ mod tests {
     fn installed_and_running_reports_both_false_when_unit_is_absent() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner::default();
         let result = installed_and_running(&mut runner);
 
@@ -1703,7 +1637,8 @@ mod tests {
     fn restart_running_service_stops_then_starts() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "unit").expect("write unit");
@@ -1729,7 +1664,8 @@ mod tests {
     fn restart_stopped_service_just_starts() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "unit").expect("write unit");
@@ -1754,7 +1690,8 @@ mod tests {
     fn restart_not_installed_errors_with_install_guidance() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner::default();
         let result = restart_with_runner(&mut runner);
 
@@ -1767,7 +1704,8 @@ mod tests {
     fn restart_reports_stopped_when_start_fails_after_successful_stop() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(&file, "unit").expect("write unit");
@@ -1814,7 +1752,8 @@ mod tests {
     fn current_state_reports_not_installed_when_absent_everywhere() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let mut runner = RecordingRunner::default();
         let state = current_state_with_runner(&mut runner).expect("current_state must succeed");
         assert_eq!(state, super::super::ServiceState::NotInstalled);
@@ -1824,7 +1763,8 @@ mod tests {
     fn current_state_reports_stopped_when_installed_but_inactive() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(file, "unit").expect("write unit");
@@ -1841,7 +1781,8 @@ mod tests {
     fn current_state_reports_running_when_active() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = EnvGuard::set_os("HOME", tmp.path().as_ref());
+        let _xdg = EnvGuard::clear("XDG_CONFIG_HOME");
         let file = unit_path().expect("unit path");
         std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
         std::fs::write(file, "unit").expect("write unit");

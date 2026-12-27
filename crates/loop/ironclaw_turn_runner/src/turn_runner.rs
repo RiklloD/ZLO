@@ -133,64 +133,53 @@ mod tests {
     };
 
     #[test]
-    fn sanitized_driver_failure_returns_driver_failed_for_invalid_category() {
-        let failure = sanitized_driver_failure("invalid category with spaces", None)
-            .expect("driver_failed fallback is valid");
+    fn sanitized_driver_failure_cases() {
+        for (case, input, input_2, expected, expected_2) in [
+            (
+                "returns driver failed for invalid category",
+                "invalid category with spaces",
+                None,
+                "driver_failed",
+                None,
+            ),
+            (
+                "carries detail onto failure record",
+                "driver_failed",
+                Some("HTTP 404 model not found"),
+                "driver_failed",
+                Some("HTTP 404 model not found"),
+            ),
+            // §5a.5 (docs/internal/plans/2026-07-03-loop-failure-matrix.md): the planned
+            // driver maps an in-flight `Cancelled` executor error to
+            // `interrupted_unexpectedly`; runner sanitization must preserve that
+            // category instead of overwriting it with the generic `driver_failed`.
+            (
+                "preserves interrupted unexpectedly category",
+                "interrupted_unexpectedly",
+                None,
+                "interrupted_unexpectedly",
+                None,
+            ),
+            (
+                "preserves budget accounting category",
+                BUDGET_ACCOUNTING_FAILED_CATEGORY,
+                Some("resource accounting storage is unavailable"),
+                BUDGET_ACCOUNTING_FAILED_CATEGORY,
+                Some("resource accounting storage is unavailable"),
+            ),
+            (
+                "preserves spend budget exhaustion category",
+                MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,
+                Some("configured model spend budget is exhausted"),
+                MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,
+                Some("configured model spend budget is exhausted"),
+            ),
+        ] {
+            let failure = sanitized_driver_failure(input, input_2).expect(case);
 
-        assert_eq!(failure.category(), "driver_failed");
-        assert_eq!(failure.detail(), None);
-    }
-
-    #[test]
-    fn sanitized_driver_failure_carries_detail_onto_failure_record() {
-        let failure = sanitized_driver_failure("driver_failed", Some("HTTP 404 model not found"))
-            .expect("driver_failed is valid");
-
-        assert_eq!(failure.category(), "driver_failed");
-        assert_eq!(failure.detail(), Some("HTTP 404 model not found"));
-    }
-
-    /// §5a.5 (docs/internal/plans/2026-07-03-loop-failure-matrix.md): the planned
-    /// driver maps an in-flight `Cancelled` executor error to
-    /// `interrupted_unexpectedly`; runner sanitization must preserve that
-    /// category instead of overwriting it with the generic `driver_failed`.
-    #[test]
-    fn sanitized_driver_failure_preserves_interrupted_unexpectedly_category() {
-        let failure = sanitized_driver_failure("interrupted_unexpectedly", None)
-            .expect("interrupted_unexpectedly is a valid category");
-
-        assert_eq!(failure.category(), "interrupted_unexpectedly");
-        assert_eq!(failure.detail(), None);
-    }
-
-    #[test]
-    fn sanitized_driver_failure_preserves_budget_accounting_category() {
-        let failure = sanitized_driver_failure(
-            BUDGET_ACCOUNTING_FAILED_CATEGORY,
-            Some("resource accounting storage is unavailable"),
-        )
-        .expect("budget accounting category is valid");
-
-        assert_eq!(failure.category(), BUDGET_ACCOUNTING_FAILED_CATEGORY);
-        assert_eq!(
-            failure.detail(),
-            Some("resource accounting storage is unavailable")
-        );
-    }
-
-    #[test]
-    fn sanitized_driver_failure_preserves_spend_budget_exhaustion_category() {
-        let failure = sanitized_driver_failure(
-            MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,
-            Some("configured model spend budget is exhausted"),
-        )
-        .expect("spend budget category is valid");
-
-        assert_eq!(failure.category(), MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY);
-        assert_eq!(
-            failure.detail(),
-            Some("configured model spend budget is exhausted")
-        );
+            assert_eq!(failure.category(), expected, "{case}");
+            assert_eq!(failure.detail(), expected_2, "{case}");
+        }
     }
 
     #[test]

@@ -9,14 +9,7 @@ use std::sync::Arc;
 use crate::families::DEFAULT_FAMILY_DIGEST;
 use crate::family::{ComponentIdentity, LoopFamilyId};
 use crate::planner::{AgentLoopPlanner, AgentLoopPlannerInternal};
-use crate::strategies::{
-    ActiveTaskPreservingCompactionStrategy, BudgetStrategy, CapabilityStrategy, CompactionStrategy,
-    ContextStrategy, DefaultBudgetStrategy, DefaultCapabilityStrategy, DefaultContextStrategy,
-    DefaultGateHandlingStrategy, DefaultInputDrainStrategy, DefaultModelStrategy,
-    DefaultRecoveryStrategy, DefaultReplyAdmissionStrategy, DefaultStopConditionStrategy,
-    GateHandlingStrategy, InputDrainStrategy, ModelStrategy, RecoveryStrategy,
-    ReplyAdmissionStrategy, StopConditionStrategy,
-};
+use crate::strategies::{ActiveTaskPreservingCompactionStrategy, BudgetStrategy, CapabilityStrategy, CompactionStrategy, ContextStrategy, DefaultBudgetStrategy, DefaultCapabilityStrategy, DefaultContextStrategy, DefaultGateHandlingStrategy, DefaultInputDrainStrategy, DefaultModelStrategy, DefaultRecoveryStrategy, DefaultReplyAdmissionStrategy, DefaultStopConditionStrategy, GateHandlingStrategy, InputDrainStrategy, ModelStrategy, RecoveryStrategy, ReplyAdmissionStrategy, StopConditionStrategy};
 
 /// The reference planner: a concrete, Builtin-only strategy composition.
 #[derive(Clone)]
@@ -227,31 +220,22 @@ mod test_seams {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::test_run_context;
     use async_trait::async_trait;
-    use ironclaw_host_api::ids::{TenantId, ThreadId};
-    use ironclaw_host_api::turn::{RunProfileId, RunProfileVersion, TurnId, TurnRunId, TurnScope};
-    use ironclaw_loop_contracts::{
-        AgentLoopDriverDescriptor, CancellationPolicy, CapabilitySurfaceProfileId,
-        CheckpointPolicy, CheckpointSchemaId, ConcurrencyClass, ContextProfileId, LoopDriverId,
-        LoopPromptBundleRequest, LoopRunContext, ModelProfileId, PromptContextTokenBudget,
-        PromptMode, RedactedRunProfileProvenance, ResolvedRunProfile, ResourceBudgetPolicy,
-        ResourceBudgetTier, RunClassId, RunProfileFingerprint, RuntimeProfileConstraints,
-        SchedulingClass, SteeringPolicy,
-    };
+    use ironclaw_loop_contracts::{LoopPromptBundleRequest, PromptContextTokenBudget, PromptMode};
 
     use crate::family::{ComponentDigest, LoopFamilyId};
-    use crate::state::{
-        CompactionPromptSnapshot, IndexedMessageKind, LoopExecutionState, MessageIndexEntry,
-    };
-    use crate::strategies::{
-        ActiveTaskPreservingCompactionStrategy, CapabilityFilter, CompactionDecision, ContextPlan,
-        ContextStrategy, DefaultCompactionStrategy,
-    };
+    use crate::state::{CompactionPromptSnapshot, IndexedMessageKind, LoopExecutionState, MessageIndexEntry};
+    use crate::strategies::{ActiveTaskPreservingCompactionStrategy, CapabilityFilter, CompactionDecision, ContextPlan, ContextStrategy, DefaultCompactionStrategy};
 
     use super::*;
 
     fn assert_send_sync<T: Send + Sync>() {}
     fn assert_clone<T: Clone>() {}
+
+fn message_index_entry(sequence: u64, kind: IndexedMessageKind) -> MessageIndexEntry {
+    MessageIndexEntry { sequence, kind, estimated_tokens: 10 }
+}
 
     #[test]
     fn default_planner_is_send_sync_and_clone() {
@@ -302,7 +286,7 @@ mod tests {
         assert_eq!(planner.id(), &id);
         assert_eq!(planner.version(), &version);
 
-        let state = LoopExecutionState::initial_for_run(&test_run_context());
+        let state = LoopExecutionState::initial_for_run(&test_run_context("default-planner"));
         let request = planner.context().plan_context_request(&state).await;
         assert_eq!(request.request.max_messages, Some(7));
     }
@@ -310,7 +294,7 @@ mod tests {
     #[tokio::test]
     async fn crate_private_internal_accessors_are_wired() {
         let planner = DefaultPlanner::compose_default();
-        let state = LoopExecutionState::initial_for_run(&test_run_context());
+        let state = LoopExecutionState::initial_for_run(&test_run_context("default-planner"));
 
         assert_eq!(
             planner.budget().iteration_limit(&state),
@@ -329,50 +313,18 @@ mod tests {
                 deadline_ms: 7,
             }),
         ));
-        let context = test_run_context();
+        let context = test_run_context("default-planner");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state.force_compact_on_next_iteration = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 4,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 5,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 6,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 7,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 8,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::User),
+            message_index_entry(2, IndexedMessageKind::Assistant),
+            message_index_entry(3, IndexedMessageKind::User),
+            message_index_entry(4, IndexedMessageKind::Assistant),
+            message_index_entry(5, IndexedMessageKind::User),
+            message_index_entry(6, IndexedMessageKind::Assistant),
+            message_index_entry(7, IndexedMessageKind::User),
+            message_index_entry(8, IndexedMessageKind::Assistant),
         ]);
 
         assert_eq!(
@@ -389,80 +341,4 @@ mod tests {
         );
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn test_run_context() -> LoopRunContext {
-        let scope = TurnScope::new(
-            TenantId::new("tenant-default-planner").expect("valid"),
-            None,
-            None,
-            ThreadId::new("thread-default-planner").expect("valid"),
-        );
-        let descriptor = AgentLoopDriverDescriptor {
-            id: LoopDriverId::new("default_planner_test_driver").expect("valid"),
-            version: RunProfileVersion::new(1),
-            checkpoint_schema_id: Some(
-                CheckpointSchemaId::new("default_planner_test_checkpoint").expect("valid"),
-            ),
-            checkpoint_schema_version: Some(RunProfileVersion::new(1)),
-        };
-        let resolved_run_profile = ResolvedRunProfile {
-            run_class_id: RunClassId::new("default_planner_test_class").expect("valid"),
-            profile_id: RunProfileId::default_profile(),
-            profile_version: RunProfileVersion::new(1),
-            loop_driver: descriptor.clone(),
-            checkpoint_schema_id: descriptor
-                .checkpoint_schema_id
-                .clone()
-                .expect("descriptor checkpoint id"),
-            checkpoint_schema_version: descriptor
-                .checkpoint_schema_version
-                .expect("descriptor checkpoint version"),
-            model_profile_id: ModelProfileId::new("default_planner_test_model").expect("valid"),
-            capability_surface_profile_id: CapabilitySurfaceProfileId::new(
-                "default_planner_test_capabilities",
-            )
-            .expect("valid"),
-            context_profile_id: ContextProfileId::new("default_planner_test_context")
-                .expect("valid"),
-            steering_policy: SteeringPolicy {
-                allow_steering: false,
-                allow_interrupt: true,
-                allow_driver_specific_nudges: false,
-            },
-            cancellation_policy: CancellationPolicy {
-                allow_cancel: true,
-                require_checkpoint_before_cancel: false,
-            },
-            checkpoint_policy: CheckpointPolicy {
-                require_before_model: false,
-                require_before_side_effect: false,
-                require_before_block: true,
-                max_checkpoint_bytes: 64 * 1024,
-                require_final_checkpoint: false,
-                allow_no_reply_completion: false,
-                before_model_checkpoint_interval: 1,
-            },
-            resource_budget_policy: ResourceBudgetPolicy {
-                tier: ResourceBudgetTier::new("default_planner_test_tier").expect("valid"),
-                max_model_calls: 32,
-                max_capability_invocations: 64,
-                max_wall_clock_seconds: None,
-            },
-            personal_context_policy: ironclaw_loop_contracts::PersonalContextPolicy::Excluded,
-            runtime_constraints: RuntimeProfileConstraints {
-                allow_raw_runtime_backend_selection: false,
-                allow_broad_capability_surface: false,
-            },
-            runner_pool_id: None,
-            scheduling_class: SchedulingClass::new("interactive").expect("valid"),
-            concurrency_class: ConcurrencyClass::new("thread_serial").expect("valid"),
-            resolution_fingerprint: RunProfileFingerprint::new("default-planner-test-fingerprint")
-                .expect("valid"),
-            provenance: RedactedRunProfileProvenance {
-                sources: vec![],
-                effective_privileges: vec![],
-            },
-        };
-        LoopRunContext::new(scope, TurnId::new(), TurnRunId::new(), resolved_run_profile)
-    }
 }

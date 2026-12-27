@@ -91,10 +91,10 @@ mod tests {
     use ironclaw_orchestrator::runtime::TurnEventSink;
     use ironclaw_product_contracts::inbox::{INBOX_VIEW, InboxListResponse, InboxState};
     use ironclaw_product_contracts::session_import::{SessionImportProjects, SessionImportStatus};
+    use ironclaw_product_contracts::surface::ProductSurface as _;
     use ironclaw_product_contracts::surface::{
-        ProductSurface, ProductSurfaceError, ProductSurfaceInvokeRequest,
-        ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-        ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+        ProductSurfaceError, ProductSurfaceInvokeRequest, ProductSurfaceQueryPage,
+        ProductSurfaceQueryRequest,
     };
     use serde_json::json;
 
@@ -105,14 +105,7 @@ mod tests {
     struct Empty;
 
     #[async_trait]
-    impl ProductSurface for Empty {
-        async fn invoke(
-            &self,
-            _: ProductSurfaceCaller,
-            _: ProductSurfaceInvokeRequest,
-        ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-            Err(ProductSurfaceError::not_found())
-        }
+    impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Empty {
         async fn query(
             &self,
             _: ProductSurfaceCaller,
@@ -126,13 +119,6 @@ mod tests {
                 items: vec![item],
                 next_cursor: None,
             })
-        }
-        async fn stream_events(
-            &self,
-            _: ProductSurfaceCaller,
-            _: ProductSurfaceStreamRequest,
-        ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-            Err(ProductSurfaceError::not_found())
         }
     }
 

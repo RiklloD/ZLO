@@ -10,9 +10,8 @@ use ironclaw_product_contracts::inbox::{
     INBOX_MUTATE_COMMAND_ID, INBOX_VIEW, InboxAction, InboxListResponse, InboxState,
 };
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse,
-    ProductSurfaceQueryPage, ProductSurfaceQueryRequest, ProductSurfaceStreamRequest,
-    ProductSurfaceStreamResponse,
+    ProductSurface, ProductSurfaceInvokeRequest, ProductSurfaceQueryPage,
+    ProductSurfaceQueryRequest,
 };
 use serde_json::{Value, json};
 
@@ -30,15 +29,7 @@ struct Sessions {
 }
 
 #[async_trait]
-impl ProductSurface for Sessions {
-    async fn invoke(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceInvokeRequest,
-    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Sessions {
     async fn query(
         &self,
         _caller: ProductSurfaceCaller,
@@ -60,14 +51,6 @@ impl ProductSurface for Sessions {
             }]})],
             next_cursor: None,
         })
-    }
-
-    async fn stream_events(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

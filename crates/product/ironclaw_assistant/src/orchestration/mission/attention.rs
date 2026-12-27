@@ -77,6 +77,16 @@ fn blank(kind: AttentionKind) -> AttentionItem {
     }
 }
 
+/// A plain choice: nothing to explain, nothing recommended.
+fn choice(id: &str, label: &str) -> AttentionChoice {
+    AttentionChoice {
+        id: id.into(),
+        label: label.into(),
+        description: None,
+        recommended: false,
+    }
+}
+
 /// `item` (which says who asks) with what `form` asks. One question, answered
 /// with one pick or in words, can be answered without its whole form.
 fn question_item(form: QuestionForm, item: AttentionItem) -> Option<AttentionItem> {
@@ -210,7 +220,6 @@ pub(super) async fn collect_attention(
                             let ask = approval_ask(gate_sources, caller, &row.thread_id, &ap).await;
                             let mark = marks.get(&key);
                             items.push(AttentionItem {
-                                kind: AttentionKind::Approval,
                                 source_ref,
                                 thread_id: tid.to_string(),
                                 root_thread_id: root_id.clone(),
@@ -220,37 +229,19 @@ pub(super) async fn collect_attention(
                                 subagent_title: subagent_title.clone(),
                                 tool_name,
                                 question: ask.as_ref().map_or(ap.summary, ask_in_brief),
-                                why: None,
                                 // Approvals NEVER preselect a choice (ARCHITECTURE.md §9.3).
                                 choices: vec![
-                                    AttentionChoice {
-                                        id: "approve_once".into(),
-                                        label: "Approve".into(),
-                                        description: None,
-                                        recommended: false,
-                                    },
-                                    AttentionChoice {
-                                        id: "always_allow".into(),
-                                        label: "Always allow".into(),
-                                        description: None,
-                                        recommended: false,
-                                    },
-                                    AttentionChoice {
-                                        id: "deny".into(),
-                                        label: "Decline".into(),
-                                        description: None,
-                                        recommended: false,
-                                    },
+                                    choice("approve_once", "Approve"),
+                                    choice("always_allow", "Always allow"),
+                                    choice("deny", "Decline"),
                                 ],
-                                nova_suggestion: None,
                                 raised_at: row.since,
                                 blocks,
                                 seen_at: mark.and_then(|m| m.seen_at),
                                 nudged_at: mark.and_then(|m| m.nudged_at),
                                 run_id: Some(ap.run_id.to_string()),
-                                question_field_id: None,
-                                question_open: false,
                                 approval: ask,
+                                ..blank(AttentionKind::Approval)
                             });
                         }
                     }
@@ -264,7 +255,6 @@ pub(super) async fn collect_attention(
                     if seen_keys.insert(key.clone()) {
                         let mark = marks.get(&key);
                         items.push(AttentionItem {
-                            kind: AttentionKind::Approval,
                             source_ref,
                             thread_id: tid.to_string(),
                             root_thread_id: root_id,
@@ -272,32 +262,17 @@ pub(super) async fn collect_attention(
                             project_title,
                             task_title,
                             subagent_title,
-                            tool_name: None,
                             question: "It waits for your approval".into(),
-                            why: None,
                             choices: vec![
-                                AttentionChoice {
-                                    id: "approve_once".into(),
-                                    label: "Approve".into(),
-                                    description: None,
-                                    recommended: false,
-                                },
-                                AttentionChoice {
-                                    id: "deny".into(),
-                                    label: "Decline".into(),
-                                    description: None,
-                                    recommended: false,
-                                },
+                                choice("approve_once", "Approve"),
+                                choice("deny", "Decline"),
                             ],
-                            nova_suggestion: None,
                             raised_at: row.since,
                             blocks,
                             seen_at: mark.and_then(|m| m.seen_at),
                             nudged_at: mark.and_then(|m| m.nudged_at),
                             run_id: row.run_id.clone(),
-                            question_field_id: None,
-                            question_open: false,
-                            approval: None,
+                            ..blank(AttentionKind::Approval)
                         });
                     }
                 }
@@ -322,7 +297,6 @@ pub(super) async fn collect_attention(
                             }
                             let mark = marks.get(&key);
                             items.push(AttentionItem {
-                                kind: AttentionKind::SignIn,
                                 source_ref,
                                 thread_id: tid.to_string(),
                                 root_thread_id: root_id.clone(),
@@ -332,30 +306,16 @@ pub(super) async fn collect_attention(
                                 subagent_title: subagent_title.clone(),
                                 tool_name: Some(auth.provider.as_str().to_string()),
                                 question: format!("Sign in to {}", capital(auth.provider.as_str())),
-                                why: None,
                                 choices: vec![
-                                    AttentionChoice {
-                                        id: "open_sign_in".into(),
-                                        label: "Sign in".into(),
-                                        description: None,
-                                        recommended: false,
-                                    },
-                                    AttentionChoice {
-                                        id: "deny".into(),
-                                        label: "Decline".into(),
-                                        description: None,
-                                        recommended: false,
-                                    },
+                                    choice("open_sign_in", "Sign in"),
+                                    choice("deny", "Decline"),
                                 ],
-                                nova_suggestion: None,
                                 raised_at: row.since,
                                 blocks,
                                 seen_at: mark.and_then(|m| m.seen_at),
                                 nudged_at: mark.and_then(|m| m.nudged_at),
                                 run_id: Some(auth.run_id.to_string()),
-                                question_field_id: None,
-                                question_open: false,
-                                approval: None,
+                                ..blank(AttentionKind::SignIn)
                             });
                         }
                     }
@@ -489,7 +449,6 @@ pub(super) async fn collect_attention(
         }
         let ask = ApprovalAsk::of_tool(&ap.tool_name, ap.body);
         items.push(AttentionItem {
-            kind: AttentionKind::CliApproval,
             source_ref: ap.gate_ref,
             thread_id: tid.to_string(),
             root_thread_id: root_id.clone(),
@@ -499,30 +458,14 @@ pub(super) async fn collect_attention(
             subagent_title,
             tool_name: Some(ap.tool_name),
             question: ask_in_brief(&ask),
-            why: None,
-            choices: vec![
-                AttentionChoice {
-                    id: "allow".into(),
-                    label: "Approve".into(),
-                    description: None,
-                    recommended: false,
-                },
-                AttentionChoice {
-                    id: "deny".into(),
-                    label: "Decline".into(),
-                    description: None,
-                    recommended: false,
-                },
-            ],
-            nova_suggestion: None,
+            choices: vec![choice("allow", "Approve"), choice("deny", "Decline")],
             raised_at: ap.requested_at,
             blocks: blocks_for(tid, &root_id),
             seen_at: mark.and_then(|m| m.seen_at),
             nudged_at: mark.and_then(|m| m.nudged_at),
             run_id: Some(ap.run_id),
-            question_field_id: None,
-            question_open: false,
             approval: Some(ask),
+            ..blank(AttentionKind::CliApproval)
         });
     }
 
@@ -567,18 +510,8 @@ pub(super) async fn collect_attention(
             question,
             why,
             choices: vec![
-                AttentionChoice {
-                    id: "open_sheet".into(),
-                    label: "Open request".into(),
-                    description: None,
-                    recommended: false,
-                },
-                AttentionChoice {
-                    id: "decline".into(),
-                    label: "Decline".into(),
-                    description: None,
-                    recommended: false,
-                },
+                choice("open_sheet", "Open request"),
+                choice("decline", "Decline"),
             ],
             nova_suggestion: None,
             raised_at: req.created_at,
@@ -619,7 +552,6 @@ pub(super) async fn collect_attention(
             _ => format!("Goal check failed: `{}`", check.command),
         };
         items.push(AttentionItem {
-            kind: AttentionKind::CheckFailed,
             source_ref,
             thread_id: tid.clone(),
             root_thread_id: root_id.clone(),
@@ -641,22 +573,13 @@ pub(super) async fn collect_attention(
                     description: None,
                     recommended: check.status != GoalCheckStatus::AwaitingApproval,
                 },
-                AttentionChoice {
-                    id: "open_sheet".into(),
-                    label: "Inspect".into(),
-                    description: None,
-                    recommended: false,
-                },
+                choice("open_sheet", "Inspect"),
             ],
-            nova_suggestion: None,
             raised_at: check.ran_at.unwrap_or(goal.updated_at),
             blocks: blocks_for(tid, &root_id),
             seen_at: mark.and_then(|m| m.seen_at),
             nudged_at: mark.and_then(|m| m.nudged_at),
-            run_id: None,
-            question_field_id: None,
-            question_open: false,
-            approval: None,
+            ..blank(AttentionKind::CheckFailed)
         });
     }
 
@@ -688,7 +611,6 @@ pub(super) async fn collect_attention(
         let is_interrupted = status == Some(InboxStatus::Interrupted);
         let why = outcomes.get(tid).map(super::super::outcomes::in_words);
         items.push(AttentionItem {
-            kind: AttentionKind::Broken,
             source_ref,
             thread_id: tid.to_string(),
             root_thread_id: root_id.clone(),
@@ -696,7 +618,6 @@ pub(super) async fn collect_attention(
             project_title,
             task_title,
             subagent_title,
-            tool_name: None,
             question: if is_interrupted {
                 "A restart cut it off".into()
             } else {
@@ -710,14 +631,8 @@ pub(super) async fn collect_attention(
                     description: None,
                     recommended: true,
                 },
-                AttentionChoice {
-                    id: "open_sheet".into(),
-                    label: "Inspect".into(),
-                    description: None,
-                    recommended: false,
-                },
+                choice("open_sheet", "Inspect"),
             ],
-            nova_suggestion: None,
             raised_at: thread
                 .facts
                 .last_ended_at
@@ -725,10 +640,7 @@ pub(super) async fn collect_attention(
             blocks: blocks_for(tid, &root_id),
             seen_at: mark.and_then(|m| m.seen_at),
             nudged_at: mark.and_then(|m| m.nudged_at),
-            run_id: None,
-            question_field_id: None,
-            question_open: false,
-            approval: None,
+            ..blank(AttentionKind::Broken)
         });
     }
 

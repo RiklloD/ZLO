@@ -7,30 +7,24 @@ use std::sync::{
 
 use async_trait::async_trait;
 use ironclaw_host_api::turn::{
-    LoopMessageRef, ProductTurnContext, RunProfileId, RunProfileVersion, TurnCheckpointId, TurnId,
-    TurnOriginKind, TurnOwner, TurnRunId, TurnScope,
+    LoopMessageRef, ProductTurnContext, TurnCheckpointId, TurnOriginKind, TurnOwner,
 };
 use ironclaw_host_api::{
-    ids::{CapabilityId, ProviderToolName, TenantId, ThreadId, UserId},
+    ids::{CapabilityId, ProviderToolName, UserId},
     runtime::RuntimeKind,
 };
 use ironclaw_loop_contracts::{
-    AgentLoopDriverDescriptor, AgentLoopHostError, AgentLoopHostErrorKind,
-    AppendCapabilityResultRef, AssistantReply, CancellationPolicy, CapabilityCallCandidate,
-    CapabilityDescriptorView, CapabilityInputRef, CapabilitySurfaceProfileId,
-    CapabilitySurfaceVersion, CheckpointPolicy, CheckpointSchemaId, ConcurrencyClass,
-    ContextProfileId, FinalizeAssistantMessage, LoopCancelReasonKind, LoopCancellationPort,
+    AgentLoopHostError, AgentLoopHostErrorKind, AppendCapabilityResultRef, AssistantReply,
+    CapabilityCallCandidate, CapabilityDescriptorView, CapabilityInputRef,
+    CapabilitySurfaceVersion, FinalizeAssistantMessage, LoopCancelReasonKind, LoopCancellationPort,
     LoopCancellationSignal, LoopCheckpointKind, LoopCheckpointRequest, LoopCheckpointStateRef,
     LoopCompactionError, LoopCompactionOutcome, LoopCompactionRequest, LoopContextBundle,
-    LoopContextRequest, LoopDriverId, LoopFailureKind, LoopInputAck, LoopInputAckToken,
-    LoopInputBatch, LoopInputCursor, LoopInputCursorToken, LoopModelMessage, LoopModelRequest,
-    LoopModelResponse, LoopPromptBundle, LoopPromptBundleRef, LoopPromptBundleRequest, LoopRequest,
-    LoopRequestBatch, LoopRunContext, ModelProfileId, ModelStreamChunk, ParentLoopOutput,
-    PromptMode, ProviderToolCall, ProviderToolCallReplay, RedactedRunProfileProvenance,
-    RegisterProviderToolCallRequest, ResolvedRunProfile, ResourceBudgetPolicy, ResourceBudgetTier,
-    RunClassId, RunProfileFingerprint, RuntimeProfileConstraints, SchedulingClass,
-    StageCheckpointPayloadRequest, SteeringPolicy, VisibleCapabilityRequest,
-    VisibleCapabilitySurface,
+    LoopContextRequest, LoopFailureKind, LoopInputAck, LoopInputAckToken, LoopInputBatch,
+    LoopInputCursor, LoopInputCursorToken, LoopModelMessage, LoopModelRequest, LoopModelResponse,
+    LoopPromptBundle, LoopPromptBundleRef, LoopPromptBundleRequest, LoopRequest, LoopRequestBatch,
+    LoopRunContext, ModelProfileId, ModelStreamChunk, ParentLoopOutput, PromptMode,
+    ProviderToolCall, ProviderToolCallReplay, RegisterProviderToolCallRequest,
+    StageCheckpointPayloadRequest, VisibleCapabilityRequest, VisibleCapabilitySurface,
 };
 
 use crate::{
@@ -1738,78 +1732,5 @@ pub(super) fn final_staged_state_for_kind(
 }
 
 pub(super) fn test_run_context() -> LoopRunContext {
-    let scope = TurnScope::new(
-        TenantId::new("tenant-executor").expect("valid"),
-        None,
-        None,
-        ThreadId::new("thread-executor").expect("valid"),
-    );
-    let descriptor = AgentLoopDriverDescriptor {
-        id: LoopDriverId::new("executor_test_driver").expect("valid"),
-        version: RunProfileVersion::new(1),
-        checkpoint_schema_id: Some(
-            CheckpointSchemaId::new("executor_test_checkpoint").expect("valid"),
-        ),
-        checkpoint_schema_version: Some(RunProfileVersion::new(1)),
-    };
-    let resolved_run_profile = ResolvedRunProfile {
-        run_class_id: RunClassId::new("executor_test_class").expect("valid"),
-        profile_id: RunProfileId::default_profile(),
-        profile_version: RunProfileVersion::new(1),
-        loop_driver: descriptor.clone(),
-        checkpoint_schema_id: descriptor
-            .checkpoint_schema_id
-            .clone()
-            .expect("descriptor checkpoint id"),
-        checkpoint_schema_version: descriptor
-            .checkpoint_schema_version
-            .expect("descriptor checkpoint version"),
-        model_profile_id: ModelProfileId::new("executor_test_model").expect("valid"),
-        capability_surface_profile_id: CapabilitySurfaceProfileId::new(
-            "executor_test_capabilities",
-        )
-        .expect("valid"),
-        context_profile_id: ContextProfileId::new("executor_test_context").expect("valid"),
-        steering_policy: SteeringPolicy {
-            allow_steering: false,
-            allow_interrupt: true,
-            // Off by default; tests that exercise the nudge flip it in-place via
-            // `MockHost::with_driver_nudges_enabled`.
-            allow_driver_specific_nudges: false,
-        },
-        cancellation_policy: CancellationPolicy {
-            allow_cancel: true,
-            require_checkpoint_before_cancel: false,
-        },
-        checkpoint_policy: CheckpointPolicy {
-            require_before_model: false,
-            require_before_side_effect: false,
-            require_before_block: true,
-            max_checkpoint_bytes: 64 * 1024,
-            require_final_checkpoint: false,
-            allow_no_reply_completion: false,
-            before_model_checkpoint_interval: 1,
-        },
-        resource_budget_policy: ResourceBudgetPolicy {
-            tier: ResourceBudgetTier::new("executor_test_tier").expect("valid"),
-            max_model_calls: 32,
-            max_capability_invocations: 64,
-            max_wall_clock_seconds: None,
-        },
-        personal_context_policy: ironclaw_loop_contracts::PersonalContextPolicy::Excluded,
-        runtime_constraints: RuntimeProfileConstraints {
-            allow_raw_runtime_backend_selection: false,
-            allow_broad_capability_surface: false,
-        },
-        runner_pool_id: None,
-        scheduling_class: SchedulingClass::new("interactive").expect("valid"),
-        concurrency_class: ConcurrencyClass::new("thread_serial").expect("valid"),
-        resolution_fingerprint: RunProfileFingerprint::new("executor-test-fingerprint")
-            .expect("valid"),
-        provenance: RedactedRunProfileProvenance {
-            sources: vec![],
-            effective_privileges: vec![],
-        },
-    };
-    LoopRunContext::new(scope, TurnId::new(), TurnRunId::new(), resolved_run_profile)
+    crate::test_support::test_run_context("executor")
 }

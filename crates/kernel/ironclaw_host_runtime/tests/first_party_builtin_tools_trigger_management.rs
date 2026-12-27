@@ -879,52 +879,29 @@ async fn builtin_trigger_remove_rejects_invalid_trigger_id() {
 
 #[tokio::test]
 async fn builtin_trigger_list_rejects_non_integer_limit() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_LIST_CAPABILITY_ID]);
+    for (case, input) in [
+        ("plain", json!({ "limit": "many" })),
+        ("run", json!({ "run_limit": "many" })),
+    ] {
+        let repository = Arc::new(InMemoryTriggerRepository::default());
+        let runtime = runtime_with_trigger_repository(repository.clone());
+        let context = execution_context([TRIGGER_LIST_CAPABILITY_ID]);
 
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_LIST_CAPABILITY_ID,
-        json!({ "limit": "many" }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
+        let error =
+            invoke_with_context(&runtime, TRIGGER_LIST_CAPABILITY_ID, input, context.clone())
+                .await
+                .unwrap_err();
 
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn builtin_trigger_list_rejects_non_integer_run_limit() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_LIST_CAPABILITY_ID]);
-
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_LIST_CAPABILITY_ID,
-        json!({ "run_limit": "many" }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+        assert_eq!(error, FailureKind::InputEncode, "{case}");
+        assert!(
+            repository
+                .list_triggers(context.resource_scope.tenant_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]

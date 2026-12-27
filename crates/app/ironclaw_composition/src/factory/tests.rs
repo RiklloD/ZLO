@@ -56,6 +56,22 @@ use crate::{
 };
 use ironclaw_extension_contracts::state::InstallationState;
 
+fn effective_runtime_policy(
+    process_backend: ironclaw_host_api::runtime_policy::ProcessBackendKind,
+) -> ironclaw_host_api::runtime_policy::EffectiveRuntimePolicy {
+    ironclaw_host_api::runtime_policy::EffectiveRuntimePolicy {
+        process_backend,
+        deployment: ironclaw_host_api::runtime_policy::DeploymentMode::HostedMultiTenant,
+        requested_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
+        resolved_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
+        filesystem_backend: FilesystemBackendKind::TenantWorkspace,
+        network_mode: ironclaw_host_api::runtime_policy::NetworkMode::Brokered,
+        secret_mode: SecretMode::TenantBroker,
+        approval_policy: ironclaw_host_api::runtime_policy::ApprovalPolicy::AskAlways,
+        audit_mode: ironclaw_host_api::runtime_policy::AuditMode::Standard,
+    }
+}
+
 #[test]
 fn libsql_build_resource_governor_guard_requires_singleton_authority() {
     assert!(ensure_libsql_resource_governor_authority_for_build(true).is_ok());
@@ -97,17 +113,7 @@ async fn production_backend_projects_user_sandbox_shell_constraints() {
         .with_production_trust_policy(Arc::new(
             builtin_first_party_trust_policy().expect("builtin trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: ironclaw_host_api::runtime_policy::DeploymentMode::HostedMultiTenant,
-            requested_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            resolved_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            filesystem_backend: FilesystemBackendKind::TenantWorkspace,
-            process_backend: ProcessBackendKind::UserSandbox,
-            network_mode: ironclaw_host_api::runtime_policy::NetworkMode::Brokered,
-            secret_mode: SecretMode::TenantBroker,
-            approval_policy: ironclaw_host_api::runtime_policy::ApprovalPolicy::AskAlways,
-            audit_mode: ironclaw_host_api::runtime_policy::AuditMode::Standard,
-        })
+        .with_runtime_policy(effective_runtime_policy(ProcessBackendKind::UserSandbox))
         .with_runtime_process_binding(railway_binding),
     )
     .await
@@ -193,17 +199,7 @@ async fn production_libsql_event_log_uses_the_composition_runtime_writer_lane() 
         .with_production_trust_policy(Arc::new(
             builtin_first_party_trust_policy().expect("builtin trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: ironclaw_host_api::runtime_policy::DeploymentMode::HostedMultiTenant,
-            requested_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            resolved_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            filesystem_backend: FilesystemBackendKind::TenantWorkspace,
-            process_backend: ProcessBackendKind::None,
-            network_mode: ironclaw_host_api::runtime_policy::NetworkMode::Brokered,
-            secret_mode: SecretMode::TenantBroker,
-            approval_policy: ironclaw_host_api::runtime_policy::ApprovalPolicy::AskAlways,
-            audit_mode: ironclaw_host_api::runtime_policy::AuditMode::Standard,
-        }),
+        .with_runtime_policy(effective_runtime_policy(ProcessBackendKind::None)),
     )
     .await
     .expect("build production libsql services");
@@ -1962,17 +1958,7 @@ async fn production_libsql_turn_state_uses_configured_runtime_identity() {
         .with_production_trust_policy(Arc::new(
             builtin_first_party_trust_policy().expect("builtin trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: ironclaw_host_api::runtime_policy::DeploymentMode::HostedMultiTenant,
-            requested_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            resolved_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            filesystem_backend: FilesystemBackendKind::TenantWorkspace,
-            process_backend: ProcessBackendKind::None,
-            network_mode: ironclaw_host_api::runtime_policy::NetworkMode::Brokered,
-            secret_mode: SecretMode::TenantBroker,
-            approval_policy: ironclaw_host_api::runtime_policy::ApprovalPolicy::AskAlways,
-            audit_mode: ironclaw_host_api::runtime_policy::AuditMode::Standard,
-        }),
+        .with_runtime_policy(effective_runtime_policy(ProcessBackendKind::None)),
     )
     .await
     .expect("production libsql services build");
@@ -2058,17 +2044,7 @@ async fn production_libsql_turn_state_uses_default_runtime_identity_when_unconfi
         .with_production_trust_policy(Arc::new(
             builtin_first_party_trust_policy().expect("builtin trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: ironclaw_host_api::runtime_policy::DeploymentMode::HostedMultiTenant,
-            requested_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            resolved_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            filesystem_backend: FilesystemBackendKind::TenantWorkspace,
-            process_backend: ProcessBackendKind::None,
-            network_mode: ironclaw_host_api::runtime_policy::NetworkMode::Brokered,
-            secret_mode: SecretMode::TenantBroker,
-            approval_policy: ironclaw_host_api::runtime_policy::ApprovalPolicy::AskAlways,
-            audit_mode: ironclaw_host_api::runtime_policy::AuditMode::Standard,
-        }),
+        .with_runtime_policy(effective_runtime_policy(ProcessBackendKind::None)),
     )
     .await
     .expect("production libsql services build");
@@ -2175,17 +2151,7 @@ async fn production_libsql_builder_rejects_invalid_owner_id_at_composition_bound
         .with_production_trust_policy(Arc::new(
             builtin_first_party_trust_policy().expect("builtin trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: ironclaw_host_api::runtime_policy::DeploymentMode::HostedMultiTenant,
-            requested_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            resolved_profile: ironclaw_host_api::runtime_policy::RuntimeProfile::HostedSafe,
-            filesystem_backend: FilesystemBackendKind::TenantWorkspace,
-            process_backend: ProcessBackendKind::None,
-            network_mode: ironclaw_host_api::runtime_policy::NetworkMode::Brokered,
-            secret_mode: SecretMode::TenantBroker,
-            approval_policy: ironclaw_host_api::runtime_policy::ApprovalPolicy::AskAlways,
-            audit_mode: ironclaw_host_api::runtime_policy::AuditMode::Standard,
-        }),
+        .with_runtime_policy(effective_runtime_policy(ProcessBackendKind::None)),
     )
     .await;
 

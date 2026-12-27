@@ -11,8 +11,9 @@
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::{Arc, Mutex};
 
+use crate::support::shared::read_body_string;
 use async_trait::async_trait;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use ironclaw_assistant::rejecting_product_surface_error;
 use ironclaw_auth::{
@@ -213,13 +214,6 @@ async fn seed_configured_account(
         CredentialAccountStatus::Configured,
     )
     .await
-}
-
-async fn read_body_string(response: axum::response::Response) -> String {
-    let bytes = to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .expect("body bytes");
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 async fn post_authenticated(
@@ -607,18 +601,46 @@ async fn lifecycle_cleanup_redacts_report_and_reaches_service() {
 }
 
 #[tokio::test]
-async fn lifecycle_cleanup_rejects_invalid_extension_id() {
-    let fixture = build_fixture();
+async fn lifecycle_cleanup_rejects_invalid_extension_id_cases() {
+    for (case, input, input_2) in [
+        (
+            "lifecycle cleanup rejects invalid extension",
+            "/api/reborn/product-auth/lifecycle/cleanup",
+            json!({ "extension_id": "", "action": "deactivate" }),
+        ),
+        // Omitting invocation_id would cause a fresh scope to be minted, silently
+        // returning an empty page instead of scoped results.
+        (
+            "accounts list requires invocation",
+            "/api/reborn/product-auth/accounts/list",
+            json!({ "provider": "github" /* invocation_id absent */ }),
+        ),
+        (
+            "accounts select rejects malformed account",
+            "/api/reborn/product-auth/accounts/select",
+            json!({
+                "provider": "github",
+                "account_id": "not-a-uuid",
+                "invocation_id": InvocationId::new().to_string()
+            }),
+        ),
+        (
+            "accounts refresh rejects malformed account",
+            "/api/reborn/product-auth/accounts/refresh",
+            json!({
+                "provider": "github",
+                "account_id": "not-a-uuid",
+                "invocation_id": InvocationId::new().to_string()
+            }),
+        ),
+    ] {
+        let fixture = build_fixture();
 
-    let response = post_authenticated(
-        &fixture.app,
-        "/api/reborn/product-auth/lifecycle/cleanup",
-        json!({ "extension_id": "", "action": "deactivate" }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = read_body_string(response).await;
-    assert!(body.contains("\"code\":\"invalid_request\""));
+        let response = post_authenticated(&fixture.app, input, input_2).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        let body = read_body_string(response).await;
+        assert!(body.contains("\"code\":\"invalid_request\""), "{case}");
+    }
 }
 
 #[tokio::test]
@@ -719,23 +741,6 @@ async fn manual_token_secret_submit_requires_invocation_id() {
 }
 
 #[tokio::test]
-async fn accounts_list_requires_invocation_id() {
-    // Omitting invocation_id would cause a fresh scope to be minted, silently
-    // returning an empty page instead of scoped results.
-    let fixture = build_fixture();
-
-    let response = post_authenticated(
-        &fixture.app,
-        "/api/reborn/product-auth/accounts/list",
-        json!({ "provider": "github" /* invocation_id absent */ }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = read_body_string(response).await;
-    assert!(body.contains("\"code\":\"invalid_request\""));
-}
-
-#[tokio::test]
 async fn new_routes_reject_malformed_invocation_id() {
     // All new routes that accept invocation_id must return 400 on a non-UUID
     // value so audit tooling can confirm the validation path is live.
@@ -795,25 +800,6 @@ async fn new_routes_reject_malformed_invocation_id() {
             "{path} must return invalid_request for malformed invocation_id: {body_str}"
         );
     }
-}
-
-#[tokio::test]
-async fn accounts_select_rejects_malformed_account_id() {
-    let fixture = build_fixture();
-
-    let response = post_authenticated(
-        &fixture.app,
-        "/api/reborn/product-auth/accounts/select",
-        json!({
-            "provider": "github",
-            "account_id": "not-a-uuid",
-            "invocation_id": InvocationId::new().to_string()
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = read_body_string(response).await;
-    assert!(body.contains("\"code\":\"invalid_request\""));
 }
 
 #[tokio::test]
@@ -971,25 +957,6 @@ async fn manual_token_setup_rejects_empty_provider_and_label() {
         let body = read_body_string(response).await;
         assert!(body.contains("\"code\":\"invalid_request\""));
     }
-}
-
-#[tokio::test]
-async fn accounts_refresh_rejects_malformed_account_id() {
-    let fixture = build_fixture();
-
-    let response = post_authenticated(
-        &fixture.app,
-        "/api/reborn/product-auth/accounts/refresh",
-        json!({
-            "provider": "github",
-            "account_id": "not-a-uuid",
-            "invocation_id": InvocationId::new().to_string()
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = read_body_string(response).await;
-    assert!(body.contains("\"code\":\"invalid_request\""));
 }
 
 #[tokio::test]

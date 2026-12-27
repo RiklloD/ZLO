@@ -28,7 +28,6 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_approvals::AutoApproveSettingInput;
 use ironclaw_composition::{
@@ -50,8 +49,8 @@ use ironclaw_host_runtime::{
     TRIGGER_LIST_CAPABILITY_ID,
 };
 use ironclaw_loop_host::{
-    HostManagedModelError, HostManagedModelGateway, HostManagedModelMessageRole,
-    HostManagedModelRequest, HostManagedModelResponse, HostManagedToolResultContent,
+    HostManagedModelGateway, HostManagedModelMessageRole, HostManagedModelResponse,
+    HostManagedToolResultContent,
 };
 use ironclaw_triggers::{TriggerId, TriggerPollerWorkerConfig, TriggerRunStatus, TriggerState};
 use ironclaw_turns::TurnStatus;
@@ -60,7 +59,6 @@ use parity_qa_support::model_replay::{
     RebornModelReplayStep, RebornScriptedProviderToolCall, RebornTraceReplayModelGateway,
 };
 use serde_json::{Value, json};
-use tokio::sync::Mutex as TokioMutex;
 
 fn execution_contract(goal: impl Into<String>) -> Value {
     json!({
@@ -245,34 +243,6 @@ const QA_USER: &str = "qa-routine-fire-owner";
 const QA_AGENT: &str = "qa-routine-fire-agent";
 const QA_ROUTINE_PROMPT: &str = "qa-routine-fire-prompt: ping https://cloud-api.near.ai/health and send a Slack DM if it does not return a 200";
 
-#[derive(Debug, Default)]
-struct RecordingGateway {
-    requests: Arc<TokioMutex<Vec<HostManagedModelRequest>>>,
-}
-
-impl RecordingGateway {
-    async fn captured_message_contents(&self) -> Vec<String> {
-        let snapshot = self.requests.lock().await.clone();
-        snapshot
-            .iter()
-            .flat_map(|req| req.messages.iter().map(|m| m.content.clone()))
-            .collect()
-    }
-}
-
-#[async_trait]
-impl HostManagedModelGateway for RecordingGateway {
-    async fn stream_model(
-        &self,
-        request: HostManagedModelRequest,
-    ) -> Result<HostManagedModelResponse, HostManagedModelError> {
-        self.requests.lock().await.push(request);
-        Ok(HostManagedModelResponse::assistant_reply(
-            "qa routine fire ok".to_string(),
-        ))
-    }
-}
-
 /// Builds a local-dev yolo `RebornRuntime` with the trigger poller enabled
 /// and the supplied model gateway override — the shared setup for the
 /// fire-path tests below.
@@ -325,135 +295,6 @@ async fn seed_qa_fire_auto_approve(runtime: &RebornRuntime) {
         })
         .await
         .expect("seed QA fire global auto-approve");
-}
-
-#[tokio::test]
-async fn reborn_qa_routine_created_by_tool_fires_and_runs_routine_prompt() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let recording_gateway = Arc::new(RecordingGateway::default());
-    let runtime = build_qa_fire_runtime(
-        &root,
-        Arc::clone(&recording_gateway) as Arc<dyn HostManagedModelGateway>,
-    )
-    .await;
-
-    let created = invoke_trigger_create(
-        &runtime,
-        json!({
-            "name": "Deployment health watcher",
-            "execution_contract": execution_contract(QA_ROUTINE_PROMPT),
-            "schedule": {
-                "kind": "cron",
-                "expression": "*/5 * * * *",
-                "timezone": "UTC"
-            },
-        }),
-    )
-    .await;
-    assert_eq!(
-        created["trigger"]["name"],
-        json!("Deployment health watcher")
-    );
-    assert_eq!(created["trigger"]["state"], json!("scheduled"));
-
-    let repo = runtime.trigger_repository();
-    let tenant_id = TenantId::new(QA_TENANT).expect("tenant id");
-    let trigger_id = TriggerId::parse(
-        created["trigger"]["trigger_id"]
-            .as_str()
-            .expect("created trigger id"),
-    )
-    .expect("valid trigger id");
-
-    // Pull the schedule forward so the routine is due now instead of in
-    // five minutes.
-    let mut record = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get created trigger")
-        .expect("created trigger persisted");
-    record.next_run_at = Utc::now() - chrono::Duration::try_seconds(120).expect("valid duration");
-    repo.upsert_trigger(record)
-        .await
-        .expect("make created routine due");
-
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut record_was_mutated = false;
-    let mut prompt_seen = false;
-    while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let current = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("get trigger")
-            .expect("record present");
-        let mutated = current.last_fired_slot.is_some()
-            || current.last_run_at.is_some()
-            || current.last_status.is_some()
-            || current.active_fire_slot.is_some();
-        if mutated {
-            record_was_mutated = true;
-            let contents = recording_gateway.captured_message_contents().await;
-            if contents
-                .iter()
-                .any(|content| content.contains(QA_ROUTINE_PROMPT))
-            {
-                prompt_seen = true;
-            }
-        }
-        if record_was_mutated && prompt_seen {
-            break;
-        }
-    }
-
-    // Wait for the settle writes (last_fired_slot, last_run_at) to land;
-    // the first-pass loop breaks as soon as the claim+prompt are seen.
-    let settle_deadline = Instant::now() + Duration::from_secs(5);
-    let mut settled = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get trigger")
-        .expect("record present");
-    while Instant::now() < settle_deadline
-        && !(settled.last_fired_slot.is_some() && settled.last_run_at.is_some())
-    {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        settled = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("get trigger")
-            .expect("record present");
-    }
-
-    runtime.shutdown().await.expect("runtime shutdown");
-
-    let captured_contents = recording_gateway.captured_message_contents().await;
-    assert!(
-        record_was_mutated,
-        "poller did not fire the QA routine within 15s — record: {settled:?}"
-    );
-    assert!(
-        prompt_seen,
-        "fired routine never submitted a turn carrying the routine prompt — captured: {captured_contents:?}"
-    );
-    assert_eq!(
-        settled.last_status,
-        Some(TriggerRunStatus::Ok),
-        "fired QA routine should settle with Ok status — record: {settled:?}"
-    );
-    assert_eq!(
-        settled.state,
-        TriggerState::Scheduled,
-        "recurring QA routine must stay scheduled after firing — record: {settled:?}"
-    );
-    let fired_slot = settled
-        .last_fired_slot
-        .expect("fired QA routine should record its fired slot");
-    assert!(
-        settled.next_run_at > fired_slot,
-        "recurring QA routine should reschedule past the fired slot — fired: {fired_slot:?}, next: {:?}",
-        settled.next_run_at
-    );
 }
 
 /// QA expected result for the deployment health watcher: the fired routine
@@ -611,6 +452,9 @@ async fn reborn_qa_fired_routine_executes_action_and_finalizes_reply() {
         Some(TriggerRunStatus::Ok),
         "fired QA routine with an action should settle with Ok status — record: {settled:?}"
     );
+    assert_eq!(settled.state, TriggerState::Scheduled, "{settled:?}");
+    let fired_slot = settled.last_fired_slot.expect("fired slot is recorded");
+    assert!(settled.next_run_at > fired_slot, "{settled:?}");
 }
 
 async fn invoke_trigger_create(runtime: &RebornRuntime, input: Value) -> Value {

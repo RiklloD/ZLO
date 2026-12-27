@@ -260,14 +260,40 @@ fn stored_cron_with_a_past_year_decodes_and_has_no_next_slot() {
 }
 
 #[test]
-fn cron_schedule_rejects_wrong_field_count() {
-    let error = TriggerSchedule::cron("0 8 * *").expect_err("cron field count rejected");
-    assert!(
-        error
-            .to_string()
-            .contains("expected 5, 6, or 7 cron fields"),
-        "unexpected error: {error}"
-    );
+fn cron_schedule_rejects_wrong_field_count_cases() {
+    for (error_2, expected) in [
+        // cron schedule rejects wrong field count
+        (
+            TriggerSchedule::cron("0 8 * *").expect_err("cron field count rejected"),
+            "expected 5, 6, or 7 cron fields",
+        ),
+        // cron schedule rejects invalid timezone
+        (
+            TriggerSchedule::cron_with_timezone("0 9 * * *", "Not/A/Timezone")
+                .expect_err("invalid timezone rejected"),
+            "invalid timezone",
+        ),
+        // 2026-11-01 01:30:00 America/New_York is ambiguous (clocks fall back at 2am)
+        // once from local ambiguous dst overlap rejected
+        (
+            TriggerSchedule::once_from_local("2026-11-01T01:30:00", "America/New_York")
+                .expect_err("ambiguous DST time rejected"),
+            "ambiguous",
+        ),
+        // 2026-03-08 02:30:00 America/New_York is in the DST gap (clocks spring forward from 2am to 3am)
+        // once from local dst gap rejected
+        (
+            TriggerSchedule::once_from_local("2026-03-08T02:30:00", "America/New_York")
+                .expect_err("DST gap time rejected"),
+            "does not exist",
+        ),
+    ] {
+        let error = error_2;
+        assert!(
+            error.to_string().contains(expected),
+            "unexpected error: {error}"
+        );
+    }
 }
 
 #[test]
@@ -1097,16 +1123,6 @@ async fn recurring_trigger_reschedules_after_clear_active_fire() {
 }
 
 #[test]
-fn cron_schedule_rejects_invalid_timezone() {
-    let error = TriggerSchedule::cron_with_timezone("0 9 * * *", "Not/A/Timezone")
-        .expect_err("invalid timezone rejected");
-    assert!(
-        error.to_string().contains("invalid timezone"),
-        "unexpected error: {error}"
-    );
-}
-
-#[test]
 fn elapsed_occurrences_between_counts_cron_slots_exactly() {
     let schedule = TriggerSchedule::cron("* * * * *").expect("valid cron");
     let after = Utc.with_ymd_and_hms(2025, 6, 1, 9, 0, 0).unwrap();
@@ -1266,28 +1282,6 @@ fn once_from_local_valid_time_converts_to_utc() {
         TriggerSchedule::Once { at, .. } => assert_eq!(at, expected),
         _ => panic!("expected Once schedule"),
     }
-}
-
-#[test]
-fn once_from_local_ambiguous_dst_overlap_rejected() {
-    // 2026-11-01 01:30:00 America/New_York is ambiguous (clocks fall back at 2am)
-    let error = TriggerSchedule::once_from_local("2026-11-01T01:30:00", "America/New_York")
-        .expect_err("ambiguous DST time rejected");
-    assert!(
-        error.to_string().contains("ambiguous"),
-        "unexpected error: {error}"
-    );
-}
-
-#[test]
-fn once_from_local_dst_gap_rejected() {
-    // 2026-03-08 02:30:00 America/New_York is in the DST gap (clocks spring forward from 2am to 3am)
-    let error = TriggerSchedule::once_from_local("2026-03-08T02:30:00", "America/New_York")
-        .expect_err("DST gap time rejected");
-    assert!(
-        error.to_string().contains("does not exist"),
-        "unexpected error: {error}"
-    );
 }
 
 #[test]

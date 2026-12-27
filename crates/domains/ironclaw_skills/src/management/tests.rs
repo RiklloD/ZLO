@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_filesystem::{
-    BackendCapabilities, DirEntry, Fault, FaultInjecting, FileStat, FilesystemError,
-    FilesystemOperation, InMemoryBackend, RootFilesystem,
+    DirEntry, Fault, FaultInjecting, FileStat, FilesystemError, FilesystemOperation,
+    InMemoryBackend, RootFilesystem,
 };
 use ironclaw_host_api::{
     mount::{MountGrant, MountPermissions, MountView},
@@ -17,6 +17,16 @@ use super::*;
 mod install_intent;
 mod install_name;
 mod listing;
+
+fn skill_install_request<'a>(name: Option<&'a str>, content: &'a str) -> SkillInstallRequest<'a> {
+    SkillInstallRequest {
+        name,
+        content,
+        files: &[],
+        source: SkillInstallSource::User,
+        source_url: None,
+    }
+}
 
 #[tokio::test]
 async fn install_list_and_remove_user_skills_through_scoped_mounts() {
@@ -35,17 +45,14 @@ async fn install_list_and_remove_user_skills_through_scoped_mounts() {
 
     let installed = install_skill(
         &context,
-        SkillInstallRequest {
-            name: None,
-            content: &skill_md(
+        skill_install_request(
+            None,
+            &skill_md(
                 "local-helper",
                 "local skill description",
                 "LOCAL_SKILL_PROMPT",
             ),
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        ),
     )
     .await
     .unwrap();
@@ -131,13 +138,10 @@ async fn install_rejects_name_mismatch() {
 
     let error = install_skill(
         &context,
-        SkillInstallRequest {
-            name: Some("expected"),
-            content: &skill_md("actual", "description", "PROMPT"),
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        skill_install_request(
+            Some("expected"),
+            &skill_md("actual", "description", "PROMPT"),
+        ),
     )
     .await
     .unwrap_err();
@@ -158,13 +162,7 @@ async fn install_derives_a_missing_description_so_discovery_cannot_skip_the_skil
 
     let installed = install_skill(
         &context,
-        SkillInstallRequest {
-            name: None,
-            content: "---\nname: clinical-si-converter\n---\n\nConvert lab values between US conventional and SI units.\n",
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        skill_install_request(None, "---\nname: clinical-si-converter\n---\n\nConvert lab values between US conventional and SI units.\n"),
     )
     .await
     .expect("a name-only manifest installs, with its description derived");
@@ -204,17 +202,14 @@ async fn install_accepts_a_manifest_with_a_description() {
 
     let installed = install_skill(
         &context,
-        SkillInstallRequest {
-            name: None,
-            content: &skill_md(
+        skill_install_request(
+            None,
+            &skill_md(
                 "clinical-si-converter",
                 "Convert clinical lab values between US conventional and SI units.",
                 "PROMPT",
             ),
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        ),
     )
     .await
     .expect("a described manifest installs");
@@ -241,13 +236,10 @@ async fn install_accepts_named_plain_markdown_content() {
 
     let installed = install_skill(
         &context,
-        SkillInstallRequest {
-            name: Some("qa-smoke-skill"),
-            content: "# QA Smoke\n\nSay \"qa skill loaded\" when asked.\n",
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        skill_install_request(
+            Some("qa-smoke-skill"),
+            "# QA Smoke\n\nSay \"qa skill loaded\" when asked.\n",
+        ),
     )
     .await
     .unwrap();
@@ -275,13 +267,7 @@ async fn install_matching_existing_skill_is_idempotent() {
     let filesystem = Arc::new(InMemoryBackend::default());
     let context = skill_management_context(filesystem.clone(), skill_mounts());
     let content = "# QA Smoke\n\nSay \"qa skill loaded\" when asked.\n";
-    let request = SkillInstallRequest {
-        name: Some("qa-smoke-skill"),
-        content,
-        files: &[],
-        source: SkillInstallSource::User,
-        source_url: None,
-    };
+    let request = skill_install_request(Some("qa-smoke-skill"), content);
 
     let first = install_skill(&context, request).await.unwrap();
     let second = install_skill(&context, request).await.unwrap();
@@ -300,25 +286,19 @@ async fn install_rejects_existing_skill_with_different_content() {
 
     install_skill(
         &context,
-        SkillInstallRequest {
-            name: Some("qa-smoke-skill"),
-            content: "# QA Smoke\n\nSay \"qa skill loaded\" when asked.\n",
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        skill_install_request(
+            Some("qa-smoke-skill"),
+            "# QA Smoke\n\nSay \"qa skill loaded\" when asked.\n",
+        ),
     )
     .await
     .unwrap();
     let error = install_skill(
         &context,
-        SkillInstallRequest {
-            name: Some("qa-smoke-skill"),
-            content: "# QA Smoke\n\nDifferent instructions.\n",
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        skill_install_request(
+            Some("qa-smoke-skill"),
+            "# QA Smoke\n\nDifferent instructions.\n",
+        ),
     )
     .await
     .unwrap_err();
@@ -330,13 +310,10 @@ async fn install_rejects_existing_skill_with_different_content() {
 async fn install_rejects_existing_skill_with_extra_files() {
     let filesystem = Arc::new(InMemoryBackend::default());
     let context = skill_management_context(filesystem.clone(), skill_mounts());
-    let request = SkillInstallRequest {
-        name: Some("qa-smoke-skill"),
-        content: "# QA Smoke\n\nSay \"qa skill loaded\" when asked.\n",
-        files: &[],
-        source: SkillInstallSource::User,
-        source_url: None,
-    };
+    let request = skill_install_request(
+        Some("qa-smoke-skill"),
+        "# QA Smoke\n\nSay \"qa skill loaded\" when asked.\n",
+    );
 
     install_skill(&context, request).await.unwrap();
     write_file(
@@ -363,13 +340,10 @@ async fn install_rejects_malformed_frontmatter_even_with_requested_name() {
 
     let error = install_skill(
         &context,
-        SkillInstallRequest {
-            name: Some("qa-smoke-skill"),
-            content: "---\nname: qa-smoke-skill\n\nMissing closing delimiter.\n",
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        skill_install_request(
+            Some("qa-smoke-skill"),
+            "---\nname: qa-smoke-skill\n\nMissing closing delimiter.\n",
+        ),
     )
     .await
     .unwrap_err();
@@ -392,13 +366,7 @@ async fn install_rejects_plain_markdown_when_synthesized_content_exceeds_prompt_
 
     let error = install_skill(
         &context,
-        SkillInstallRequest {
-            name: Some("qa-smoke-skill"),
-            content: &content,
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        skill_install_request(Some("qa-smoke-skill"), &content),
     )
     .await
     .unwrap_err();
@@ -418,13 +386,7 @@ async fn install_preserves_parse_error_context() {
 
     let error = install_skill(
         &context,
-        SkillInstallRequest {
-            name: None,
-            content: "not a skill manifest",
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
+        skill_install_request(None, "not a skill manifest"),
     )
     .await
     .unwrap_err();
@@ -585,26 +547,8 @@ async fn install_serializes_concurrent_same_name_requests() {
     let context = skill_management_context(filesystem.clone(), skill_mounts());
     let content = skill_md("shared-helper", "description", "PROMPT");
 
-    let first = install_skill(
-        &context,
-        SkillInstallRequest {
-            name: None,
-            content: &content,
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
-    );
-    let second = install_skill(
-        &context,
-        SkillInstallRequest {
-            name: None,
-            content: &content,
-            files: &[],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
-    );
+    let first = install_skill(&context, skill_install_request(None, &content));
+    let second = install_skill(&context, skill_install_request(None, &content));
     let (first, second) = tokio::join!(first, second);
 
     let results = [first, second];
@@ -701,53 +645,37 @@ async fn install_cleanup_failure_is_reported() {
 }
 
 #[tokio::test]
-async fn list_treats_malformed_install_metadata_as_installed() {
-    let filesystem = Arc::new(InMemoryBackend::default());
-    write_file(
-        filesystem.as_ref(),
-        "/projects/skills/metadata-helper/SKILL.md",
-        skill_md("metadata-helper", "local skill description", "PROMPT"),
-    )
-    .await;
-    filesystem
-        .write_file(
-            &VirtualPath::new("/projects/skills/metadata-helper/.ironclaw-install.json").unwrap(),
-            b"not json",
+async fn list_treats_install_metadata_as_installed() {
+    for (case, input) in [
+        ("malformed", b"not json".to_vec()),
+        (
+            "oversized",
+            vec![b'x'; crate::MAX_INSTALL_METADATA_BYTES + 1],
+        ),
+    ] {
+        let filesystem = Arc::new(InMemoryBackend::default());
+        write_file(
+            filesystem.as_ref(),
+            "/projects/skills/metadata-helper/SKILL.md",
+            skill_md("metadata-helper", "local skill description", "PROMPT"),
         )
-        .await
-        .unwrap();
-    let context = skill_management_context(filesystem, skill_mounts());
+        .await;
+        filesystem
+            .write_file(
+                &VirtualPath::new("/projects/skills/metadata-helper/.ironclaw-install.json")
+                    .unwrap(),
+                &input,
+            )
+            .await
+            .unwrap();
+        let context = skill_management_context(filesystem, skill_mounts());
 
-    let listed = list_skills(&context).await.unwrap();
+        let listed = list_skills(&context).await.unwrap();
 
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].name, "metadata-helper");
-    assert_eq!(listed[0].source, SkillSource::Installed);
-}
-
-#[tokio::test]
-async fn list_treats_oversized_install_metadata_as_installed() {
-    let filesystem = Arc::new(InMemoryBackend::default());
-    write_file(
-        filesystem.as_ref(),
-        "/projects/skills/metadata-helper/SKILL.md",
-        skill_md("metadata-helper", "local skill description", "PROMPT"),
-    )
-    .await;
-    filesystem
-        .write_file(
-            &VirtualPath::new("/projects/skills/metadata-helper/.ironclaw-install.json").unwrap(),
-            &vec![b'x'; crate::MAX_INSTALL_METADATA_BYTES + 1],
-        )
-        .await
-        .unwrap();
-    let context = skill_management_context(filesystem, skill_mounts());
-
-    let listed = list_skills(&context).await.unwrap();
-
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].name, "metadata-helper");
-    assert_eq!(listed[0].source, SkillSource::Installed);
+        assert_eq!(listed.len(), 1, "{case}");
+        assert_eq!(listed[0].name, "metadata-helper", "{case}");
+        assert_eq!(listed[0].source, SkillSource::Installed, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -1465,25 +1393,9 @@ impl RootFilesystem for SnapshotListingFilesystem {
 }
 
 #[async_trait]
-impl RootFilesystem for CleanupDeleteDenyingFilesystem {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn read_file_bounded(
-        &self,
-        path: &VirtualPath,
-        max_bytes: usize,
-    ) -> Result<Option<Vec<u8>>, FilesystemError> {
-        self.inner.read_file_bounded(path, max_bytes).await
+impl ironclaw_filesystem::RootFilesystemDouble for CleanupDeleteDenyingFilesystem {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
     async fn write_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
@@ -1495,10 +1407,6 @@ impl RootFilesystem for CleanupDeleteDenyingFilesystem {
             });
         }
         self.inner.write_file(path, bytes).await
-    }
-
-    async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.create_dir_all(path).await
     }
 
     async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {

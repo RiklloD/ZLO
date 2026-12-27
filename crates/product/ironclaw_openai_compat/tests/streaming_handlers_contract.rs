@@ -29,10 +29,22 @@ use ironclaw_product_contracts::outbound::{
 };
 use ironclaw_product_contracts::projection::ProjectionSubscriptionRequest;
 use ironclaw_product_contracts::surface::ProductSurface;
-use ironclaw_turns::{AcceptedMessageRef, ReplyTargetBindingRef, TurnActor, TurnRunId, TurnScope};
+use ironclaw_turns::{ReplyTargetBindingRef, TurnActor, TurnRunId, TurnScope};
 use serde_json::json;
+use support::shared::{deferred_busy_ack, rejected_busy_ack};
 use support::{FakeProductSurface, in_memory_openai_compat_ref_store};
 use tower::ServiceExt;
+
+async fn send(
+    router: axum::Router,
+    path: &str,
+    body: serde_json::Value,
+) -> axum::response::Response {
+    router
+        .oneshot(post_json(path, body))
+        .await
+        .expect("response")
+}
 
 #[tokio::test]
 async fn chat_stream_emits_openai_chunks_without_projection_cursor() {
@@ -40,17 +52,16 @@ async fn chat_stream_emits_openai_chunks_without_projection_cursor() {
     streamer.push_chat(vec![projection_text_envelope("chat-1", "hello")]);
     let router = router(streamer.clone());
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "hello"}]
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hello"}]
+        }),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "hello").await;
@@ -77,17 +88,16 @@ async fn chat_stream_carries_each_answer_phase_as_a_paragraph_of_one_completion(
     ]);
     let router = router(streamer.clone());
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "look"}]
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "look"}]
+        }),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = response_body(response).await;
@@ -128,17 +138,16 @@ async fn chat_stream_ignores_a_shorter_narration_republish_of_the_current_phase(
     ]);
     let router = router(streamer.clone());
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "look"}]
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "look"}]
+        }),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = response_body(response).await;
@@ -217,13 +226,12 @@ async fn responses_stream_carries_each_answer_call_as_a_paragraph_of_one_message
     ]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "look"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "look"}),
+    )
+    .await;
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = response_body(response).await;
     assert!(!raw.contains("event: error"), "raw SSE: {raw}");
@@ -264,17 +272,16 @@ async fn responses_stream_carries_each_answer_call_as_a_paragraph_of_one_message
 /// order, asserting the stream ended cleanly.
 async fn chat_delta_contents(streamer: Arc<QueuedStreamer>) -> Vec<String> {
     let router = router(streamer);
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "look"}]
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "look"}]
+        }),
+    )
+    .await;
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = response_body(response).await;
     assert!(!raw.contains("event: error"), "raw SSE: {raw}");
@@ -296,13 +303,12 @@ async fn responses_stream_emits_response_events_without_projection_cursor() {
     streamer.push_response(vec![projection_text_envelope("resp-1", "hello")]);
     let router = router(streamer.clone());
 
-    let response = router
-        .oneshot(post_json(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/api/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "response.output_text.delta").await;
@@ -335,13 +341,12 @@ async fn keepalive_is_suppressed_and_non_monotonic_rebase_fails_safely() {
     )]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: error").await;
@@ -375,17 +380,16 @@ async fn chat_stream_non_monotonic_rebase_fails_safely() {
     )]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "hello"}]
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hello"}]
+        }),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: error").await;
@@ -400,59 +404,43 @@ async fn chat_stream_non_monotonic_rebase_fails_safely() {
 }
 
 #[tokio::test]
-async fn chat_stream_completes_on_terminal_run_status_projection() {
-    let streamer = Arc::new(QueuedStreamer::new());
-    streamer.push_chat(vec![
-        projection_text_envelope("chat-terminal-text", "hello"),
-        run_status_envelope("chat-terminal-done", "completed"),
-    ]);
-    let router = router(streamer);
+async fn chat_stream_completes_cases() {
+    for (case, input, expected) in [
+        (
+            "terminal run status projection",
+            vec![
+                projection_text_envelope("chat-terminal-text", "hello"),
+                run_status_envelope("chat-terminal-done", "completed"),
+            ],
+            "\"content\":\"hello\"",
+        ),
+        (
+            "final reply payload",
+            vec![final_reply_envelope("chat-final", "hello final")],
+            "\"content\":\"hello final\"",
+        ),
+    ] {
+        let streamer = Arc::new(QueuedStreamer::new());
+        streamer.push_chat(input);
+        let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
+        let response = send(
+            router,
             "/v1/chat/completions",
             json!({
                 "model": "gpt-reborn",
                 "stream": true,
                 "messages": [{"role": "user", "content": "hello"}]
             }),
-        ))
-        .await
-        .expect("response");
+        )
+        .await;
 
-    assert_eq!(response.status(), http::StatusCode::OK);
-    let raw = read_until(response, "[DONE]").await;
-    assert!(raw.contains("\"content\":\"hello\""), "raw SSE: {raw}");
-    assert!(raw.contains("\"finish_reason\":\"stop\""), "raw SSE: {raw}");
-    assert!(raw.contains("[DONE]"), "raw SSE: {raw}");
-}
-
-#[tokio::test]
-async fn chat_stream_completes_on_final_reply_payload() {
-    let streamer = Arc::new(QueuedStreamer::new());
-    streamer.push_chat(vec![final_reply_envelope("chat-final", "hello final")]);
-    let router = router(streamer);
-
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "hello"}]
-            }),
-        ))
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), http::StatusCode::OK);
-    let raw = read_until(response, "[DONE]").await;
-    assert!(
-        raw.contains("\"content\":\"hello final\""),
-        "raw SSE: {raw}"
-    );
-    assert!(raw.contains("\"finish_reason\":\"stop\""), "raw SSE: {raw}");
-    assert!(raw.contains("[DONE]"), "raw SSE: {raw}");
+        assert_eq!(response.status(), http::StatusCode::OK, "{case}");
+        let raw = read_until(response, "[DONE]").await;
+        assert!(raw.contains(expected), "raw SSE: {raw}");
+        assert!(raw.contains("\"finish_reason\":\"stop\""), "raw SSE: {raw}");
+        assert!(raw.contains("[DONE]"), "raw SSE: {raw}");
+    }
 }
 
 #[tokio::test]
@@ -461,17 +449,16 @@ async fn chat_stream_errors_on_failed_run_status() {
     streamer.push_chat(vec![run_status_envelope("chat-failed", "failed")]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "hello"}]
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hello"}]
+        }),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: error").await;
@@ -488,17 +475,16 @@ async fn chat_stream_drain_error_emits_sanitized_in_stream_error() {
     streamer.push_chat_error(OpenAiCompatHttpError::internal());
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "hello"}]
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hello"}]
+        }),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: error").await;
@@ -514,17 +500,16 @@ async fn chat_stream_times_out_when_projection_stalls() {
     let streamer = Arc::new(QueuedStreamer::new());
     let router = router_with_wait_timeout(streamer, Duration::from_millis(5));
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "hello"}]
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hello"}]
+        }),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: error").await;
@@ -543,13 +528,12 @@ async fn responses_stream_completes_on_terminal_run_status_projection() {
     ]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/api/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: response.completed").await;
@@ -567,13 +551,12 @@ async fn responses_stream_completes_on_final_reply_payload() {
     streamer.push_response(vec![final_reply_envelope("resp-final", "hello final")]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/api/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: response.completed").await;
@@ -592,13 +575,12 @@ async fn responses_stream_emits_failed_event_on_failed_run_status() {
     streamer.push_response(vec![run_status_envelope("resp-failed", "failed")]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/api/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: response.failed").await;
@@ -617,13 +599,12 @@ async fn responses_stream_emits_cancelled_event_on_cancelled_run_status() {
     streamer.push_response(vec![run_status_envelope("resp-cancelled", "cancelled")]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/api/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: response.cancelled").await;
@@ -638,13 +619,12 @@ async fn responses_stream_omits_text_done_when_completed_without_text() {
     streamer.push_response(vec![run_status_envelope("resp-empty-done", "completed")]);
     let router = router(streamer);
 
-    let response = router
-        .oneshot(post_json(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/api/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: response.completed").await;
@@ -657,13 +637,12 @@ async fn responses_stream_times_out_when_projection_stalls() {
     let streamer = Arc::new(QueuedStreamer::new());
     let router = router_with_wait_timeout(streamer, Duration::from_millis(5));
 
-    let response = router
-        .oneshot(post_json(
-            "/api/v1/responses",
-            json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/api/v1/responses",
+        json!({"model": "gpt-reborn", "stream": true, "input": "hello"}),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = read_until(response, "event: error").await;
@@ -847,21 +826,20 @@ async fn streaming_with_json_schema_is_rejected_loudly() {
     let workflow = fake_workflow();
     let router = router_with_workflow(streamer.clone(), workflow.clone());
 
-    let response = router
-        .oneshot(post_json(
-            "/v1/chat/completions",
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "classify the release"}],
-                "response_format": {
-                    "type": "json_schema",
-                    "json_schema": {"name": "verdict", "schema": {"type": "object"}}
-                }
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        "/v1/chat/completions",
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "classify the release"}],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "verdict", "schema": {"type": "object"}}
+            }
+        }),
+    )
+    .await;
 
     assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -1145,18 +1123,17 @@ async fn run_timed_stream(path: &str, steps: Vec<(Duration, TimedStep)>) -> (Str
         Duration::from_secs(30),
     );
     let started = tokio::time::Instant::now();
-    let response = router
-        .oneshot(post_json(
-            path,
-            json!({
-                "model": "gpt-reborn",
-                "stream": true,
-                "messages": [{"role": "user", "content": "hello"}],
-                "input": "hello"
-            }),
-        ))
-        .await
-        .expect("response");
+    let response = send(
+        router,
+        path,
+        json!({
+            "model": "gpt-reborn",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hello"}],
+            "input": "hello"
+        }),
+    )
+    .await;
     assert_eq!(response.status(), http::StatusCode::OK);
     let raw = response_body(response).await;
     (raw, started.elapsed())
@@ -1462,22 +1439,6 @@ fn envelope(cursor: &str, payload: ProductOutboundPayload) -> ProductOutboundEnv
         ProjectionCursor::new(format!("cursor:{cursor}")).expect("cursor"),
         payload,
     )
-}
-
-fn deferred_busy_ack() -> ProductInboundAck {
-    ProductInboundAck::DeferredBusy {
-        accepted_message_ref: AcceptedMessageRef::new("msg:busy").expect("accepted ref"),
-        active_run_id: TurnRunId::new(),
-        busy: None,
-    }
-}
-
-fn rejected_busy_ack() -> ProductInboundAck {
-    ProductInboundAck::RejectedBusy {
-        accepted_message_ref: AcceptedMessageRef::new("msg:rejected-busy").expect("accepted ref"),
-        active_run_id: None,
-        busy: None,
-    }
 }
 
 fn completed_response(public_id: OpenAiResponseId, text: &str) -> OpenAiResponseObject {

@@ -11,8 +11,7 @@
 #![deny(clippy::let_underscore_must_use)]
 // arch-exempt: large_file, WebUI ProductSurface route contracts stay in the caller-level handler suite until the WebUI route split lands, plan #5985
 
-use crate::programmable_surface;
-
+use crate::support::{send_empty, send_get, send_json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
     Arc, Mutex,
@@ -167,8 +166,6 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 use tower::ServiceExt;
-
-use programmable_surface::ProgrammableProductSurface;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ProductSurfaceCallId {
@@ -947,10 +944,9 @@ impl StubServices {
                     serde_json::from_value(query.params).expect("artifact params");
                 let run_id = TurnRunId::parse(&request.run_id).expect("test run id");
                 let artifact = stub_run_artifact(request.thread_id, run_id);
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(artifact).expect("artifact payload"),
-                    next_cursor: None,
-                })
+                Ok(reborn_view_page(
+                    serde_json::to_value(artifact).expect("artifact payload"),
+                ))
             }
             id if id == LOGS_VIEW.id => {
                 let mut request: RebornLogQueryRequest =
@@ -974,10 +970,9 @@ impl StubServices {
                     tail_supported: true,
                     follow_supported: true,
                 };
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(response).expect("logs payload"),
-                    next_cursor: None,
-                })
+                Ok(reborn_view_page(
+                    serde_json::to_value(response).expect("logs payload"),
+                ))
             }
             id if id == OPERATOR_LOGS_VIEW.id => {
                 let mut request: RebornOperatorLogsQuery =
@@ -987,32 +982,26 @@ impl StubServices {
                     .lock()
                     .expect("lock")
                     .push(request);
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(operator_command_response(
-                        RebornOperatorArea::Logs,
-                    ))
-                    .expect("operator logs payload"),
-                    next_cursor: None,
-                })
+                Ok(reborn_view_page(
+                    serde_json::to_value(operator_command_response(RebornOperatorArea::Logs))
+                        .expect("operator logs payload"),
+                ))
             }
             id if id == LLM_CONFIG_VIEW.id => {
                 *self.get_llm_config_calls.lock().expect("lock") += 1;
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(llm_snapshot("openai"))
-                        .expect("llm config payload"),
-                    next_cursor: None,
-                })
+                Ok(reborn_view_page(
+                    serde_json::to_value(llm_snapshot("openai")).expect("llm config payload"),
+                ))
             }
-            id if id == USER_MODEL_CATALOG_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(UserModelCatalog {
+            id if id == USER_MODEL_CATALOG_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(UserModelCatalog {
                     selection_enabled: true,
                     workspace_default: Some("model-a".to_string()),
                     models: vec!["model-a".to_string(), "model-b".to_string()],
                     model_entries: Vec::new(),
                 })
                 .expect("user model catalog payload"),
-                next_cursor: None,
-            }),
+            )),
             id if id == USER_MODEL_PREFERENCE_VIEW.id => {
                 let preference = self
                     .user_model_preferences
@@ -1024,85 +1013,77 @@ impl StubServices {
                     ))
                     .cloned()
                     .unwrap_or(UserModelPreference { model: None });
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(preference)
-                        .expect("user model preference payload"),
-                    next_cursor: None,
-                })
+                Ok(reborn_view_page(
+                    serde_json::to_value(preference).expect("user model preference payload"),
+                ))
             }
             id if id == THREADS_VIEW.id => {
                 let mut request: ProductListThreadsRequest =
                     serde_json::from_value(query.params).expect("thread list params");
                 request.cursor = query.cursor.or(request.cursor);
                 self.list_threads_calls.lock().expect("lock").push(request);
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornListThreadsResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornListThreadsResponse {
                         threads: Vec::new(),
                         next_cursor: None,
                     })
                     .expect("thread list payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == TIMELINE_VIEW.id => {
                 let mut request: RebornTimelineRequest =
                     serde_json::from_value(query.params).expect("timeline params");
                 request.cursor = query.cursor.or(request.cursor);
                 let response = self.get_timeline(caller, request).await?;
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(response).expect("timeline payload"),
-                    next_cursor: None,
-                })
+                Ok(reborn_view_page(
+                    serde_json::to_value(response).expect("timeline payload"),
+                ))
             }
-            id if id == SUGGESTIONS_LIST_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(RebornSuggestionsResponse {
+            id if id == SUGGESTIONS_LIST_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(RebornSuggestionsResponse {
                     status: RebornSuggestionGenerationStatus::Ready,
                     generation_id: Some("generation-list".to_string()),
                     retry_after_seconds: None,
                     suggestions: Vec::new(),
                 })
                 .expect("suggestions payload"),
-                next_cursor: None,
-            }),
+            )),
             id if id == GLOBAL_AUTO_APPROVE_VIEW.id => {
                 let _: RebornGlobalAutoApproveRequest =
                     serde_json::from_value(query.params).expect("global auto approve params");
                 let enabled = self.global_auto_approve_enabled(caller).await?;
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornGlobalAutoApproveResponse { enabled })
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornGlobalAutoApproveResponse { enabled })
                         .expect("global auto approve payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == ADMIN_USERS_VIEW.id => {
                 let mut request: RebornAdminUserListQuery =
                     serde_json::from_value(query.params).expect("admin users params");
                 request.cursor = query.cursor.or(request.cursor);
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornAdminUserListResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornAdminUserListResponse {
                         users: vec![sample_admin_user("user-admin")],
                         next_cursor: None,
                     })
                     .expect("admin users payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == ADMIN_USER_VIEW.id => {
                 let request: RebornAdminUserRequest =
                     serde_json::from_value(query.params).expect("admin user params");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornAdminUserResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornAdminUserResponse {
                         user: sample_admin_user(request.user_id.as_str()),
                     })
                     .expect("admin user payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == ADMIN_USER_SECRETS_VIEW.id => {
                 let _: RebornAdminUserRequest =
                     serde_json::from_value(query.params).expect("admin user secrets params");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornAdminUserSecretsListResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornAdminUserSecretsListResponse {
                         secrets: vec![AdminUserSecretMeta {
                             handle: "openai_api_key".to_string(),
                             created_at: Some("2026-06-17T00:00:00Z".to_string()),
@@ -1110,40 +1091,36 @@ impl StubServices {
                         }],
                     })
                     .expect("admin user secrets payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == ADMIN_THREAD_SCRAPE_THREADS_VIEW.id => {
                 let _: RebornAdminThreadScrapeListRequest =
                     serde_json::from_value(query.params).expect("thread scrape list params");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornListThreadsResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornListThreadsResponse {
                         threads: Vec::new(),
                         next_cursor: None,
                     })
                     .expect("thread scrape list payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == ADMIN_THREAD_SCRAPE_ARTIFACT_VIEW.id => {
                 let request: RebornAdminThreadScrapeArtifactRequest =
                     serde_json::from_value(query.params).expect("thread scrape artifact params");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(stub_thread_artifact(request.thread_id))
+                Ok(reborn_view_page(
+                    serde_json::to_value(stub_thread_artifact(request.thread_id))
                         .expect("thread scrape artifact payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == ADMIN_THREAD_SCRAPE_RUN_ARTIFACT_VIEW.id => {
                 let request: RebornAdminThreadScrapeRunArtifactRequest =
                     serde_json::from_value(query.params)
                         .expect("thread scrape run artifact params");
                 let run_id = TurnRunId::parse(&request.run_id).expect("test run id");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(stub_run_artifact(request.thread_id, run_id))
+                Ok(reborn_view_page(
+                    serde_json::to_value(stub_run_artifact(request.thread_id, run_id))
                         .expect("thread scrape run artifact payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == AUTOMATIONS_VIEW.id => {
                 let request: ProductListAutomationsRequest =
@@ -1160,8 +1137,8 @@ impl StubServices {
                 {
                     return Err(error);
                 }
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornListAutomationsResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornListAutomationsResponse {
                         automations: vec![
                             automation_info("automation-listed", "Daily status", "0 9 * * *"),
                             automation_info("automation-alpha", "Renamed status", "0 9 * * *"),
@@ -1169,59 +1146,52 @@ impl StubServices {
                         scheduler_enabled: true,
                     })
                     .expect("automation list payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == OUTBOUND_DELIVERY_TARGETS_VIEW.id => {
                 *self
                     .list_outbound_delivery_targets_calls
                     .lock()
                     .expect("lock") += 1;
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(outbound_delivery_targets_response())
+                Ok(reborn_view_page(
+                    serde_json::to_value(outbound_delivery_targets_response())
                         .expect("outbound delivery targets payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == NOTIFICATION_CHANNELS_VIEW.id => {
                 *self.get_notification_channels_calls.lock().expect("lock") += 1;
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(notification_channels_response())
+                Ok(reborn_view_page(
+                    serde_json::to_value(notification_channels_response())
                         .expect("notification channels payload"),
-                    next_cursor: None,
-                })
+                ))
             }
-            id if id == TRACE_CREDITS_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(trace_credits_response())
-                    .expect("trace credits payload"),
-                next_cursor: None,
-            }),
+            id if id == TRACE_CREDITS_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(trace_credits_response()).expect("trace credits payload"),
+            )),
             id if id == TRACE_ACCOUNT_TRACES_VIEW.id => {
                 let user_id = caller.actor().user_id.as_str().to_string();
                 self.trace_account_traces_callers
                     .lock()
                     .expect("lock")
                     .push(user_id);
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornAccountTracesResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornAccountTracesResponse {
                         enrolled: false,
                         traces: vec![],
                     })
                     .expect("trace account payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == OPERATOR_CONFIG_LIST_VIEW.id => {
                 *self.list_operator_config_calls.lock().expect("lock") += 1;
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornOperatorConfigListResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornOperatorConfigListResponse {
                         entries: self.operator_config_entries.lock().expect("lock").clone(),
                         precedence: vec!["default".to_string()],
                         diagnostics: Vec::new(),
                     })
                     .expect("operator config list payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == OPERATOR_CONFIG_KEY_VIEW.id => {
                 let key = query.params["key"]
@@ -1240,11 +1210,10 @@ impl StubServices {
                     .find(|entry| entry.key == key)
                     .cloned()
                     .unwrap_or_else(|| operator_config_entry(key, serde_json::json!("configured")));
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornOperatorConfigGetResponse { entry })
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornOperatorConfigGetResponse { entry })
                         .expect("operator config key payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == OPERATOR_CONFIG_VALIDATE_VIEW.id => {
                 let request: RebornOperatorConfigValidateRequest =
@@ -1254,14 +1223,13 @@ impl StubServices {
                     .expect("lock")
                     .push(request.keys.clone());
                 let diagnostics = operator_config_validation_diagnostics(request.keys);
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornOperatorConfigValidateResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornOperatorConfigValidateResponse {
                         valid: diagnostics.is_empty(),
                         diagnostics,
                     })
                     .expect("operator config validate payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == OPERATOR_SETUP_VIEW.id => {
                 let setup_input = self
@@ -1284,8 +1252,8 @@ impl StubServices {
                     .and_then(|input| input.get("model"))
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string);
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornOperatorSetupResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornOperatorSetupResponse {
                         area: RebornOperatorArea::Setup,
                         status: RebornOperatorSetupStatus::Incomplete,
                         message: "setup incomplete".to_string(),
@@ -1295,25 +1263,22 @@ impl StubServices {
                         diagnostics: Vec::new(),
                     })
                     .expect("operator setup payload"),
-                    next_cursor: None,
-                })
+                ))
             }
-            id if id == OPERATOR_DIAGNOSTICS_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(operator_config_diagnostic_command_plane_response(
+            id if id == OPERATOR_DIAGNOSTICS_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(operator_config_diagnostic_command_plane_response(
                     RebornOperatorArea::Diagnostics,
                 ))
                 .expect("operator diagnostics payload"),
-                next_cursor: None,
-            }),
-            id if id == OPERATOR_STATUS_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(operator_config_diagnostic_command_plane_response(
+            )),
+            id if id == OPERATOR_STATUS_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(operator_config_diagnostic_command_plane_response(
                     RebornOperatorArea::Status,
                 ))
                 .expect("operator status payload"),
-                next_cursor: None,
-            }),
-            id if id == EXTENSIONS_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(
+            )),
+            id if id == EXTENSIONS_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(
                     self.next_extensions_view
                         .lock()
                         .expect("lock")
@@ -1323,15 +1288,13 @@ impl StubServices {
                         }),
                 )
                 .expect("extensions payload"),
-                next_cursor: None,
-            }),
-            id if id == EXTENSION_REGISTRY_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(RebornExtensionRegistryResponse {
+            )),
+            id if id == EXTENSION_REGISTRY_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(RebornExtensionRegistryResponse {
                     entries: Vec::new(),
                 })
                 .expect("extension registry payload"),
-                next_cursor: None,
-            }),
+            )),
             id if id == EXTENSION_SETUP_VIEW.id => {
                 let package_id = query.params["package_id"]
                     .as_str()
@@ -1339,47 +1302,43 @@ impl StubServices {
                 let package_ref =
                     LifecyclePackageRef::new(LifecyclePackageKind::Extension, package_id)
                         .expect("extension setup package ref");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(extension_setup_response(package_ref))
+                Ok(reborn_view_page(
+                    serde_json::to_value(extension_setup_response(package_ref))
                         .expect("extension setup payload"),
-                    next_cursor: None,
-                })
+                ))
             }
-            id if id == SKILLS_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(RebornSkillListResponse {
+            id if id == SKILLS_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(RebornSkillListResponse {
                     skills: Vec::new(),
                     count: 0,
                     auto_activate_learned: true,
                 })
                 .expect("skills payload"),
-                next_cursor: None,
-            }),
-            id if id == SKILL_SEARCH_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(RebornSkillSearchResponse {
+            )),
+            id if id == SKILL_SEARCH_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(RebornSkillSearchResponse {
                     catalog: Vec::new(),
                     installed: Vec::new(),
                     registry_url: String::new(),
                     catalog_error: None,
                 })
                 .expect("skill search payload"),
-                next_cursor: None,
-            }),
+            )),
             id if id == SKILL_CONTENT_VIEW.id => {
                 let name = query.params["name"].as_str().expect("skill name param");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornSkillContentResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornSkillContentResponse {
                         name: name.to_string(),
                         content: format!("# {name}\n"),
                     })
                     .expect("skill content payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == PROJECT_FS_LIST_VIEW.id => {
                 let request: RebornProjectFsListRequest =
                     serde_json::from_value(query.params).expect("project fs list params");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornProjectFsListResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornProjectFsListResponse {
                         entries: vec![ProjectFsEntry {
                             name: "report.md".to_string(),
                             path: format!("{}/report.md", request.path.trim_end_matches('/')),
@@ -1389,14 +1348,13 @@ impl StubServices {
                         }],
                     })
                     .expect("project fs list payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == PROJECT_FS_STAT_VIEW.id => {
                 let request: RebornProjectFsStatRequest =
                     serde_json::from_value(query.params).expect("project fs stat params");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornProjectFsStatResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornProjectFsStatResponse {
                         stat: ProjectFsStat {
                             path: request.path,
                             kind: ProjectFsEntryKind::File,
@@ -1405,11 +1363,10 @@ impl StubServices {
                         },
                     })
                     .expect("project fs stat payload"),
-                    next_cursor: None,
-                })
+                ))
             }
-            id if id == FS_MOUNTS_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(RebornFsMountsResponse {
+            id if id == FS_MOUNTS_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(RebornFsMountsResponse {
                     mounts: vec![
                         RebornFsMountInfo {
                             mount: FsMount::Memory,
@@ -1422,8 +1379,7 @@ impl StubServices {
                     ],
                 })
                 .expect("fs mounts payload"),
-                next_cursor: None,
-            }),
+            )),
             id if id == FS_LIST_VIEW.id => {
                 let request: RebornFsListRequest =
                     serde_json::from_value(query.params).expect("fs list params");
@@ -1436,8 +1392,8 @@ impl StubServices {
                 } else {
                     format!("{}/today.md", request.path.trim_end_matches('/'))
                 };
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornFsListResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornFsListResponse {
                         mount: request.mount,
                         path: request.path,
                         entries: vec![ProjectFsEntry {
@@ -1449,14 +1405,13 @@ impl StubServices {
                         }],
                     })
                     .expect("fs list payload"),
-                    next_cursor: None,
-                })
+                ))
             }
             id if id == FS_STAT_VIEW.id => {
                 let request: RebornFsStatRequest =
                     serde_json::from_value(query.params).expect("fs stat params");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornFsStatResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornFsStatResponse {
                         stat: ProjectFsStat {
                             path: request.path,
                             kind: ProjectFsEntryKind::File,
@@ -1465,32 +1420,29 @@ impl StubServices {
                         },
                     })
                     .expect("fs stat payload"),
-                    next_cursor: None,
-                })
+                ))
             }
-            id if id == PROJECTS_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(RebornListProjectsResponse {
+            id if id == PROJECTS_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(RebornListProjectsResponse {
                     projects: vec![sample_project_info("project-alpha")],
                     total_projects: 1,
                     active_projects: 1,
                     archived_projects: 0,
                 })
                 .expect("projects payload"),
-                next_cursor: None,
-            }),
+            )),
             id if id == PROJECT_VIEW.id => {
                 let request: RebornGetProjectRequest =
                     serde_json::from_value(query.params).expect("project params");
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(RebornProjectResponse {
+                Ok(reborn_view_page(
+                    serde_json::to_value(RebornProjectResponse {
                         project: sample_project_info(&request.project_id),
                     })
                     .expect("project payload"),
-                    next_cursor: None,
-                })
+                ))
             }
-            id if id == PROJECT_MEMBERS_VIEW.id => Ok(RebornViewPage {
-                payload: serde_json::to_value(RebornListMembersResponse {
+            id if id == PROJECT_MEMBERS_VIEW.id => Ok(reborn_view_page(
+                serde_json::to_value(RebornListMembersResponse {
                     members: vec![
                         sample_member_info("user-beta"),
                         sample_member_info("body-user"),
@@ -1498,16 +1450,14 @@ impl StubServices {
                     ],
                 })
                 .expect("project members payload"),
-                next_cursor: None,
-            }),
+            )),
             id if id == THREAD_ARTIFACT_VIEW.id => {
                 let request: RebornThreadArtifactRequest =
                     serde_json::from_value(query.params).expect("thread artifact params");
                 let artifact = stub_thread_artifact(request.thread_id);
-                Ok(RebornViewPage {
-                    payload: serde_json::to_value(artifact).expect("thread artifact payload"),
-                    next_cursor: None,
-                })
+                Ok(reborn_view_page(
+                    serde_json::to_value(artifact).expect("thread artifact payload"),
+                ))
             }
             id if id == NOTIFICATIONS_VIEW.id => Ok(RebornViewPage {
                 payload: serde_json::to_value(ProductListNotificationsResponse {
@@ -2372,23 +2322,42 @@ async fn read_json(response: axum::response::Response) -> Value {
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(bytes.as_ref()).into_owned()))
 }
 
+fn reborn_view_page(payload: serde_json::Value) -> RebornViewPage {
+    RebornViewPage {
+        payload,
+        next_cursor: None,
+    }
+}
+
+fn web_ui_v2_capabilities(operator_webui_config: bool) -> WebUiV2Capabilities {
+    WebUiV2Capabilities {
+        operator_webui_config,
+    }
+}
+
+fn product_surface_error(field: Option<String>) -> ProductSurfaceError {
+    ProductSurfaceError {
+        field,
+        code: ProductSurfaceErrorCode::Forbidden,
+        kind: ProductSurfaceErrorKind::ParticipantDenied,
+        status_code: 403,
+        retryable: false,
+        validation_code: None,
+    }
+}
+
 #[tokio::test]
 async fn create_thread_dispatches_through_service() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/threads")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"client_action_id":"act-1"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/threads",
+        r#"{"client_action_id":"act-1"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -2406,17 +2375,12 @@ async fn delete_thread_path_dispatches_through_service() {
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
     let router = router_with(services.clone());
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/webchat/v2/threads/thread-delete")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_empty(
+        &router,
+        Method::DELETE,
+        "/api/webchat/v2/threads/thread-delete",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -2439,20 +2403,12 @@ async fn session_channel_message_path_overrides_body_extension_id() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/channels/ext-from-path/messages")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"client_action_id":"act-1","extension_id":"ext-from-body","thread_id":"thread-1","content":"hi"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/channels/ext-from-path/messages",
+        r#"{"client_action_id":"act-1","extension_id":"ext-from-body","thread_id":"thread-1","content":"hi"}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.submit_turn_calls.lock().expect("lock").clone();
@@ -2489,19 +2445,13 @@ async fn session_channel_message_rejected_busy_wire_shape() {
     });
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/channels/web-app/messages")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"thread_id":"thread-alpha","content":"hello"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/channels/web-app/messages",
+        r#"{"thread_id":"thread-alpha","content":"hello"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -2540,18 +2490,13 @@ async fn set_auto_activate_learned_invokes_capability_with_enabled_flag() {
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
     let router = router_with(services.clone());
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/skills/auto-activate-learned")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"enabled":false}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/skills/auto-activate-learned",
+        r#"{"enabled":false}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -2580,19 +2525,13 @@ async fn session_channel_message_rejected_busy_replay_wire_shape_omits_run_field
     });
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/channels/web-app/messages")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"thread_id":"thread-alpha","content":"hello"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/channels/web-app/messages",
+        r#"{"thread_id":"thread-alpha","content":"hello"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -2628,18 +2567,11 @@ async fn get_run_artifact_threads_path_and_run_path_into_request() {
     let router = artifact_router_with(services.clone());
     let run_id = "3d54a1f0-0a7f-4b9c-a350-4258f2fa3e18";
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!(
-                    "/api/webchat/v2/threads/thread-x/runs/{run_id}/artifact"
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        format!("/api/webchat/v2/threads/thread-x/runs/{run_id}/artifact"),
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -2661,16 +2593,7 @@ async fn get_thread_artifact_threads_path_into_request() {
     let services = Arc::new(StubServices::default());
     let router = artifact_router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/artifact")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/threads/thread-x/artifact").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -2692,48 +2615,23 @@ async fn admin_thread_scrape_routes_forward_target_user_and_artifact_scope() {
     let router = artifact_router_with(services.clone());
     let run_id = "3d54a1f0-0a7f-4b9c-a350-4258f2fa3e18";
 
-    let list_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(
-                    "/api/webchat/v2/admin/users/user-beta/thread-scrape/threads?limit=25&cursor=page-cursor-1",
-                )
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let list_response = send_get(
+        &router,
+        "/api/webchat/v2/admin/users/user-beta/thread-scrape/threads?limit=25&cursor=page-cursor-1",
+    )
+    .await;
     assert_eq!(list_response.status(), StatusCode::OK);
 
-    let thread_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(
-                    "/api/webchat/v2/admin/users/user-beta/thread-scrape/threads/thread-x/artifact",
-                )
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let thread_response = send_get(
+        &router,
+        "/api/webchat/v2/admin/users/user-beta/thread-scrape/threads/thread-x/artifact",
+    )
+    .await;
     assert_eq!(thread_response.status(), StatusCode::OK);
 
-    let run_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!(
+    let run_response = send_get(&router, format!(
                     "/api/webchat/v2/admin/users/user-beta/thread-scrape/threads/thread-x/runs/{run_id}/artifact"
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+                )).await;
     assert_eq!(run_response.status(), StatusCode::OK);
 
     let queries = services.view_queries.lock().expect("lock").clone();
@@ -2766,17 +2664,7 @@ async fn regression_artifact_routes_are_unmounted_by_default() {
         "/api/webchat/v2/admin/users/user-x/thread-scrape/threads/thread-x/artifact",
         "/api/webchat/v2/admin/users/user-x/thread-scrape/threads/thread-x/runs/run-x/artifact",
     ] {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, path).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "path={path}");
     }
 
@@ -2809,31 +2697,11 @@ async fn artifact_and_admin_scrape_routes_follow_their_own_gates() {
     let services = Arc::new(StubServices::default());
     let router = flags_router_with(services.clone(), true, false);
     for path in legacy_paths {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, path).await;
         assert_eq!(response.status(), StatusCode::OK, "path={path}");
     }
     for path in admin_paths {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, path).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "path={path}");
     }
     let queries = services.view_queries.lock().expect("lock").clone();
@@ -2850,31 +2718,11 @@ async fn artifact_and_admin_scrape_routes_follow_their_own_gates() {
     let services = Arc::new(StubServices::default());
     let router = flags_router_with(services.clone(), false, true);
     for path in legacy_paths {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, path).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "path={path}");
     }
     for path in admin_paths {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, path).await;
         assert_eq!(response.status(), StatusCode::OK, "path={path}");
     }
     let queries = services.view_queries.lock().expect("lock").clone();
@@ -2949,16 +2797,11 @@ async fn get_attachment_serves_bytes_with_authoritative_content_type() {
     });
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/messages/msg-1/attachments/att-0")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/threads/thread-x/messages/msg-1/attachments/att-0",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -2996,16 +2839,11 @@ async fn get_attachment_missing_bytes_returns_404() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/messages/msg-1/attachments/missing")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/threads/thread-x/messages/msg-1/attachments/missing",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
@@ -3020,18 +2858,11 @@ async fn get_timeline_forwards_query_params_to_service() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(
-                    "/api/webchat/v2/threads/thread-x/timeline?limit=42&cursor=opaque-from-browser",
-                )
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/threads/thread-x/timeline?limit=42&cursor=opaque-from-browser",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.get_timeline_calls.lock().expect("lock").clone();
@@ -3054,19 +2885,12 @@ async fn cancel_run_path_overrides_body_run_id() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/threads/thread-x/runs/run-from-path/cancel")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"client_action_id":"cancel-1","thread_id":"other","run_id":"run-from-body","reason":"user_requested"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/threads/thread-x/runs/run-from-path/cancel",
+        r#"{"client_action_id":"cancel-1","thread_id":"other","run_id":"run-from-body","reason":"user_requested"}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.cancel_run_calls.lock().expect("lock").clone();
@@ -3080,21 +2904,12 @@ async fn resolve_gate_path_overrides_body_gate_ref() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri(
-                    "/api/webchat/v2/threads/thread-x/runs/run-y/gates/gate-from-path/resolve",
-                )
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"client_action_id":"gate-1","thread_id":"other","run_id":"other","gate_ref":"gate-from-body","resolution":"approved"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/threads/thread-x/runs/run-y/gates/gate-from-path/resolve",
+        r#"{"client_action_id":"gate-1","thread_id":"other","run_id":"other","gate_ref":"gate-from-body","resolution":"approved"}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.resolve_gate_calls.lock().expect("lock").clone();
@@ -3114,19 +2929,13 @@ async fn retry_run_path_overrides_body_run_id() {
     }));
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/threads/thread-x/runs/run-from-path/retry")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"client_action_id":"retry-1","thread_id":"other","run_id":"run-from-body"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/threads/thread-x/runs/run-from-path/retry",
+        r#"{"client_action_id":"retry-1","thread_id":"other","run_id":"run-from-body"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.retry_run_calls.lock().expect("lock").clone();
@@ -3149,17 +2958,13 @@ async fn retry_run_non_retryable_error_maps_to_conflict_body() {
     }));
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/threads/thread-x/runs/run-y/retry")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"client_action_id":"retry-not-retryable"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/threads/thread-x/runs/run-y/retry",
+        r#"{"client_action_id":"retry-not-retryable"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let body = read_json(response).await;
@@ -3171,27 +2976,16 @@ async fn retry_run_non_retryable_error_maps_to_conflict_body() {
 #[tokio::test]
 async fn create_thread_error_maps_to_http_status() {
     let services = Arc::new(StubServices::default());
-    services.fail_create_thread(ProductSurfaceError {
-        code: ProductSurfaceErrorCode::Forbidden,
-        kind: ProductSurfaceErrorKind::ParticipantDenied,
-        status_code: 403,
-        retryable: false,
-        field: None,
-        validation_code: None,
-    });
+    services.fail_create_thread(product_surface_error(None));
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/threads")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"client_action_id":"act-1"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/threads",
+        r#"{"client_action_id":"act-1"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = read_json(response).await;
@@ -3206,16 +3000,7 @@ async fn stream_events_emits_sse_content_type_and_drains_service() {
     let signal = services.stream_events_signal();
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/events")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/threads/thread-x/events").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let content_type = response
@@ -3304,16 +3089,7 @@ async fn list_automations_forwards_query_limits_to_service() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/automations?limit=5&run_limit=7")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/automations?limit=5&run_limit=7").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -3345,16 +3121,11 @@ async fn list_threads_forwards_needs_approval_filter() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads?limit=12&needs_approval=true&candidate_thread_id=thread-active")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/threads?limit=12&needs_approval=true&candidate_thread_id=thread-active",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.list_threads_calls.lock().expect("lock").clone();
@@ -3372,17 +3143,11 @@ async fn notification_inbox_routes_query_and_mutate_product_surface() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let list = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/notifications?limit=12&cursor=notification-before")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("list notifications");
+    let list = send_get(
+        &router,
+        "/api/webchat/v2/notifications?limit=12&cursor=notification-before",
+    )
+    .await;
     assert_eq!(list.status(), StatusCode::OK);
     let body = read_json(list).await;
     assert_eq!(body["notifications"][0]["kind"], "authentication_required");
@@ -3403,17 +3168,7 @@ async fn notification_inbox_routes_query_and_mutate_product_surface() {
             NOTIFICATIONS_ARCHIVE_COMMAND_ID,
         ),
     ] {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("mutate notification");
+        let response = send_empty(&router, Method::POST, path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert_eq!(read_json(response).await["updated"], true, "{path}");
         assert_eq!(
@@ -3442,16 +3197,7 @@ async fn list_automations_omits_limits_and_forwards_none() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/automations")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/automations").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -3472,17 +3218,12 @@ async fn run_pause_and_resume_automation_dispatch_path_id_to_service() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let run_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/automations/automation-alpha/run")
-                .body(Body::empty())
-                .expect("run request"),
-        )
-        .await
-        .expect("run oneshot");
+    let run_response = send_empty(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/automations/automation-alpha/run",
+    )
+    .await;
     assert_eq!(run_response.status(), StatusCode::OK);
     let run_body = read_json(run_response).await;
     assert_eq!(run_body["updated"], true);
@@ -3490,17 +3231,12 @@ async fn run_pause_and_resume_automation_dispatch_path_id_to_service() {
     assert_eq!(run_body["run_result"]["status"], "submitted");
     assert!(run_body["run_result"]["run_id"].is_string());
 
-    let pause_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/automations/automation-alpha/pause")
-                .body(Body::empty())
-                .expect("pause request"),
-        )
-        .await
-        .expect("pause oneshot");
+    let pause_response = send_empty(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/automations/automation-alpha/pause",
+    )
+    .await;
     assert_eq!(pause_response.status(), StatusCode::OK);
     let pause_body = read_json(pause_response).await;
     assert_eq!(pause_body["updated"], true);
@@ -3509,16 +3245,12 @@ async fn run_pause_and_resume_automation_dispatch_path_id_to_service() {
         "automation-alpha"
     );
 
-    let resume_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/automations/automation-alpha/resume")
-                .body(Body::empty())
-                .expect("resume request"),
-        )
-        .await
-        .expect("resume oneshot");
+    let resume_response = send_empty(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/automations/automation-alpha/resume",
+    )
+    .await;
     assert_eq!(resume_response.status(), StatusCode::OK);
     let resume_body = read_json(resume_response).await;
     assert_eq!(resume_body["updated"], true);
@@ -3568,16 +3300,12 @@ async fn run_automation_conflict_maps_to_409() {
     }));
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/automations/automation-alpha/run")
-                .body(Body::empty())
-                .expect("run request"),
-        )
-        .await
-        .expect("run oneshot");
+    let response = send_empty(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/automations/automation-alpha/run",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let body = read_json(response).await;
@@ -3591,17 +3319,13 @@ async fn rename_automation_dispatches_path_id_and_body_to_service() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/automations/automation-alpha")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"name":"Renamed status"}"#))
-                .expect("rename request"),
-        )
-        .await
-        .expect("rename oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/automations/automation-alpha",
+        r#"{"name":"Renamed status"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -3642,14 +3366,7 @@ async fn rename_automation_error_maps_to_http_status() {
             false,
         ),
         (
-            ProductSurfaceError {
-                code: ProductSurfaceErrorCode::Forbidden,
-                kind: ProductSurfaceErrorKind::ParticipantDenied,
-                status_code: 403,
-                retryable: false,
-                field: None,
-                validation_code: None,
-            },
+            product_surface_error(None),
             StatusCode::FORBIDDEN,
             "forbidden",
             "participant_denied",
@@ -3660,17 +3377,13 @@ async fn rename_automation_error_maps_to_http_status() {
         services.enqueue_operation_response(Err(error));
         let router = router_with(services.clone());
 
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/webchat/v2/automations/automation-alpha")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"name":"Renamed status"}"#))
-                    .expect("rename request"),
-            )
-            .await
-            .expect("rename oneshot");
+        let response = send_json(
+            &router,
+            Method::POST,
+            "/api/webchat/v2/automations/automation-alpha",
+            r#"{"name":"Renamed status"}"#,
+        )
+        .await;
 
         assert_eq!(response.status(), expected_status);
         let body = read_json(response).await;
@@ -3712,16 +3425,7 @@ async fn trace_credits_returns_caller_scoped_unenrolled_zero_state() {
     .layer(axum::Extension(unique_caller))
     .layer(axum::Extension(WebUiV2Capabilities::default()));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/traces/credit")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/traces/credit").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -3772,16 +3476,7 @@ async fn trace_account_traces_returns_caller_scoped_unenrolled_zero_state() {
     .layer(axum::Extension(unique_caller))
     .layer(axum::Extension(WebUiV2Capabilities::default()));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/traces/account")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/traces/account").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -3816,16 +3511,12 @@ async fn trace_account_login_link_returns_minted_url_to_caller_scope() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/traces/account-login-link")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_empty(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/traces/account-login-link",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -3855,16 +3546,12 @@ async fn delete_automation_dispatches_path_id_to_service() {
     let router = router_with(services.clone());
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/webchat/v2/automations/automation-alpha")
-                .body(Body::empty())
-                .expect("delete request"),
-        )
-        .await
-        .expect("delete oneshot");
+    let response = send_empty(
+        &router,
+        Method::DELETE,
+        "/api/webchat/v2/automations/automation-alpha",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -3915,17 +3602,7 @@ async fn suggestion_routes_dispatch_typed_path_inputs_through_product_surface() 
         } else {
             Body::empty()
         };
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("content-type", "application/json")
-                    .body(body)
-                    .expect("suggestion request"),
-            )
-            .await
-            .expect("suggestion oneshot");
+        let response = send_json(&router, method, uri, body).await;
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let calls = services.surface_calls.lock().expect("lock").clone();
@@ -4013,17 +3690,7 @@ async fn suggestion_routes_serialize_success_responses() {
         } else {
             Body::empty()
         };
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("content-type", "application/json")
-                    .body(body)
-                    .expect("suggestion request"),
-            )
-            .await
-            .expect("suggestion oneshot");
+        let response = send_json(&router, method, uri, body).await;
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(read_json(response).await, expected_body);
@@ -4039,16 +3706,7 @@ async fn suggestions_list_is_read_only_and_returns_two_hundred() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/suggestions")
-                .body(Body::empty())
-                .expect("suggestions list request"),
-        )
-        .await
-        .expect("suggestions list oneshot");
+    let response = send_get(&router, "/api/webchat/v2/suggestions").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(read_json(response).await["status"], "ready");
@@ -4072,19 +3730,13 @@ async fn suggestions_generate_maps_generating_to_accepted_with_retry_after() {
     ));
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/suggestions/generate")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({ "client_action_id": "action-2" }).to_string(),
-                ))
-                .expect("suggestions generate request"),
-        )
-        .await
-        .expect("suggestions generate oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/suggestions/generate",
+        serde_json::json!({ "client_action_id": "action-2" }).to_string(),
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert_eq!(response.headers()[header::RETRY_AFTER], "2");
@@ -4112,17 +3764,13 @@ async fn suggestions_generate_rejects_missing_or_oversized_client_action_id() {
     ] {
         let services = Arc::new(StubServices::default());
         let router = router_with(services.clone());
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/webchat/v2/suggestions/generate")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .expect("suggestions generate request"),
-            )
-            .await
-            .expect("suggestions generate oneshot");
+        let response = send_json(
+            &router,
+            Method::POST,
+            "/api/webchat/v2/suggestions/generate",
+            body.to_string(),
+        )
+        .await;
 
         assert_eq!(response.status(), expected_status);
         assert!(services.surface_calls.lock().expect("lock").is_empty());
@@ -4133,14 +3781,7 @@ async fn suggestions_generate_rejects_missing_or_oversized_client_action_id() {
 async fn delete_automation_error_maps_to_http_status() {
     for (error, expected_status, expected_code, expected_kind, expected_retryable) in [
         (
-            ProductSurfaceError {
-                code: ProductSurfaceErrorCode::Forbidden,
-                kind: ProductSurfaceErrorKind::ParticipantDenied,
-                status_code: 403,
-                retryable: false,
-                field: None,
-                validation_code: None,
-            },
+            product_surface_error(None),
             StatusCode::FORBIDDEN,
             "forbidden",
             "participant_denied",
@@ -4165,16 +3806,12 @@ async fn delete_automation_error_maps_to_http_status() {
         services.enqueue_operation_response(Err(error));
         let router = router_with(services.clone());
 
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::DELETE)
-                    .uri("/api/webchat/v2/automations/automation-alpha")
-                    .body(Body::empty())
-                    .expect("delete request"),
-            )
-            .await
-            .expect("delete oneshot");
+        let response = send_empty(
+            &router,
+            Method::DELETE,
+            "/api/webchat/v2/automations/automation-alpha",
+        )
+        .await;
 
         assert_eq!(response.status(), expected_status);
         let body = read_json(response).await;
@@ -4195,16 +3832,7 @@ async fn list_automations_rejects_invalid_limit_query_with_400() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/automations?limit=not-a-number")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/automations?limit=not-a-number").await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(
@@ -4222,16 +3850,11 @@ async fn list_automations_rejects_invalid_run_limit_query_with_400() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/automations?run_limit=not-a-number")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/automations?run_limit=not-a-number",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(
@@ -4247,26 +3870,10 @@ async fn list_automations_rejects_invalid_run_limit_query_with_400() {
 #[tokio::test]
 async fn list_automations_error_maps_to_http_status() {
     let services = Arc::new(StubServices::default());
-    services.fail_list_automations(ProductSurfaceError {
-        code: ProductSurfaceErrorCode::Forbidden,
-        kind: ProductSurfaceErrorKind::ParticipantDenied,
-        status_code: 403,
-        retryable: false,
-        field: None,
-        validation_code: None,
-    });
+    services.fail_list_automations(product_surface_error(None));
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/automations")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/automations").await;
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = read_json(response).await;
@@ -4282,16 +3889,11 @@ async fn list_automations_include_completed_true_forwarded_to_service() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/automations?include_completed=true")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/automations?include_completed=true",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services
@@ -4313,16 +3915,7 @@ async fn list_automations_include_completed_absent_defaults_to_false() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/automations")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/automations").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services
@@ -4347,16 +3940,11 @@ async fn list_automations_malformed_include_completed_rejected_with_400() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/automations?include_completed=notabool")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/automations?include_completed=notabool",
+    )
+    .await;
 
     assert_eq!(
         response.status(),
@@ -4379,16 +3967,7 @@ async fn get_notification_channels_dispatches_through_service() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/outbound/notification-channels")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/outbound/notification-channels").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -4427,19 +4006,13 @@ async fn set_notification_channels_dispatches_body_through_invoke() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/outbound/notification-channels")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"target_ids":["slack-dm-alpha","slack-dm-beta"]}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/outbound/notification-channels",
+        r#"{"target_ids":["slack-dm-alpha","slack-dm-beta"]}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -4488,17 +4061,13 @@ async fn set_notification_channels_accepts_empty_list() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/outbound/notification-channels")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"target_ids":[]}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/outbound/notification-channels",
+        r#"{"target_ids":[]}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let recorded = services
@@ -4517,17 +4086,13 @@ async fn set_notification_channels_rejects_missing_target_ids_before_dispatch() 
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/outbound/notification-channels")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/outbound/notification-channels",
+        r#"{}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
@@ -4545,16 +4110,7 @@ async fn list_outbound_delivery_targets_uses_product_view() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/outbound/targets")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/outbound/targets").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -4585,23 +4141,9 @@ async fn list_outbound_delivery_targets_uses_product_view() {
 #[tokio::test]
 async fn get_session_returns_caller_identity_and_capabilities() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services,
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services, web_ui_v2_capabilities(true));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/session").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -4665,16 +4207,7 @@ async fn get_session_returns_false_operator_capability_when_capabilities_default
     let services = Arc::new(StubServices::default());
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/session").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -4700,16 +4233,7 @@ async fn get_session_reports_reborn_projects_feature_from_state_flag() {
         .layer(axum::Extension(caller()))
         .layer(axum::Extension(WebUiV2Capabilities::default()));
 
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/webchat/v2/session")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, "/api/webchat/v2/session").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = read_json(response).await;
@@ -4734,20 +4258,9 @@ async fn get_session_reports_effective_workspace_scoped_projection_feature() {
                 .with_workspace_requires_scoped_projection(state_enabled),
         )
         .layer(axum::Extension(caller()))
-        .layer(axum::Extension(WebUiV2Capabilities {
-            operator_webui_config: operator_capability,
-        }));
+        .layer(axum::Extension(web_ui_v2_capabilities(operator_capability)));
 
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/webchat/v2/session")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, "/api/webchat/v2/session").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = read_json(response).await;
@@ -4770,16 +4283,7 @@ async fn get_session_reports_regression_artifact_export_feature_from_state_flag(
         .layer(axum::Extension(caller()))
         .layer(axum::Extension(WebUiV2Capabilities::default()));
 
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/webchat/v2/session")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, "/api/webchat/v2/session").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = read_json(response).await;
@@ -4801,16 +4305,7 @@ async fn get_session_reports_admin_thread_scrape_feature_from_state_flag() {
         .layer(axum::Extension(caller()))
         .layer(axum::Extension(WebUiV2Capabilities::default()));
 
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/webchat/v2/session")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, "/api/webchat/v2/session").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = read_json(response).await;
@@ -4836,16 +4331,7 @@ async fn get_session_reports_global_auto_approve_feature_from_service() {
         .layer(axum::Extension(caller()))
         .layer(axum::Extension(WebUiV2Capabilities::default()));
 
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/webchat/v2/session")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, "/api/webchat/v2/session").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = read_json(response).await;
@@ -4878,33 +4364,14 @@ async fn get_session_refreshes_global_auto_approve_feature_between_requests() {
         .layer(axum::Extension(WebUiV2Capabilities::default()));
 
     *services.global_auto_approve_enabled.lock().expect("lock") = false;
-    let initial = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let initial = send_get(&router, "/api/webchat/v2/session").await;
     assert_eq!(
         read_json(initial).await["features"]["global_auto_approve"],
         false
     );
 
     *services.global_auto_approve_enabled.lock().expect("lock") = true;
-    let refreshed = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let refreshed = send_get(&router, "/api/webchat/v2/session").await;
     assert_eq!(
         read_json(refreshed).await["features"]["global_auto_approve"],
         true,
@@ -4931,16 +4398,7 @@ async fn get_session_defaults_global_auto_approve_false_when_service_read_fails(
     .layer(axum::Extension(caller()))
     .layer(axum::Extension(WebUiV2Capabilities::default()));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/session").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -4959,16 +4417,7 @@ async fn get_session_defaults_global_auto_approve_false_when_service_stalls() {
     .layer(axum::Extension(caller()))
     .layer(axum::Extension(WebUiV2Capabilities::default()));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/session").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -4981,46 +4430,21 @@ async fn admin_user_reads_query_product_surface_views() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let list = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/admin/users?limit=25&cursor=user-before")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("list users");
+    let list = send_get(
+        &router,
+        "/api/webchat/v2/admin/users?limit=25&cursor=user-before",
+    )
+    .await;
     assert_eq!(list.status(), StatusCode::OK);
     let body = read_json(list).await;
     assert_eq!(body["users"][0]["user_id"], "user-admin");
 
-    let get = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/admin/users/user-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("get user");
+    let get = send_get(&router, "/api/webchat/v2/admin/users/user-admin").await;
     assert_eq!(get.status(), StatusCode::OK);
     let body = read_json(get).await;
     assert_eq!(body["user"]["user_id"], "user-admin");
 
-    let secrets = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/admin/users/user-admin/secrets")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("list secrets");
+    let secrets = send_get(&router, "/api/webchat/v2/admin/users/user-admin/secrets").await;
     assert_eq!(secrets.status(), StatusCode::OK);
     let body = read_json(secrets).await;
     assert_eq!(body["secrets"][0]["handle"], "openai_api_key");
@@ -5039,61 +4463,42 @@ async fn admin_user_mutations_invoke_product_capabilities_and_read_back_user() {
     let router = router_with(services.clone());
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let update = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PATCH)
-                .uri("/api/webchat/v2/admin/users/user-admin")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"display_name":"Renamed"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("update user");
+    let update = send_json(
+        &router,
+        Method::PATCH,
+        "/api/webchat/v2/admin/users/user-admin",
+        r#"{"display_name":"Renamed"}"#,
+    )
+    .await;
     assert_eq!(update.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let status = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/admin/users/user-admin/status")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"status":"suspended"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("set status");
+    let status = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/admin/users/user-admin/status",
+        r#"{"status":"suspended"}"#,
+    )
+    .await;
     assert_eq!(status.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let role = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/admin/users/user-admin/role")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"role":"member"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("set role");
+    let role = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/admin/users/user-admin/role",
+        r#"{"role":"member"}"#,
+    )
+    .await;
     assert_eq!(role.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let delete = router
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/webchat/v2/admin/users/user-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("delete user");
+    let delete = send_empty(
+        &router,
+        Method::DELETE,
+        "/api/webchat/v2/admin/users/user-admin",
+    )
+    .await;
     assert_eq!(delete.status(), StatusCode::OK);
     let body = read_json(delete).await;
     assert_eq!(body["user_id"], "user-admin");
@@ -5148,33 +4553,24 @@ async fn admin_user_secret_mutations_invoke_product_capabilities() {
     let router = router_with(services.clone());
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let put = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/api/webchat/v2/admin/users/user-admin/secrets/openai_api_key")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"value":"sk-test"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("put secret");
+    let put = send_json(
+        &router,
+        Method::PUT,
+        "/api/webchat/v2/admin/users/user-admin/secrets/openai_api_key",
+        r#"{"value":"sk-test"}"#,
+    )
+    .await;
     assert_eq!(put.status(), StatusCode::OK);
     let body = read_json(put).await;
     assert_eq!(body["secret"]["handle"], "openai_api_key");
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let delete = router
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/webchat/v2/admin/users/user-admin/secrets/openai_api_key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("delete secret");
+    let delete = send_empty(
+        &router,
+        Method::DELETE,
+        "/api/webchat/v2/admin/users/user-admin/secrets/openai_api_key",
+    )
+    .await;
     assert_eq!(delete.status(), StatusCode::OK);
     let body = read_json(delete).await;
     assert_eq!(body["handle"], "openai_api_key");
@@ -5217,122 +4613,49 @@ async fn admin_user_secret_mutations_invoke_product_capabilities() {
 #[tokio::test]
 async fn operator_routes_dispatch_to_service_with_body_and_query_inputs() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services.clone(),
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/setup")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/setup").await;
     assert_eq!(response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/operator/setup")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"provider_id":"openai","model":"gpt-5-mini","webui_access_token":"webui-secret"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/setup",
+        r#"{"provider_id":"openai","model":"gpt-5-mini","webui_access_token":"webui-secret"}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/config")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/config").await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/operator/config/validate")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"keys":["provider.default","profile.default"]}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/config/validate",
+        r#"{"keys":["provider.default","profile.default"]}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/diagnostics")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/diagnostics").await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/status")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/status").await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/logs?limit=25&cursor=after-1&thread_id=thread-a&run_id=run-a&turn_id=turn-a&tool_call_id=tool-a&tool_name=shell&source=slack&follow=true")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/logs?limit=25&cursor=after-1&thread_id=thread-a&run_id=run-a&turn_id=turn-a&tool_call_id=tool-a&tool_name=shell&source=slack&follow=true").await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/operator/service")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"action":"start"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/service",
+        r#"{"action":"start"}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let invoke_calls = services.invoke_calls.lock().expect("lock").clone();
@@ -5408,63 +4731,32 @@ async fn operator_config_routes_require_operator_capability() {
     let services = Arc::new(StubServices::default());
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/setup")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/setup").await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/operator/setup")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"provider_id":"openai"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/setup",
+        r#"{"provider_id":"openai"}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
     // The extension admin-configuration routes are gated by the same
     // load-bearing `require_operator_webui_config` operator check: a
     // non-operator caller is rejected before the deployment-owned admin values
     // are read or any replacement capability is dispatched.
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/extension-configuration")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/extension-configuration").await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/api/webchat/v2/operator/extension-configuration/extension.slack")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"values":[],"expected_revision":0,"idempotency_key":"non-operator"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::PUT,
+        "/api/webchat/v2/operator/extension-configuration/extension.slack",
+        r#"{"values":[],"expected_revision":0,"idempotency_key":"non-operator"}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
     assert!(services.invoke_calls.lock().expect("lock").is_empty());
@@ -5475,45 +4767,26 @@ async fn settings_tool_routes_do_not_require_operator_capability() {
     let services = Arc::new(StubServices::default());
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/settings/tools")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/settings/tools").await;
     assert_eq!(response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/settings/tools")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"enabled":true}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/settings/tools",
+        r#"{"enabled":true}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/settings/tools/ext.search")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"state":"always_allow"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/settings/tools/ext.search",
+        r#"{"state":"always_allow"}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
     assert_eq!(
@@ -5613,17 +4886,7 @@ async fn settings_tool_routes_expose_only_tool_approval_config() {
         ]);
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/settings/tools")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/settings/tools").await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
     let keys = body["entries"]
@@ -5635,31 +4898,22 @@ async fn settings_tool_routes_expose_only_tool_approval_config() {
     assert_eq!(keys, ["agent.auto_approve_tools", "tool.ext.search"]);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/settings/tools")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"enabled":false}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/settings/tools",
+        r#"{"enabled":false}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/settings/tools/ext.search")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"state":"disabled"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/settings/tools/ext.search",
+        r#"{"state":"disabled"}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
     assert_eq!(
@@ -5688,17 +4942,13 @@ async fn settings_tool_writes_fail_closed_when_config_service_unwired() {
     services.fail_set_operator_config_key(service_unavailable_error(false));
     let router = router_with_capabilities(services, WebUiV2Capabilities::default());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/settings/tools/ext.search")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"state":"always_allow"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/settings/tools/ext.search",
+        r#"{"state":"always_allow"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = read_json(response).await;
@@ -5711,17 +4961,13 @@ async fn settings_tool_permission_rejects_invalid_state_before_dispatch() {
     let services = Arc::new(StubServices::default());
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/settings/tools/ext.search")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"state":"sometimes"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/settings/tools/ext.search",
+        r#"{"state":"sometimes"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
@@ -5739,17 +4985,13 @@ async fn settings_tool_permission_rejects_overlong_capability_id_before_dispatch
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
     let capability_id = "x".repeat(125);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri(format!("/api/webchat/v2/settings/tools/{capability_id}"))
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"state":"always_allow"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        format!("/api/webchat/v2/settings/tools/{capability_id}"),
+        r#"{"state":"always_allow"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = read_json(response).await;
@@ -5770,16 +5012,7 @@ async fn operator_logs_require_operator_capability() {
     let services = Arc::new(StubServices::default());
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/logs?limit=25&cursor=after-1&thread_id=thread-a&run_id=run-a&turn_id=turn-a&tool_call_id=tool-a&tool_name=shell&source=slack&follow=true")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/logs?limit=25&cursor=after-1&thread_id=thread-a&run_id=run-a&turn_id=turn-a&tool_call_id=tool-a&tool_name=shell&source=slack&follow=true").await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(
         services
@@ -5795,16 +5028,7 @@ async fn logs_are_available_without_operator_capability() {
     let services = Arc::new(StubServices::default());
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/logs?limit=25&cursor=after-1&thread_id=thread-a&run_id=run-a&turn_id=turn-a&tool_call_id=tool-a&tool_name=shell&source=slack&follow=true")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/logs?limit=25&cursor=after-1&thread_id=thread-a&run_id=run-a&turn_id=turn-a&tool_call_id=tool-a&tool_name=shell&source=slack&follow=true").await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let log_calls = services.query_logs_calls.lock().expect("lock");
@@ -5826,16 +5050,7 @@ async fn logs_reject_ambiguous_tail_follow_modes() {
     let services = Arc::new(StubServices::default());
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/logs?tail=true&follow=true")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/logs?tail=true&follow=true").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
     let body = read_json(response).await;
@@ -5852,31 +5067,20 @@ async fn logs_reject_ambiguous_tail_follow_modes() {
 #[tokio::test]
 async fn admin_configuration_put_dispatches_through_generic_invoke() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services.clone(),
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/api/webchat/v2/operator/extension-configuration/extension.slack")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "values": [{"handle": "slack_team_id", "value": "T-ONE"}],
-                        "expected_revision": 7,
-                        "idempotency_key": "opaque-client-retry-key",
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::PUT,
+        "/api/webchat/v2/operator/extension-configuration/extension.slack",
+        serde_json::json!({
+            "values": [{"handle": "slack_team_id", "value": "T-ONE"}],
+            "expected_revision": 7,
+            "idempotency_key": "opaque-client-retry-key",
+        })
+        .to_string(),
+    )
+    .await;
     let status = response.status();
     let calls = services.invoke_calls.lock().expect("lock");
 
@@ -5902,37 +5106,18 @@ async fn admin_configuration_put_dispatches_through_generic_invoke() {
 #[tokio::test]
 async fn operator_config_key_routes_dispatch_path_and_body() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services.clone(),
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/config/provider.default")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/config/provider.default").await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/operator/config/provider.default")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"value":{"provider":"openai"}}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/config/provider.default",
+        r#"{"value":{"provider":"openai"}}"#,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
     assert_eq!(
@@ -5957,25 +5142,47 @@ async fn operator_config_key_routes_dispatch_path_and_body() {
 }
 
 #[tokio::test]
+async fn operator_config_key_rejects_invalid_key_and_missing_body_before_service() {
+    let services = Arc::new(StubServices::default());
+    let router = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
+
+    let response = send_get(&router, "/api/webchat/v2/operator/config/Provider.Default").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/config/provider.default",
+        "",
+    )
+    .await;
+    assert!(matches!(
+        response.status(),
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+    ));
+
+    for calls in [
+        services
+            .get_operator_config_key_calls
+            .lock()
+            .expect("lock")
+            .len(),
+        services
+            .set_operator_config_key_calls
+            .lock()
+            .expect("lock")
+            .len(),
+    ] {
+        assert_eq!(calls, 0);
+    }
+}
+
+#[tokio::test]
 async fn operator_status_surfaces_unsupported_config_diagnostics() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services,
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services, web_ui_v2_capabilities(true));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/status")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/status").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -5993,23 +5200,9 @@ async fn operator_status_surfaces_unsupported_config_diagnostics() {
 #[tokio::test]
 async fn operator_diagnostics_surface_reports_same_unsupported_config_reason() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services,
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services, web_ui_v2_capabilities(true));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/diagnostics")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/operator/diagnostics").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -6024,26 +5217,14 @@ async fn operator_diagnostics_surface_reports_same_unsupported_config_reason() {
 #[tokio::test]
 async fn operator_config_validation_surfaces_redacted_reason_codes() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services,
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services, web_ui_v2_capabilities(true));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/operator/config/validate")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"keys":["provider.api_key","legacy.provider","bootstrap.database_url","provider.default","made.up"]}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/config/validate",
+        r#"{"keys":["provider.api_key","legacy.provider","bootstrap.database_url","provider.default","made.up"]}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -6069,24 +5250,15 @@ async fn operator_config_validation_surfaces_redacted_reason_codes() {
 async fn operator_config_set_failure_does_not_echo_secret_value() {
     let services = Arc::new(StubServices::default());
     services.fail_set_operator_config_key(service_unavailable_error(false));
-    let router = router_with_capabilities(
-        services,
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services, web_ui_v2_capabilities(true));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/operator/config/provider.api_key")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"value":"sk-secret-value"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/config/provider.api_key",
+        r#"{"value":"sk-secret-value"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = read_json(response).await;
@@ -6104,17 +5276,7 @@ async fn extension_list_and_registry_use_product_views() {
         "/api/webchat/v2/extensions",
         "/api/webchat/v2/extensions/registry",
     ] {
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(uri)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, uri).await;
 
         assert_eq!(response.status(), StatusCode::OK);
     }
@@ -6140,30 +5302,16 @@ async fn skill_list_and_search_use_product_views() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let list_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/skills")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let list_response = send_get(&router, "/api/webchat/v2/skills").await;
     assert_eq!(list_response.status(), StatusCode::OK);
 
-    let search_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/skills/search")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"query":"registry"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let search_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/skills/search",
+        r#"{"query":"registry"}"#,
+    )
+    .await;
     assert_eq!(search_response.status(), StatusCode::OK);
 
     let queries = services.view_queries.lock().expect("lock").clone();
@@ -6182,96 +5330,52 @@ async fn skill_content_and_mutations_use_product_surface() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let content_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/skills/demo-skill")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let content_response = send_get(&router, "/api/webchat/v2/skills/demo-skill").await;
     assert_eq!(content_response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let install_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/skills/install")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"name":"demo-skill","content":"---\nname: demo-skill\n---\n"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let install_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/skills/install",
+        r#"{"name":"demo-skill","content":"---\nname: demo-skill\n---\n"}"#,
+    )
+    .await;
     assert_eq!(install_response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let install_retry_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/skills/install")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"name":"demo-skill","content":"---\nname: demo-skill\n---\n"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let install_retry_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/skills/install",
+        r#"{"name":"demo-skill","content":"---\nname: demo-skill\n---\n"}"#,
+    )
+    .await;
     assert_eq!(install_retry_response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let update_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/api/webchat/v2/skills/demo-skill")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"content":"---\nname: demo-skill\n---\n# Demo\n"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let update_response = send_json(
+        &router,
+        Method::PUT,
+        "/api/webchat/v2/skills/demo-skill",
+        r#"{"content":"---\nname: demo-skill\n---\n# Demo\n"}"#,
+    )
+    .await;
     assert_eq!(update_response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let toggle_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/skills/demo-skill/auto-activate")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"enabled":false}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let toggle_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/skills/demo-skill/auto-activate",
+        r#"{"enabled":false}"#,
+    )
+    .await;
     assert_eq!(toggle_response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let remove_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/webchat/v2/skills/demo-skill")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let remove_response =
+        send_empty(&router, Method::DELETE, "/api/webchat/v2/skills/demo-skill").await;
     assert_eq!(remove_response.status(), StatusCode::OK);
 
     let queries = services.view_queries.lock().expect("lock").clone();
@@ -6340,20 +5444,12 @@ async fn install_extension_invokes_lifecycle_capability_with_body_package_ref() 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
     let router = router_with(services.clone());
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/install")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"package_ref":{"kind":"extension","id":"google-calendar"},"client_action_id":"install-google-calendar"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/install",
+        r#"{"package_ref":{"kind":"extension","id":"google-calendar"},"client_action_id":"install-google-calendar"}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -6364,19 +5460,12 @@ async fn install_extension_invokes_lifecycle_capability_with_body_package_ref() 
     services.set_extensions_view(RebornExtensionListResponse {
         extensions: vec![extension_info("nearai-mcp", false)],
     });
-    let retry_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/install")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"package_ref":{"kind":"extension","id":"nearai-mcp"},"client_action_id":"install-nearai-mcp"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let retry_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/install",
+        r#"{"package_ref":{"kind":"extension","id":"nearai-mcp"},"client_action_id":"install-nearai-mcp"}"#,
+    ).await;
 
     assert_eq!(retry_response.status(), StatusCode::OK);
     let invoke_calls = services.invoke_calls.lock().expect("lock").clone();
@@ -6405,19 +5494,12 @@ async fn ironhub_deliver_install_dispatches_with_authenticated_caller_and_typed_
         authenticated_caller,
     );
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/ironhub/install")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"slug":"my-skill","version":"1.0.0","uid":"u","aid":"a","ts":1700000000,"nonce":"n","artifact_digest":"sha256:deadbeef","sig":"sig-1","private_manifest_url":"https://catalog.example/private/repo?token=rotating"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/ironhub/install",
+        r#"{"slug":"my-skill","version":"1.0.0","uid":"u","aid":"a","ts":1700000000,"nonce":"n","artifact_digest":"sha256:deadbeef","sig":"sig-1","private_manifest_url":"https://catalog.example/private/repo?token=rotating"}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -6453,19 +5535,12 @@ async fn register_hosted_mcp_uses_closed_wire_without_extension_readback() {
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/register-hosted-mcp")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"desired_id":"linear","desired_name":"Linear MCP","endpoint":"https://mcp.linear.app/mcp","auth_selection":{"kind":"oauth","client_profile_id":"linear-default"}}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/register-hosted-mcp",
+        r#"{"desired_id":"linear","desired_name":"Linear MCP","endpoint":"https://mcp.linear.app/mcp","auth_selection":{"kind":"oauth","client_profile_id":"linear-default"}}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -6503,19 +5578,12 @@ async fn register_hosted_mcp_surfaces_ambiguous_auth_as_a_typed_registration_cho
     )));
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/register-hosted-mcp")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"desired_id":"stripe","desired_name":"Stripe MCP","endpoint":"https://mcp.stripe.com","auth_selection":{"kind":"auto"}}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/register-hosted-mcp",
+        r#"{"desired_id":"stripe","desired_name":"Stripe MCP","endpoint":"https://mcp.stripe.com","auth_selection":{"kind":"auto"}}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = read_json(response).await;
@@ -6562,19 +5630,12 @@ async fn install_extension_accepts_auth_gate_only_after_setup_needed_read_back()
     });
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/install")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"package_ref":{"kind":"extension","id":"google-calendar"},"client_action_id":"install-auth-gate"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/install",
+        r#"{"package_ref":{"kind":"extension","id":"google-calendar"},"client_action_id":"install-auth-gate"}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -6591,19 +5652,13 @@ async fn install_extension_rejects_capability_success_without_exact_membership_r
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/install")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"package_ref":{"kind":"extension","id":"github"},"client_action_id":"install-github"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/install",
+        r#"{"package_ref":{"kind":"extension","id":"github"},"client_action_id":"install-github"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = read_json(response).await;
@@ -6626,20 +5681,14 @@ async fn install_extension_uses_client_gesture_idempotency_not_permanent_input_d
         "install-gesture-two",
     ] {
         services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/webchat/v2/extensions/install")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(
+        let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/install",
+        format!(
                         r#"{{"package_ref":{{"kind":"extension","id":"google-calendar"}},"client_action_id":"{client_action_id}"}}"#,
-                    )))
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+                    ),
+    ).await;
         assert_eq!(response.status(), StatusCode::OK);
     }
 
@@ -6660,19 +5709,13 @@ async fn install_extension_rejects_non_extension_package_kind_with_400() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/install")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"package_ref":{"kind":"skill","id":"nearai-mcp"}}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/install",
+        r#"{"package_ref":{"kind":"skill","id":"nearai-mcp"}}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = read_json(response).await;
@@ -6722,12 +5765,7 @@ async fn import_extension_requires_operator_webui_config() {
 async fn import_extension_invokes_product_surface_with_zip_bytes() {
     let services = Arc::new(StubServices::default());
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let router = router_with_capabilities(
-        services.clone(),
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
     // Deliberately non-UTF-8 so byte fidelity (not just string round-trip) is
     // what the assertion proves.
     let bundle: Vec<u8> = b"PK\x03\x04\x00\xff\xfe binary zip bytes".to_vec();
@@ -6786,17 +5824,7 @@ async fn operator_gate_strips_exactly_the_operator_descriptors() {
             .join("/");
         // TRACE is mounted nowhere, so no handler runs: a known path answers
         // 405 and lists its mounted methods, an unknown path answers 404.
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("TRACE")
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_empty(router, Method::TRACE, path).await;
         response.status() == StatusCode::METHOD_NOT_ALLOWED
             && response
                 .headers()
@@ -6850,20 +5878,13 @@ async fn remove_extension_decodes_path_package_id_to_lifecycle_path() {
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
     let router = router_with(services.clone());
 
-    let activate_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/google-calendar/activate")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"client_action_id":"activate-google-calendar"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let activate_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/google-calendar/activate",
+        r#"{"client_action_id":"activate-google-calendar"}"#,
+    )
+    .await;
 
     assert_eq!(activate_response.status(), StatusCode::NOT_FOUND);
     assert!(
@@ -6871,19 +5892,13 @@ async fn remove_extension_decodes_path_package_id_to_lifecycle_path() {
         "the removed activate action must not reach the lifecycle capability path"
     );
 
-    let remove_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/google-calendar/remove")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"client_action_id":"remove-google-calendar"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let remove_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/google-calendar/remove",
+        r#"{"client_action_id":"remove-google-calendar"}"#,
+    )
+    .await;
 
     assert_eq!(remove_response.status(), StatusCode::OK);
     let invoke_calls = services.invoke_calls.lock().expect("lock").clone();
@@ -6903,16 +5918,7 @@ async fn get_extension_setup_queries_product_surface_view() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/extensions/telegram/setup")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/extensions/telegram/setup").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -6939,20 +5945,13 @@ async fn setup_extension_invokes_product_surface_capability() {
     let router = router_with(services.clone());
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
 
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/telegram/setup")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"client_action_id":"setup-telegram","action":"begin"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/telegram/setup",
+        r#"{"client_action_id":"setup-telegram","action":"begin"}"#,
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -6968,20 +5967,13 @@ async fn setup_extension_invokes_product_surface_capability() {
     );
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let retry_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/telegram/setup")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"client_action_id":"setup-telegram","action":"begin"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let retry_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/telegram/setup",
+        r#"{"client_action_id":"setup-telegram","action":"begin"}"#,
+    )
+    .await;
 
     assert_eq!(retry_response.status(), StatusCode::OK);
     let retry_body = read_json(retry_response).await;
@@ -7020,18 +6012,7 @@ async fn setup_extension_invokes_product_surface_capability() {
         ("/api/webchat/v2/settings/tools", r#"{"enabled":false}"#),
     ] {
         services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-        let _answer = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(uri)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let _answer = send_json(&router, Method::POST, uri, body).await;
     }
     let calls = services.invoke_calls.lock().expect("lock").clone();
     let actions: std::collections::HashSet<_> =
@@ -7060,17 +6041,13 @@ async fn setup_extension_rejects_malformed_package_id_with_400() {
 
     // `%0A` decodes to a newline and triggers control-character validation in
     // LifecyclePackageRef::new.
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/bad%0Aid/setup")
-                .header("content-type", "application/json")
-                .body(Body::from("{}"))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/extensions/bad%0Aid/setup",
+        "{}",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = read_json(response).await;
@@ -7085,16 +6062,7 @@ async fn get_extension_setup_rejects_malformed_package_id_with_400() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/extensions/bad%0Aid/setup")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/extensions/bad%0Aid/setup").await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = read_json(response).await;
@@ -7106,24 +6074,9 @@ async fn get_extension_setup_rejects_malformed_package_id_with_400() {
 #[tokio::test]
 async fn user_model_routes_expose_only_the_safe_catalog_and_replace_policy() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services.clone(),
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
 
-    let get_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/llm/models")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let get_response = send_get(&router, "/api/webchat/v2/llm/models").await;
     assert_eq!(get_response.status(), StatusCode::OK);
     let get_body = read_json(get_response).await;
     assert_eq!(
@@ -7137,19 +6090,13 @@ async fn user_model_routes_expose_only_the_safe_catalog_and_replace_policy() {
     );
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let put_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/api/webchat/v2/llm/model-policy")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"workspace_default":"model-b","allowed_models":["model-a","model-b"]}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let put_response = send_json(
+        &router,
+        Method::PUT,
+        "/api/webchat/v2/llm/model-policy",
+        r#"{"workspace_default":"model-b","allowed_models":["model-a","model-b"]}"#,
+    )
+    .await;
     assert_eq!(put_response.status(), StatusCode::OK);
     let put_body = read_json(put_response).await;
     assert_eq!(
@@ -7191,16 +6138,7 @@ async fn user_model_catalog_does_not_require_operator_capability() {
     let services = Arc::new(StubServices::default());
     let router = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/llm/models")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/llm/models").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -7224,105 +6162,49 @@ async fn user_model_preference_routes_are_caller_scoped_and_do_not_require_admin
         caller_for_tenant_and_user("tenant-beta", "user-alpha"),
     );
 
-    let get_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/llm/model-preference")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let get_response = send_get(&router, "/api/webchat/v2/llm/model-preference").await;
     assert_eq!(get_response.status(), StatusCode::OK);
     assert_eq!(read_json(get_response).await, serde_json::json!({}));
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let put_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/api/webchat/v2/llm/model-preference")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"model":"model-a"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let put_response = send_json(
+        &router,
+        Method::PUT,
+        "/api/webchat/v2/llm/model-preference",
+        r#"{"model":"model-a"}"#,
+    )
+    .await;
     assert_eq!(put_response.status(), StatusCode::OK);
     assert_eq!(
         read_json(put_response).await,
         serde_json::json!({ "model": "model-a" })
     );
 
-    let same_caller_get = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/llm/model-preference")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let same_caller_get = send_get(&router, "/api/webchat/v2/llm/model-preference").await;
     assert_eq!(
         read_json(same_caller_get).await,
         serde_json::json!({ "model": "model-a" })
     );
 
-    let other_caller_get = other_router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/llm/model-preference")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let other_caller_get = send_get(&other_router, "/api/webchat/v2/llm/model-preference").await;
     assert_eq!(read_json(other_caller_get).await, serde_json::json!({}));
 
-    let other_tenant_get = other_tenant_router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/llm/model-preference")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let other_tenant_get =
+        send_get(&other_tenant_router, "/api/webchat/v2/llm/model-preference").await;
     assert_eq!(read_json(other_tenant_get).await, serde_json::json!({}));
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let reset_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri("/api/webchat/v2/llm/model-preference")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"model":null}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let reset_response = send_json(
+        &router,
+        Method::PUT,
+        "/api/webchat/v2/llm/model-preference",
+        r#"{"model":null}"#,
+    )
+    .await;
     assert_eq!(reset_response.status(), StatusCode::OK);
     assert_eq!(read_json(reset_response).await, serde_json::json!({}));
 
-    let reset_get = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/llm/model-preference")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let reset_get = send_get(&router, "/api/webchat/v2/llm/model-preference").await;
     assert_eq!(read_json(reset_get).await, serde_json::json!({}));
 
     let view_ids: Vec<String> = services
@@ -7357,100 +6239,58 @@ async fn user_model_preference_routes_are_caller_scoped_and_do_not_require_admin
 #[tokio::test]
 async fn llm_provider_routes_keep_key_bearing_mutations_on_typed_surface() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services.clone(),
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
 
-    let get_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/llm/providers")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let get_response = send_get(&router, "/api/webchat/v2/llm/providers").await;
     assert_eq!(get_response.status(), StatusCode::OK);
     let get_body = read_json(get_response).await;
     assert_eq!(get_body["providers"][0]["accepts_api_key"], true);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let upsert_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/llm/providers")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"id":"acme","name":"Acme","adapter":"open_ai_completions","base_url":"https://api.acme.test/v1","default_model":"acme-1","api_key":"sk-test","set_active":true,"model":"acme-1","client_action_id":"llm-upsert-acme-1"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let upsert_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/llm/providers",
+        r#"{"id":"acme","name":"Acme","adapter":"open_ai_completions","base_url":"https://api.acme.test/v1","default_model":"acme-1","api_key":"sk-test","set_active":true,"model":"acme-1","client_action_id":"llm-upsert-acme-1"}"#,
+    ).await;
     assert_eq!(upsert_response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let delete_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/llm/providers/acme/delete")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let delete_response = send_empty(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/llm/providers/acme/delete",
+    )
+    .await;
     assert_eq!(delete_response.status(), StatusCode::OK);
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let active_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/llm/active")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"provider_id":"openai","model":"gpt-5"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let active_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/llm/active",
+        r#"{"provider_id":"openai","model":"gpt-5"}"#,
+    )
+    .await;
     assert_eq!(active_response.status(), StatusCode::OK);
 
     let probe_body = r#"{"provider_id":"openai","adapter":"open_ai_completions","base_url":"https://api.openai.com/v1","model":"gpt-5","api_key":"sk-test"}"#;
-    let test_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/llm/test-connection")
-                .header("content-type", "application/json")
-                .body(Body::from(probe_body))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let test_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/llm/test-connection",
+        probe_body,
+    )
+    .await;
     assert_eq!(test_response.status(), StatusCode::OK);
 
-    let models_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/llm/list-models")
-                .header("content-type", "application/json")
-                .body(Body::from(probe_body))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let models_response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/llm/list-models",
+        probe_body,
+    )
+    .await;
     assert_eq!(models_response.status(), StatusCode::OK);
 
     assert_eq!(*services.get_llm_config_calls.lock().expect("lock"), 4);
@@ -7837,10 +6677,22 @@ async fn stream_events_caps_concurrent_streams_per_caller() {
 async fn stream_events_releases_slot_when_service_drain_stalls_past_max_lifetime() {
     // Cap of 1 so we can observe slot release directly: a second open
     // returns 429 while the first is held, and 200 once it's released.
-    let services = Arc::new(ProgrammableProductSurface::default());
-    services.stall_stream_events();
-    let services: Arc<dyn ProductSurface> = services;
-    let router = webui_v2_router(WebUiV2State::new(services, 1)).layer(axum::Extension(caller()));
+    struct StalledDrain;
+    #[async_trait]
+    impl ironclaw_product_contracts::surface::ProductSurfaceDouble for StalledDrain {
+        async fn stream_events(
+            &self,
+            _caller: ProductSurfaceCaller,
+            _request: ironclaw_product_contracts::surface::ProductSurfaceStreamRequest,
+        ) -> Result<
+            ironclaw_product_contracts::surface::ProductSurfaceStreamResponse,
+            ProductSurfaceError,
+        > {
+            std::future::pending().await
+        }
+    }
+    let router = webui_v2_router(WebUiV2State::new(Arc::new(StalledDrain), 1))
+        .layer(axum::Extension(caller()));
 
     let open_stream = || {
         router.clone().oneshot(
@@ -8059,16 +6911,7 @@ async fn stream_events_sets_unbuffered_sse_headers() {
     let services = Arc::new(StubServices::default());
 
     let router = router_with(services);
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/events")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/threads/thread-x/events").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let headers = response.headers();
@@ -8109,16 +6952,7 @@ async fn stream_events_continues_immediately_after_non_empty_batch() {
     }));
 
     let router = router_with(services.clone());
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/events")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/threads/thread-x/events").await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let mut body = response.into_body();
@@ -8441,16 +7275,7 @@ async fn stream_events_keep_alive_frame_carries_no_sse_id() {
     services.enqueue_stream_events(Ok(RebornStreamEventsResponse { events: Vec::new() }));
 
     let router = router_with(services.clone());
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/events")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/threads/thread-x/events").await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let mut body = response.into_body();
@@ -8542,16 +7367,7 @@ async fn stream_events_emits_typed_browser_events_with_cursor_ids() {
     services.enqueue_stream_events(Ok(RebornStreamEventsResponse { events: Vec::new() }));
 
     let router = router_with(services.clone());
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/events")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/threads/thread-x/events").await;
     assert_eq!(response.status(), StatusCode::OK);
 
     // Pump frames directly in this task — the body cannot be moved to a
@@ -8686,28 +7502,10 @@ fn assert_no_adapter_metadata(json: &Value) {
 #[tokio::test]
 async fn stream_events_service_error_emits_redacted_error_event_and_closes() {
     let services = Arc::new(StubServices::default());
-    services.enqueue_stream_events(Err(ProductSurfaceError {
-        code: ProductSurfaceErrorCode::Forbidden,
-        kind: ProductSurfaceErrorKind::ParticipantDenied,
-        status_code: 403,
-        retryable: false,
-        // The handler must NOT echo these into the SSE payload — the
-        // redacted shape carries only `error`, `kind`, and `retryable`.
-        field: Some("thread_id".into()),
-        validation_code: None,
-    }));
+    services.enqueue_stream_events(Err(product_surface_error(Some("thread_id".into()))));
 
     let router = router_with(services.clone());
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/events")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/threads/thread-x/events").await;
 
     // The handler must surface the service error as an SSE event, not as a
     // failed HTTP open. EventSource cannot recover from a non-OK status.
@@ -8779,17 +7577,13 @@ async fn missing_caller_extension_returns_500() {
         DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER,
     ));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/threads")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"client_action_id":"act-1"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/threads",
+        r#"{"client_action_id":"act-1"}"#,
+    )
+    .await;
 
     // axum's `Extension` extractor maps a missing extension to 500.
     assert_eq!(
@@ -8806,27 +7600,15 @@ async fn missing_caller_extension_returns_500() {
 #[tokio::test]
 async fn operator_setup_accepts_secret_request_without_echoing_values() {
     let services = Arc::new(StubServices::default());
-    let router = router_with_capabilities(
-        services.clone(),
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
+    let router = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/operator/setup")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"provider_id":"openai","adapter":"open_ai_completions","model":"gpt-5-mini","api_key":"sk-secret-value","webui_access_token":"webui-secret-value"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &router,
+        Method::POST,
+        "/api/webchat/v2/operator/setup",
+        r#"{"provider_id":"openai","adapter":"open_ai_completions","model":"gpt-5-mini","api_key":"sk-secret-value","webui_access_token":"webui-secret-value"}"#,
+    ).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -8859,16 +7641,7 @@ async fn list_fs_mounts_returns_browsable_mounts() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/mounts")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/fs/mounts").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -8898,16 +7671,7 @@ async fn browse_fs_dir_lists_mount_relative_entries() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/list?mount=memory&path=daily")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/fs/list?mount=memory&path=daily").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -8923,16 +7687,11 @@ async fn browse_fs_dir_forwards_optional_project_selector() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/list?mount=memory&path=daily&project_id=project-beta")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/fs/list?mount=memory&path=daily&project_id=project-beta",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.browse_fs_calls.lock().expect("lock");
@@ -8948,16 +7707,11 @@ async fn list_project_files_queries_product_surface_view() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-alpha/files?path=/workspace")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/threads/thread-alpha/files?path=/workspace",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -8972,16 +7726,11 @@ async fn stat_project_file_queries_product_surface_view() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-alpha/files/stat?path=/workspace/report.md")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/threads/thread-alpha/files/stat?path=/workspace/report.md",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -8996,16 +7745,11 @@ async fn read_fs_file_serves_attachment_with_nosniff() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/content?mount=memory&path=daily/today.md")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/fs/content?mount=memory&path=daily/today.md",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -9034,16 +7778,7 @@ async fn read_fs_file_rejects_blank_path() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/content?mount=memory")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/fs/content?mount=memory").await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
@@ -9053,16 +7788,11 @@ async fn stat_fs_path_returns_metadata() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/stat?mount=memory&path=daily/today.md")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/fs/stat?mount=memory&path=daily/today.md",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -9086,20 +7816,9 @@ async fn browse_fs_dir_prefixes_workspace_path_with_scoped_projection() {
             .with_workspace_requires_scoped_projection(true),
     )
     .layer(axum::Extension(caller))
-    .layer(axum::Extension(WebUiV2Capabilities {
-        operator_webui_config: false,
-    }));
+    .layer(axum::Extension(web_ui_v2_capabilities(false)));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/list?mount=workspace")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/fs/list?mount=workspace").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -9115,76 +7834,44 @@ async fn browse_fs_dir_prefixes_workspace_path_with_scoped_projection() {
 }
 
 #[tokio::test]
-async fn browse_fs_dir_keeps_raw_workspace_root_for_operator_fallback() {
-    // Operator bypass with scoped projection OFF: raw shared workspace root is
-    // served unchanged so local/single-user workspaces stay visible. The
-    // deployment flag gates scoping; operator capability alone does not override
-    // a deployment that requires scoped projection.
-    let services = Arc::new(StubServices::default());
-    let caller = caller_for_user("user-alpha");
-    let router = webui_v2_router(
-        WebUiV2State::new(services.clone(), DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER)
-            .with_workspace_requires_scoped_projection(false),
-    )
-    .layer(axum::Extension(caller))
-    .layer(axum::Extension(WebUiV2Capabilities {
-        operator_webui_config: true,
-    }));
-
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/list?mount=workspace&path=shared.txt")
-                .body(Body::empty())
-                .expect("request"),
+async fn browse_fs_dir_workspace_for_operator() {
+    for (case, input, input_2, expected) in [
+        (
+            "keeps raw workspace root for operator fallback",
+            true,
+            "/api/webchat/v2/fs/list?mount=workspace&path=shared.txt",
+            "shared.txt",
+        ),
+        // Non-operator caller is always scoped (state flag OR not-operator), so a
+        // hosted user without operator capability is confined to their own subtree
+        // even on a deployment that has not set the scoped-projection flag.
+        (
+            "scopes workspace for non operator even when state flag off",
+            false,
+            "/api/webchat/v2/fs/list?mount=workspace&path=notes/idea.md",
+            "tenants/tenant-alpha/users/user-alpha/notes/idea.md",
+        ),
+    ] {
+        // Operator bypass with scoped projection OFF: raw shared workspace root is
+        // served unchanged so local/single-user workspaces stay visible. The
+        // deployment flag gates scoping; operator capability alone does not override
+        // a deployment that requires scoped projection.
+        let services = Arc::new(StubServices::default());
+        let caller = caller_for_user("user-alpha");
+        let router = webui_v2_router(
+            WebUiV2State::new(services.clone(), DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER)
+                .with_workspace_requires_scoped_projection(false),
         )
-        .await
-        .expect("oneshot");
+        .layer(axum::Extension(caller))
+        .layer(axum::Extension(web_ui_v2_capabilities(input)));
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let calls = services.browse_fs_calls.lock().expect("lock");
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].path, "shared.txt",
-        "operator fallback must not prefix the workspace path"
-    );
-}
+        let response = send_get(&router, input_2).await;
 
-#[tokio::test]
-async fn browse_fs_dir_scopes_workspace_for_non_operator_even_when_state_flag_off() {
-    // Non-operator caller is always scoped (state flag OR not-operator), so a
-    // hosted user without operator capability is confined to their own subtree
-    // even on a deployment that has not set the scoped-projection flag.
-    let services = Arc::new(StubServices::default());
-    let caller = caller_for_user("user-alpha");
-    let router = webui_v2_router(
-        WebUiV2State::new(services.clone(), DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER)
-            .with_workspace_requires_scoped_projection(false),
-    )
-    .layer(axum::Extension(caller))
-    .layer(axum::Extension(WebUiV2Capabilities {
-        operator_webui_config: false,
-    }));
-
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/list?mount=workspace&path=notes/idea.md")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let calls = services.browse_fs_calls.lock().expect("lock");
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].path, "tenants/tenant-alpha/users/user-alpha/notes/idea.md",
-        "non-operator callers must be scoped to their own workspace subtree"
-    );
+        assert_eq!(response.status(), StatusCode::OK, "{case}");
+        let calls = services.browse_fs_calls.lock().expect("lock");
+        assert_eq!(calls.len(), 1, "{case}");
+        assert_eq!(calls[0].path, expected, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -9199,20 +7886,13 @@ async fn stat_fs_path_prefixes_workspace_path_with_scoped_projection() {
             .with_workspace_requires_scoped_projection(true),
     )
     .layer(axum::Extension(caller))
-    .layer(axum::Extension(WebUiV2Capabilities {
-        operator_webui_config: false,
-    }));
+    .layer(axum::Extension(web_ui_v2_capabilities(false)));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/stat?mount=workspace&path=report.md")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/fs/stat?mount=workspace&path=report.md",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -9234,20 +7914,13 @@ async fn read_fs_file_prefixes_workspace_path_with_scoped_projection() {
             .with_workspace_requires_scoped_projection(true),
     )
     .layer(axum::Extension(caller))
-    .layer(axum::Extension(WebUiV2Capabilities {
-        operator_webui_config: false,
-    }));
+    .layer(axum::Extension(web_ui_v2_capabilities(false)));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/content?mount=workspace&path=report.md")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/fs/content?mount=workspace&path=report.md",
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.surface_calls.lock().expect("lock");
@@ -9275,20 +7948,13 @@ async fn browse_fs_dir_rejects_parent_traversal_under_scoped_projection() {
             .with_workspace_requires_scoped_projection(true),
     )
     .layer(axum::Extension(caller))
-    .layer(axum::Extension(WebUiV2Capabilities {
-        operator_webui_config: false,
-    }));
+    .layer(axum::Extension(web_ui_v2_capabilities(false)));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/list?mount=workspace&path=../tenant-b/users/bob/secret")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &router,
+        "/api/webchat/v2/fs/list?mount=workspace&path=../tenant-b/users/bob/secret",
+    )
+    .await;
 
     assert_eq!(
         response.status(),
@@ -9319,20 +7985,9 @@ async fn stat_and_read_fs_routes_reject_parent_traversal_under_scoped_projection
                 .with_workspace_requires_scoped_projection(true),
         )
         .layer(axum::Extension(caller))
-        .layer(axum::Extension(WebUiV2Capabilities {
-            operator_webui_config: false,
-        }));
+        .layer(axum::Extension(web_ui_v2_capabilities(false)));
 
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(uri)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&router, uri).await;
 
         assert_eq!(
             response.status(),
@@ -9359,20 +8014,9 @@ async fn browse_fs_dir_strips_prefixed_entry_paths_under_scoped_projection() {
             .with_workspace_requires_scoped_projection(true),
     )
     .layer(axum::Extension(caller))
-    .layer(axum::Extension(WebUiV2Capabilities {
-        operator_webui_config: false,
-    }));
+    .layer(axum::Extension(web_ui_v2_capabilities(false)));
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/list?mount=workspace")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/fs/list?mount=workspace").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -9388,16 +8032,7 @@ async fn stat_fs_path_rejects_blank_path() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services);
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/fs/stat?mount=memory")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&router, "/api/webchat/v2/fs/stat?mount=memory").await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
@@ -9490,16 +8125,7 @@ async fn update_project_path_id_overrides_body() {
 async fn get_project_queries_product_surface_view() {
     let services = Arc::new(StubServices::default());
     let app = router_with(services.clone());
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/webchat/v2/projects/project-alpha")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
+    let response = send_get(&app, "/api/webchat/v2/projects/project-alpha").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -9515,24 +8141,18 @@ async fn update_member_path_ids_override_body() {
     let services = Arc::new(StubServices::default());
     let app = router_with(services.clone());
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/webchat/v2/projects/path-project/members/path-user")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "project_id": "body-project",
-                        "user_id": "body-user",
-                        "role": "editor"
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/webchat/v2/projects/path-project/members/path-user",
+        serde_json::json!({
+            "project_id": "body-project",
+            "user_id": "body-user",
+            "role": "editor"
+        })
+        .to_string(),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.invoke_calls.lock().expect("lock");
     assert_eq!(calls.len(), 1);
@@ -9554,24 +8174,18 @@ async fn add_member_takes_user_from_body_project_from_path() {
     let services = Arc::new(StubServices::default());
     let app = router_with(services.clone());
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/webchat/v2/projects/path-project/members")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "project_id": "body-project",
-                        "user_id": "body-user",
-                        "role": "viewer"
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/webchat/v2/projects/path-project/members",
+        serde_json::json!({
+            "project_id": "body-project",
+            "user_id": "body-user",
+            "role": "viewer"
+        })
+        .to_string(),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     let calls = services.invoke_calls.lock().expect("lock");
     assert_eq!(calls.len(), 1);
@@ -9593,16 +8207,7 @@ async fn add_member_takes_user_from_body_project_from_path() {
 async fn list_project_members_queries_product_surface_view() {
     let services = Arc::new(StubServices::default());
     let app = router_with(services.clone());
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/webchat/v2/projects/project-alpha/members")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
+    let response = send_get(&app, "/api/webchat/v2/projects/project-alpha/members").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
@@ -9613,56 +8218,35 @@ async fn list_project_members_queries_product_surface_view() {
 }
 
 #[tokio::test]
-async fn delete_project_returns_204() {
-    let services = Arc::new(StubServices::default());
-    let app = router_with(services.clone());
-    services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/api/webchat/v2/projects/p1")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let calls = services.invoke_calls.lock().expect("lock");
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].0,
-        CapabilityId::new(PROJECT_DELETE_CAPABILITY_ID).expect("capability id")
-    );
-    assert_eq!(calls[0].1, serde_json::json!({ "project_id": "p1" }));
-}
-
-#[tokio::test]
-async fn remove_member_returns_204() {
-    let services = Arc::new(StubServices::default());
-    let app = router_with(services.clone());
-    services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/api/webchat/v2/projects/p1/members/u1")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let calls = services.invoke_calls.lock().expect("lock");
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].0,
-        CapabilityId::new(PROJECT_MEMBER_REMOVE_CAPABILITY_ID).expect("capability id")
-    );
-    assert_eq!(
-        calls[0].1,
-        serde_json::json!({ "project_id": "p1", "user_id": "u1" })
-    );
+async fn returns_204_cases() {
+    for (case, input, input_2, expected) in [
+        (
+            "delete project",
+            "/api/webchat/v2/projects/p1",
+            PROJECT_DELETE_CAPABILITY_ID,
+            serde_json::json!({ "project_id": "p1" }),
+        ),
+        (
+            "remove member",
+            "/api/webchat/v2/projects/p1/members/u1",
+            PROJECT_MEMBER_REMOVE_CAPABILITY_ID,
+            serde_json::json!({ "project_id": "p1", "user_id": "u1" }),
+        ),
+    ] {
+        let services = Arc::new(StubServices::default());
+        let app = router_with(services.clone());
+        services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
+        let response = send_empty(&app, Method::DELETE, input).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{case}");
+        let calls = services.invoke_calls.lock().expect("lock");
+        assert_eq!(calls.len(), 1, "{case}");
+        assert_eq!(
+            calls[0].0,
+            CapabilityId::new(input_2).expect("capability id"),
+            "{case}"
+        );
+        assert_eq!(calls[0].1, expected, "{case}");
+    }
 }
 
 /// Project listing is routed through the ProductSurface view boundary.
@@ -9670,16 +8254,7 @@ async fn remove_member_returns_204() {
 async fn list_projects_queries_product_surface_view() {
     let services = Arc::new(StubServices::default());
     let app = router_with(services.clone());
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/webchat/v2/projects")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
+    let response = send_get(&app, "/api/webchat/v2/projects").await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
     assert_eq!(body["projects"][0]["project_id"], "project-alpha");
@@ -9706,20 +8281,13 @@ async fn remove_extension_uses_client_gesture_idempotency_not_permanent_input_de
         "remove-gesture-two",
     ] {
         services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/webchat/v2/extensions/google-calendar/remove")
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(
-                        r#"{{"client_action_id":"{client_action_id}"}}"#,
-                    )))
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_json(
+            &router,
+            Method::POST,
+            "/api/webchat/v2/extensions/google-calendar/remove",
+            format!(r#"{{"client_action_id":"{client_action_id}"}}"#,),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
     }
 
@@ -9740,17 +8308,11 @@ async fn history_search_route_forwards_typed_params_and_bounds_the_query() {
     let services = Arc::new(StubServices::default());
     let router = router_with(services.clone());
 
-    let _ = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/history/search?query=deploy%20plan&thread_id=t-1&limit=7")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("history search");
+    let _ = send_get(
+        &router,
+        "/api/webchat/v2/history/search?query=deploy%20plan&thread_id=t-1&limit=7",
+    )
+    .await;
     {
         let queries = services.view_queries.lock().expect("lock");
         assert_eq!(queries.len(), 1);
@@ -9765,29 +8327,14 @@ async fn history_search_route_forwards_typed_params_and_bounds_the_query() {
 
     // Over-long text is rejected at the edge, before the surface sees it.
     let long = "a".repeat(ironclaw_product_contracts::history::HISTORY_QUERY_MAX_CHARS + 1);
-    let rejected = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!("/api/webchat/v2/history/search?query={long}"))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("history search");
+    let rejected = send_get(
+        &router,
+        format!("/api/webchat/v2/history/search?query={long}"),
+    )
+    .await;
     assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     // Unknown parameters are refused too.
-    let unknown = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/history/search?sql=drop")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("history search");
+    let unknown = send_get(&router, "/api/webchat/v2/history/search?sql=drop").await;
     assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
     assert_eq!(services.view_queries.lock().expect("lock").len(), 1);
 }
@@ -9828,39 +8375,25 @@ async fn cli_update_routes_are_operator_only_and_carry_only_the_agent() {
     }
     assert!(services.invoke_calls.lock().expect("lock").is_empty());
 
-    let operator = router_with_capabilities(
-        services.clone(),
-        WebUiV2Capabilities {
-            operator_webui_config: true,
-        },
-    );
-    let smuggled = operator
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/cli-updates/start")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"agent":"codex","command":"rm -rf /"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let operator = router_with_capabilities(services.clone(), web_ui_v2_capabilities(true));
+    let smuggled = send_json(
+        &operator,
+        Method::POST,
+        "/api/webchat/v2/cli-updates/start",
+        r#"{"agent":"codex","command":"rm -rf /"}"#,
+    )
+    .await;
     assert!(smuggled.status().is_client_error(), "{}", smuggled.status());
     assert!(services.invoke_calls.lock().expect("lock").is_empty());
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
-    let started = operator
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/cli-updates/start")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"agent":"claude_code"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let started = send_json(
+        &operator,
+        Method::POST,
+        "/api/webchat/v2/cli-updates/start",
+        r#"{"agent":"claude_code"}"#,
+    )
+    .await;
     assert_eq!(started.status(), StatusCode::OK);
     let calls = services.invoke_calls.lock().expect("lock");
     assert_eq!(calls.len(), 1);

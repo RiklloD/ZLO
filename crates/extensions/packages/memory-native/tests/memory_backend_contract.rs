@@ -575,56 +575,43 @@ async fn protected_prompt_write_without_policy_fails_closed_before_persistence()
 }
 
 #[tokio::test]
-async fn protected_whitespace_only_clear_requires_named_policy_allowance() {
-    let repository = Arc::new(InMemoryMemoryDocumentRepository::new());
-    let backend = RepositoryMemoryBackend::new(repository.clone())
-        .with_prompt_write_safety_event_sink(Arc::new(RecordingPromptSafetyEventSink::default()));
-    let context = MemoryContext::new(MemoryDocumentScope::new("tenant-a", "alice", None).unwrap());
-    let allowed_context = context
-        .clone()
-        .with_prompt_write_safety_allowance(PromptSafetyAllowanceId::empty_prompt_file_clear());
-    let path = MemoryDocumentPath::new("tenant-a", "alice", None, "BOOTSTRAP.md").unwrap();
+async fn protected_clear_requires_named_policy_allowance() {
+    for (case, input) in [("whitespace only", b"\n  \t".as_slice()), ("empty", b"")] {
+        let repository = Arc::new(InMemoryMemoryDocumentRepository::new());
+        let backend = RepositoryMemoryBackend::new(repository.clone())
+            .with_prompt_write_safety_event_sink(Arc::new(
+                RecordingPromptSafetyEventSink::default(),
+            ));
+        let context =
+            MemoryContext::new(MemoryDocumentScope::new("tenant-a", "alice", None).unwrap());
+        let allowed_context = context
+            .clone()
+            .with_prompt_write_safety_allowance(PromptSafetyAllowanceId::empty_prompt_file_clear());
+        let path = MemoryDocumentPath::new("tenant-a", "alice", None, "BOOTSTRAP.md").unwrap();
 
-    let err = backend
-        .write_document(&context, &path, b"\n  \t")
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("prompt_write_bypass_not_allowed"));
-    assert!(repository.read_document(&path).await.unwrap().is_none());
+        let err = backend
+            .write_document(&context, &path, input)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("prompt_write_bypass_not_allowed"),
+            "{case}"
+        );
+        assert!(
+            repository.read_document(&path).await.unwrap().is_none(),
+            "{case}"
+        );
 
-    backend
-        .write_document(&allowed_context, &path, b"\n  \t")
-        .await
-        .unwrap();
-    assert_eq!(
-        repository.read_document(&path).await.unwrap().unwrap(),
-        b"\n  \t"
-    );
-}
-
-#[tokio::test]
-async fn protected_empty_clear_requires_named_policy_allowance() {
-    let repository = Arc::new(InMemoryMemoryDocumentRepository::new());
-    let backend = RepositoryMemoryBackend::new(repository.clone())
-        .with_prompt_write_safety_event_sink(Arc::new(RecordingPromptSafetyEventSink::default()));
-    let context = MemoryContext::new(MemoryDocumentScope::new("tenant-a", "alice", None).unwrap());
-    let allowed_context = context
-        .clone()
-        .with_prompt_write_safety_allowance(PromptSafetyAllowanceId::empty_prompt_file_clear());
-    let path = MemoryDocumentPath::new("tenant-a", "alice", None, "BOOTSTRAP.md").unwrap();
-
-    let err = backend
-        .write_document(&context, &path, b"")
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("prompt_write_bypass_not_allowed"));
-    assert!(repository.read_document(&path).await.unwrap().is_none());
-
-    backend
-        .write_document(&allowed_context, &path, b"")
-        .await
-        .unwrap();
-    assert_eq!(repository.read_document(&path).await.unwrap().unwrap(), b"");
+        backend
+            .write_document(&allowed_context, &path, input)
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.read_document(&path).await.unwrap().unwrap(),
+            input,
+            "{case}"
+        );
+    }
 }
 
 #[test]

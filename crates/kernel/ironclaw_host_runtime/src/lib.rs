@@ -1050,6 +1050,52 @@ pub trait HostRuntime: Send + Sync {
     async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`HostRuntime`]; see [`ironclaw_host_api::test_double`].
+    HostRuntimeDouble for HostRuntime {
+        async fn invoke_capability(
+            &self,
+            request: RuntimeInvocation
+        ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError>;
+        async fn resume_capability(
+            &self,
+            request: RuntimeApprovalResume
+        ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError>;
+        async fn visible_capabilities(
+            &self,
+            request: VisibleCapabilityRequest
+        ) -> Result<VisibleCapabilitySurface, HostRuntimeError>;
+        async fn cancel_work(
+            &self,
+            request: CancelRuntimeWorkRequest
+        ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError>;
+        async fn runtime_status(
+            &self,
+            request: RuntimeStatusRequest
+        ) -> Result<HostRuntimeStatus, HostRuntimeError>;
+        async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError>;
+        defaults {
+            async fn spawn_capability(
+                &self,
+                request: RuntimeInvocation
+            ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError>;
+            async fn auth_resume_capability(
+                &self,
+                request: RuntimeAuthResume
+            ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError>;
+            async fn decline_auth_capability(
+                &self,
+                request: RuntimeAuthDecline
+            ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError>;
+            async fn resume_spawn_capability(
+                &self,
+                request: RuntimeApprovalResume
+            ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError>;
+        }
+    }
+}
+
 /// Sanitized host runtime infrastructure/contract errors.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum HostRuntimeError {
@@ -1085,46 +1131,7 @@ mod unsupported_operation_default_tests {
     struct DefaultsOnlyRuntime;
 
     #[async_trait]
-    impl HostRuntime for DefaultsOnlyRuntime {
-        async fn invoke_capability(
-            &self,
-            _request: RuntimeInvocation,
-        ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-            unreachable!("test only exercises the optional-operation defaults")
-        }
-
-        async fn resume_capability(
-            &self,
-            _request: RuntimeApprovalResume,
-        ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-            unreachable!("test only exercises the optional-operation defaults")
-        }
-
-        async fn visible_capabilities(
-            &self,
-            _request: VisibleCapabilityRequest,
-        ) -> Result<VisibleCapabilitySurface, HostRuntimeError> {
-            unreachable!("test only exercises the optional-operation defaults")
-        }
-
-        async fn cancel_work(
-            &self,
-            _request: CancelRuntimeWorkRequest,
-        ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
-            unreachable!("test only exercises the optional-operation defaults")
-        }
-
-        async fn runtime_status(
-            &self,
-            _request: RuntimeStatusRequest,
-        ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-            unreachable!("test only exercises the optional-operation defaults")
-        }
-
-        async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {
-            unreachable!("test only exercises the optional-operation defaults")
-        }
-    }
+    impl crate::HostRuntimeDouble for DefaultsOnlyRuntime {}
 
     fn context() -> ExecutionContext {
         ExecutionContext::local_default(
@@ -1158,7 +1165,7 @@ mod unsupported_operation_default_tests {
     /// model-visible, non-retryable.
     #[tokio::test]
     async fn unsupported_operation_defaults_are_permanent_not_retryable() {
-        let runtime = DefaultsOnlyRuntime;
+        let runtime: &dyn HostRuntime = &DefaultsOnlyRuntime;
 
         let spawn = failure(
             runtime

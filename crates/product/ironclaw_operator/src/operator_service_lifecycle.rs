@@ -1308,13 +1308,7 @@ mod tests {
         let runner = Arc::new(RecordingRunner::new("inactive"));
         let service = linux_service(&temp, runner.clone());
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1356,13 +1350,7 @@ mod tests {
             "user-test",
         );
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1447,13 +1435,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             runner,
         );
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1474,13 +1456,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             "user-test",
         );
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1502,13 +1478,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             "user-test",
         );
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1528,13 +1498,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         let service = linux_service(&temp, runner.clone())
             .with_webui_boot_env_error("ZLO_WEBUI_TOKEN must be set");
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1561,13 +1525,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         let target = temp.path().join("target.service");
         std::os::unix::fs::symlink(&target, unit_dir.join(SYSTEMD_UNIT)).expect("unit symlink");
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1587,13 +1545,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         let runner = Arc::new(RecordingRunner::new("active\n"));
         let service = linux_service(&temp, runner);
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Status,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Status)
             .await
             .expect("status response");
 
@@ -1609,13 +1561,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         runner.fail_command("systemctl", &["--user", "start", SYSTEMD_UNIT]);
         let service = linux_service(&temp, runner);
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Start,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Start)
             .await
             .expect("start response");
 
@@ -1630,13 +1576,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         runner.timeout_command("systemctl", &["--user", "start", SYSTEMD_UNIT]);
         let service = linux_service(&temp, runner);
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Start,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Start)
             .await
             .expect("start response");
 
@@ -1653,13 +1593,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             Arc::new(RecordingRunner::new("")),
         );
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("missing home response");
 
@@ -1677,13 +1611,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             Arc::new(RecordingRunner::new("")),
         );
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("executable failure response");
 
@@ -1715,13 +1643,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         runner.fail_command("launchctl", &["load", "-w", &path_string]);
         let service = macos_service(&temp, runner.clone());
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Start,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Start)
             .await
             .expect("start response");
 
@@ -1747,13 +1669,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         let runner = Arc::new(RecordingRunner::new(""));
         let service = macos_service(&temp, runner);
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1783,13 +1699,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             "user-test",
         );
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("install response");
 
@@ -1813,13 +1723,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         runner.fail_command("launchctl", &["stop", LAUNCHD_LABEL]);
         let service = macos_service(&temp, runner);
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Stop,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Stop)
             .await
             .expect("stop response");
 
@@ -1833,13 +1737,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         runner.timeout_command("launchctl", &["stop", LAUNCHD_LABEL]);
         let service = macos_service(&temp, runner);
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Stop,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Stop)
             .await
             .expect("stop response");
 
@@ -1848,41 +1746,34 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
     }
 
     #[tokio::test]
-    async fn macos_status_requires_numeric_pid_for_running_state() {
-        let temp = TempDir::new().expect("tempdir");
-        let runner = Arc::new(RecordingRunner::new(&format!("-\t0\t{LAUNCHD_LABEL}\n")));
-        let service = macos_service(&temp, runner);
+    async fn macos_status_cases() {
+        for (case, input, expected) in [
+            (
+                "requires numeric pid for running state",
+                &format!("-\t0\t{LAUNCHD_LABEL}\n"),
+                RebornServiceLifecycleState::Stopped,
+            ),
+            (
+                "maps nonzero launchd exit to failed",
+                &format!("-\t78\t{LAUNCHD_LABEL}\n"),
+                RebornServiceLifecycleState::Failed,
+            ),
+            (
+                "requires exact launchd label for running state",
+                &format!("123\t0\t{LAUNCHD_LABEL}-helper\n"),
+                RebornServiceLifecycleState::Stopped,
+            ),
+        ] {
+            let temp = TempDir::new().expect("tempdir");
+            let runner = Arc::new(RecordingRunner::new(input));
+            let service = macos_service(&temp, runner);
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Status,
-                },
-            )
-            .await
-            .expect("status response");
+            let response = control(&service, RebornServiceLifecycleAction::Status)
+                .await
+                .expect("status response");
 
-        assert_eq!(response.state, RebornServiceLifecycleState::Stopped);
-    }
-
-    #[tokio::test]
-    async fn macos_status_maps_nonzero_launchd_exit_to_failed() {
-        let temp = TempDir::new().expect("tempdir");
-        let runner = Arc::new(RecordingRunner::new(&format!("-\t78\t{LAUNCHD_LABEL}\n")));
-        let service = macos_service(&temp, runner);
-
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Status,
-                },
-            )
-            .await
-            .expect("status response");
-
-        assert_eq!(response.state, RebornServiceLifecycleState::Failed);
+            assert_eq!(response.state, expected, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -1892,13 +1783,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         runner.timeout_command("launchctl", &["list", LAUNCHD_LABEL]);
         let service = macos_service(&temp, runner);
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Status,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Status)
             .await
             .expect("status response");
 
@@ -1916,13 +1801,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
         runner.set_scoped_status_stdout(&format!("123\t0\t{LAUNCHD_LABEL}\n"));
         let service = macos_service(&temp, runner.clone());
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Status,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Status)
             .await
             .expect("status response");
 
@@ -1960,27 +1839,6 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
     }
 
     #[tokio::test]
-    async fn macos_status_requires_exact_launchd_label_for_running_state() {
-        let temp = TempDir::new().expect("tempdir");
-        let runner = Arc::new(RecordingRunner::new(&format!(
-            "123\t0\t{LAUNCHD_LABEL}-helper\n"
-        )));
-        let service = macos_service(&temp, runner);
-
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Status,
-                },
-            )
-            .await
-            .expect("status response");
-
-        assert_eq!(response.state, RebornServiceLifecycleState::Stopped);
-    }
-
-    #[tokio::test]
     async fn control_service_rejects_non_operator_callers_before_commands() {
         let temp = TempDir::new().expect("tempdir");
         let runner = Arc::new(RecordingRunner::new("inactive"));
@@ -1991,13 +1849,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             operator_user_id,
         );
 
-        let error = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Start,
-                },
-            )
+        let error = control(&service, RebornServiceLifecycleAction::Start)
             .await
             .expect_err("non-operator rejected");
 
@@ -2014,13 +1866,7 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             ironclaw_host_api::ids::UserId::new("user-test").expect("operator user"),
         );
 
-        let error = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Start,
-                },
-            )
+        let error = control(&service, RebornServiceLifecycleAction::Start)
             .await
             .expect_err("cross-tenant caller rejected");
 
@@ -2037,18 +1883,21 @@ env_user_id_var = "CUSTOM_WEBUI_USER_ID"
             Arc::new(RecordingRunner::new("")),
         );
 
-        let response = service
-            .control_service(
-                test_caller(),
-                RebornServiceLifecycleRequest {
-                    action: RebornServiceLifecycleAction::Install,
-                },
-            )
+        let response = control(&service, RebornServiceLifecycleAction::Install)
             .await
             .expect("unsupported response");
 
         assert_eq!(response.state, RebornServiceLifecycleState::Unsupported);
         assert!(response.remediation.is_some());
+    }
+
+    async fn control(
+        service: &OperatorServiceLifecycle,
+        action: RebornServiceLifecycleAction,
+    ) -> Result<RebornServiceLifecycleResponse, ProductSurfaceError> {
+        service
+            .control_service(test_caller(), RebornServiceLifecycleRequest { action })
+            .await
     }
 
     fn test_caller() -> ProductSurfaceCaller {

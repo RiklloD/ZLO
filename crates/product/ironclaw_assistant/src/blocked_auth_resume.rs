@@ -406,7 +406,7 @@ mod tests {
     use ironclaw_filesystem::{
         Fault, FaultInjecting, FilesystemOperation, InMemoryBackend, ScopedFilesystem,
     };
-    use ironclaw_host_api::turn::{EventCursor, TurnGateRef, TurnScope};
+    use ironclaw_host_api::turn::{EventCursor, TurnGateRef};
     use ironclaw_host_api::{
         capability::RuntimeCredentialAccountSetup,
         decision::RuntimeCredentialAuthRequirement,
@@ -422,8 +422,8 @@ mod tests {
     };
     use ironclaw_processes::{ProcessGateRecord, ProcessSuspension};
     use ironclaw_turns::{
-        AcceptedMessageRef, CancelRunRequest, CancelRunResponse, GetRunStateRequest, RunProfileId,
-        RunProfileVersion, SubmitTurnRequest, SubmitTurnResponse, TurnError, TurnId, TurnRunState,
+        AcceptedMessageRef, GetRunStateRequest, RunProfileId, RunProfileVersion, TurnError, TurnId,
+        TurnRunState,
     };
 
     struct RecordingInnerDispatcher {
@@ -511,18 +511,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl TurnCoordinator for RecordingTurnCoordinator {
-        async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-            unreachable!("fan-out tests do not prepare turns")
-        }
-
-        async fn submit_turn(
-            &self,
-            _request: SubmitTurnRequest,
-        ) -> Result<SubmitTurnResponse, TurnError> {
-            unreachable!("fan-out tests do not submit turns")
-        }
-
+    impl ironclaw_turns::TurnCoordinatorDouble for RecordingTurnCoordinator {
         async fn resume_turn(
             &self,
             request: ResumeTurnRequest,
@@ -559,20 +548,6 @@ mod tests {
                 .expect("resume cache lock")
                 .insert(cache_key, response.clone());
             Ok(response)
-        }
-
-        async fn retry_turn(
-            &self,
-            _request: ironclaw_turns::RetryTurnRequest,
-        ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-            unreachable!("fan-out tests do not retry turns")
-        }
-
-        async fn cancel_run(
-            &self,
-            _request: CancelRunRequest,
-        ) -> Result<CancelRunResponse, TurnError> {
-            unreachable!("fan-out tests do not cancel runs")
         }
 
         async fn get_run_state(

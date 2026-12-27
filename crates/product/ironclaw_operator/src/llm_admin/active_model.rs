@@ -49,10 +49,6 @@ impl ActiveModelReader for ProviderActiveModelReader {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use ironclaw_llm::{
-        CompletionRequest, CompletionResponse, LlmError, ToolCompletionRequest,
-        ToolCompletionResponse,
-    };
     use rust_decimal::Decimal;
 
     struct FixedModelProvider {
@@ -60,7 +56,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl LlmProvider for FixedModelProvider {
+    impl ironclaw_llm::LlmProviderDouble for FixedModelProvider {
         fn model_name(&self) -> &str {
             "fixed"
         }
@@ -71,20 +67,6 @@ mod tests {
 
         fn active_model_name(&self) -> String {
             self.active_model.clone()
-        }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            unreachable!("pricing reader never issues completions")
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            unreachable!("pricing reader never issues completions")
         }
     }
 

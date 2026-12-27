@@ -233,19 +233,44 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_config_from_optional_parts_trims_values() {
-        let config = NearAiMcpBootstrapConfig::from_optional_parts(
-            Some(" https://private.near.ai/v1/ "),
-            Some(SecretString::from(" nearai-test-key ")),
-        )
-        .expect("valid config")
-        .expect("present config");
+    fn bootstrap_config_from_optional_parts() {
+        for (case, input, input_2, expected, expected_2) in [
+            (
+                "trims values",
+                Some(" https://private.near.ai/v1/ "),
+                " nearai-test-key ",
+                "https://private.near.ai/v1/",
+                "https://private.near.ai/mcp",
+            ),
+            (
+                "defaults base url when api key is present",
+                None,
+                "nearai-test-key",
+                DEFAULT_NEARAI_MCP_BASE_URL,
+                "https://cloud-api.near.ai/mcp",
+            ),
+            (
+                "defaults whitespace base url when api key is present",
+                Some("   "),
+                "nearai-test-key",
+                DEFAULT_NEARAI_MCP_BASE_URL,
+                "https://cloud-api.near.ai/mcp",
+            ),
+        ] {
+            let config = NearAiMcpBootstrapConfig::from_optional_parts(
+                input,
+                Some(SecretString::from(input_2)),
+            )
+            .expect(case)
+            .expect("present config");
 
-        assert_eq!(config.base_url, "https://private.near.ai/v1/");
-        assert_eq!(
-            config.endpoint().expect("endpoint").url,
-            "https://private.near.ai/mcp"
-        );
+            assert_eq!(config.base_url, expected, "{case}");
+            assert_eq!(
+                config.endpoint().expect("endpoint").url,
+                expected_2,
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -257,38 +282,6 @@ mod tests {
             )
             .expect("empty pair")
             .is_none()
-        );
-    }
-
-    #[test]
-    fn bootstrap_config_from_optional_parts_defaults_base_url_when_api_key_is_present() {
-        let config = NearAiMcpBootstrapConfig::from_optional_parts(
-            None::<String>,
-            Some(SecretString::from("nearai-test-key")),
-        )
-        .expect("default base url")
-        .expect("present config");
-
-        assert_eq!(config.base_url, DEFAULT_NEARAI_MCP_BASE_URL);
-        assert_eq!(
-            config.endpoint().expect("endpoint").url,
-            "https://cloud-api.near.ai/mcp"
-        );
-    }
-
-    #[test]
-    fn bootstrap_config_from_optional_parts_defaults_whitespace_base_url_when_api_key_is_present() {
-        let config = NearAiMcpBootstrapConfig::from_optional_parts(
-            Some("   "),
-            Some(SecretString::from("nearai-test-key")),
-        )
-        .expect("default base url")
-        .expect("present config");
-
-        assert_eq!(config.base_url, DEFAULT_NEARAI_MCP_BASE_URL);
-        assert_eq!(
-            config.endpoint().expect("endpoint").url,
-            "https://cloud-api.near.ai/mcp"
         );
     }
 

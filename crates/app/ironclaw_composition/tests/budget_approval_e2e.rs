@@ -36,16 +36,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::support::shared::standalone_runtime_policy;
 use ironclaw_composition::test_support::BudgetTestGateway;
 use ironclaw_composition::{
     PollSettings, RebornRuntime, RebornRuntimeIdentity, RebornRuntimeInput, RebornTurnDriveOutcome,
     build_reborn_runtime,
 };
 use ironclaw_config::BudgetDefaults;
-use ironclaw_host_api::runtime_policy::{
-    ApprovalPolicy, AuditMode, DeploymentMode, EffectiveRuntimePolicy, FilesystemBackendKind,
-    NetworkMode, ProcessBackendKind, RuntimeProfile, SecretMode,
-};
 use ironclaw_host_api::turn::TurnGateRef;
 use ironclaw_loop_host::{ModelCost, ModelCostTable, StaticModelCostTable};
 use ironclaw_product_contracts::{
@@ -55,20 +52,6 @@ use ironclaw_product_contracts::{
     surface::{ProductSurfaceCaller, ProductSurfaceQueryRequest},
 };
 use ironclaw_resources::BudgetGateId;
-
-fn standalone_runtime_policy() -> EffectiveRuntimePolicy {
-    EffectiveRuntimePolicy {
-        deployment: DeploymentMode::LocalSingleUser,
-        requested_profile: RuntimeProfile::LocalHost,
-        resolved_profile: RuntimeProfile::LocalHost,
-        filesystem_backend: FilesystemBackendKind::HostWorkspace,
-        process_backend: ProcessBackendKind::LocalHost,
-        network_mode: NetworkMode::DirectLogged,
-        secret_mode: SecretMode::ScrubbedEnv,
-        approval_policy: ApprovalPolicy::AskDestructive,
-        audit_mode: AuditMode::LocalMinimal,
-    }
-}
 
 /// Assert a turn-drive outcome is the expected budget pause, returning the
 /// budget gate id embedded in the surfaced `gate_ref`. Mirrors what a real

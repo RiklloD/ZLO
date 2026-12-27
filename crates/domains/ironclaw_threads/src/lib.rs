@@ -100,6 +100,8 @@ pub use ironclaw_common::{AttachmentKind, AttachmentRef};
 // in the door's own vocabulary rather than reaching past it into `ironclaw_llm`.
 pub use ironclaw_llm::agent_message;
 pub use service::SessionThreadService;
+#[cfg(any(test, feature = "test-support"))]
+pub use service::SessionThreadServiceDouble;
 pub use subagent_result::FramedSubagentText;
 pub use tool_result_reference::{
     ProviderToolCallReferenceEnvelope, ToolResultIntrinsicOutcome, ToolResultReferenceEnvelope,

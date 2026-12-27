@@ -1761,6 +1761,14 @@ mod tests {
         base() + chrono::Duration::milliseconds(ms)
     }
 
+    fn invocation_key(tenant_id: TenantId, capability: &str) -> InvocationKey {
+        InvocationKey {
+            tenant_id,
+            capability: capability.to_string(),
+            hook_id: hook_id(),
+        }
+    }
+
     /// serrrfirat MEDIUM regression on PR #3635: caller-facing
     /// `PredicateEventId::new` must reject empty + NUL-bearing values
     /// at the type boundary so durable backends can't ever receive
@@ -1930,16 +1938,8 @@ mod tests {
     #[tokio::test]
     async fn lru_evicts_empty_buckets_first() {
         let backend = InMemoryPredicateStateBackend::new();
-        let empty_key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.empty".to_string(),
-        };
-        let live_key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.live".to_string(),
-        };
+        let empty_key = invocation_key(tenant(), "cap.empty");
+        let live_key = invocation_key(tenant(), "cap.live");
         {
             let mut map = backend.invocation_history.lock().expect("ok");
             map.insert(empty_key.clone(), InvocationBucket::default());
@@ -1969,11 +1969,7 @@ mod tests {
     async fn per_tenant_quota_holds_single_tenant_at_its_cap() {
         let backend = InMemoryPredicateStateBackend::new();
         for i in 0..=MAX_KEYS_PER_TENANT {
-            let key = InvocationKey {
-                hook_id: hook_id(),
-                tenant_id: tenant(),
-                capability: format!("cap.{i}"),
-            };
+            let key = invocation_key(tenant(), &format!("cap.{i}"));
             let _ = backend
                 .record_invocation(
                     &key,
@@ -2005,11 +2001,7 @@ mod tests {
         let alpha = TenantId::new("alpha").expect("ok");
         let beta = TenantId::new("beta").expect("ok");
 
-        let beta_key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: beta.clone(),
-            capability: "beta.cap".to_string(),
-        };
+        let beta_key = invocation_key(beta.clone(), "beta.cap");
         backend
             .record_invocation(
                 &beta_key,
@@ -2021,11 +2013,7 @@ mod tests {
             .expect("ok");
 
         for i in 0..=MAX_KEYS_PER_TENANT {
-            let key = InvocationKey {
-                hook_id: hook_id(),
-                tenant_id: alpha.clone(),
-                capability: format!("alpha.cap.{i}"),
-            };
+            let key = invocation_key(alpha.clone(), &format!("alpha.cap.{i}"));
             let _ = backend
                 .record_invocation(
                     &key,
@@ -2056,16 +2044,8 @@ mod tests {
         let backend = InMemoryPredicateStateBackend::new();
         let window = Duration::from_secs(3600);
 
-        let stale_key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.stale".to_string(),
-        };
-        let live_key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.live".to_string(),
-        };
+        let stale_key = invocation_key(tenant(), "cap.stale");
+        let live_key = invocation_key(tenant(), "cap.live");
         backend
             .record_invocation(&stale_key, &ev("s1"), at_secs(0), window)
             .await
@@ -2158,11 +2138,7 @@ mod tests {
     #[tokio::test]
     async fn record_invocation_returns_window_overflow_at_cap_not_silent_drop() {
         let backend = InMemoryPredicateStateBackend::new();
-        let key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.hot".to_string(),
-        };
+        let key = invocation_key(tenant(), "cap.hot");
         let window = Duration::from_secs(3600);
         // Fill exactly to the cap — these must all succeed.
         for i in 0..MAX_SAMPLES_PER_KEY {
@@ -2249,11 +2225,7 @@ mod tests {
     async fn record_invocation_is_atomic_under_concurrent_writers() {
         use std::sync::Arc as StdArc;
         let backend = StdArc::new(InMemoryPredicateStateBackend::new());
-        let key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.concurrent".to_string(),
-        };
+        let key = invocation_key(tenant(), "cap.concurrent");
         let now = at_secs(0);
         const N: usize = 32;
         let mut handles = Vec::with_capacity(N);

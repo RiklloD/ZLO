@@ -69,92 +69,61 @@ fn provider_argument_normalization_coerces_stringified_containers() {
 }
 
 #[test]
-fn provider_argument_normalization_rejects_invalid_schema_declared_integer() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "properties": {
-            "limit": { "type": "integer" }
-        }
-    });
-
-    let error = normalize_provider_arguments(
-        &serde_json::json!({ "limit": "ten" }),
-        &schema,
-        "provider arguments",
-    )
-    .expect_err("invalid integer should fail closed");
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-}
-
-#[test]
-fn provider_argument_normalization_rejects_mismatched_stringified_object() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "properties": {
-            "options": {
-                "type": "object",
-                "properties": {
-                    "enabled": { "type": "boolean" }
-                }
-            }
-        }
-    });
-
-    let error = normalize_provider_arguments(
-        &serde_json::json!({ "options": "[{\"enabled\":\"true\"}]" }),
-        &schema,
-        "provider arguments",
-    )
-    .expect_err("stringified array should not satisfy object schema");
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-}
-
-#[test]
-fn provider_argument_normalization_rejects_mismatched_stringified_array() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "properties": {
-            "rows": {
-                "type": "array",
-                "items": {
+fn provider_argument_normalization_rejects() {
+    for (case, properties, input) in [
+        (
+            "invalid schema declared integer",
+            serde_json::json!({
+                "limit": { "type": "integer" }
+            }),
+            &serde_json::json!({ "limit": "ten" }),
+        ),
+        (
+            "mismatched stringified object",
+            serde_json::json!({
+                "options": {
                     "type": "object",
                     "properties": {
-                        "index": { "type": "integer" }
+                        "enabled": { "type": "boolean" }
                     }
                 }
-            }
-        }
-    });
+            }),
+            &serde_json::json!({ "options": "[{\"enabled\":\"true\"}]" }),
+        ),
+        (
+            "mismatched stringified array",
+            serde_json::json!({
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "index": { "type": "integer" }
+                        }
+                    }
+                }
+            }),
+            &serde_json::json!({ "rows": "{\"index\":\"1\"}" }),
+        ),
+        (
+            "mismatched stringified array without items",
+            serde_json::json!({
+                "rows": { "type": "array" }
+            }),
+            &serde_json::json!({ "rows": "{\"index\":\"1\"}" }),
+        ),
+    ] {
+        let schema = serde_json::json!({"type": "object", "properties": properties});
 
-    let error = normalize_provider_arguments(
-        &serde_json::json!({ "rows": "{\"index\":\"1\"}" }),
-        &schema,
-        "provider arguments",
-    )
-    .expect_err("stringified object should not satisfy array schema");
+        let error =
+            normalize_provider_arguments(input, &schema, "provider arguments").expect_err(case);
 
-    assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-}
-
-#[test]
-fn provider_argument_normalization_rejects_mismatched_stringified_array_without_items() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "properties": {
-            "rows": { "type": "array" }
-        }
-    });
-
-    let error = normalize_provider_arguments(
-        &serde_json::json!({ "rows": "{\"index\":\"1\"}" }),
-        &schema,
-        "provider arguments",
-    )
-    .expect_err("stringified object should not satisfy array schema without items");
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
+        assert_eq!(
+            error.kind,
+            AgentLoopHostErrorKind::InvalidInvocation,
+            "{case}"
+        );
+    }
 }
 
 /// Regression: schemas like `headers` in `builtin.http` declare
@@ -282,28 +251,40 @@ fn provider_argument_normalization_anyof_behaves_like_oneof() {
 }
 
 #[test]
-fn provider_argument_preparation_validates_required_fields_before_dispatch() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "owner": { "type": "string" },
-            "repo": { "type": "string" },
-            "pr_number": { "type": "integer", "minimum": 1 }
-        },
-        "required": ["owner", "repo", "pr_number"]
-    });
+fn provider_argument_preparation_fields_before_dispatch() {
+    for (case, pr_number, input) in [
+        (
+            "validates required",
+            serde_json::json!({ "type": "integer", "minimum": 1 }),
+            &serde_json::json!({ "owner": "nearai", "repo": "ironclaw" }),
+        ),
+        (
+            "rejects unknown",
+            serde_json::json!({ "type": "integer" }),
+            &serde_json::json!({
+                "owner": "nearai",
+                "repo": "ironclaw",
+                "pr_number": 4286,
+                "number": 4286
+            }),
+        ),
+    ] {
+        let schema = serde_json::json!({"type": "object", "additionalProperties": false, "properties": {"owner": { "type": "string" }, "repo": { "type": "string" }, "pr_number": pr_number}, "required": ["owner", "repo", "pr_number"]});
 
-    let error = prepare_provider_arguments(
-        &serde_json::json!({ "owner": "nearai", "repo": "ironclaw" }),
-        &schema,
-        "provider arguments",
-    )
-    .expect_err("missing required fields should fail before dispatch");
+        let error =
+            prepare_provider_arguments(input, &schema, "provider arguments").expect_err(case);
 
-    assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-    assert!(error.safe_summary.contains("schema validation"));
-    assert!(ironclaw_loop_contracts::LoopSafeSummary::new(error.safe_summary.clone()).is_ok());
+        assert_eq!(
+            error.kind,
+            AgentLoopHostErrorKind::InvalidInvocation,
+            "{case}"
+        );
+        assert!(error.safe_summary.contains("schema validation"), "{case}");
+        assert!(
+            ironclaw_loop_contracts::LoopSafeSummary::new(error.safe_summary.clone()).is_ok(),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -641,36 +622,6 @@ fn provider_argument_normalization_rejects_excessive_array_items_schema_depth() 
         .expect_err("excessively deep array item normalization should fail closed");
 
     assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-}
-
-#[test]
-fn provider_argument_preparation_rejects_unknown_fields_before_dispatch() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "owner": { "type": "string" },
-            "repo": { "type": "string" },
-            "pr_number": { "type": "integer" }
-        },
-        "required": ["owner", "repo", "pr_number"]
-    });
-
-    let error = prepare_provider_arguments(
-        &serde_json::json!({
-            "owner": "nearai",
-            "repo": "ironclaw",
-            "pr_number": 4286,
-            "number": 4286
-        }),
-        &schema,
-        "provider arguments",
-    )
-    .expect_err("additional properties should fail before dispatch");
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-    assert!(error.safe_summary.contains("schema validation"));
-    assert!(ironclaw_loop_contracts::LoopSafeSummary::new(error.safe_summary.clone()).is_ok());
 }
 
 #[test]

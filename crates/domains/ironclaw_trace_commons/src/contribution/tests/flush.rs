@@ -16,14 +16,7 @@ async fn queue_trace_envelope_as_held_retains_envelope_and_manual_review_sidecar
     // dropped: the envelope is queued AND a ManualReview hold sidecar is
     // written so the flush worker skips it until it is authorized.
     let scope = format!("trace-held-retain-test-{}", Uuid::new_v4());
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
 
     let reason = "manual review required because residual privacy risk is high";
@@ -83,14 +76,7 @@ fn retain_manual_review_holds_excludes_policy_and_retry_holds() {
 #[tokio::test]
 async fn authorize_manual_review_hold_promotes_envelope_past_all_gates() {
     let scope = format!("trace-authorize-test-{}", Uuid::new_v4());
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     envelope.privacy.residual_pii_risk = ResidualPiiRisk::High;
     apply_credit_estimate_to_envelope(&mut envelope);
 
@@ -170,14 +156,7 @@ async fn queue_flush_holds_failed_submission_and_still_returns_due_credit_notice
         .set_credit_notice_interval_hours(168);
     write_trace_policy_for_scope(Some(&scope), &policy).expect("policy writes");
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
     let queue_path =
         queue_trace_envelope_for_scope(Some(&scope), &envelope).expect("queued envelope writes");
@@ -243,14 +222,7 @@ async fn queue_flush_records_typed_retry_state_and_defers_until_backoff_expires(
         .set_min_submission_score(0.0);
     write_trace_policy_for_scope(Some(&scope), &policy).expect("policy writes");
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
     let queue_path =
         queue_trace_envelope_for_scope(Some(&scope), &envelope).expect("queued envelope writes");
@@ -383,14 +355,7 @@ async fn queue_flush_uses_refreshed_upload_claim_for_submit_and_status_sync() {
             .set_min_submission_score(0.0),
     )
     .expect("policy writes");
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
     queue_trace_envelope_for_scope(Some(&scope), &envelope).expect("queued envelope writes");
 
@@ -554,14 +519,7 @@ async fn queue_flush_classifies_upload_http_rejection_through_submit_call_site()
             .set_min_submission_score(0.0),
     )
     .expect("policy writes");
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
     queue_trace_envelope_for_scope(Some(&scope), &envelope).expect("queued envelope writes");
 
@@ -718,14 +676,7 @@ async fn queue_flush_classifies_typed_submission_provider_connection_loss_before
                 .set_min_submission_score(0.0),
         )
         .expect("policy writes");
-        let raw = RawTraceContribution::from_recorded_trace(
-            &sample_trace(),
-            RecordedTraceContributionOptions::default(),
-        );
-        let mut envelope = DeterministicTraceRedactor::default()
-            .redact_trace(raw)
-            .await
-            .expect("redaction should succeed");
+        let mut envelope = redacted_sample().await;
         apply_credit_estimate_to_envelope(&mut envelope);
         queue_trace_envelope_for_scope(Some(&scope), &envelope).expect("queued envelope writes");
 

@@ -86,7 +86,13 @@ pub mod process;
 pub mod product_adapter;
 pub mod product_adapter_error;
 pub mod reply_visuals;
+mod test_double;
 pub mod tool_failures;
+#[doc(hidden)]
+pub use {
+    async_trait::async_trait as __async_trait,
+    test_double::{PortDefaults, PortDerived},
+};
 
 // There is deliberately no flat re-export prelude here. Every contract is
 // reached through the module that owns it — `ironclaw_host_api::scope::

@@ -143,61 +143,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drops_optional_null_and_empty() {
-        let schema = serde_json::json!({
-            "type": "object",
-            "properties": {
-                "operation": { "type": "string" },
-                "format": { "type": "string" },
-                "timezone": { "type": "string" }
-            }
-        });
-        let mut value = serde_json::json!({ "operation": "now", "format": null, "timezone": "" });
-        strip_unset_optionals_in_value(
-            &mut value,
-            &schema,
-            PlaceholderStrippingMode::NullAndEmptyStrings,
-        );
-        assert_eq!(value, serde_json::json!({ "operation": "now" }));
-    }
-
-    #[test]
-    fn keeps_required_placeholders() {
-        let schema = serde_json::json!({
-            "type": "object",
-            "properties": { "id": { "type": "string" }, "note": { "type": "string" } },
-            "required": ["id"]
-        });
-        let mut value = serde_json::json!({ "id": null, "note": null });
-        strip_unset_optionals_in_value(
-            &mut value,
-            &schema,
-            PlaceholderStrippingMode::NullAndEmptyStrings,
-        );
-        assert_eq!(value, serde_json::json!({ "id": null }));
-    }
-
-    #[test]
-    fn collapses_top_level_oneof_to_one_variant() {
-        let schema = serde_json::json!({
-            "type": "object",
-            "properties": {
-                "content": { "type": "string" },
-                "url": { "type": "string" }
-            },
-            "oneOf": [ { "required": ["content"] }, { "required": ["url"] } ],
-            "additionalProperties": false
-        });
-        let mut value = serde_json::json!({ "url": "https://example.com/SKILL.md", "content": "" });
-        strip_unset_optionals_in_value(
-            &mut value,
-            &schema,
-            PlaceholderStrippingMode::NullAndEmptyStrings,
-        );
-        assert_eq!(
-            value,
-            serde_json::json!({ "url": "https://example.com/SKILL.md" })
-        );
+    fn drops_optional_null_and_empty_cases() {
+        for (case, schema_2, value_2, expected) in [
+            (
+                "drops optional null and empty",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "operation": { "type": "string" },
+                        "format": { "type": "string" },
+                        "timezone": { "type": "string" }
+                    }
+                }),
+                serde_json::json!({ "operation": "now", "format": null, "timezone": "" }),
+                serde_json::json!({ "operation": "now" }),
+            ),
+            (
+                "keeps required placeholders",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": { "id": { "type": "string" }, "note": { "type": "string" } },
+                    "required": ["id"]
+                }),
+                serde_json::json!({ "id": null, "note": null }),
+                serde_json::json!({ "id": null }),
+            ),
+            (
+                "collapses top level oneof to one variant",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "content": { "type": "string" },
+                        "url": { "type": "string" }
+                    },
+                    "oneOf": [ { "required": ["content"] }, { "required": ["url"] } ],
+                    "additionalProperties": false
+                }),
+                serde_json::json!({ "url": "https://example.com/SKILL.md", "content": "" }),
+                serde_json::json!({ "url": "https://example.com/SKILL.md" }),
+            ),
+            (
+                "preserves untyped free form object members",
+                serde_json::json!({ "type": "object" }),
+                serde_json::json!({
+                    "free_form_null": null,
+                    "free_form_empty": ""
+                }),
+                serde_json::json!({
+                    "free_form_null": null,
+                    "free_form_empty": ""
+                }),
+            ),
+        ] {
+            let schema = schema_2;
+            let mut value = value_2;
+            strip_unset_optionals_in_value(
+                &mut value,
+                &schema,
+                PlaceholderStrippingMode::NullAndEmptyStrings,
+            );
+            assert_eq!(value, expected, "{case}");
+        }
     }
 
     #[test]
@@ -328,29 +334,6 @@ mod tests {
         let mut drop_null = serde_json::json!({ "prefix": null });
         strip_unset_optionals_in_value(&mut drop_null, &schema, PlaceholderStrippingMode::NullOnly);
         assert_eq!(drop_null, serde_json::json!({}));
-    }
-
-    #[test]
-    fn preserves_untyped_free_form_object_members() {
-        let schema = serde_json::json!({ "type": "object" });
-        let mut value = serde_json::json!({
-            "free_form_null": null,
-            "free_form_empty": ""
-        });
-
-        strip_unset_optionals_in_value(
-            &mut value,
-            &schema,
-            PlaceholderStrippingMode::NullAndEmptyStrings,
-        );
-
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "free_form_null": null,
-                "free_form_empty": ""
-            })
-        );
     }
 
     #[test]

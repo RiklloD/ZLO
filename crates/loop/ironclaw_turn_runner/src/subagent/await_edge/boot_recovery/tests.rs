@@ -15,10 +15,8 @@ use ironclaw_processes::{
 };
 use ironclaw_threads::{EnsureThreadRequest, SessionThreadService, ThreadScope};
 use ironclaw_turns::{
-    ActivateThreadRequest, AgentTurnSpawnTreeRuntimePort, CancelRunRequest, CancelRunResponse,
-    GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse, RetryTurnRequest, RetryTurnResponse,
-    SubmitTurnRequest, SubmitTurnResponse, TurnCoordinator, TurnError, TurnRunRecord, TurnRunState,
-    TurnStatus,
+    ActivateThreadRequest, AgentTurnSpawnTreeRuntimePort, ResumeTurnRequest, ResumeTurnResponse,
+    SubmitTurnResponse, TurnCoordinator, TurnError, TurnRunRecord, TurnStatus,
 };
 
 use super::*;
@@ -43,18 +41,7 @@ impl RecordingActivateCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for RecordingActivateCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        unreachable!("boot recovery tests do not prepare turns")
-    }
-
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        unreachable!("boot recovery tests do not submit turns")
-    }
-
+impl ironclaw_turns::TurnCoordinatorDouble for RecordingActivateCoordinator {
     async fn activate(
         &self,
         request: ActivateThreadRequest,
@@ -91,18 +78,6 @@ impl TurnCoordinator for RecordingActivateCoordinator {
             to: TurnStatus::Running,
         })
     }
-
-    async fn retry_turn(&self, _request: RetryTurnRequest) -> Result<RetryTurnResponse, TurnError> {
-        unreachable!("boot recovery tests do not retry turns")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        unreachable!("boot recovery tests do not cancel runs")
-    }
-
-    async fn get_run_state(&self, _request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
-        unreachable!("boot recovery tests do not read run state")
-    }
 }
 
 /// `AgentTurnSpawnTreeRuntimePort` double reporting no live run for the
@@ -111,23 +86,7 @@ impl TurnCoordinator for RecordingActivateCoordinator {
 struct NoLiveRunRuntime;
 
 #[async_trait]
-impl ironclaw_turns::AgentTurnRuntimePort for NoLiveRunRuntime {
-    async fn submit_turn(
-        &self,
-        _request: ironclaw_turns::SubmitTurnRequest,
-        _admission_policy: &dyn ironclaw_turns::TurnAdmissionPolicy,
-        _run_profile_resolver: &dyn ironclaw_loop_contracts::RunProfileResolver,
-    ) -> Result<ironclaw_turns::SubmitTurnResponse, TurnError> {
-        unreachable!("boot recovery tests do not submit turns")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ironclaw_turns::ResumeTurnResponse, TurnError> {
-        unreachable!("boot recovery tests do not resume turns")
-    }
-
+impl ironclaw_turns::AgentTurnRuntimeDouble for NoLiveRunRuntime {
     async fn retry_turn(
         &self,
         request: ironclaw_turns::RetryTurnRequest,
@@ -135,20 +94,6 @@ impl ironclaw_turns::AgentTurnRuntimePort for NoLiveRunRuntime {
         Err(TurnError::RunNotRetryable {
             run_id: request.run_id,
         })
-    }
-
-    async fn request_cancel(
-        &self,
-        _request: ironclaw_turns::CancelRunRequest,
-    ) -> Result<ironclaw_turns::CancelRunResponse, TurnError> {
-        unreachable!("boot recovery tests do not cancel")
-    }
-
-    async fn get_run_state(
-        &self,
-        _request: GetRunStateRequest,
-    ) -> Result<ironclaw_turns::TurnRunState, TurnError> {
-        unreachable!("boot recovery tests do not get run state")
     }
 
     async fn recent_runs_for_thread(

@@ -378,16 +378,35 @@ mod tests {
     use ironclaw_host_api::ids::CapabilityId;
     use ironclaw_loop_contracts::PromptContextTokenBudget;
 
+    fn message_index_entry(
+        sequence: u64,
+        kind: IndexedMessageKind,
+        estimated_tokens: u64,
+    ) -> MessageIndexEntry {
+        MessageIndexEntry {
+            sequence,
+            kind,
+            estimated_tokens,
+        }
+    }
+
+    fn default_compaction_strategy(
+        preserve_tail_tokens: u64,
+        deadline_ms: u64,
+    ) -> DefaultCompactionStrategy {
+        DefaultCompactionStrategy {
+            preserve_tail_tokens,
+            deadline_ms,
+            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
+        }
+    }
+
     #[test]
     fn evaluate_skips_when_message_index_is_empty() {
         let context = crate::test_support::test_run_context("compaction-strategy-empty");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state.force_compact_on_next_iteration = true;
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 1,
-            deadline_ms: 1,
-        };
+        let strategy = default_compaction_strategy(1, 1);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -400,16 +419,12 @@ mod tests {
         let context = crate::test_support::test_run_context("compaction-strategy");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_prompt =
-            CompactionPromptSnapshot::from_message_index(vec![MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 100,
-            }]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 1,
-            deadline_ms: 1,
-        };
+            CompactionPromptSnapshot::from_message_index(vec![message_index_entry(
+                1,
+                IndexedMessageKind::Assistant,
+                100,
+            )]);
+        let strategy = default_compaction_strategy(1, 1);
         assert_eq!(
             strategy.should_compact(&state, &context),
             CompactionDecision::Skip
@@ -421,22 +436,10 @@ mod tests {
         let context = crate::test_support::test_run_context("compaction-strategy-below-threshold");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 20,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 20,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 20),
+            message_index_entry(2, IndexedMessageKind::Assistant, 20),
         ]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 60,
-            deadline_ms: 1,
-        };
+        let strategy = default_compaction_strategy(60, 1);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -450,32 +453,12 @@ mod tests {
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state = CompactionStrategyState::default();
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 30,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 30,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 30,
-            },
-            MessageIndexEntry {
-                sequence: 4,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 30,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 30),
+            message_index_entry(2, IndexedMessageKind::Assistant, 30),
+            message_index_entry(3, IndexedMessageKind::User, 30),
+            message_index_entry(4, IndexedMessageKind::Assistant, 30),
         ]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 60,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(60, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -506,18 +489,10 @@ mod tests {
                 (4, IndexedMessageKind::Assistant),
             ]
             .into_iter()
-            .map(|(sequence, kind)| MessageIndexEntry {
-                sequence,
-                kind,
-                estimated_tokens: 30,
-            })
+            .map(|(sequence, kind)| message_index_entry(sequence, kind, 30))
             .collect(),
         );
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 1_000,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(1_000, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -538,22 +513,10 @@ mod tests {
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state = CompactionStrategyState::default();
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 100,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 10),
+            message_index_entry(2, IndexedMessageKind::Assistant, 100),
         ]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 60,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(60, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -573,32 +536,12 @@ mod tests {
         let context = crate::test_support::test_run_context("compaction-strategy-tool-pair");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::ToolResult,
-                estimated_tokens: 100,
-            },
-            MessageIndexEntry {
-                sequence: 4,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 10),
+            message_index_entry(2, IndexedMessageKind::Assistant, 10),
+            message_index_entry(3, IndexedMessageKind::ToolResult, 100),
+            message_index_entry(4, IndexedMessageKind::Assistant, 10),
         ]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 60,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(60, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -620,32 +563,12 @@ mod tests {
         state.compaction_state.last_compacted_through_seq = Some(3);
         state.compaction_state.force_compact_on_next_iteration = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 4,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 100,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 10),
+            message_index_entry(2, IndexedMessageKind::Assistant, 10),
+            message_index_entry(3, IndexedMessageKind::User, 10),
+            message_index_entry(4, IndexedMessageKind::Assistant, 100),
         ]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 60,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(60, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -659,31 +582,15 @@ mod tests {
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state.force_compact_on_next_iteration = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 10),
+            message_index_entry(2, IndexedMessageKind::Assistant, 10),
+            message_index_entry(3, IndexedMessageKind::User, 10),
         ]);
         state.compaction_state.last_deferred = Some(DeferredCompactionWatermark {
             through_seq: 3,
             prompt_fingerprint: state.compaction_prompt.fingerprint(),
         });
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 1,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(1, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -703,36 +610,16 @@ mod tests {
             crate::test_support::test_run_context("compaction-strategy-deferred-threshold");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 50,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 50,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 50,
-            },
-            MessageIndexEntry {
-                sequence: 4,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 50,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 50),
+            message_index_entry(2, IndexedMessageKind::Assistant, 50),
+            message_index_entry(3, IndexedMessageKind::User, 50),
+            message_index_entry(4, IndexedMessageKind::Assistant, 50),
         ]);
         state.compaction_state.last_deferred = Some(DeferredCompactionWatermark {
             through_seq: 3,
             prompt_fingerprint: state.compaction_prompt.fingerprint(),
         });
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 60,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(60, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -752,26 +639,14 @@ mod tests {
         let context = crate::test_support::test_run_context("compaction-strategy-deferred-skip");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 50,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 50,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 50),
+            message_index_entry(2, IndexedMessageKind::Assistant, 50),
         ]);
         state.compaction_state.last_deferred = Some(DeferredCompactionWatermark {
             through_seq: 1,
             prompt_fingerprint: state.compaction_prompt.fingerprint(),
         });
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 60,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(60, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -789,27 +664,11 @@ mod tests {
         });
         state.compaction_state.force_compact_on_next_iteration = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 10),
+            message_index_entry(2, IndexedMessageKind::Assistant, 10),
+            message_index_entry(3, IndexedMessageKind::User, 10),
         ]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 1,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(1, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -829,41 +688,17 @@ mod tests {
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state.force_compact_on_next_iteration = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 4,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 5,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 10),
+            message_index_entry(2, IndexedMessageKind::Assistant, 10),
+            message_index_entry(3, IndexedMessageKind::User, 10),
+            message_index_entry(4, IndexedMessageKind::Assistant, 10),
+            message_index_entry(5, IndexedMessageKind::User, 10),
         ]);
         state.compaction_state.last_deferred = Some(DeferredCompactionWatermark {
             through_seq: 3,
             prompt_fingerprint: state.compaction_prompt.fingerprint(),
         });
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 1,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(1, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -882,16 +717,8 @@ mod tests {
         let context = crate::test_support::test_run_context("compaction-strategy-output-budget");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 40,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 35,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 40),
+            message_index_entry(2, IndexedMessageKind::Assistant, 35),
         ]);
         let strategy = DefaultCompactionStrategy {
             prompt_context_budget: PromptContextTokenBudget::new(100, 10, 30),
@@ -917,26 +744,10 @@ mod tests {
         let context = crate::test_support::test_run_context("compaction-strategy-min-tail");
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 4,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 10),
+            message_index_entry(2, IndexedMessageKind::Assistant, 10),
+            message_index_entry(3, IndexedMessageKind::User, 10),
+            message_index_entry(4, IndexedMessageKind::Assistant, 10),
         ]);
 
         let boundary = tail_preserving_user_boundary(
@@ -956,22 +767,10 @@ mod tests {
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state.compaction_circuit_open = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 100,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 100,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 100),
+            message_index_entry(2, IndexedMessageKind::Assistant, 100),
         ]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 1,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(1, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),
@@ -991,22 +790,10 @@ mod tests {
         state.compaction_state.compaction_circuit_open = true;
         state.compaction_state.force_compact_on_next_iteration = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 100,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 100,
-            },
+            message_index_entry(1, IndexedMessageKind::User, 100),
+            message_index_entry(2, IndexedMessageKind::Assistant, 100),
         ]);
-        let strategy = DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(100, 10, 0),
-            preserve_tail_tokens: 1,
-            deadline_ms: 7,
-        };
+        let strategy = default_compaction_strategy(1, 7);
 
         assert_eq!(
             strategy.should_compact(&state, &context),

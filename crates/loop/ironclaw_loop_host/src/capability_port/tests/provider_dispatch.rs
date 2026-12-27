@@ -210,8 +210,16 @@ async fn versioned_union_schema_is_advertised_and_dispatches_through_runtime_por
     assert_eq!(requests[0].3, arguments);
 }
 
-#[tokio::test]
-async fn provider_runtime_tool_call_schema_failure_is_model_visible() {
+/// Runs one call the advertised schema refuses and returns the single issue
+/// the model is told about: path, code, expected and received.
+async fn schema_failure_issue(
+    arguments: serde_json::Value,
+) -> (
+    String,
+    DispatchInputIssueCode,
+    Option<String>,
+    Option<String>,
+) {
     let capability_id = CapabilityId::new("demo.echo").expect("valid capability id");
     let provider_id = ExtensionId::new("demo").expect("valid provider id");
     let mut visible = visible_capability(capability_id.clone(), provider_id.clone());
@@ -219,7 +227,8 @@ async fn provider_runtime_tool_call_schema_failure_is_model_visible() {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-            "message": { "type": "string" }
+            "message": { "type": "string" },
+            "limit": { "type": "integer" }
         },
         "required": ["message"]
     });
@@ -251,7 +260,7 @@ async fn provider_runtime_tool_call_schema_failure_is_model_visible() {
 
     let mut call = provider_tool_call();
     call.name = tool_definition.name;
-    call.arguments = serde_json::json!({});
+    call.arguments = arguments;
     port.validate_provider_tool_call(&call)
         .expect("schema-invalid provider calls should stage for model-visible failure");
     let candidate = port
@@ -293,12 +302,6 @@ async fn provider_runtime_tool_call_schema_failure_is_model_visible() {
         panic!("schema-invalid provider call should include invalid input detail");
     };
     assert_eq!(issues.len(), 1);
-    assert_eq!(issues[0].path.as_str(), "message");
-    assert_eq!(issues[0].code, DispatchInputIssueCode::MissingRequired);
-    assert_eq!(
-        issues[0].expected.as_ref().map(SafeSummary::as_str),
-        Some("required field")
-    );
     assert!(
         runtime.take_requests().is_empty(),
         "schema-invalid provider input must not reach the runtime"
@@ -307,6 +310,50 @@ async fn provider_runtime_tool_call_schema_failure_is_model_visible() {
         result_writer.records().is_empty(),
         "schema-invalid provider calls should report through the provider error-result path"
     );
+    let issue = &issues[0];
+    let text = |value: &Option<SafeSummary>| value.as_ref().map(|text| text.as_str().to_string());
+    (
+        issue.path.as_str().to_string(),
+        issue.code,
+        text(&issue.expected),
+        text(&issue.received),
+    )
+}
+
+#[tokio::test]
+async fn provider_runtime_tool_call_schema_failure_is_model_visible() {
+    for (arguments, path, code, expected, received) in [
+        (
+            serde_json::json!({}),
+            "message",
+            DispatchInputIssueCode::MissingRequired,
+            Some("required field"),
+            None,
+        ),
+        (
+            serde_json::json!({"message": 123}),
+            "message",
+            DispatchInputIssueCode::TypeMismatch,
+            Some("string"),
+            Some("integer"),
+        ),
+        (
+            serde_json::json!({"message": "hello", "unexpected": true}),
+            "unexpected",
+            DispatchInputIssueCode::UnexpectedField,
+            None,
+            None,
+        ),
+    ] {
+        let issue = schema_failure_issue(arguments.clone()).await;
+        assert_eq!((issue.0.as_str(), issue.1), (path, code), "{arguments}");
+        if expected.is_some() {
+            assert_eq!(issue.2.as_deref(), expected, "{arguments}");
+        }
+        if received.is_some() {
+            assert_eq!(issue.3.as_deref(), received, "{arguments}");
+        }
+    }
 }
 
 /// What is withheld from the model reaches it as a placeholder. Copied into
@@ -392,196 +439,4 @@ async fn a_placeholder_for_a_withheld_path_is_never_run() {
         assert_eq!(issues[0].path.as_str(), at);
     }
     assert!(runtime.take_requests().is_empty(), "nothing was run");
-}
-
-#[tokio::test]
-async fn provider_runtime_tool_call_schema_failure_preserves_type_mismatch_detail() {
-    let capability_id = CapabilityId::new("demo.echo").expect("valid capability id");
-    let provider_id = ExtensionId::new("demo").expect("valid provider id");
-    let mut visible = visible_capability(capability_id.clone(), provider_id.clone());
-    visible.descriptor.parameters_schema = serde_json::json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "message": { "type": "string" },
-            "limit": { "type": "integer" }
-        },
-        "required": ["message"]
-    });
-    let runtime = Arc::new(RecordingHostRuntime::new(vec![visible]));
-    let result_writer = Arc::new(RecordingResultWriter::default());
-    let context = execution_context("thread-provider-runtime-schema-detail-validation");
-    let run_context = loop_run_context(&context).await;
-    let port = HostRuntimeLoopCapabilityPortFactory::new(
-        runtime.clone(),
-        visible_request(context).with_provider_trust(std::collections::BTreeMap::from([(
-            provider_id,
-            dispatch_trust_decision(),
-        )])),
-        dummy_input_resolver(),
-        result_writer.clone(),
-        dummy_milestone_sink(),
-    )
-    .port_for_run_context(run_context);
-    let surface = port
-        .visible_capabilities(VisibleCapabilityRequest {})
-        .await
-        .expect("visible capabilities load");
-    let tool_definition = port
-        .tool_definitions()
-        .expect("tool definitions")
-        .into_iter()
-        .find(|definition| definition.capability_id == capability_id)
-        .expect("runtime capability advertised to provider");
-
-    let mut call = provider_tool_call();
-    call.name = tool_definition.name;
-    call.arguments = serde_json::json!({
-        "message": 123
-    });
-    port.validate_provider_tool_call(&call)
-        .expect("schema-invalid provider calls should stage for model-visible failure");
-    let candidate = port
-        .register_provider_tool_call(RegisterProviderToolCallRequest::new(call))
-        .await
-        .expect("schema-invalid provider calls should register");
-
-    let outcome = port
-        .invoke_capability(LoopRequest {
-            activity_id: candidate.activity_id,
-            surface_version: surface.version,
-            capability_id,
-            input_ref: candidate.input_ref,
-            approval_resume: None,
-            auth_resume: None,
-        })
-        .await
-        .expect("schema-invalid provider calls should produce a capability failure");
-
-    let Resolution::Done(o) = outcome else {
-        panic!("expected schema-invalid provider call to fail");
-    };
-    let ToolVerdict::RecoverableFailure {
-        error_kind,
-        diagnostic,
-    } = &o.verdict
-    else {
-        panic!("expected schema-invalid provider call to fail");
-    };
-    assert_eq!(error_kind, &FailureKind::InputEncode);
-    let ModelFailureDiagnostic::InvalidInput { issues } = diagnostic else {
-        panic!("schema-invalid provider call should include invalid input detail");
-    };
-    assert!(
-        issues.as_slice().iter().any(|issue| {
-            issue.path.as_str() == "message"
-                && issue.code == DispatchInputIssueCode::TypeMismatch
-                && issue.expected.as_ref().map(SafeSummary::as_str) == Some("string")
-                && issue.received.as_ref().map(SafeSummary::as_str) == Some("integer")
-        }),
-        "type mismatch issue should identify the mismatched field"
-    );
-    assert!(
-        runtime.take_requests().is_empty(),
-        "schema-invalid provider input must not reach the runtime"
-    );
-    assert!(
-        result_writer.records().is_empty(),
-        "schema-invalid provider calls should report through the provider error-result path"
-    );
-}
-
-#[tokio::test]
-async fn provider_runtime_tool_call_schema_failure_preserves_unexpected_field_detail() {
-    let capability_id = CapabilityId::new("demo.echo").expect("valid capability id");
-    let provider_id = ExtensionId::new("demo").expect("valid provider id");
-    let mut visible = visible_capability(capability_id.clone(), provider_id.clone());
-    visible.descriptor.parameters_schema = serde_json::json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "message": { "type": "string" }
-        },
-        "required": ["message"]
-    });
-    let runtime = Arc::new(RecordingHostRuntime::new(vec![visible]));
-    let result_writer = Arc::new(RecordingResultWriter::default());
-    let context = execution_context("thread-provider-runtime-unexpected-field-validation");
-    let run_context = loop_run_context(&context).await;
-    let port = HostRuntimeLoopCapabilityPortFactory::new(
-        runtime.clone(),
-        visible_request(context).with_provider_trust(std::collections::BTreeMap::from([(
-            provider_id,
-            dispatch_trust_decision(),
-        )])),
-        dummy_input_resolver(),
-        result_writer.clone(),
-        dummy_milestone_sink(),
-    )
-    .port_for_run_context(run_context);
-    let surface = port
-        .visible_capabilities(VisibleCapabilityRequest {})
-        .await
-        .expect("visible capabilities load");
-    let tool_definition = port
-        .tool_definitions()
-        .expect("tool definitions")
-        .into_iter()
-        .find(|definition| definition.capability_id == capability_id)
-        .expect("runtime capability advertised to provider");
-
-    let mut call = provider_tool_call();
-    call.name = tool_definition.name;
-    call.arguments = serde_json::json!({
-        "message": "hello",
-        "unexpected": true
-    });
-    port.validate_provider_tool_call(&call)
-        .expect("schema-invalid provider calls should stage for model-visible failure");
-    let candidate = port
-        .register_provider_tool_call(RegisterProviderToolCallRequest::new(call))
-        .await
-        .expect("schema-invalid provider calls should register");
-
-    let outcome = port
-        .invoke_capability(LoopRequest {
-            activity_id: candidate.activity_id,
-            surface_version: surface.version,
-            capability_id,
-            input_ref: candidate.input_ref,
-            approval_resume: None,
-            auth_resume: None,
-        })
-        .await
-        .expect("schema-invalid provider calls should produce a capability failure");
-
-    let Resolution::Done(o) = outcome else {
-        panic!("expected schema-invalid provider call to fail");
-    };
-    let ToolVerdict::RecoverableFailure {
-        error_kind,
-        diagnostic,
-    } = &o.verdict
-    else {
-        panic!("expected schema-invalid provider call to fail");
-    };
-    assert_eq!(error_kind, &FailureKind::InputEncode);
-    let ModelFailureDiagnostic::InvalidInput { issues } = diagnostic else {
-        panic!("schema-invalid provider call should include invalid input detail");
-    };
-    assert!(
-        issues.as_slice().iter().any(|issue| {
-            issue.path.as_str() == "unexpected"
-                && issue.code == DispatchInputIssueCode::UnexpectedField
-        }),
-        "unexpected field issue should identify the field to remove"
-    );
-    assert!(
-        runtime.take_requests().is_empty(),
-        "schema-invalid provider input must not reach the runtime"
-    );
-    assert!(
-        result_writer.records().is_empty(),
-        "schema-invalid provider calls should report through the provider error-result path"
-    );
 }

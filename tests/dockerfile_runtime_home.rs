@@ -505,53 +505,41 @@ fn reborn_entrypoint_keeps_loopback_default_off_railway() {
 #[test]
 #[cfg(unix)]
 fn reborn_entrypoint_selects_hosted_single_tenant_seed_config() {
-    let fake = setup_fake_entrypoint_recording_cp();
-    let output = Command::new("sh")
-        .arg(repo_file("docker/reborn/entrypoint.sh"))
-        .env_clear()
-        .env("PATH", fake.path_env())
-        .env("IRONCLAW_REBORN_HOME", &fake.home_dir)
-        .env("IRONCLAW_REBORN_PROFILE", "hosted-single-tenant")
-        .env("IRONCLAW_REBORN_ALLOW_EPHEMERAL_RAILWAY", "true")
-        .env("IRONCLAW_REBORN_TEST_ARGS_FILE", &fake.args_file)
-        .output()
-        .expect("entrypoint should run");
+    for (case, input, expected) in [
+        (
+            "plain",
+            "hosted-single-tenant",
+            "/opt/ironclaw/reborn/config.hosted-single-tenant.toml\n[storage]\n",
+        ),
+        (
+            "volume",
+            "hosted-single-tenant-volume",
+            "/opt/ironclaw/reborn/config.hosted-single-tenant-volume.toml\n[storage]\n",
+        ),
+    ] {
+        let fake = setup_fake_entrypoint_recording_cp();
+        let output = Command::new("sh")
+            .arg(repo_file("docker/reborn/entrypoint.sh"))
+            .env_clear()
+            .env("PATH", fake.path_env())
+            .env("IRONCLAW_REBORN_HOME", &fake.home_dir)
+            .env("IRONCLAW_REBORN_PROFILE", input)
+            .env("IRONCLAW_REBORN_ALLOW_EPHEMERAL_RAILWAY", "true")
+            .env("IRONCLAW_REBORN_TEST_ARGS_FILE", &fake.args_file)
+            .output()
+            .expect("entrypoint should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(fake.home_dir.join("config.toml")).expect("copied config"),
-        "/opt/ironclaw/reborn/config.hosted-single-tenant.toml\n[storage]\n"
-    );
-}
-
-#[test]
-#[cfg(unix)]
-fn reborn_entrypoint_selects_hosted_single_tenant_volume_seed_config() {
-    let fake = setup_fake_entrypoint_recording_cp();
-    let output = Command::new("sh")
-        .arg(repo_file("docker/reborn/entrypoint.sh"))
-        .env_clear()
-        .env("PATH", fake.path_env())
-        .env("IRONCLAW_REBORN_HOME", &fake.home_dir)
-        .env("IRONCLAW_REBORN_PROFILE", "hosted-single-tenant-volume")
-        .env("IRONCLAW_REBORN_ALLOW_EPHEMERAL_RAILWAY", "true")
-        .env("IRONCLAW_REBORN_TEST_ARGS_FILE", &fake.args_file)
-        .output()
-        .expect("entrypoint should run");
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(fake.home_dir.join("config.toml")).expect("copied config"),
-        "/opt/ironclaw/reborn/config.hosted-single-tenant-volume.toml\n[storage]\n"
-    );
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(fake.home_dir.join("config.toml")).expect("copied config"),
+            expected,
+            "{case}"
+        );
+    }
 }
 
 #[test]

@@ -346,13 +346,6 @@ fn validate_update_authority_fields(
     Ok(())
 }
 
-pub fn account_is_authorized_for_requester(
-    account: &CredentialAccount,
-    requester_extension: Option<&ExtensionId>,
-) -> bool {
-    account.is_authorized_for_requester(requester_extension)
-}
-
 /// Selects the runtime default from duplicate reusable accounts for one provider.
 ///
 /// Runtime credential gates cannot show an account picker, and historical OAuth
@@ -430,7 +423,7 @@ pub fn validate_refresh_target(
     if !scope_matches(&request.scope, &account.scope) || account.provider != request.provider {
         return Err(AuthProductError::CrossScopeDenied);
     }
-    if !account_is_authorized_for_requester(account, request.requester_extension.as_ref()) {
+    if !account.is_authorized_for_requester(request.requester_extension.as_ref()) {
         return Err(AuthProductError::CrossScopeDenied);
     }
     if matches!(

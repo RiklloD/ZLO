@@ -785,7 +785,7 @@ mod tests {
     use crate::budget_cost_table::ZeroCostTable;
     use ironclaw_host_api::{
         ids::{TenantId, ThreadId},
-        resource::{ResourceReceipt, ResourceReservation},
+        resource::ResourceReceipt,
     };
     use ironclaw_loop_contracts::{
         AgentLoopDriverDescriptor, CancellationPolicy, CapabilitySurfaceProfileId,
@@ -796,8 +796,7 @@ mod tests {
         RuntimeProfileConstraints, SchedulingClass, SteeringPolicy,
     };
     use ironclaw_resources::{
-        AccountSnapshot, BudgetPeriod, BudgetThresholds, InMemoryResourceGovernor,
-        ReservationOutcome, ResourceAccount, ResourceLimits,
+        BudgetPeriod, BudgetThresholds, InMemoryResourceGovernor, ResourceAccount, ResourceLimits,
     };
     use ironclaw_turns::{
         RunProfileId, RunProfileVersion, TurnActor, TurnId, TurnRunId, TurnScope,
@@ -900,46 +899,9 @@ mod tests {
         fail_first_n: usize,
     }
 
-    impl ResourceGovernor for FailFirstReleaseGovernor {
-        fn set_limit(
-            &self,
-            account: ResourceAccount,
-            limits: ResourceLimits,
-        ) -> Result<(), ResourceError> {
-            self.inner.set_limit(account, limits)
-        }
-
-        fn reserve_with_outcome(
-            &self,
-            scope: ResourceScope,
-            estimate: ResourceEstimate,
-        ) -> Result<ReservationOutcome, ResourceError> {
-            self.inner.reserve_with_outcome(scope, estimate)
-        }
-
-        fn reserve_with_id_and_outcome(
-            &self,
-            scope: ResourceScope,
-            estimate: ResourceEstimate,
-            reservation_id: ResourceReservationId,
-        ) -> Result<ReservationOutcome, ResourceError> {
-            self.inner
-                .reserve_with_id_and_outcome(scope, estimate, reservation_id)
-        }
-
-        fn reconcile(
-            &self,
-            reservation_id: ResourceReservationId,
-            actual: ResourceUsage,
-        ) -> Result<ResourceReceipt, ResourceError> {
-            self.inner.reconcile(reservation_id, actual)
-        }
-
-        fn validate_reservation(
-            &self,
-            reservation: &ResourceReservation,
-        ) -> Result<(), ResourceError> {
-            self.inner.validate_reservation(reservation)
+    impl ironclaw_resources::ResourceGovernorDouble for FailFirstReleaseGovernor {
+        fn inner(&self) -> Option<&dyn ResourceGovernor> {
+            Some(&self.inner)
         }
 
         fn release(
@@ -953,12 +915,19 @@ mod tests {
             }
             self.inner.release(reservation_id)
         }
+    }
 
-        fn account_snapshot(
-            &self,
-            account: &ResourceAccount,
-        ) -> Result<Option<AccountSnapshot>, ResourceError> {
-            self.inner.account_snapshot(account)
+    fn loop_model_response(usage: Option<LoopModelUsage>) -> LoopModelResponse {
+        LoopModelResponse {
+            usage,
+            chunks: vec![],
+            safe_reasoning_deltas: Vec::new(),
+            output: ironclaw_loop_contracts::ParentLoopOutput::AssistantReply(
+                ironclaw_loop_contracts::AssistantReply {
+                    content: "ok".to_string(),
+                },
+            ),
+            effective_model_profile_id: ModelProfileId::new("acct_model").unwrap(),
         }
     }
 
@@ -1042,17 +1011,7 @@ mod tests {
         let context = run_context();
         let request = sample_request();
         accountant.pre_model_call(&context, &request).await.unwrap();
-        let response = LoopModelResponse {
-            chunks: vec![],
-            safe_reasoning_deltas: Vec::new(),
-            output: ironclaw_loop_contracts::ParentLoopOutput::AssistantReply(
-                ironclaw_loop_contracts::AssistantReply {
-                    content: "ok".to_string(),
-                },
-            ),
-            effective_model_profile_id: ModelProfileId::new("acct_model").unwrap(),
-            usage: None,
-        };
+        let response = loop_model_response(None);
         accountant
             .post_model_call(&context, &request, ModelCallOutcome::Success(&response))
             .await
@@ -1228,17 +1187,7 @@ mod tests {
         let accountant = GovernorBackedAccountant::new(governor.clone(), Arc::new(CostStub(cost)));
         let request = sample_request();
         accountant.pre_model_call(&context, &request).await.unwrap();
-        let response = LoopModelResponse {
-            chunks: vec![],
-            safe_reasoning_deltas: Vec::new(),
-            output: ironclaw_loop_contracts::ParentLoopOutput::AssistantReply(
-                ironclaw_loop_contracts::AssistantReply {
-                    content: "ok".to_string(),
-                },
-            ),
-            effective_model_profile_id: ModelProfileId::new("acct_model").unwrap(),
-            usage: None,
-        };
+        let response = loop_model_response(None);
         accountant
             .post_model_call(&context, &request, ModelCallOutcome::Success(&response))
             .await
@@ -1280,21 +1229,11 @@ mod tests {
         let accountant = GovernorBackedAccountant::new(governor.clone(), Arc::new(CostStub(cost)));
         let request = sample_request();
         accountant.pre_model_call(&context, &request).await.unwrap();
-        let response = LoopModelResponse {
-            chunks: vec![],
-            safe_reasoning_deltas: Vec::new(),
-            output: ironclaw_loop_contracts::ParentLoopOutput::AssistantReply(
-                ironclaw_loop_contracts::AssistantReply {
-                    content: "ok".to_string(),
-                },
-            ),
-            effective_model_profile_id: ModelProfileId::new("acct_model").unwrap(),
-            usage: Some(ironclaw_loop_contracts::LoopModelUsage {
-                input_tokens: 7,
-                output_tokens: 3,
-                ..Default::default()
-            }),
-        };
+        let response = loop_model_response(Some(ironclaw_loop_contracts::LoopModelUsage {
+            input_tokens: 7,
+            output_tokens: 3,
+            ..Default::default()
+        }));
         accountant
             .post_model_call(&context, &request, ModelCallOutcome::Success(&response))
             .await
@@ -1339,21 +1278,13 @@ mod tests {
         };
         let accountant = GovernorBackedAccountant::new(governor.clone(), Arc::new(CostStub(cost)));
         let request = sample_request();
-        let response = |usage_source| LoopModelResponse {
-            chunks: vec![],
-            safe_reasoning_deltas: Vec::new(),
-            output: ironclaw_loop_contracts::ParentLoopOutput::AssistantReply(
-                ironclaw_loop_contracts::AssistantReply {
-                    content: "ok".to_string(),
-                },
-            ),
-            effective_model_profile_id: ModelProfileId::new("acct_model").unwrap(),
-            usage: Some(ironclaw_loop_contracts::LoopModelUsage {
+        let response = |usage_source| {
+            loop_model_response(Some(ironclaw_loop_contracts::LoopModelUsage {
                 input_tokens: 7,
                 output_tokens: 3,
                 usage_source,
                 ..Default::default()
-            }),
+            }))
         };
         for usage_source in [
             ironclaw_host_api::resource::ModelUsageSource::Provider,
@@ -1548,7 +1479,11 @@ mod tests {
             fail_first_n: usize,
         }
 
-        impl ResourceGovernor for FailingSetLimitGovernor {
+        impl ironclaw_resources::ResourceGovernorDouble for FailingSetLimitGovernor {
+            fn inner(&self) -> Option<&dyn ResourceGovernor> {
+                Some(&self.inner)
+            }
+
             fn set_limit(
                 &self,
                 account: ResourceAccount,
@@ -1562,47 +1497,6 @@ mod tests {
                     });
                 }
                 self.inner.set_limit(account, limits)
-            }
-            fn reserve_with_outcome(
-                &self,
-                scope: ResourceScope,
-                estimate: ResourceEstimate,
-            ) -> Result<ReservationOutcome, ResourceError> {
-                self.inner.reserve_with_outcome(scope, estimate)
-            }
-            fn reserve_with_id_and_outcome(
-                &self,
-                scope: ResourceScope,
-                estimate: ResourceEstimate,
-                reservation_id: ResourceReservationId,
-            ) -> Result<ReservationOutcome, ResourceError> {
-                self.inner
-                    .reserve_with_id_and_outcome(scope, estimate, reservation_id)
-            }
-            fn reconcile(
-                &self,
-                reservation_id: ResourceReservationId,
-                actual: ResourceUsage,
-            ) -> Result<ResourceReceipt, ResourceError> {
-                self.inner.reconcile(reservation_id, actual)
-            }
-            fn validate_reservation(
-                &self,
-                reservation: &ResourceReservation,
-            ) -> Result<(), ResourceError> {
-                self.inner.validate_reservation(reservation)
-            }
-            fn release(
-                &self,
-                reservation_id: ResourceReservationId,
-            ) -> Result<ResourceReceipt, ResourceError> {
-                self.inner.release(reservation_id)
-            }
-            fn account_snapshot(
-                &self,
-                account: &ResourceAccount,
-            ) -> Result<Option<AccountSnapshot>, ResourceError> {
-                self.inner.account_snapshot(account)
             }
         }
 
@@ -1663,31 +1557,9 @@ mod tests {
             fail_first_n: usize,
         }
 
-        impl ResourceGovernor for FailFirstReconcileGovernor {
-            fn set_limit(
-                &self,
-                account: ResourceAccount,
-                limits: ResourceLimits,
-            ) -> Result<(), ResourceError> {
-                self.inner.set_limit(account, limits)
-            }
-
-            fn reserve_with_outcome(
-                &self,
-                scope: ResourceScope,
-                estimate: ResourceEstimate,
-            ) -> Result<ReservationOutcome, ResourceError> {
-                self.inner.reserve_with_outcome(scope, estimate)
-            }
-
-            fn reserve_with_id_and_outcome(
-                &self,
-                scope: ResourceScope,
-                estimate: ResourceEstimate,
-                reservation_id: ResourceReservationId,
-            ) -> Result<ReservationOutcome, ResourceError> {
-                self.inner
-                    .reserve_with_id_and_outcome(scope, estimate, reservation_id)
+        impl ironclaw_resources::ResourceGovernorDouble for FailFirstReconcileGovernor {
+            fn inner(&self) -> Option<&dyn ResourceGovernor> {
+                Some(&self.inner)
             }
 
             fn reconcile(
@@ -1703,26 +1575,12 @@ mod tests {
                 self.inner.reconcile(reservation_id, actual)
             }
 
-            fn validate_reservation(
-                &self,
-                reservation: &ResourceReservation,
-            ) -> Result<(), ResourceError> {
-                self.inner.validate_reservation(reservation)
-            }
-
             fn release(
                 &self,
                 reservation_id: ResourceReservationId,
             ) -> Result<ResourceReceipt, ResourceError> {
                 self.release_calls.fetch_add(1, Ordering::SeqCst);
                 self.inner.release(reservation_id)
-            }
-
-            fn account_snapshot(
-                &self,
-                account: &ResourceAccount,
-            ) -> Result<Option<AccountSnapshot>, ResourceError> {
-                self.inner.account_snapshot(account)
             }
         }
 
@@ -1739,21 +1597,11 @@ mod tests {
         let context = run_context();
         let request = sample_request();
         accountant.pre_model_call(&context, &request).await.unwrap();
-        let response = LoopModelResponse {
-            chunks: vec![],
-            safe_reasoning_deltas: Vec::new(),
-            output: ironclaw_loop_contracts::ParentLoopOutput::AssistantReply(
-                ironclaw_loop_contracts::AssistantReply {
-                    content: "ok".to_string(),
-                },
-            ),
-            effective_model_profile_id: ModelProfileId::new("acct_model").unwrap(),
-            usage: Some(ironclaw_loop_contracts::LoopModelUsage {
-                input_tokens: 7,
-                output_tokens: 3,
-                ..Default::default()
-            }),
-        };
+        let response = loop_model_response(Some(ironclaw_loop_contracts::LoopModelUsage {
+            input_tokens: 7,
+            output_tokens: 3,
+            ..Default::default()
+        }));
 
         accountant
             .post_model_call(&context, &request, ModelCallOutcome::Success(&response))

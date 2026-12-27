@@ -1890,6 +1890,10 @@ mod tests {
         .expect("must parse")
     }
 
+    fn write_config(reborn_home: &std::path::Path, toml: &str) {
+        std::fs::write(reborn_home.join("config.toml"), toml).expect("write config.toml");
+    }
+
     #[test]
     fn runner_settings_absent_runner_gives_defaults() {
         // Hold the env lock + clear runner env so a sibling env-override test
@@ -2173,18 +2177,28 @@ mod tests {
     }
 
     #[test]
-    fn runner_env_worker_count_above_semaphore_max_is_fatal() {
-        let _lock = lock_runtime_env();
-        let _guards = clear_runner_env();
-        let _w = EnvGuard::set(
-            "IRONCLAW_REBORN_RUNNER_WORKER_COUNT",
-            &(tokio::sync::Semaphore::MAX_PERMITS + 1).to_string(),
-        );
-        let err = runner_settings(None).expect_err("oversized worker_count must be rejected");
-        assert!(
-            err.to_string().contains("exceeds the scheduler ceiling"),
-            "unexpected error: {err}"
-        );
+    fn runner_env_is_fatal() {
+        for (case, input, expected) in [
+            (
+                "worker count above semaphore max",
+                &*(tokio::sync::Semaphore::MAX_PERMITS + 1).to_string(),
+                "exceeds the scheduler ceiling",
+            ),
+            // Strict-presence semantics: a set-but-blank slot is an operator error,
+            // not a silent fall-through to the default.
+            ("blank value", "   ", "IRONCLAW_REBORN_RUNNER_WORKER_COUNT"),
+            (
+                "non numeric value",
+                "lots",
+                "IRONCLAW_REBORN_RUNNER_WORKER_COUNT",
+            ),
+        ] {
+            let _lock = lock_runtime_env();
+            let _guards = clear_runner_env();
+            let _w = EnvGuard::set("IRONCLAW_REBORN_RUNNER_WORKER_COUNT", input);
+            let err = runner_settings(None).expect_err(case);
+            assert!(err.to_string().contains(expected), "{case}");
+        }
     }
 
     #[test]
@@ -2208,34 +2222,6 @@ mod tests {
         assert_eq!(
             settings.max_concurrent_runs_per_user.map(|v| v.get()),
             Some(9)
-        );
-    }
-
-    #[test]
-    fn runner_env_blank_value_is_fatal() {
-        // Strict-presence semantics: a set-but-blank slot is an operator error,
-        // not a silent fall-through to the default.
-        let _lock = lock_runtime_env();
-        let _guards = clear_runner_env();
-        let _w = EnvGuard::set("IRONCLAW_REBORN_RUNNER_WORKER_COUNT", "   ");
-        let err = runner_settings(None).expect_err("blank env value must be rejected");
-        assert!(
-            err.to_string()
-                .contains("IRONCLAW_REBORN_RUNNER_WORKER_COUNT"),
-            "error should name the offending var: {err}"
-        );
-    }
-
-    #[test]
-    fn runner_env_non_numeric_value_is_fatal() {
-        let _lock = lock_runtime_env();
-        let _guards = clear_runner_env();
-        let _w = EnvGuard::set("IRONCLAW_REBORN_RUNNER_WORKER_COUNT", "lots");
-        let err = runner_settings(None).expect_err("non-numeric env value must be rejected");
-        assert!(
-            err.to_string()
-                .contains("IRONCLAW_REBORN_RUNNER_WORKER_COUNT"),
-            "error should name the offending var: {err}"
         );
     }
 
@@ -2267,16 +2253,7 @@ mod tests {
         let (_enabled, _interval) = clear_trigger_poller_env();
         let _w = EnvGuard::set("IRONCLAW_REBORN_RUNNER_WORKER_COUNT", "0");
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
         let runtime_input =
             build_runtime_input(&config, RuntimeInputCaller::Run).expect("runtime input");
@@ -2290,16 +2267,7 @@ mod tests {
         let _guards = clear_runner_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
         for caller in [RuntimeInputCaller::Run, RuntimeInputCaller::Serve] {
-            let temp = tempfile::tempdir().expect("tempdir");
-            let reborn_home = temp.path().join("reborn-home");
-            std::fs::create_dir_all(&reborn_home).expect("mkdir");
-            let config = RebornBootConfig::resolve_from_env_parts(
-                Some(reborn_home.into_os_string()),
-                None,
-                None,
-                None,
-            )
-            .expect("boot config");
+            let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
             let runtime_input = build_runtime_input(&config, caller).expect("runtime input");
 
@@ -2321,16 +2289,7 @@ mod tests {
             (RuntimeInputCaller::Run, false),
             (RuntimeInputCaller::Serve, true),
         ] {
-            let temp = tempfile::tempdir().expect("tempdir");
-            let reborn_home = temp.path().join("reborn-home");
-            std::fs::create_dir_all(&reborn_home).expect("mkdir");
-            let config = RebornBootConfig::resolve_from_env_parts(
-                Some(reborn_home.into_os_string()),
-                None,
-                None,
-                None,
-            )
-            .expect("boot config");
+            let (_temp, config) = boot_config_with_config_toml("local-dev", "");
             let input = build_runtime_input(&config, caller).expect("runtime input");
             assert_eq!(
                 input.memory_reembed_background.is_some(),
@@ -2344,16 +2303,7 @@ mod tests {
     fn ironhub_register_gateway_is_disabled_without_an_explicit_shared_key() {
         let _lock = lock_runtime_env();
         let _shared_key = EnvGuard::clear("IRONHUB_AGENT_SHARED_KEY");
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
         let input = build_runtime_input(&config, RuntimeInputCaller::Serve).expect("runtime input");
 
@@ -2365,16 +2315,7 @@ mod tests {
         let _lock = lock_runtime_env();
         let too_short = "x".repeat(31);
         let _shared_key = EnvGuard::set("IRONHUB_AGENT_SHARED_KEY", &too_short);
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
         let error = match build_runtime_input(&config, RuntimeInputCaller::Serve) {
             Ok(_) => panic!("short shared key must fail closed"),
@@ -2397,16 +2338,7 @@ mod tests {
     fn serve_rejects_a_present_but_blank_ironhub_shared_key() {
         let _lock = lock_runtime_env();
         let _shared_key = EnvGuard::set("IRONHUB_AGENT_SHARED_KEY", " \t ");
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
         let error = match build_runtime_input(&config, RuntimeInputCaller::Serve) {
             Ok(_) => panic!("blank shared key must fail closed"),
@@ -2429,16 +2361,7 @@ mod tests {
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
         let invalid = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
         {
             let _existing = EnvGuard::set("IRONHUB_AGENT_SHARED_KEY", "previous-value");
@@ -2473,26 +2396,15 @@ mod tests {
         let _api_key = EnvGuard::set("NEARAI_API_KEY", "test-api-key");
         let _record_trace = EnvGuard::set("IRONCLAW_RECORD_TRACE", "1");
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        let (_temp, config) = boot_config_with_config_toml(
+            "local-dev",
             r#"
 [llm.default]
 provider_id = "nearai"
 model = "deepseek-ai/DeepSeek-V4-Flash"
 api_key_env = "NEARAI_API_KEY"
 "#,
-        )
-        .expect("write config");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        );
 
         let runtime_input =
             build_runtime_input(&config, RuntimeInputCaller::Serve).expect("runtime input");
@@ -2744,26 +2656,15 @@ api_key_env = "NEARAI_API_KEY"
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        let (_temp, config) = boot_config_with_config_toml(
+            "local-dev",
             r#"
 [identity]
 tenant = "custom-tenant"
 default_agent = "custom-agent"
 default_owner = "custom-owner"
 "#,
-        )
-        .expect("write config");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        );
 
         let runtime_input =
             build_runtime_input(&config, RuntimeInputCaller::Run).expect("runtime input");
@@ -2779,24 +2680,13 @@ default_owner = "custom-owner"
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        let (_temp, config) = boot_config_with_config_toml(
+            "local-dev",
             r#"
 [skills]
 regex_activation_enabled = false
 "#,
-        )
-        .expect("write config");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        );
 
         let runtime_input =
             build_runtime_input(&config, RuntimeInputCaller::Run).expect("runtime input");
@@ -2809,16 +2699,7 @@ regex_activation_enabled = false
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            Some("local-dev-yolo".into()),
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev-yolo", "");
 
         let error = match build_runtime_input(&config, RuntimeInputCaller::Run) {
             Ok(_) => panic!("standalone-unrestricted requires confirmation"),
@@ -2833,16 +2714,7 @@ regex_activation_enabled = false
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            Some("local-dev-yolo".into()),
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev-yolo", "");
 
         let runtime_input = build_runtime_input_with_options(
             &config,
@@ -2919,16 +2791,8 @@ regex_activation_enabled = false
         let _api_token = EnvGuard::clear("RAILWAY_API_TOKEN");
         let _docker = EnvGuard::set("DOCKER_HOST", "tcp://127.0.0.1:1");
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            Some("hosted-single-tenant-volume-sandboxed-railway".into()),
-        )
-        .expect("boot config");
+        let (_temp, config) =
+            boot_config_with_config_toml("hosted-single-tenant-volume-sandboxed-railway", "");
 
         let runtime_input =
             build_runtime_input(&config, RuntimeInputCaller::Run).expect("runtime input");
@@ -2953,16 +2817,8 @@ regex_activation_enabled = false
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            Some("hosted-single-tenant-volume-sandboxed".into()),
-        )
-        .expect("boot config");
+        let (_temp, config) =
+            boot_config_with_config_toml("hosted-single-tenant-volume-sandboxed", "");
 
         let runtime_input =
             build_runtime_input(&config, RuntimeInputCaller::Run).expect("runtime input");
@@ -2984,16 +2840,7 @@ regex_activation_enabled = false
         let _project_token = EnvGuard::set("RAILWAY_TOKEN", "railway-test-token");
         let _api_token = EnvGuard::set("RAILWAY_API_TOKEN", "railway-test-token-2");
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            Some("hosted-single-tenant-volume".into()),
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("hosted-single-tenant-volume", "");
 
         let runtime_input =
             build_runtime_input(&config, RuntimeInputCaller::Run).expect("runtime input");
@@ -3022,16 +2869,8 @@ regex_activation_enabled = false
         let _project_token = EnvGuard::set("RAILWAY_TOKEN", "project-token");
         let _api_token = EnvGuard::set("RAILWAY_API_TOKEN", "api-token");
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            Some("hosted-single-tenant-volume-sandboxed-railway".into()),
-        )
-        .expect("boot config");
+        let (_temp, config) =
+            boot_config_with_config_toml("hosted-single-tenant-volume-sandboxed-railway", "");
 
         let error = match build_runtime_input(&config, RuntimeInputCaller::Run) {
             Ok(_) => panic!("ambiguous Railway auth must fail startup closed"),
@@ -3288,16 +3127,7 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
         let _postgres_url = EnvGuard::clear("IRONCLAW_REBORN_POSTGRES_URL");
         let _secret_master_key = EnvGuard::clear("IRONCLAW_REBORN_SECRET_MASTER_KEY");
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            Some("production".into()),
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("production", "");
 
         let err = build_runtime_input(&config, RuntimeInputCaller::Run)
             .err()
@@ -3319,8 +3149,8 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
         let temp = tempfile::tempdir().expect("tempdir");
         let reborn_home = temp.path().join("reborn-home");
         std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        write_config(
+            &reborn_home,
             r#"
 [storage]
 backend = "postgres"
@@ -3331,8 +3161,7 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
 deployment_mode = "hosted_multi_tenant"
 default_profile = "secure_default"
 "#,
-        )
-        .expect("write config");
+        );
         let config = RebornBootConfig::resolve_from_env_parts(
             Some(reborn_home.into_os_string()),
             None,
@@ -3703,8 +3532,8 @@ default_profile = "secure_default"
         let temp = tempfile::tempdir().expect("tempdir");
         let reborn_home = temp.path().join("reborn-home");
         std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        write_config(
+            &reborn_home,
             r#"
 [storage]
 backend = "postgres"
@@ -3715,8 +3544,7 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
 deployment_mode = "hosted_multi_tenant"
 default_profile = "secure_default"
 "#,
-        )
-        .expect("write config");
+        );
         let config = RebornBootConfig::resolve_from_env_parts(
             Some(reborn_home.into_os_string()),
             None,
@@ -3753,8 +3581,8 @@ default_profile = "secure_default"
         let temp = tempfile::tempdir().expect("tempdir");
         let reborn_home = temp.path().join("reborn-home");
         std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        write_config(
+            &reborn_home,
             r#"
 [storage]
 backend = "postgres"
@@ -3765,8 +3593,7 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
 deployment_mode = "hosted_multi_tenant"
 default_profile = "secure_default"
 "#,
-        )
-        .expect("write config");
+        );
         let config = RebornBootConfig::resolve_from_env_parts(
             Some(reborn_home.into_os_string()),
             None,
@@ -3951,8 +3778,8 @@ default_profile = "secure_default"
         let temp = tempfile::tempdir().expect("tempdir");
         let reborn_home = temp.path().join("reborn-home");
         std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        write_config(
+            &reborn_home,
             r#"
 [identity]
 default_owner = "prod-owner"
@@ -3966,8 +3793,7 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
 deployment_mode = "hosted_multi_tenant"
 default_profile = "secure_default"
 "#,
-        )
-        .expect("write config");
+        );
         let config = RebornBootConfig::resolve_from_env_parts(
             Some(reborn_home.into_os_string()),
             None,
@@ -3999,24 +3825,13 @@ default_profile = "secure_default"
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        let (_temp, config) = boot_config_with_config_toml(
+            "local-dev",
             r#"
 [identity]
 default_project = "project-alpha"
 "#,
-        )
-        .expect("write config");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        );
 
         let err = build_runtime_input(&config, RuntimeInputCaller::Run)
             .err()
@@ -4033,11 +3848,8 @@ default_project = "project-alpha"
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        let (_temp, config) = boot_config_with_config_toml(
+            "local-dev",
             r#"
 [identity]
 tenant = "run-trigger-tenant"
@@ -4047,15 +3859,7 @@ default_agent = "run-trigger-agent"
 [trigger_poller]
 enabled = true
 "#,
-        )
-        .expect("write config");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        );
         let runtime_input =
             build_runtime_input(&config, RuntimeInputCaller::Run).expect("runtime input");
 
@@ -4087,24 +3891,13 @@ enabled = true
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        let (_temp, config) = boot_config_with_config_toml(
+            "local-dev",
             r#"
 [identity]
 default_project = "project-alpha"
 "#,
-        )
-        .expect("write config");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        );
 
         let _runtime_input = build_runtime_input(&config, RuntimeInputCaller::Serve)
             .expect("serve must accept default_project");
@@ -4116,16 +3909,7 @@ default_project = "project-alpha"
         let (_trigger_enabled, _trigger_interval) = clear_trigger_poller_env();
         let _credential_refresh = clear_credential_refresh_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.clone().into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
         let run_input =
             build_runtime_input(&config, RuntimeInputCaller::Run).expect("run runtime input");
@@ -4147,16 +3931,7 @@ default_project = "project-alpha"
         let _lock = lock_runtime_env();
         let (_trigger_enabled, _trigger_interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
         let force_on = EnvGuard::set("IRONCLAW_CREDENTIAL_REFRESH_ENABLED", "true");
         let run_input =
@@ -4183,16 +3958,7 @@ default_project = "project-alpha"
         let (_trigger_enabled, _trigger_interval) = clear_trigger_poller_env();
         let _credential_refresh = EnvGuard::set("IRONCLAW_CREDENTIAL_REFRESH_ENABLED", "maybe");
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        let (_temp, config) = boot_config_with_config_toml("local-dev", "");
 
         let err = match build_runtime_input(&config, RuntimeInputCaller::Serve) {
             Ok(_) => panic!("invalid credential refresh env must fail runtime input build"),
@@ -4211,25 +3977,14 @@ default_project = "project-alpha"
         let _lock = lock_runtime_env();
         let (_enabled, _interval) = clear_trigger_poller_env();
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let reborn_home = temp.path().join("reborn-home");
-        std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        let (_temp, config) = boot_config_with_config_toml(
+            "local-dev",
             r#"
 [trigger_poller]
 enabled = true
 poll_interval_secs = 42
 "#,
-        )
-        .expect("write config");
-        let config = RebornBootConfig::resolve_from_env_parts(
-            Some(reborn_home.into_os_string()),
-            None,
-            None,
-            None,
-        )
-        .expect("boot config");
+        );
 
         let input = build_runtime_input(&config, RuntimeInputCaller::Run).expect("runtime input");
 
@@ -4282,15 +4037,14 @@ poll_interval_secs = 42
         let temp = tempfile::tempdir().expect("tempdir");
         let reborn_home = temp.path().join("reborn-home");
         std::fs::create_dir_all(&reborn_home).expect("mkdir");
-        std::fs::write(
-            reborn_home.join("config.toml"),
+        write_config(
+            &reborn_home,
             r#"
 [trigger_poller]
 enabled = true
 poll_interval_secs = 15
 "#,
-        )
-        .expect("write config");
+        );
 
         let config = RebornBootConfig::resolve_from_env_parts(
             Some(reborn_home.to_string_lossy().to_string().into()),

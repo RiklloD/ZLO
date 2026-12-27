@@ -78,5 +78,6 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 
 
+ironclaw_threads = { path = "../../domains/ironclaw_threads", features = ["test-support"] }
 [lints]
 workspace = true

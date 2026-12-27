@@ -7,70 +7,32 @@ use ironclaw_host_api::ids::{
 use ironclaw_threads::{
     AcceptInboundMessageRequest, AppendAssistantDraftRequest,
     AppendCapabilityDisplayPreviewRequest, AppendFinalizedAssistantMessageRequest,
-    AppendToolResultReferenceRequest, AttachmentKind, AttachmentRef,
-    CapabilityDisplayPreviewEnvelope, CapabilityDisplayPreviewEnvelopeInput,
-    CapabilityDisplayPreviewStatus, CreateSummaryArtifactRequest, EnsureThreadRequest,
-    FinalizedAssistantMessageByRunRequest, FinalizedToolResultReferenceRequest,
-    InMemorySessionThreadService, InboundMessageReplayMetadata, ListThreadsForScopeRequest,
-    LoadContextMessagesRequest, LoadContextWindowRequest, MessageContent, MessageKind,
-    MessageStatus, ProviderToolCallReferenceEnvelope, PutToolResultRecordRequest,
-    ReadToolResultRecordRequest, RedactMessageRequest, ReplayAcceptedInboundMessageRequest,
-    SessionThreadError, SessionThreadService, SummaryContextMode, SummaryKind,
-    SummaryModelContextPolicy, TOOL_RESULT_RECORD_READ_MAX_BYTES, ThreadHistoryRequest,
-    ThreadMessageId, ThreadMessageRangeRequest, ThreadScope, ToolResultRecordRead,
-    ToolResultRecordReadError, ToolResultRecordSelection, ToolResultReferenceEnvelope,
-    ToolResultSafeSummary, UpdateAssistantDraftRequest, UpdateToolResultRecordRequest,
-    UpdateToolResultReferenceRequest,
+    AppendToolResultReferenceRequest, AttachmentKind, AttachmentRef, CreateSummaryArtifactRequest,
+    EnsureThreadRequest, FinalizedAssistantMessageByRunRequest,
+    FinalizedToolResultReferenceRequest, InMemorySessionThreadService,
+    InboundMessageReplayMetadata, ListThreadsForScopeRequest, LoadContextMessagesRequest,
+    LoadContextWindowRequest, MessageContent, MessageKind, MessageStatus,
+    ProviderToolCallReferenceEnvelope, PutToolResultRecordRequest, ReadToolResultRecordRequest,
+    RedactMessageRequest, ReplayAcceptedInboundMessageRequest, SessionThreadError,
+    SummaryContextMode, SummaryKind, SummaryModelContextPolicy, TOOL_RESULT_RECORD_READ_MAX_BYTES,
+    ThreadHistoryRequest, ThreadMessageId, ThreadMessageRangeRequest, ThreadScope,
+    ToolResultRecordRead, ToolResultRecordReadError, ToolResultRecordSelection,
+    ToolResultReferenceEnvelope, ToolResultSafeSummary, UpdateAssistantDraftRequest,
+    UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
 };
-
-fn scope(label: &str) -> ThreadScope {
-    ThreadScope {
-        tenant_id: TenantId::new(format!("tenant-{label}")).unwrap(),
-        agent_id: AgentId::new(format!("agent-{label}")).unwrap(),
-        project_id: Some(ProjectId::new(format!("project-{label}")).unwrap()),
-        owner_user_id: Some(UserId::new(format!("user-{label}")).unwrap()),
-        mission_id: None,
-    }
-}
+#[path = "support/shared.rs"]
+mod shared;
+use ironclaw_threads::SessionThreadService;
+use shared::{
+    assert_unknown_thread, ensure_thread, list_threads_for_scope_request, preview_envelope, scope,
+};
 
 fn user_message(text: &str) -> MessageContent {
     MessageContent::text(text)
 }
 
 fn provider_call_reference() -> ProviderToolCallReferenceEnvelope {
-    ProviderToolCallReferenceEnvelope {
-        provider_id: "test-provider".to_string(),
-        provider_model_id: "test-model".to_string(),
-        provider_turn_id: "turn_1".to_string(),
-        provider_call_id: "call_1".to_string(),
-        provider_tool_name: ProviderToolName::new("demo__echo").expect("provider tool name"),
-        capability_id: CapabilityId::new("demo.echo").unwrap(),
-        arguments: serde_json::json!({"message":"hello"}),
-        response_reasoning: Some("provider response reasoning".to_string()),
-        response_text: None,
-        reasoning: Some("provider call reasoning".to_string()),
-        signature: Some("sig-1".to_string()),
-    }
-}
-
-fn preview_envelope(invocation_id: InvocationId) -> CapabilityDisplayPreviewEnvelope {
-    CapabilityDisplayPreviewEnvelope::new(CapabilityDisplayPreviewEnvelopeInput {
-        invocation_id,
-        capability_id: CapabilityId::new("demo.echo").unwrap(),
-        status: CapabilityDisplayPreviewStatus::Completed,
-        title: "echo".to_string(),
-        subtitle: None,
-        input_summary: Some("{\"message\":\"hello\"}".to_string()),
-        output_summary: Some("text output".to_string()),
-        output_preview: Some("hello".to_string()),
-        output_kind: Some("text".to_string()),
-        output_bytes: Some(5),
-        result_ref: Some("result:demo-preview".to_string()),
-        truncated: false,
-        updated_at: Utc::now(),
-        activity_order: None,
-    })
-    .unwrap()
+    provider_tool_call_reference_envelope(serde_json::json!({"message":"hello"}))
 }
 
 fn same_tenant_scope(agent_label: &str) -> ThreadScope {
@@ -83,10 +45,56 @@ fn same_tenant_scope(agent_label: &str) -> ThreadScope {
     }
 }
 
-fn assert_unknown_thread(error: SessionThreadError, thread_id: &ThreadId) {
-    match error {
-        SessionThreadError::UnknownThread { thread_id: actual } => assert_eq!(actual, *thread_id),
-        other => panic!("expected UnknownThread for {thread_id}, got {other:?}"),
+fn thread_history_request(scope: ThreadScope, thread_id: ThreadId) -> ThreadHistoryRequest {
+    ThreadHistoryRequest { scope, thread_id }
+}
+
+fn accept_inbound_message_request(
+    thread_id: ThreadId,
+    content: MessageContent,
+) -> AcceptInboundMessageRequest {
+    AcceptInboundMessageRequest {
+        thread_id,
+        content,
+        scope: scope("a"),
+        actor_id: "actor-a".into(),
+        source_binding_id: None,
+        reply_target_binding_id: None,
+        external_event_id: None,
+    }
+}
+
+fn create_summary_artifact_request(
+    thread_id: ThreadId,
+    content: MessageContent,
+) -> CreateSummaryArtifactRequest {
+    CreateSummaryArtifactRequest {
+        thread_id,
+        content,
+        scope: scope("a"),
+        start_sequence: 1,
+        end_sequence: 2,
+        summary_kind: SummaryKind::Compaction,
+        model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
+        context_mode: None,
+    }
+}
+
+fn provider_tool_call_reference_envelope(
+    arguments: serde_json::Value,
+) -> ProviderToolCallReferenceEnvelope {
+    ProviderToolCallReferenceEnvelope {
+        arguments,
+        provider_id: "test-provider".to_string(),
+        provider_model_id: "test-model".to_string(),
+        provider_turn_id: "turn_1".to_string(),
+        provider_call_id: "call_1".to_string(),
+        provider_tool_name: ProviderToolName::new("demo__echo").expect("provider tool name"),
+        capability_id: CapabilityId::new("demo.echo").unwrap(),
+        response_reasoning: Some("provider response reasoning".to_string()),
+        response_text: None,
+        reasoning: Some("provider call reasoning".to_string()),
+        signature: Some("sig-1".to_string()),
     }
 }
 
@@ -95,16 +103,7 @@ async fn delete_thread_removes_owned_thread_and_hides_missing_or_wrong_scope() {
     let service = InMemorySessionThreadService::default();
     let owned_scope = scope("delete-owned");
     let wrong_scope = scope("delete-wrong");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: owned_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-delete-owned").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &owned_scope, Some("thread-delete-owned"), None).await;
 
     let wrong_scope_error = service
         .delete_thread(&wrong_scope, &thread.thread_id)
@@ -113,10 +112,10 @@ async fn delete_thread_removes_owned_thread_and_hides_missing_or_wrong_scope() {
     assert_unknown_thread(wrong_scope_error, &thread.thread_id);
 
     service
-        .read_thread(ThreadHistoryRequest {
-            scope: owned_scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .read_thread(thread_history_request(
+            owned_scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .expect("wrong-scope delete must not remove owned thread");
 
@@ -126,10 +125,10 @@ async fn delete_thread_removes_owned_thread_and_hides_missing_or_wrong_scope() {
         .expect("owned delete succeeds");
 
     let deleted_error = service
-        .read_thread(ThreadHistoryRequest {
-            scope: owned_scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .read_thread(thread_history_request(
+            owned_scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .expect_err("deleted thread should no longer be readable");
     assert_unknown_thread(deleted_error, &thread.thread_id);
@@ -153,26 +152,8 @@ async fn finalized_tool_result_reference_lookup_is_scoped_and_hides_redacted_row
     let service = InMemorySessionThreadService::default();
     let other_scope = scope("ref-lookup-other");
     let scope = scope("ref-lookup");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-ref-lookup").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
-    let sibling = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-ref-lookup-sibling").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-ref-lookup"), None).await;
+    let sibling = ensure_thread(&service, &scope, Some("thread-ref-lookup-sibling"), None).await;
     let append = |thread_id: ThreadId, run: String, result_ref: String| {
         service.append_tool_result_reference(AppendToolResultReferenceRequest {
             intrinsic_outcome: None,
@@ -277,16 +258,7 @@ async fn finalized_tool_result_reference_lookup_is_scoped_and_hides_redacted_row
 async fn append_tool_result_reference_is_finalized_and_idempotent_per_run_result_ref() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("tool-result");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-tool-result").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-tool-result"), None).await;
 
     let first = service
         .append_tool_result_reference(AppendToolResultReferenceRequest {
@@ -321,10 +293,7 @@ async fn append_tool_result_reference_is_finalized_and_idempotent_per_run_result
     assert_eq!(first.tool_result_ref.as_deref(), Some("result:demo"));
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -335,16 +304,13 @@ async fn tool_result_records_are_scope_bound_idempotent_and_bounded() {
     let service = InMemorySessionThreadService::default();
     let owner_scope = scope("durable-tool-result");
     let wrong_scope = scope("durable-tool-result-wrong");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: owner_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-durable-tool-result").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &owner_scope,
+        Some("thread-durable-tool-result"),
+        None,
+    )
+    .await;
     let result_ref = "result:durable-tool-result".to_string();
     let content = br#"{\"message\":\"abcdefgh\"}"#.to_vec();
 
@@ -599,16 +565,13 @@ async fn tool_result_records_are_scope_bound_idempotent_and_bounded() {
 async fn concurrent_duplicate_tool_result_writes_converge_without_conflict() {
     let service = InMemorySessionThreadService::default();
     let owner_scope = scope("durable-tool-result-concurrent");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: owner_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-durable-tool-result-concurrent").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &owner_scope,
+        Some("thread-durable-tool-result-concurrent"),
+        None,
+    )
+    .await;
     let result_ref = "result:durable-tool-result-concurrent".to_string();
     let content = br#"{"message":"concurrent-write"}"#.to_vec();
 
@@ -662,16 +625,13 @@ async fn tool_result_record_validation_enforces_write_and_read_boundaries() {
 
     let service = InMemorySessionThreadService::default();
     let scope = scope("durable-tool-result-boundaries");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-durable-tool-result-boundaries").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-durable-tool-result-boundaries"),
+        None,
+    )
+    .await;
 
     let invalid_put = service
         .put_tool_result_record(PutToolResultRecordRequest {
@@ -773,16 +733,7 @@ async fn tool_result_record_validation_enforces_write_and_read_boundaries() {
 async fn message_range_read_returns_only_requested_sequences() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("range-read");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-range-read").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-range-read"), None).await;
 
     for index in 1..=4 {
         service
@@ -825,16 +776,7 @@ async fn message_range_read_returns_only_requested_sequences() {
 async fn append_capability_display_preview_is_history_visible_and_model_hidden() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("display-preview");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-display-preview").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-display-preview"), None).await;
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: scope.clone(),
@@ -874,10 +816,10 @@ async fn append_capability_display_preview_is_history_visible_and_model_hidden()
     assert_eq!(first.sequence, 2);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(
@@ -935,16 +877,13 @@ async fn append_capability_display_preview_is_history_visible_and_model_hidden()
 async fn duplicate_tool_result_reference_accepts_matching_provider_metadata() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("tool-result-idempotent-provider");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-tool-result-idempotent-provider").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-tool-result-idempotent-provider"),
+        None,
+    )
+    .await;
 
     let first = service
         .append_tool_result_reference(AppendToolResultReferenceRequest {
@@ -985,16 +924,13 @@ async fn duplicate_tool_result_reference_accepts_matching_provider_metadata() {
 async fn append_tool_result_reference_accepts_multiline_provider_arguments() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("tool-result-multiline-provider");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-tool-result-multiline-provider").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-tool-result-multiline-provider"),
+        None,
+    )
+    .await;
     let mut provider_call = provider_call_reference();
     provider_call.capability_id = CapabilityId::new("builtin.skill_install").unwrap();
     provider_call.provider_tool_name =
@@ -1024,16 +960,13 @@ async fn append_tool_result_reference_accepts_multiline_provider_arguments() {
 async fn append_tool_result_reference_backfills_provider_metadata_on_idempotent_retry() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("tool-result-provider-backfill");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-tool-result-provider-backfill").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-tool-result-provider-backfill"),
+        None,
+    )
+    .await;
 
     let first = service
         .append_tool_result_reference(AppendToolResultReferenceRequest {
@@ -1094,16 +1027,13 @@ async fn append_tool_result_reference_backfills_provider_metadata_on_idempotent_
 async fn append_tool_result_reference_rejects_conflicting_provider_metadata_on_retry() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("tool-result-provider-conflict");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-tool-result-provider-conflict").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-tool-result-provider-conflict"),
+        None,
+    )
+    .await;
 
     service
         .append_tool_result_reference(AppendToolResultReferenceRequest {
@@ -1144,16 +1074,13 @@ async fn append_tool_result_reference_rejects_conflicting_provider_metadata_on_r
 async fn append_tool_result_reference_keeps_distinct_provider_calls_with_the_same_result_ref() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("tool-result-shared-continuation");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-tool-result-shared-continuation").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-tool-result-shared-continuation"),
+        None,
+    )
+    .await;
     let first_call = provider_call_reference();
     let mut second_call = provider_call_reference();
     second_call.provider_call_id = "call_2".to_string();
@@ -1230,10 +1157,7 @@ async fn append_tool_result_reference_keeps_distinct_provider_calls_with_the_sam
         "call_2"
     );
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     let result_messages = history
@@ -1247,31 +1171,23 @@ async fn append_tool_result_reference_keeps_distinct_provider_calls_with_the_sam
 #[tokio::test]
 async fn creates_thread_without_channel_binding_and_assigns_monotonic_sequences_concurrently() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: Some(ThreadId::new("thread-a").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("Canonical thread".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope("a"),
+        Some("thread-a"),
+        Some("Canonical thread"),
+    )
+    .await;
 
     let writes = (0..16).map(|index| {
         let service = service.clone();
         let thread_id = thread.thread_id.clone();
         async move {
             service
-                .accept_inbound_message(AcceptInboundMessageRequest {
-                    scope: scope("a"),
+                .accept_inbound_message(accept_inbound_message_request(
                     thread_id,
-                    actor_id: "actor-a".into(),
-                    source_binding_id: None,
-                    reply_target_binding_id: None,
-                    external_event_id: None,
-                    content: user_message(&format!("message-{index}")),
-                })
+                    user_message(&format!("message-{index}")),
+                ))
                 .await
                 .unwrap()
         }
@@ -1280,10 +1196,7 @@ async fn creates_thread_without_channel_binding_and_assigns_monotonic_sequences_
     join_all(writes).await;
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
 
@@ -1304,16 +1217,7 @@ async fn creates_thread_without_channel_binding_and_assigns_monotonic_sequences_
 #[tokio::test]
 async fn duplicate_external_event_returns_same_message_without_duplicate_history_rows() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     let first = service
         .accept_inbound_message(AcceptInboundMessageRequest {
@@ -1344,10 +1248,7 @@ async fn duplicate_external_event_returns_same_message_without_duplicate_history
     assert!(duplicate.idempotent_replay);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -1358,16 +1259,7 @@ async fn duplicate_external_event_returns_same_message_without_duplicate_history
 async fn accepted_inbound_replay_preserves_resolved_model_metadata() {
     let service = InMemorySessionThreadService::default();
     let request_scope = scope("model-replay");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &request_scope, None, None).await;
     let request = AcceptInboundMessageRequest {
         scope: request_scope.clone(),
         thread_id: thread.thread_id,
@@ -1426,26 +1318,8 @@ async fn accepted_inbound_replay_preserves_resolved_model_metadata() {
 #[tokio::test]
 async fn duplicate_external_event_with_wrong_thread_does_not_replay_cross_thread_message() {
     let service = InMemorySessionThreadService::default();
-    let first_thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
-    let second_thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let first_thread = ensure_thread(&service, &scope("a"), None, None).await;
+    let second_thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
@@ -1478,16 +1352,7 @@ async fn duplicate_external_event_with_wrong_thread_does_not_replay_cross_thread
 #[tokio::test]
 async fn duplicate_external_event_with_wrong_actor_does_not_replay_cross_actor_message() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
@@ -1525,16 +1390,7 @@ async fn duplicate_external_event_is_scoped_to_full_thread_scope() {
     let service = InMemorySessionThreadService::default();
     let first_scope = same_tenant_scope("a");
     let second_scope = same_tenant_scope("b");
-    let first_thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: first_scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let first_thread = ensure_thread(&service, &first_scope, None, None).await;
     let second_thread = service
         .ensure_thread(EnsureThreadRequest {
             scope: second_scope.clone(),
@@ -1574,10 +1430,10 @@ async fn duplicate_external_event_is_scoped_to_full_thread_scope() {
     assert_ne!(first.message_id, second.message_id);
     assert!(!second.idempotent_replay);
     let second_history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: second_scope,
-            thread_id: second_thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(
+            second_scope,
+            second_thread.thread_id,
+        ))
         .await
         .unwrap();
     assert_eq!(second_history.messages.len(), 1);
@@ -1590,26 +1446,12 @@ async fn duplicate_external_event_is_scoped_to_full_thread_scope() {
 #[tokio::test]
 async fn busy_message_is_visible_deferred_and_not_tied_to_a_run() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("arrived while busy"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("arrived while busy"),
+        ))
         .await
         .unwrap();
 
@@ -1621,10 +1463,7 @@ async fn busy_message_is_visible_deferred_and_not_tied_to_a_run() {
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages[0].status, MessageStatus::DeferredBusy);
@@ -1634,26 +1473,12 @@ async fn busy_message_is_visible_deferred_and_not_tied_to_a_run() {
 #[tokio::test]
 async fn rejected_busy_marks_message_with_rejected_status() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("arrived while busy"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("arrived while busy"),
+        ))
         .await
         .unwrap();
 
@@ -1663,10 +1488,7 @@ async fn rejected_busy_marks_message_with_rejected_status() {
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages[0].status, MessageStatus::RejectedBusy);
@@ -1676,16 +1498,7 @@ async fn rejected_busy_marks_message_with_rejected_status() {
 #[tokio::test]
 async fn rejected_busy_rejects_non_user_message() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     let draft = service
         .append_assistant_draft(AppendAssistantDraftRequest {
             scope: scope("a"),
@@ -1713,16 +1526,13 @@ async fn rejected_busy_rejects_non_user_message() {
 async fn list_thread_history_returns_durable_message_timestamps() {
     let service = InMemorySessionThreadService::default();
     let test_scope = scope("message-timestamps");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: test_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-message-timestamps").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &test_scope,
+        Some("thread-message-timestamps"),
+        None,
+    )
+    .await;
 
     let before_user = Utc::now();
     let accepted = service
@@ -1763,10 +1573,7 @@ async fn list_thread_history_returns_durable_message_timestamps() {
     let final_updated_at = finalized.updated_at.expect("finalized has updated_at");
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: test_scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(test_scope, thread.thread_id))
         .await
         .unwrap();
     let user = history
@@ -1790,27 +1597,13 @@ async fn list_thread_history_returns_durable_message_timestamps() {
 #[tokio::test]
 async fn rejected_busy_rejects_already_finalized_user_message() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     // Accept and then submit the message so it is in Submitted state (finalized).
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("already submitted"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("already submitted"),
+        ))
         .await
         .unwrap();
     service
@@ -1844,26 +1637,12 @@ async fn rejected_busy_cannot_be_marked_submitted_is_terminal() {
     // RejectedBusy, so mark_message_submitted must return
     // InvalidMessageTransition and the status must remain RejectedBusy.
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("resend after busy"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("resend after busy"),
+        ))
         .await
         .unwrap();
 
@@ -1894,10 +1673,7 @@ async fn rejected_busy_cannot_be_marked_submitted_is_terminal() {
 
     // Status must remain RejectedBusy — the row is unchanged.
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(
@@ -1915,26 +1691,12 @@ async fn mark_message_submitted_is_idempotent_for_same_run() {
     // idempotent no-op; a DIFFERENT run is still rejected as an invalid
     // transition (a message belongs to the run that first consumed it).
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("idempotent submit"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("idempotent submit"),
+        ))
         .await
         .unwrap();
 
@@ -1980,10 +1742,7 @@ async fn mark_message_submitted_is_idempotent_for_same_run() {
     );
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages[0].status, MessageStatus::Submitted);
@@ -1993,26 +1752,12 @@ async fn mark_message_submitted_is_idempotent_for_same_run() {
 #[tokio::test]
 async fn assistant_streaming_updates_one_draft_and_finalizes_one_canonical_message() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("question"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("question"),
+        ))
         .await
         .unwrap();
 
@@ -2045,10 +1790,7 @@ async fn assistant_streaming_updates_one_draft_and_finalizes_one_canonical_messa
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 2);
@@ -2060,38 +1802,19 @@ async fn assistant_streaming_updates_one_draft_and_finalizes_one_canonical_messa
 #[tokio::test]
 async fn redaction_preserves_sequence_but_model_context_hides_message_content() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     let sensitive = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("secret token"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("secret token"),
+        ))
         .await
         .unwrap();
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("safe follow-up"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("safe follow-up"),
+        ))
         .await
         .unwrap();
 
@@ -2106,10 +1829,7 @@ async fn redaction_preserves_sequence_but_model_context_hides_message_content() 
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id.clone()))
         .await
         .unwrap();
     assert_eq!(history.messages[0].message_id, sensitive.message_id);
@@ -2136,42 +1856,22 @@ async fn redaction_preserves_sequence_but_model_context_hides_message_content() 
 #[tokio::test]
 async fn summaries_are_range_artifacts_and_policy_filtered_context_replacements() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     for text in ["one", "two", "three"] {
         service
-            .accept_inbound_message(AcceptInboundMessageRequest {
-                scope: scope("a"),
-                thread_id: thread.thread_id.clone(),
-                actor_id: "actor-a".into(),
-                source_binding_id: None,
-                reply_target_binding_id: None,
-                external_event_id: None,
-                content: user_message(text),
-            })
+            .accept_inbound_message(accept_inbound_message_request(
+                thread.thread_id.clone(),
+                user_message(text),
+            ))
             .await
             .unwrap();
     }
 
     let summary = service
-        .create_summary_artifact(CreateSummaryArtifactRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            start_sequence: 1,
-            end_sequence: 2,
-            summary_kind: SummaryKind::Compaction,
-            content: MessageContent::text("one and two summarized"),
-            model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
-            context_mode: None,
-        })
+        .create_summary_artifact(create_summary_artifact_request(
+            thread.thread_id.clone(),
+            MessageContent::text("one and two summarized"),
+        ))
         .await
         .unwrap();
 
@@ -2179,10 +1879,7 @@ async fn summaries_are_range_artifacts_and_policy_filtered_context_replacements(
     assert_eq!(summary.end_sequence, 2);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id.clone()))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 3);
@@ -2205,51 +1902,26 @@ async fn summaries_are_range_artifacts_and_policy_filtered_context_replacements(
 #[tokio::test]
 async fn summary_covering_redacted_message_is_not_loaded_into_model_context() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     let sensitive = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("secret token"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("secret token"),
+        ))
         .await
         .unwrap();
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("safe follow-up"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("safe follow-up"),
+        ))
         .await
         .unwrap();
     service
-        .create_summary_artifact(CreateSummaryArtifactRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            start_sequence: 1,
-            end_sequence: 2,
-            summary_kind: SummaryKind::Compaction,
-            content: MessageContent::text("summary mentions secret token"),
-            model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
-            context_mode: None,
-        })
+        .create_summary_artifact(create_summary_artifact_request(
+            thread.thread_id.clone(),
+            MessageContent::text("summary mentions secret token"),
+        ))
         .await
         .unwrap();
     service
@@ -2263,10 +1935,7 @@ async fn summary_covering_redacted_message_is_not_loaded_into_model_context() {
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id.clone()))
         .await
         .unwrap();
     assert_eq!(history.summary_artifacts.len(), 1);
@@ -2294,16 +1963,7 @@ async fn summary_covering_redacted_message_is_not_loaded_into_model_context() {
 async fn redaction_removes_tool_result_provider_metadata() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("tool-redaction");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, None, None).await;
     let tool_result = service
         .append_tool_result_reference(AppendToolResultReferenceRequest {
             intrinsic_outcome: None,
@@ -2312,20 +1972,9 @@ async fn redaction_removes_tool_result_provider_metadata() {
             turn_run_id: "run-1".into(),
             result_ref: "result:redacted-tool".into(),
             safe_summary: ToolResultSafeSummary::new("safe tool result").unwrap(),
-            provider_call: Some(ProviderToolCallReferenceEnvelope {
-                provider_id: "test-provider".to_string(),
-                provider_model_id: "test-model".to_string(),
-                provider_turn_id: "turn_1".to_string(),
-                provider_call_id: "call_1".to_string(),
-                provider_tool_name: ProviderToolName::new("demo__echo")
-                    .expect("provider tool name"),
-                capability_id: CapabilityId::new("demo.echo").unwrap(),
-                arguments: serde_json::json!({"secret":"raw-provider-argument"}),
-                response_reasoning: Some("provider response reasoning".to_string()),
-                response_text: None,
-                reasoning: Some("provider call reasoning".to_string()),
-                signature: Some("sig-1".to_string()),
-            }),
+            provider_call: Some(provider_tool_call_reference_envelope(
+                serde_json::json!({"secret":"raw-provider-argument"}),
+            )),
             model_observation: None,
         })
         .await
@@ -2351,10 +2000,10 @@ async fn redaction_removes_tool_result_provider_metadata() {
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(history.messages[0].status, MessageStatus::Redacted);
@@ -2390,16 +2039,7 @@ async fn redaction_removes_tool_result_provider_metadata() {
 async fn redacting_a_capability_display_preview_keeps_the_raw_tool_result() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("preview-redaction");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, None, None).await;
     let result_ref = "result:demo-preview".to_string();
     service
         .put_tool_result_record(PutToolResultRecordRequest {
@@ -2470,20 +2110,9 @@ async fn thread_message_serialization_omits_provider_replay_metadata() {
             turn_run_id: "run-1".into(),
             result_ref: "result:serialized-tool".into(),
             safe_summary: ToolResultSafeSummary::new("safe tool result").unwrap(),
-            provider_call: Some(ProviderToolCallReferenceEnvelope {
-                provider_id: "test-provider".to_string(),
-                provider_model_id: "test-model".to_string(),
-                provider_turn_id: "turn_1".to_string(),
-                provider_call_id: "call_1".to_string(),
-                provider_tool_name: ProviderToolName::new("demo__echo")
-                    .expect("provider tool name"),
-                capability_id: CapabilityId::new("demo.echo").unwrap(),
-                arguments: serde_json::json!({"secret":"raw-provider-argument"}),
-                response_reasoning: Some("provider response reasoning".to_string()),
-                response_text: None,
-                reasoning: Some("provider call reasoning".to_string()),
-                signature: Some("sig-1".to_string()),
-            }),
+            provider_call: Some(provider_tool_call_reference_envelope(
+                serde_json::json!({"secret":"raw-provider-argument"}),
+            )),
             model_observation: None,
         })
         .await
@@ -2517,30 +2146,19 @@ async fn exact_context_message_lookup_preserves_provider_metadata_while_history_
             turn_run_id: "run-1".into(),
             result_ref: "result:context-lookup-tool".into(),
             safe_summary: ToolResultSafeSummary::new("safe tool result").unwrap(),
-            provider_call: Some(ProviderToolCallReferenceEnvelope {
-                provider_id: "test-provider".to_string(),
-                provider_model_id: "test-model".to_string(),
-                provider_turn_id: "turn_1".to_string(),
-                provider_call_id: "call_1".to_string(),
-                provider_tool_name: ProviderToolName::new("demo__echo")
-                    .expect("provider tool name"),
-                capability_id: CapabilityId::new("demo.echo").unwrap(),
-                arguments: serde_json::json!({"message":"hello"}),
-                response_reasoning: Some("provider response reasoning".to_string()),
-                response_text: None,
-                reasoning: Some("provider call reasoning".to_string()),
-                signature: Some("sig-1".to_string()),
-            }),
+            provider_call: Some(provider_tool_call_reference_envelope(
+                serde_json::json!({"message":"hello"}),
+            )),
             model_observation: None,
         })
         .await
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert!(history.messages[0].tool_result_provider_call.is_none());
@@ -3009,16 +2627,7 @@ async fn append_tool_result_reference_drops_oversized_model_observation() {
 #[tokio::test]
 async fn summary_covering_draft_message_is_not_loaded_into_model_context() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     service
         .append_assistant_draft(AppendAssistantDraftRequest {
             scope: scope("a"),
@@ -3029,28 +2638,17 @@ async fn summary_covering_draft_message_is_not_loaded_into_model_context() {
         .await
         .unwrap();
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("visible user message"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("visible user message"),
+        ))
         .await
         .unwrap();
     service
-        .create_summary_artifact(CreateSummaryArtifactRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            start_sequence: 1,
-            end_sequence: 2,
-            summary_kind: SummaryKind::Compaction,
-            content: MessageContent::text("summary leaks draft secret"),
-            model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
-            context_mode: None,
-        })
+        .create_summary_artifact(create_summary_artifact_request(
+            thread.thread_id.clone(),
+            MessageContent::text("summary leaks draft secret"),
+        ))
         .await
         .unwrap();
 
@@ -3075,42 +2673,23 @@ async fn summary_covering_draft_message_is_not_loaded_into_model_context() {
 #[tokio::test]
 async fn summary_spanning_interior_rejected_busy_is_applied() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     // seq 1: visible user message
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("first"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("first"),
+        ))
         .await
         .unwrap();
 
     // seq 2: accepted but then rejected-busy (permanently terminal, never resurfaces)
     let second = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("rejected busy interior"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("rejected busy interior"),
+        ))
         .await
         .unwrap();
     service
@@ -3120,15 +2699,10 @@ async fn summary_spanning_interior_rejected_busy_is_applied() {
 
     // seq 3: visible user message
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("third"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("third"),
+        ))
         .await
         .unwrap();
 
@@ -3169,28 +2743,14 @@ async fn summary_spanning_interior_rejected_busy_is_applied() {
 #[tokio::test]
 async fn summary_spanning_interior_draft_is_not_applied() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     // seq 1: visible user message
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("first"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("first"),
+        ))
         .await
         .unwrap();
 
@@ -3207,15 +2767,10 @@ async fn summary_spanning_interior_draft_is_not_applied() {
 
     // seq 3: visible user message
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("third"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("third"),
+        ))
         .await
         .unwrap();
 
@@ -3257,16 +2812,7 @@ async fn summary_spanning_interior_draft_is_not_applied() {
 #[tokio::test]
 async fn assistant_draft_append_allows_later_reply_in_same_turn_run() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     let first = service
         .append_assistant_draft(AppendAssistantDraftRequest {
@@ -3357,10 +2903,7 @@ async fn assistant_draft_append_allows_later_reply_in_same_turn_run() {
     assert!(after_redaction.content.is_none());
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 2);
@@ -3372,16 +2915,7 @@ async fn assistant_draft_append_allows_later_reply_in_same_turn_run() {
 #[tokio::test]
 async fn queued_user_message_is_resequenced_when_submitted() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("queued-order"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("queued-order"), None, None).await;
 
     let queued = service
         .accept_inbound_message(AcceptInboundMessageRequest {
@@ -3436,10 +2970,10 @@ async fn queued_user_message_is_resequenced_when_submitted() {
     assert!(assistant.sequence < submitted.sequence);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("queued-order"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(
+            scope("queued-order"),
+            thread.thread_id,
+        ))
         .await
         .unwrap();
     assert_eq!(history.messages[0].kind, MessageKind::Assistant);
@@ -3453,16 +2987,7 @@ async fn queued_user_message_is_resequenced_when_submitted() {
 #[tokio::test]
 async fn append_finalized_assistant_message_is_finalized_and_idempotent_by_turn_run() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     let first = service
         .append_finalized_assistant_message(AppendFinalizedAssistantMessageRequest {
@@ -3512,10 +3037,7 @@ async fn append_finalized_assistant_message_is_finalized_and_idempotent_by_turn_
     assert_eq!(by_run.attachments, vec![sample_attachment_ref()]);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id.clone()))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -3551,10 +3073,7 @@ async fn append_finalized_assistant_message_is_finalized_and_idempotent_by_turn_
         .expect("latest finalized assistant message remains lookupable by run");
     assert_eq!(latest.message_id, sibling.message_id);
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id.clone()))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 2);
@@ -3586,10 +3105,7 @@ async fn append_finalized_assistant_message_is_finalized_and_idempotent_by_turn_
         "attachment-mismatched finalized replay must fail loud, got {mismatch:?}"
     );
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(
@@ -3607,16 +3123,7 @@ async fn append_finalized_assistant_message_is_finalized_and_idempotent_by_turn_
 async fn read_thread_message_reads_present_rows_and_maps_lookup_misses_to_none() {
     let service = InMemorySessionThreadService::default();
     let read_scope = scope("read-message");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: read_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-read-message").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &read_scope, Some("thread-read-message"), None).await;
     let accepted = service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: read_scope.clone(),
@@ -3675,16 +3182,7 @@ async fn read_thread_message_reads_present_rows_and_maps_lookup_misses_to_none()
 #[tokio::test]
 async fn append_finalized_assistant_message_finalizes_existing_draft_by_turn_run() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     let draft = service
         .append_assistant_draft(AppendAssistantDraftRequest {
@@ -3717,27 +3215,13 @@ async fn append_finalized_assistant_message_finalizes_existing_draft_by_turn_run
 #[tokio::test]
 async fn overlapping_replacement_summaries_are_rejected() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     for text in ["one", "two", "three"] {
         service
-            .accept_inbound_message(AcceptInboundMessageRequest {
-                scope: scope("a"),
-                thread_id: thread.thread_id.clone(),
-                actor_id: "actor-a".into(),
-                source_binding_id: None,
-                reply_target_binding_id: None,
-                external_event_id: None,
-                content: user_message(text),
-            })
+            .accept_inbound_message(accept_inbound_message_request(
+                thread.thread_id.clone(),
+                user_message(text),
+            ))
             .await
             .unwrap();
     }
@@ -3762,16 +3246,10 @@ async fn overlapping_replacement_summaries_are_rejected() {
     ));
 
     service
-        .create_summary_artifact(CreateSummaryArtifactRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            start_sequence: 1,
-            end_sequence: 2,
-            summary_kind: SummaryKind::Compaction,
-            content: MessageContent::text("one and two summarized"),
-            model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
-            context_mode: None,
-        })
+        .create_summary_artifact(create_summary_artifact_request(
+            thread.thread_id.clone(),
+            MessageContent::text("one and two summarized"),
+        ))
         .await
         .unwrap();
 
@@ -3794,70 +3272,38 @@ async fn overlapping_replacement_summaries_are_rejected() {
 #[tokio::test]
 async fn exact_compaction_replacement_summary_replay_is_idempotent() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     for text in ["one", "two"] {
         service
-            .accept_inbound_message(AcceptInboundMessageRequest {
-                scope: scope("a"),
-                thread_id: thread.thread_id.clone(),
-                actor_id: "actor-a".into(),
-                source_binding_id: None,
-                reply_target_binding_id: None,
-                external_event_id: None,
-                content: user_message(text),
-            })
+            .accept_inbound_message(accept_inbound_message_request(
+                thread.thread_id.clone(),
+                user_message(text),
+            ))
             .await
             .unwrap();
     }
 
     let first = service
-        .create_summary_artifact(CreateSummaryArtifactRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            start_sequence: 1,
-            end_sequence: 2,
-            summary_kind: SummaryKind::Compaction,
-            content: MessageContent::text("one and two summarized"),
-            model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
-            context_mode: None,
-        })
+        .create_summary_artifact(create_summary_artifact_request(
+            thread.thread_id.clone(),
+            MessageContent::text("one and two summarized"),
+        ))
         .await
         .unwrap();
     let replay = service
-        .create_summary_artifact(CreateSummaryArtifactRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            start_sequence: 1,
-            end_sequence: 2,
-            summary_kind: SummaryKind::Compaction,
-            content: MessageContent::text("one and two summarized"),
-            model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
-            context_mode: None,
-        })
+        .create_summary_artifact(create_summary_artifact_request(
+            thread.thread_id.clone(),
+            MessageContent::text("one and two summarized"),
+        ))
         .await
         .unwrap();
     assert_eq!(replay.summary_id, first.summary_id);
 
     let changed_content = service
-        .create_summary_artifact(CreateSummaryArtifactRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            start_sequence: 1,
-            end_sequence: 2,
-            summary_kind: SummaryKind::Compaction,
-            content: MessageContent::text("different summary"),
-            model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
-            context_mode: None,
-        })
+        .create_summary_artifact(create_summary_artifact_request(
+            thread.thread_id.clone(),
+            MessageContent::text("different summary"),
+        ))
         .await;
     assert!(matches!(
         changed_content,
@@ -3865,10 +3311,7 @@ async fn exact_compaction_replacement_summary_replay_is_idempotent() {
     ));
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.summary_artifacts.len(), 1);
@@ -3878,27 +3321,13 @@ async fn exact_compaction_replacement_summary_replay_is_idempotent() {
 #[tokio::test]
 async fn policy_none_overlapping_summaries_are_allowed() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     for text in ["one", "two", "three"] {
         service
-            .accept_inbound_message(AcceptInboundMessageRequest {
-                scope: scope("a"),
-                thread_id: thread.thread_id.clone(),
-                actor_id: "actor-a".into(),
-                source_binding_id: None,
-                reply_target_binding_id: None,
-                external_event_id: None,
-                content: user_message(text),
-            })
+            .accept_inbound_message(accept_inbound_message_request(
+                thread.thread_id.clone(),
+                user_message(text),
+            ))
             .await
             .unwrap();
     }
@@ -3933,10 +3362,7 @@ async fn policy_none_overlapping_summaries_are_allowed() {
     assert_ne!(first.summary_id, second.summary_id);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("a"), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.summary_artifacts.len(), 2);
@@ -3947,38 +3373,19 @@ async fn policy_none_overlapping_summaries_are_allowed() {
 #[tokio::test]
 async fn summary_replacement_still_applies_when_range_starts_with_redacted_message() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
     let sensitive = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("secret token"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("secret token"),
+        ))
         .await
         .unwrap();
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: user_message("context that should be summarized"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread.thread_id.clone(),
+            user_message("context that should be summarized"),
+        ))
         .await
         .unwrap();
     service
@@ -3991,16 +3398,10 @@ async fn summary_replacement_still_applies_when_range_starts_with_redacted_messa
         .await
         .unwrap();
     service
-        .create_summary_artifact(CreateSummaryArtifactRequest {
-            scope: scope("a"),
-            thread_id: thread.thread_id.clone(),
-            start_sequence: 1,
-            end_sequence: 2,
-            summary_kind: SummaryKind::Compaction,
-            content: MessageContent::text("redacted range summary"),
-            model_context_policy: Some(SummaryModelContextPolicy::ReplaceRangeWhenSelected),
-            context_mode: None,
-        })
+        .create_summary_artifact(create_summary_artifact_request(
+            thread.thread_id.clone(),
+            MessageContent::text("redacted range summary"),
+        ))
         .await
         .unwrap();
 
@@ -4024,22 +3425,10 @@ async fn summary_replacement_still_applies_when_range_starts_with_redacted_messa
 #[tokio::test]
 async fn wrong_scope_lookup_returns_not_found_instead_of_cross_tenant_history() {
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     let result = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope("b"),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope("b"), thread.thread_id))
         .await;
 
     assert!(result.is_err());
@@ -4048,22 +3437,13 @@ async fn wrong_scope_lookup_returns_not_found_instead_of_cross_tenant_history() 
 #[tokio::test]
 async fn read_thread_returns_metadata_for_owned_scope() {
     let service = InMemorySessionThreadService::default();
-    let created = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: Some("hi".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let created = ensure_thread(&service, &scope("a"), None, Some("hi")).await;
 
     let record = service
-        .read_thread(ThreadHistoryRequest {
-            scope: scope("a"),
-            thread_id: created.thread_id.clone(),
-        })
+        .read_thread(thread_history_request(
+            scope("a"),
+            created.thread_id.clone(),
+        ))
         .await
         .expect("read_thread should succeed for owned scope");
 
@@ -4079,22 +3459,10 @@ async fn read_thread_rejects_cross_scope_lookup_with_unknown_thread() {
     // sharing (tenant, agent, project) cannot use it as an existence
     // oracle for another owner's threads.
     let service = InMemorySessionThreadService::default();
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope("a"),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope("a"), None, None).await;
 
     let err = service
-        .read_thread(ThreadHistoryRequest {
-            scope: scope("b"),
-            thread_id: thread.thread_id.clone(),
-        })
+        .read_thread(thread_history_request(scope("b"), thread.thread_id.clone()))
         .await
         .expect_err("cross-scope read must error");
     assert!(
@@ -4127,11 +3495,7 @@ async fn list_threads_for_scope_is_scope_filtered_and_paginated() {
 
     // Empty store → empty list, no cursor.
     let initial = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_a.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), None))
         .await
         .unwrap();
     assert!(initial.threads.is_empty(), "fresh store must be empty");
@@ -4169,11 +3533,7 @@ async fn list_threads_for_scope_is_scope_filtered_and_paginated() {
 
     // Scope filter: A sees only A's threads, newest activity first.
     let scope_a_all = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_a.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), None))
         .await
         .unwrap();
     let ids: Vec<&str> = scope_a_all
@@ -4189,11 +3549,7 @@ async fn list_threads_for_scope_is_scope_filtered_and_paginated() {
 
     // Pagination: limit=2 → first page is [003, 002] with cursor=002.
     let page_1 = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_a.clone(),
-            limit: Some(2),
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), Some(2)))
         .await
         .unwrap();
     let page_1_ids: Vec<&str> = page_1
@@ -4223,11 +3579,7 @@ async fn list_threads_for_scope_is_scope_filtered_and_paginated() {
 
     // Cross-scope safety: scope B sees only its own thread, never A's.
     let scope_b_all = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_b,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_b, None))
         .await
         .unwrap();
     let ids_b: Vec<&str> = scope_b_all
@@ -4321,11 +3673,7 @@ async fn list_threads_for_scope_derives_title_from_first_user_message() {
         .unwrap();
 
     let response = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     let by_id: std::collections::HashMap<&str, Option<&str>> = response
@@ -4379,11 +3727,7 @@ async fn list_threads_for_scope_title_stays_none_for_assistant_only_thread() {
         .unwrap();
 
     let response = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     let title = response
@@ -4428,11 +3772,7 @@ async fn list_threads_for_scope_truncates_long_first_user_message_to_60_chars() 
         .unwrap();
 
     let response = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     let title = response
@@ -4481,11 +3821,7 @@ async fn list_threads_for_scope_title_stays_none_when_user_message_is_whitespace
         .unwrap();
 
     let response = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     let title = response
@@ -4503,16 +3839,7 @@ async fn list_threads_for_scope_title_stays_none_when_user_message_is_whitespace
 async fn attachment_extracted_text_reaches_model_visible_context() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("attachments-context");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-attachments-context").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-attachments-context"), None).await;
 
     let accepted = service
         .accept_inbound_message(AcceptInboundMessageRequest {
@@ -4601,16 +3928,7 @@ fn second_attachment_ref() -> AttachmentRef {
 async fn accept_inbound_message_carries_attachment_refs_through_history() {
     let service = InMemorySessionThreadService::default();
     let scope = scope("attachments");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-attachments").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-attachments"), None).await;
 
     let attachment = sample_attachment_ref();
     let accepted = service
@@ -4627,10 +3945,10 @@ async fn accept_inbound_message_carries_attachment_refs_through_history() {
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -4650,10 +3968,7 @@ async fn accept_inbound_message_carries_attachment_refs_through_history() {
         .unwrap();
 
     let after = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(after.messages.len(), 1);
@@ -4671,16 +3986,7 @@ async fn accept_inbound_message_rejects_oversized_extracted_text() {
     // persisted on rejection.
     let service = InMemorySessionThreadService::default();
     let scope = scope("att-oversize");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-att-oversize").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-att-oversize"), None).await;
 
     let mut oversized = sample_attachment_ref();
     // 200_001 chars — one past MAX_EXTRACTED_TEXT_CHARS (kept crate-internal, so
@@ -4701,10 +4007,7 @@ async fn accept_inbound_message_rejects_oversized_extracted_text() {
     assert!(matches!(err, SessionThreadError::InvalidAttachment(_)));
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert!(history.messages.is_empty());
@@ -4746,11 +4049,7 @@ async fn list_threads_for_scope_excludes_ownerless_threads_from_owner_scoped_lis
         .unwrap();
 
     let owner_view = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: owned_scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(owned_scope, None))
         .await
         .unwrap();
     let owner_ids: Vec<&str> = owner_view
@@ -4765,11 +4064,7 @@ async fn list_threads_for_scope_excludes_ownerless_threads_from_owner_scoped_lis
     );
 
     let ownerless_view = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: ownerless_scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(ownerless_scope, None))
         .await
         .unwrap();
     let ownerless_ids: Vec<&str> = ownerless_view
@@ -4810,11 +4105,7 @@ async fn list_threads_for_scope_excludes_prepared_context_threads_even_when_scop
         .await
         .unwrap();
     let view = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: listing_scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(listing_scope, None))
         .await
         .unwrap();
     let ids: Vec<&str> = view
@@ -4936,10 +4227,10 @@ async fn accept_prepared_context_mints_seeds_and_journals() {
     assert!(!accepted.idempotent_replay);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request.scope.clone(),
-            thread_id: accepted.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            request.scope.clone(),
+            accepted.thread_id.clone(),
+        ))
         .await
         .expect("seeded thread history");
     assert_eq!(
@@ -5006,10 +4297,10 @@ async fn accept_prepared_context_replays_idempotently_without_orphans() {
     assert_eq!(replay.accepted_message_ref, first.accepted_message_ref);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request.scope.clone(),
-            thread_id: first.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            request.scope.clone(),
+            first.thread_id.clone(),
+        ))
         .await
         .expect("history");
     assert_eq!(history.messages.len(), 2, "replay must not duplicate rows");

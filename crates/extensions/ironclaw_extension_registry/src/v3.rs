@@ -1144,25 +1144,18 @@ pass = { prompt = "prompts/memory_curation.md", tools = ["ironclaw.memory.read"]
     /// Host-bundled alone is not enough; the manifest must request first-party
     /// trust, the same default-deny wall the after-turn hook tiers apply.
     #[test]
-    fn memory_pass_op_is_refused_without_first_party_trust() {
-        let error = parse_v3(
-            &memory_manifest("third_party", DECLARED_TOOL_PASS_OP),
-            ManifestSource::HostBundled,
-            &catalog(),
-        )
-        .expect_err("a third-party manifest must not declare a pass op");
-        assert!(
-            error.to_string().contains("first-party"),
-            "error must name the trust wall: {error}"
-        );
-    }
-
-    /// Declaration is selection, never authority: a memory provider must not be
-    /// able to schedule a pass wielding tools some other extension declares.
-    #[test]
-    fn memory_pass_op_is_refused_when_a_selected_tool_is_not_declared_here() {
-        let error = parse_v3(
-            &memory_manifest(
+    fn memory_is_refused_cases() {
+        for (case, input, input_2, expected) in [
+            (
+                "pass op is refused without first party trust",
+                "third_party",
+                DECLARED_TOOL_PASS_OP,
+                "first-party",
+            ),
+            // Declaration is selection, never authority: a memory provider must not be
+            // able to schedule a pass wielding tools some other extension declares.
+            (
+                "pass op is refused when a selected tool is not declared here",
                 "first_party_requested",
                 r#"
 [[memory.scheduled_ops]]
@@ -1170,23 +1163,12 @@ trigger = "after_turn"
 interval_turns = 10
 pass = { prompt = "prompts/memory_curation.md", tools = ["ironclaw.memory.read", "other.extension.write"], max_model_calls = 10 }
 "#,
+                "other.extension.write",
             ),
-            ManifestSource::HostBundled,
-            &catalog(),
-        )
-        .expect_err("an undeclared tool must not be selectable");
-        assert!(
-            error.to_string().contains("other.extension.write"),
-            "error must name the undeclared tool: {error}"
-        );
-    }
-
-    /// The section-local rules reach manifest parsing too, not just a direct
-    /// descriptor parse: two ops on one trigger have no well-defined cadence.
-    #[test]
-    fn memory_duplicate_scheduled_trigger_is_refused_at_manifest_parse() {
-        let error = parse_v3(
-            &memory_manifest(
+            // The section-local rules reach manifest parsing too, not just a direct
+            // descriptor parse: two ops on one trigger have no well-defined cadence.
+            (
+                "duplicate scheduled trigger is refused at manifest parse",
                 "first_party_requested",
                 r#"
 [[memory.scheduled_ops]]
@@ -1199,15 +1181,17 @@ trigger = "after_turn"
 interval_turns = 20
 pass = { prompt = "prompts/b.md", tools = [], max_model_calls = 4 }
 "#,
+                "after_turn",
             ),
-            ManifestSource::HostBundled,
-            &catalog(),
-        )
-        .expect_err("two ops on one trigger must be refused");
-        assert!(
-            error.to_string().contains("after_turn"),
-            "error must name the duplicated trigger: {error}"
-        );
+        ] {
+            let error = parse_v3(
+                &memory_manifest(input, input_2),
+                ManifestSource::HostBundled,
+                &catalog(),
+            )
+            .expect_err(case);
+            assert!(error.to_string().contains(expected), "{case}");
+        }
     }
 
     /// A manifest written before `scheduled_ops` existed must keep parsing.

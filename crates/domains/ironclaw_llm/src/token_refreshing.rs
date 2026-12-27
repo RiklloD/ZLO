@@ -392,20 +392,13 @@ mod tests {
     }
 
     #[async_trait]
-    impl LlmProvider for StreamingAuthProvider {
+    impl crate::LlmProviderDouble for StreamingAuthProvider {
         fn model_name(&self) -> &str {
             "streaming-auth-test"
         }
 
         fn cost_per_token(&self) -> (Decimal, Decimal) {
             (Decimal::ZERO, Decimal::ZERO)
-        }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            panic!("streaming test must not use complete()")
         }
 
         async fn complete_streaming(
@@ -425,13 +418,6 @@ mod tests {
                 cache_creation_input_tokens: 0,
                 usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
             })
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            panic!("streaming test must not use complete_with_tools()")
         }
 
         async fn complete_with_tools_streaming(

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 import { productAuthOAuthEventsSource } from "../../../lib/product-auth-oauth-events.vm-inline";
 import { hasChannelSurface } from "../lib/extensions-schema";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
 
 // Wire-shaped surface fixtures for the surfaces/runtime extension model.
 const channelSurfaces = [{ kind: "channel", inbound: true, outbound: true }];
@@ -15,21 +16,7 @@ function useExtensionsSourceForTest() {
     new URL("../lib/extension-actions.ts", import.meta.url),
     "utf8",
   ).replaceAll("export function ", "function ");
-  const source = readFileSync(new URL("./useExtensions.ts", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${extensionActions}\n${productAuthOAuthEventsSource()}\n${lines.join("\n")}\nglobalThis.__testExports = { useExtensions };`;
+  return `${extensionActions}\n${productAuthOAuthEventsSource()}\n${moduleSourceForVm(new URL("./useExtensions.ts", import.meta.url))}\nglobalThis.__testExports = { useExtensions };`;
 }
 
 function contextFor(mutationState, queryCalls) {

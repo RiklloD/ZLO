@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 
 import { runVmModuleForTest } from "../../../test-support/vm-module-harness";
+import { allComponentProps } from "../../../lib/vm-component-harness";
 
 function visit(node, fn, visited = new WeakSet()) {
   if (!node || typeof node !== "object" || visited.has(node)) return;
@@ -12,23 +13,6 @@ function visit(node, fn, visited = new WeakSet()) {
   }
   fn(node);
   visit(node.values, fn, visited);
-}
-
-function componentProps(root, component) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (let index = 0; index < node.values.length; index += 1) {
-      if (node.values[index] !== component) continue;
-      const current = {};
-      for (let propIndex = index + 1; propIndex < node.values.length; propIndex += 1) {
-        const name = node.strings[propIndex]?.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-        if (name) current[name] = node.values[propIndex];
-      }
-      props.push(current);
-    }
-  });
-  return props;
 }
 
 function createHarness({ queryError = null, removeResult = { success: true } } = {}) {
@@ -125,37 +109,37 @@ test("template visitor ignores circular references", () => {
 test("SkillsTab removes a skill only after confirming the shared dialog", async () => {
   const harness = createHarness();
   let rendered = harness.render();
-  const [group] = componentProps(rendered, harness.SkillGroup);
+  const [group] = allComponentProps(rendered, harness.SkillGroup);
 
   group.onRemove("markdown-helper");
   assert.deepEqual(harness.removeCalls, []);
 
   rendered = harness.render();
-  let [dialog] = componentProps(rendered, harness.ConfirmDialog);
+  let [dialog] = allComponentProps(rendered, harness.ConfirmDialog);
   assert.equal(dialog.open, true);
   assert.equal(dialog.title, "skills.confirmDelete:markdown-helper");
 
   dialog.onCancel();
   rendered = harness.render();
-  [dialog] = componentProps(rendered, harness.ConfirmDialog);
+  [dialog] = allComponentProps(rendered, harness.ConfirmDialog);
   assert.equal(dialog.open, false);
   assert.deepEqual(harness.removeCalls, []);
 
-  componentProps(rendered, harness.SkillGroup)[0].onRemove("markdown-helper");
+  allComponentProps(rendered, harness.SkillGroup)[0].onRemove("markdown-helper");
   rendered = harness.render();
-  [dialog] = componentProps(rendered, harness.ConfirmDialog);
+  [dialog] = allComponentProps(rendered, harness.ConfirmDialog);
   await dialog.onConfirm();
   assert.deepEqual(harness.removeCalls, ["markdown-helper"]);
 
   rendered = harness.render();
-  [dialog] = componentProps(rendered, harness.ConfirmDialog);
+  [dialog] = allComponentProps(rendered, harness.ConfirmDialog);
   assert.equal(dialog.open, false);
 });
 
 test("SkillsTab renders query failures through a danger alert notice", () => {
   const harness = createHarness({ queryError: new Error("offline") });
   const rendered = harness.render();
-  const [notice] = componentProps(rendered, harness.InlineNotice);
+  const [notice] = allComponentProps(rendered, harness.InlineNotice);
 
   assert.ok(notice, "expected query errors to render InlineNotice");
   assert.equal(notice.tone, "danger");
@@ -181,16 +165,16 @@ for (const scenario of [
     const harness = createHarness({ removeResult: scenario.removeResult });
     let rendered = harness.render();
 
-    componentProps(rendered, harness.SkillGroup)[0].onRemove("markdown-helper");
+    allComponentProps(rendered, harness.SkillGroup)[0].onRemove("markdown-helper");
     rendered = harness.render();
-    const [dialog] = componentProps(rendered, harness.ConfirmDialog);
+    const [dialog] = allComponentProps(rendered, harness.ConfirmDialog);
     await dialog.onConfirm();
 
     rendered = harness.render();
-    const [resultProps] = componentProps(rendered, harness.SkillActionResult);
+    const [resultProps] = allComponentProps(rendered, harness.SkillActionResult);
     assert.ok(resultProps, "expected SkillsTab to render SkillActionResult");
     const result = harness.SkillActionResult(resultProps);
-    const [notice] = componentProps(result, harness.InlineNotice);
+    const [notice] = allComponentProps(result, harness.InlineNotice);
     assert.ok(notice, "expected action results to render InlineNotice");
     assert.equal(notice.tone, scenario.tone);
     assert.equal(notice.role, scenario.role);

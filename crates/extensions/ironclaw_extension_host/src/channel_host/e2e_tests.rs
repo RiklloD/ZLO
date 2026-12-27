@@ -106,8 +106,8 @@ use ironclaw_threads::{
 };
 use ironclaw_triggers::{TriggerFire, TriggerFireIdentity, TriggerId};
 use ironclaw_turns::{
-    CancelRunRequest, CancelRunResponse, GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse,
-    SubmitTurnRequest, SubmitTurnResponse, TurnCoordinator, TurnError, TurnRunState,
+    CancelRunRequest, CancelRunResponse, GetRunStateRequest, ResumeTurnResponse, SubmitTurnRequest,
+    SubmitTurnResponse, TurnCoordinator, TurnError, TurnRunState,
 };
 use tower::ServiceExt;
 
@@ -1331,32 +1331,7 @@ impl ScriptedTriggerCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for ScriptedTriggerCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        unreachable!("triggered delivery driver never prepares turns")
-    }
-
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        unreachable!("triggered delivery driver never submits turns")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        unreachable!("triggered delivery driver never resumes turns")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        unreachable!("triggered delivery driver never retries turns")
-    }
-
+impl ironclaw_turns::TurnCoordinatorDouble for ScriptedTriggerCoordinator {
     async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
         // Reached only by the OAuth-not-DM backstop (`cancel_auth_blocked_run`),
         // which cancels the run before posting the auth-unavailable notice. The
@@ -4159,7 +4134,7 @@ impl RecordingTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for RecordingTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for RecordingTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
     }
@@ -4262,20 +4237,6 @@ impl TurnCoordinator for RecordingTurnCoordinator {
             );
         }
         Ok(response)
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("approval test uses fake ApprovalInteractionService")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        panic!("retry_turn is not used")
     }
 
     async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {

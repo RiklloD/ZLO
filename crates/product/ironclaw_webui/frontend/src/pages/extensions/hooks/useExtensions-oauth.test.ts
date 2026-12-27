@@ -4,6 +4,7 @@ import { test } from "vitest";
 import vm from "node:vm";
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 import { productAuthOAuthEventsSource } from "../../../lib/product-auth-oauth-events.vm-inline";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
 
 // The origin-independent flow-status poll is fire-and-forget: the interval
 // callback kicks off `fetchOauthFlowStatus(...)` without awaiting it, so the
@@ -18,25 +19,24 @@ function useExtensionsOauthSourceForTest() {
     new URL("../lib/extension-actions.ts", import.meta.url),
     "utf8",
   ).replaceAll("export function ", "function ");
-  const source = readFileSync(new URL("./useExtensions.ts", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${extensionActions}\n${productAuthOAuthEventsSource()}\n${lines.join("\n")}\nglobalThis.__testExports = { extensionListItemIsConfigured, useExtensionSetup, useOauthSetup, useSetupSubmit, useHostedMcpAuthSelection };`;
+  return `${extensionActions}\n${productAuthOAuthEventsSource()}\n${moduleSourceForVm(new URL("./useExtensions.ts", import.meta.url))}\nglobalThis.__testExports = { extensionListItemIsConfigured, useExtensionSetup, useOauthSetup, useSetupSubmit, useHostedMcpAuthSelection };`;
 }
 
+const hookContext = (overrides: DynamicTestOptions = {}): vm.Context => ({
+  globalThis: {},
+  useQuery: () => ({ data: {}, isLoading: false }),
+  Error,
+  fetchExtensionRegistry: () => {},
+  fetchExtensionSetup: () => {},
+  fetchExtensions: () => {},
+  fetchOauthFlowStatus: () => Promise.resolve(null),
+  installExtension: () => {},
+  removeExtension: () => {},
+  ...overrides,
+});
+
 test("OAuth completion uses the canonical three-state lifecycle predicate", () => {
-  const context: vm.Context = { globalThis: {} };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
   const { extensionListItemIsConfigured } = context.globalThis.__testExports;
 
@@ -46,8 +46,7 @@ test("OAuth completion uses the canonical three-state lifecycle predicate", () =
 });
 
 test("useExtensionSetup derives hosted MCP auth recovery from the typed setup blocker", () => {
-  const context: vm.Context = {
-    globalThis: {},
+  const context: vm.Context = hookContext({
     useQuery: () => ({
       data: {
         blockers: [
@@ -57,7 +56,7 @@ test("useExtensionSetup derives hosted MCP auth recovery from the typed setup bl
       isLoading: false,
       error: null,
     }),
-  };
+  });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   const setup = context.globalThis.__testExports.useExtensionSetup({ id: "linear" });
@@ -75,10 +74,7 @@ test("useExtensionSetup preserves the authoritative setup phase, blockers, field
     fields: [{ name: "public_url", prompt: "Public webhook URL" }],
     onboarding: { setup_url: "https://example.test/setup" },
   };
-  const context: vm.Context = {
-    globalThis: {},
-    useQuery: () => ({ data: response, isLoading: false, error: null }),
-  };
+  const context: vm.Context = hookContext({ useQuery: () => ({ data: response, isLoading: false, error: null }) });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   const setup = context.globalThis.__testExports.useExtensionSetup({ id: "example" });
@@ -91,9 +87,8 @@ test("useExtensionSetup preserves the authoritative setup phase, blockers, field
 
 function loadLocalizedMutationHooks({ startExtensionOauth, submitExtensionSetup }) {
   const mutationConfigs = [];
-  const context: vm.Context = {
+  const context: vm.Context = hookContext({
     Date,
-    Error,
     Promise,
     React: {
       useCallback: (fn) => fn,
@@ -102,20 +97,12 @@ function loadLocalizedMutationHooks({ startExtensionOauth, submitExtensionSetup 
       useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
     },
     URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
     startExtensionOauth,
     submitExtensionSetup,
     useMutation: (config) => {
       mutationConfigs.push(config);
       return { isPending: false, mutate: () => {}, error: null };
     },
-    useQuery: () => ({ data: {}, isLoading: false }),
     useQueryClient: () => ({
       getQueryData: () => null,
       invalidateQueries: () => {},
@@ -125,7 +112,7 @@ function loadLocalizedMutationHooks({ startExtensionOauth, submitExtensionSetup 
       clearInterval: () => {},
       setInterval: () => 1,
     },
-  };
+  });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
   return { context, mutationConfigs };
 }
@@ -170,21 +157,13 @@ test("hosted MCP auth selection submits one selection and refreshes setup state"
   const mutationConfigs = [];
   const saved = [];
   let selectionResponse: DynamicTestOptions = { success: true };
-  const context: vm.Context = {
-    Error,
+  const context: vm.Context = hookContext({
     React: {
       useCallback: (fn) => fn,
       useEffect: () => {},
       useRef: (initial) => ({ current: initial }),
       useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
     },
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
     selectHostedMcpAuth: (packageRef, authSelection, options) => {
       selections.push({ packageRef, authSelection, options });
       return Promise.resolve(selectionResponse);
@@ -195,13 +174,12 @@ test("hosted MCP auth selection submits one selection and refreshes setup state"
       mutationConfigs.push(config);
       return { isPending: false, mutate: () => {}, mutateAsync: () => {} };
     },
-    useQuery: () => ({ data: {}, isLoading: false }),
     useQueryClient: () => ({
       invalidateQueries: ({ queryKey }) => invalidations.push(queryKey),
     }),
     useT: () => (key) => key,
     window: { clearInterval: () => {}, setInterval: () => 1 },
-  };
+  });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useHostedMcpAuthSelection(
@@ -249,15 +227,27 @@ test("hosted MCP auth selection submits one selection and refreshes setup state"
   );
 });
 
-test("useOauthSetup exposes the popup-watcher phase as authorizing", () => {
+/** `getQueryData` answers for `key` from `entries["key/parts"]()`, else null. */
+const cachedQueries = (entries: Record<string, () => unknown>) => () => ({
+  getQueryData: (queryKey) => entries[queryKey.join("/")]?.() ?? null,
+  invalidateQueries: () => {},
+});
+
+const slackSetup = (provided = true) => ({
+  secrets: [{ name: "slack_oauth", provider: "slack", provided }],
+});
+
+/** The hook's world with recorded state updates, watcher intervals and storage. */
+function oauthSetupHarness() {
   const stateUpdates = [];
   const intervals = [];
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const storage = new Map();
   const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
+  const mutation: DynamicTestOptions = {};
+  let stateIndex = 0;
+  const context: vm.Context = hookContext({
     Date,
-    Error,
+    Promise,
     React: {
       useCallback: (fn) => fn,
       useEffect: () => {},
@@ -271,40 +261,40 @@ test("useOauthSetup exposes the popup-watcher phase as authorizing", () => {
       },
     },
     URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
     startExtensionOauth: () => {},
     submitExtensionSetup: () => {},
     useMutation: (config) => {
-      mutationConfig = config;
+      Object.assign(mutation, config);
       return { isPending: false, mutate: () => {}, error: null };
     },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: () => null,
-      invalidateQueries: () => {},
-    }),
+    useQueryClient: cachedQueries({}),
     useT: () => (key) => key,
     window: {
+      addEventListener: () => {},
       clearInterval: () => {},
+      localStorage: {
+        getItem: (key) => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, String(value)),
+      },
       open: () => popup,
+      removeEventListener: () => {},
       setInterval: (callback) => {
         intervals.push(callback);
         return intervals.length;
       },
     },
-  };
-  vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
+  });
+  return { context, intervals, mutation, popup, stateUpdates, storage };
+}
+
+test("useOauthSetup exposes the popup-watcher phase as authorizing", () => {
+  const { context, intervals, mutation, popup, stateUpdates } = oauthSetupHarness();
+    vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   const result = context.globalThis.__testExports.useOauthSetup({ id: "slack" });
   assert.equal(result.isAuthorizing, false);
 
-  mutationConfig.onSuccess({
+  mutation.onSuccess({
     res: { authorization_url: "https://slack.com/oauth/v2/authorize" },
     popup,
   });
@@ -319,76 +309,9 @@ test("useOauthSetup exposes the popup-watcher phase as authorizing", () => {
 });
 
 test("useOauthSetup waits for the matching Slack OAuth callback when reconnecting an existing token", () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates, storage } = oauthSetupHarness();
   let configuredCount = 0;
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date,
-    Error,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: (queryKey) => {
-        if (JSON.stringify(queryKey) === JSON.stringify(["extension-setup", "slack"])) {
-          return {
-            secrets: [
-              {
-                name: "slack_oauth",
-                provider: "slack",
-                provided: true,
-              },
-            ],
-          };
-        }
-        return null;
-      },
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
+    context.useQueryClient = cachedQueries({ "extension-setup/slack": () => slackSetup() });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(
@@ -400,7 +323,7 @@ test("useOauthSetup waits for the matching Slack OAuth callback when reconnectin
     },
   );
 
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -450,84 +373,17 @@ test("useOauthSetup waits for the matching Slack OAuth callback when reconnectin
 });
 
 test("useOauthSetup does not treat persisted first-time OAuth credentials as active", () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates } = oauthSetupHarness();
   let configuredCount = 0;
   let setupSecretProvided = false;
   let extensionState = {
     package_ref: { id: "slack" },
     installation_state: "setup_needed",
   };
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date,
-    Error,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: (queryKey) => {
-        if (JSON.stringify(queryKey) === JSON.stringify(["extension-setup", "slack"])) {
-          return {
-            secrets: [
-              {
-                name: "slack_oauth",
-                provider: "slack",
-                provided: setupSecretProvided,
-              },
-            ],
-          };
-        }
-        if (JSON.stringify(queryKey) === JSON.stringify(["extensions"])) {
-          return { extensions: [extensionState] };
-        }
-        return null;
-      },
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
+    context.useQueryClient = cachedQueries({
+    "extension-setup/slack": () => slackSetup(setupSecretProvided),
+    extensions: () => ({ extensions: [extensionState] }),
+  });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(
@@ -539,7 +395,7 @@ test("useOauthSetup does not treat persisted first-time OAuth credentials as act
     },
   );
 
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -577,83 +433,16 @@ test("useOauthSetup does not treat persisted first-time OAuth credentials as act
 });
 
 test("useOauthSetup keeps polling reconnect after Slack closes the OAuth popup", () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates } = oauthSetupHarness();
   let configuredCount = 0;
   let extensionState = {
     package_ref: { id: "slack" },
     installation_state: "setup_needed",
   };
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date,
-    Error,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: (queryKey) => {
-        if (JSON.stringify(queryKey) === JSON.stringify(["extension-setup", "slack"])) {
-          return {
-            secrets: [
-              {
-                name: "slack_oauth",
-                provider: "slack",
-                provided: true,
-              },
-            ],
-          };
-        }
-        if (JSON.stringify(queryKey) === JSON.stringify(["extensions"])) {
-          return { extensions: [extensionState] };
-        }
-        return null;
-      },
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
+    context.useQueryClient = cachedQueries({
+    "extension-setup/slack": () => slackSetup(),
+    extensions: () => ({ extensions: [extensionState] }),
+  });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(
@@ -665,7 +454,7 @@ test("useOauthSetup keeps polling reconnect after Slack closes the OAuth popup",
     },
   );
 
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -699,64 +488,9 @@ test("useOauthSetup keeps polling reconnect after Slack closes the OAuth popup",
 });
 
 test("useOauthSetup surfaces a flow-matched failure signal as a retryable error and stops the watcher", () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates, storage } = oauthSetupHarness();
   let configuredCount = 0;
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date,
-    Error,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: () => null,
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
-  vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
+    vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(
     { id: "slack" },
@@ -767,7 +501,7 @@ test("useOauthSetup surfaces a flow-matched failure signal as a retryable error 
     },
   );
 
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -808,7 +542,7 @@ test("useOauthSetup surfaces a flow-matched failure signal as a retryable error 
 
   // A failure for a DIFFERENT flow must not disturb a fresh watcher.
   const before = stateUpdates.length;
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -841,11 +575,7 @@ test("useOauthSetup surfaces a flow-matched failure signal as a retryable error 
 });
 
 test("useOauthSetup reconnect ignores the pre-flow configured snapshot and waits for a fresh signal", () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates, storage } = oauthSetupHarness();
   let configuredCount = 0;
   // The caller is ALREADY connected: a true reconnect. The extensions cache
   // reports configured before the OAuth flow even starts, so "configured" is
@@ -855,73 +585,10 @@ test("useOauthSetup reconnect ignores the pre-flow configured snapshot and waits
     package_ref: { id: "slack" },
     installation_state: "active",
   };
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date,
-    Error,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: (queryKey) => {
-        if (JSON.stringify(queryKey) === JSON.stringify(["extension-setup", "slack"])) {
-          return {
-            secrets: [
-              {
-                name: "slack_oauth",
-                provider: "slack",
-                provided: true,
-              },
-            ],
-          };
-        }
-        if (JSON.stringify(queryKey) === JSON.stringify(["extensions"])) {
-          return { extensions: [extensionState] };
-        }
-        return null;
-      },
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
+    context.useQueryClient = cachedQueries({
+    "extension-setup/slack": () => slackSetup(),
+    extensions: () => ({ extensions: [extensionState] }),
+  });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(
@@ -933,7 +600,7 @@ test("useOauthSetup reconnect ignores the pre-flow configured snapshot and waits
     },
   );
 
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -973,66 +640,9 @@ test("useOauthSetup reconnect ignores the pre-flow configured snapshot and waits
 });
 
 test("useOauthSetup ignores a stale OAuth callback when the flow response carried no flow id", () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates, storage } = oauthSetupHarness();
   let configuredCount = 0;
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date,
-    Error,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve(null),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    // Nothing is configured server-side, so the callback fast-path is the only
-    // possible completion signal — and it must reject a foreign/absent flow id.
-    useQueryClient: () => ({
-      getQueryData: () => null,
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
-  vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
+    vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(
     { id: "slack" },
@@ -1056,7 +666,7 @@ test("useOauthSetup ignores a stale OAuth callback when the flow response carrie
     }),
   );
 
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: { authorization_url: "https://slack.com/oauth/v2/authorize" },
       popup,
@@ -1087,88 +697,14 @@ test("useOauthSetup ignores a stale OAuth callback when the flow response carrie
 });
 
 test("useOauthSetup completes reconnect from the origin-independent flow-status poll when no browser signal arrives", async () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates, storage } = oauthSetupHarness();
   let configuredCount = 0;
   const flowStatusCalls = [];
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date,
-    Error,
-    Promise,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    // Cross-origin callback: the same-origin localStorage/BroadcastChannel
-    // signal never reaches this tab. The server-side flow-status poll is the
-    // ONLY completion path.
-    fetchOauthFlowStatus: (flowId, invocationId) => {
-      flowStatusCalls.push({ flowId, invocationId });
-      return Promise.resolve({ status: "completed" });
-    },
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    // Already-configured reconnect: the setup cache reports the secret as
-    // `provided`, so `requireCallbackCompletion` is true and the
-    // provided-secret poll fallback is disabled — configured-state polling can
-    // never complete this flow.
-    useQueryClient: () => ({
-      getQueryData: (queryKey) => {
-        if (JSON.stringify(queryKey) === JSON.stringify(["extension-setup", "slack"])) {
-          return {
-            secrets: [
-              {
-                name: "slack_oauth",
-                provider: "slack",
-                provided: true,
-              },
-            ],
-          };
-        }
-        return null;
-      },
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
+    context.fetchOauthFlowStatus = (flowId, invocationId) => {
+    flowStatusCalls.push({ flowId, invocationId });
+    return Promise.resolve({ status: "completed" });
   };
+  context.useQueryClient = cachedQueries({ "extension-setup/slack": () => slackSetup() });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(
@@ -1180,7 +716,7 @@ test("useOauthSetup completes reconnect from the origin-independent flow-status 
     },
   );
 
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -1216,78 +752,11 @@ test("useOauthSetup completes reconnect from the origin-independent flow-status 
 });
 
 test("useOauthSetup translates expired and canceled flow-status failures", async () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates } = oauthSetupHarness();
   let configuredCount = 0;
   let flowStatus = "expired";
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date,
-    Error,
-    Promise,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.resolve({ status: flowStatus }),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: (queryKey) => {
-        if (JSON.stringify(queryKey) === JSON.stringify(["extension-setup", "slack"])) {
-          return {
-            secrets: [
-              {
-                name: "slack_oauth",
-                provider: "slack",
-                provided: true,
-              },
-            ],
-          };
-        }
-        return null;
-      },
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
+    context.fetchOauthFlowStatus = () => Promise.resolve({ status: flowStatus });
+  context.useQueryClient = cachedQueries({ "extension-setup/slack": () => slackSetup() });
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(
@@ -1299,7 +768,7 @@ test("useOauthSetup translates expired and canceled flow-status failures", async
     },
   );
 
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -1335,7 +804,7 @@ test("useOauthSetup translates expired and canceled flow-status failures", async
   );
 
   flowStatus = "canceled";
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",
@@ -1364,12 +833,8 @@ test("useOauthSetup translates expired and canceled flow-status failures", async
 });
 
 test("useOauthSetup ignores flow A status after flow B becomes current", async () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
+  const { context, intervals, mutation, popup, stateUpdates } = oauthSetupHarness();
   const starts = [];
-  let mutationConfig = null;
-  let stateIndex = 0;
   let configuredCount = 0;
   let resolveFlowAStatus;
   const flowAStatus = new Promise((resolve) => {
@@ -1389,61 +854,13 @@ test("useOauthSetup ignores flow A status after flow B becomes current", async (
     },
     location: { href: "about:blank" },
   };
-  const context: vm.Context = {
-    Date,
-    Error,
-    Promise,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: (flowId) =>
-      flowId === "flow-a" ? flowAStatus : Promise.resolve({ status: "completed" }),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () =>
-      new Promise((resolve) => {
-        starts.push(resolve);
-      }),
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: () => null,
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popupA,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
+    context.fetchOauthFlowStatus = (flowId) =>
+    flowId === "flow-a" ? flowAStatus : Promise.resolve({ status: "completed" });
+  context.startExtensionOauth = () =>
+    new Promise((resolve) => {
+      starts.push(resolve);
+    });
+  context.window.open = () => popupA;
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
   context.globalThis.__testExports.useOauthSetup(
     { id: "slack" },
@@ -1455,21 +872,21 @@ test("useOauthSetup ignores flow A status after flow B becomes current", async (
   );
 
   const variablesA = { secret: { provided: true }, popup: popupA };
-  const startA = mutationConfig.mutationFn(variablesA);
+  const startA = mutation.mutationFn(variablesA);
   starts.shift()({
     authorization_url: "https://slack.com/oauth/v2/authorize",
     flow_id: "flow-a",
   });
-  mutationConfig.onSuccess(await startA, variablesA);
+  mutation.onSuccess(await startA, variablesA);
   intervals[0]();
 
   const variablesB = { secret: { provided: true }, popup: popupB };
-  const startB = mutationConfig.mutationFn(variablesB);
+  const startB = mutation.mutationFn(variablesB);
   starts.shift()({
     authorization_url: "https://slack.com/oauth/v2/authorize",
     flow_id: "flow-b",
   });
-  mutationConfig.onSuccess(await startB, variablesB);
+  mutation.onSuccess(await startB, variablesB);
 
   resolveFlowAStatus({ status: "completed" });
   await flushAsyncWork();
@@ -1488,67 +905,13 @@ test("useOauthSetup ignores flow A status after flow B becomes current", async (
 });
 
 test("useOauthSetup still times out when a matched failure signal cannot reach durable status", async () => {
-  const stateUpdates = [];
-  const intervals = [];
-  const storage = new Map();
-  let mutationConfig = null;
-  let stateIndex = 0;
+  const { context, intervals, mutation, popup, stateUpdates, storage } = oauthSetupHarness();
   let now = 0;
-  const popup = { closed: false, location: { href: "about:blank" } };
-  const context: vm.Context = {
-    Date: { now: () => now },
-    Error,
-    Promise,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => {
-        const index = stateIndex++;
-        return [
-          typeof initial === "function" ? initial() : initial,
-          (value) => stateUpdates.push({ index, value }),
-        ];
-      },
-    },
-    URL,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    fetchOauthFlowStatus: () => Promise.reject(new Error("status unavailable")),
-    globalThis: {},
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: (config) => {
-      mutationConfig = config;
-      return { isPending: false, mutate: () => {}, error: null };
-    },
-    useQuery: () => ({ data: {}, isLoading: false }),
-    useQueryClient: () => ({
-      getQueryData: () => null,
-      invalidateQueries: () => {},
-    }),
-    useT: () => (key) => key,
-    window: {
-      clearInterval: () => {},
-      localStorage: {
-        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-        setItem: (key, value) => storage.set(key, String(value)),
-      },
-      open: () => popup,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      setInterval: (callback) => {
-        intervals.push(callback);
-        return intervals.length;
-      },
-    },
-  };
+  context.Date = { now: () => now };
+  context.fetchOauthFlowStatus = () => Promise.reject(new Error("status unavailable"));
   vm.runInNewContext(useExtensionsOauthSourceForTest(), context);
   context.globalThis.__testExports.useOauthSetup({ id: "slack" });
-  mutationConfig.onSuccess(
+  mutation.onSuccess(
     {
       res: {
         authorization_url: "https://slack.com/oauth/v2/authorize",

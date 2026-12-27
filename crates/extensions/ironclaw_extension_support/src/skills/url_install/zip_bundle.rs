@@ -266,43 +266,60 @@ mod tests {
     }
 
     #[test]
-    fn extract_rejects_traversal_entries() {
-        let data = skill_bundle_zip(&[("SKILL.md", b"# ok\n"), ("../escape.txt", b"evil")]);
-        let err = extract_skill_bundle(&data, None).unwrap_err();
-        assert_eq!(err.kind(), RuntimeDispatchErrorKind::InputEncode);
-    }
-
-    #[test]
-    fn extract_rejects_absolute_entries() {
-        let data = skill_bundle_zip(&[("/etc/passwd", b"root:x")]);
-        let err = extract_skill_bundle(&data, None).unwrap_err();
-        assert_eq!(err.kind(), RuntimeDispatchErrorKind::InputEncode);
-    }
-
-    #[test]
-    fn extract_rejects_duplicate_normalized_paths() {
-        // Distinct raw entry names that normalize to the same path are
-        // ambiguous and rejected rather than silently overwriting.
-        let data = skill_bundle_zip(&[
-            ("repo/SKILL.md", b"# One\n"),
-            ("repo/./SKILL.md", b"# Two\n"),
-        ]);
-        let err = extract_skill_bundle(&data, None).unwrap_err();
-        assert_eq!(err.kind(), RuntimeDispatchErrorKind::InputEncode);
-    }
-
-    #[test]
-    fn extract_errors_without_skill_md() {
-        let data = skill_bundle_zip(&[("readme.txt", b"no skill here")]);
-        let err = extract_skill_bundle(&data, None).unwrap_err();
-        assert_eq!(err.kind(), RuntimeDispatchErrorKind::OperationFailed);
-    }
-
-    #[test]
-    fn extract_rejects_multiple_skill_dirs_without_subdir() {
-        let data = skill_bundle_zip(&[("alpha/SKILL.md", b"# A\n"), ("beta/SKILL.md", b"# B\n")]);
-        let err = extract_skill_bundle(&data, None).unwrap_err();
-        assert_eq!(err.kind(), RuntimeDispatchErrorKind::InputEncode);
+    fn extract_rejects_unusable_archives() {
+        for (case, input, input_2, expected) in [
+            (
+                "rejects traversal entries",
+                &[
+                    ("SKILL.md", b"# ok\n".as_slice()),
+                    ("../escape.txt", b"evil".as_slice()),
+                ][..],
+                None,
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+            (
+                "rejects absolute entries",
+                &[("/etc/passwd", b"root:x".as_slice())][..],
+                None,
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+            // Distinct raw entry names that normalize to the same path are
+            // ambiguous and rejected rather than silently overwriting.
+            (
+                "rejects duplicate normalized paths",
+                &[
+                    ("repo/SKILL.md", b"# One\n".as_slice()),
+                    ("repo/./SKILL.md", b"# Two\n".as_slice()),
+                ][..],
+                None,
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+            (
+                "errors without skill md",
+                &[("readme.txt", b"no skill here".as_slice())][..],
+                None,
+                RuntimeDispatchErrorKind::OperationFailed,
+            ),
+            (
+                "rejects multiple skill dirs without subdir",
+                &[
+                    ("alpha/SKILL.md", b"# A\n".as_slice()),
+                    ("beta/SKILL.md", b"# B\n".as_slice()),
+                ][..],
+                None,
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+            (
+                "rejects missing requested subdir",
+                &[("alpha/SKILL.md", b"# A\n".as_slice())][..],
+                Some("nope"),
+                RuntimeDispatchErrorKind::OperationFailed,
+            ),
+        ] {
+            let data = skill_bundle_zip(input);
+            let err = extract_skill_bundle(&data, input_2).unwrap_err();
+            assert_eq!(err.kind(), expected, "{case}");
+        }
     }
 
     #[test]
@@ -317,13 +334,6 @@ mod tests {
         assert_eq!(bundle.bundle_subdir.as_deref(), Some("beta"));
         assert_eq!(bundle.files.len(), 1);
         assert_eq!(bundle.files[0].path, PathBuf::from("tool.sh"));
-    }
-
-    #[test]
-    fn extract_rejects_missing_requested_subdir() {
-        let data = skill_bundle_zip(&[("alpha/SKILL.md", b"# A\n")]);
-        let err = extract_skill_bundle(&data, Some("nope")).unwrap_err();
-        assert_eq!(err.kind(), RuntimeDispatchErrorKind::OperationFailed);
     }
 
     #[test]

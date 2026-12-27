@@ -1,14 +1,16 @@
 #![deny(clippy::let_underscore_must_use)]
-use crate::support;
 
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
-use support::legacy_capability_fixture_to_v2;
 
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
+use crate::support::shared::{
+    ECHO_MANIFEST, assert_event_kinds, capability_id, local_manifest_trust_policy,
+    local_test_runtime_policy, parse_manifest,
+};
 use async_trait::async_trait;
 use ironclaw_authorization::TrustAwareCapabilityDispatchAuthorizer;
 use ironclaw_capabilities::{
@@ -16,9 +18,7 @@ use ironclaw_capabilities::{
     RuntimeDispatcher, ToolResolver,
 };
 use ironclaw_event_log::{InMemoryEventSink, RuntimeEventKind};
-use ironclaw_extension_registry::{
-    ExtensionManifest, ExtensionPackage, ExtensionRegistry, ManifestSource,
-};
+use ironclaw_extension_registry::{ExtensionPackage, ExtensionRegistry};
 use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_api::{
     action::NetworkPolicy,
@@ -29,8 +29,7 @@ use ironclaw_host_api::{
     dispatch::{
         CapabilityDispatcher, DispatchError, DispatchFailureKind, RuntimeDispatchErrorKind,
     },
-    host_port::HostPortCatalog,
-    ids::{CapabilityGrantId, CapabilityId, ExtensionId, PackageId, RunId, UserId},
+    ids::{CapabilityGrantId, CapabilityId, ExtensionId, RunId, UserId},
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
     resource::{ResourceEstimate, ResourceReservation, ResourceScope, ResourceUsage},
@@ -45,18 +44,8 @@ use ironclaw_processes::{ProcessInvocationStatePort, ProcessInvocationStatus};
 use ironclaw_resources::{
     InMemoryResourceGovernor, ResourceAccount, ResourceGovernor, ResourceTally,
 };
-use ironclaw_trust::{
-    AdminConfig, AdminEntry, HostTrustAssignment, HostTrustPolicy, TrustDecision,
-};
+use ironclaw_trust::TrustDecision;
 use serde_json::{Value, json};
-
-fn local_test_runtime_policy() -> ironclaw_host_api::runtime_policy::EffectiveRuntimePolicy {
-    ironclaw_runtime_policy::resolve(ironclaw_runtime_policy::ResolveRequest::new(
-        ironclaw_host_api::runtime_policy::DeploymentMode::LocalSingleUser,
-        ironclaw_host_api::runtime_policy::RuntimeProfile::LocalHost,
-    ))
-    .unwrap()
-}
 
 #[tokio::test]
 async fn default_host_runtime_invokes_through_runtime_dispatcher_with_resources_and_events() {
@@ -369,17 +358,6 @@ fn registry_with_echo_capability() -> ExtensionRegistry {
     registry
 }
 
-fn parse_manifest(manifest: &str) -> ExtensionManifest {
-    let manifest = legacy_capability_fixture_to_v2(manifest);
-    ExtensionManifest::parse(
-        &manifest,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap()
-}
-
 fn execution_context(grants: CapabilitySet) -> ExecutionContext {
     let mut context = ExecutionContext::local_default(
         UserId::new("user").unwrap(),
@@ -425,61 +403,4 @@ fn representative_mounts() -> MountView {
         },
     )])
     .unwrap()
-}
-
-fn local_manifest_trust_policy() -> HostTrustPolicy {
-    HostTrustPolicy::new(vec![Box::new(AdminConfig::with_entries(vec![
-        AdminEntry::for_local_manifest(
-            PackageId::new("echo").unwrap(),
-            "/system/extensions/echo/manifest.toml".to_string(),
-            None,
-            HostTrustAssignment::user_trusted(),
-            vec![EffectKind::DispatchCapability],
-            None,
-        ),
-    ]))])
-    .unwrap()
-}
-
-fn capability_id() -> CapabilityId {
-    CapabilityId::new("echo.say").unwrap()
-}
-
-fn assert_event_kinds(events: &InMemoryEventSink, expected: &[RuntimeEventKind]) {
-    let actual = events
-        .events()
-        .into_iter()
-        .map(|event| event.kind)
-        .collect::<Vec<_>>();
-    assert_eq!(actual, expected);
-}
-
-const ECHO_MANIFEST: &str = r#"
-id = "echo"
-name = "Echo"
-version = "0.1.0"
-description = "Echo test extension"
-trust = "third_party"
-
-[runtime]
-kind = "wasm"
-module = "echo.wasm"
-
-[[capabilities]]
-id = "echo.say"
-description = "Echoes input"
-effects = ["dispatch_capability"]
-default_permission = "allow"
-parameters_schema = {}
-"#;
-
-fn capability_provider_contracts() -> ironclaw_extension_registry::HostApiContractRegistry {
-    let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
-    contracts
-        .register(std::sync::Arc::new(
-            ironclaw_extension_registry::CapabilityProviderHostApiContract::new()
-                .expect("capability provider contract"),
-        ))
-        .expect("register capability provider contract");
-    contracts
 }

@@ -168,13 +168,118 @@ mod tests {
     // ── Header name exact match ────────────────────────────────────────
 
     #[test]
-    fn test_authorization_header_detected() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://api.example.com",
-            "headers": {"Authorization": "Bearer token123"}
-        });
-        assert!(params_contain_manual_credentials(&params));
+    fn test_authorization_header_detected_cases() {
+        for (case, params_2) in [
+            (
+                "authorization header detected",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://api.example.com",
+                    "headers": {"Authorization": "Bearer token123"}
+                }),
+            ),
+            (
+                "header name case insensitive",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": {"AUTHORIZATION": "value"}
+                }),
+            ),
+            (
+                "header substring auth",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": {"X-Custom-Auth-Header": "value"}
+                }),
+            ),
+            (
+                "header substring token",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": {"X-My-Token": "value"}
+                }),
+            ),
+            (
+                "bearer value detected",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": {"X-Custom": "Bearer sk-abc123"}
+                }),
+            ),
+            (
+                "basic value detected",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": {"X-Custom": "Basic dXNlcjpwYXNz"}
+                }),
+            ),
+            (
+                "array format header name",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": [{"name": "Authorization", "value": "Bearer token"}]
+                }),
+            ),
+            (
+                "array format header value prefix",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": [{"name": "X-Custom", "value": "Token abc123"}]
+                }),
+            ),
+            (
+                "url api key param",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://api.example.com/data?api_key=abc123"
+                }),
+            ),
+            (
+                "url access token param",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://api.example.com/data?access_token=xyz"
+                }),
+            ),
+            (
+                "url query substring match",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://api.example.com/data?my_auth_code=xyz"
+                }),
+            ),
+            (
+                "url query case insensitive",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://api.example.com/data?API_KEY=abc"
+                }),
+            ),
+            (
+                "url userinfo with password detected",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://user:pass@api.example.com/data"
+                }),
+            ),
+            (
+                "url userinfo username only detected",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://apikey@api.example.com/data"
+                }),
+            ),
+        ] {
+            let params = params_2;
+            assert!(params_contain_manual_credentials(&params), "{case}");
+        }
     }
 
     #[test]
@@ -193,198 +298,71 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_header_name_case_insensitive() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": {"AUTHORIZATION": "value"}
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
     // ── Header name substring match ────────────────────────────────────
-
-    #[test]
-    fn test_header_substring_auth() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": {"X-Custom-Auth-Header": "value"}
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_header_substring_token() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": {"X-My-Token": "value"}
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
 
     // ── Header value prefix match ──────────────────────────────────────
 
-    #[test]
-    fn test_bearer_value_detected() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": {"X-Custom": "Bearer sk-abc123"}
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_basic_value_detected() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": {"X-Custom": "Basic dXNlcjpwYXNz"}
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
     // ── Array-format headers ───────────────────────────────────────────
 
-    #[test]
-    fn test_array_format_header_name() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": [{"name": "Authorization", "value": "Bearer token"}]
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_array_format_header_value_prefix() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": [{"name": "X-Custom", "value": "Token abc123"}]
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
     // ── URL query parameter detection ──────────────────────────────────
-
-    #[test]
-    fn test_url_api_key_param() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://api.example.com/data?api_key=abc123"
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_url_access_token_param() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://api.example.com/data?access_token=xyz"
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_url_query_substring_match() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://api.example.com/data?my_auth_code=xyz"
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_url_query_case_insensitive() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://api.example.com/data?API_KEY=abc"
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
 
     // ── False positive checks ──────────────────────────────────────────
 
     #[test]
-    fn test_idempotency_key_not_detected() {
-        let params = serde_json::json!({
-            "method": "POST",
-            "url": "https://api.example.com",
-            "headers": {"X-Idempotency-Key": "uuid-1234"}
-        });
-        assert!(!params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_content_type_not_detected() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": {"Content-Type": "application/json", "Accept": "text/html"}
-        });
-        assert!(!params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_no_headers_no_query() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com/path"
-        });
-        assert!(!params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_safe_query_params() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://api.example.com/search?q=hello&page=1&limit=10"
-        });
-        assert!(!params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_empty_headers() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://example.com",
-            "headers": {}
-        });
-        assert!(!params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_invalid_url_returns_false() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "not a url"
-        });
-        assert!(!params_contain_manual_credentials(&params));
+    fn test_idempotency_key_not_detected_cases() {
+        for (case, params_2) in [
+            (
+                "idempotency key not detected",
+                serde_json::json!({
+                    "method": "POST",
+                    "url": "https://api.example.com",
+                    "headers": {"X-Idempotency-Key": "uuid-1234"}
+                }),
+            ),
+            (
+                "content type not detected",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": {"Content-Type": "application/json", "Accept": "text/html"}
+                }),
+            ),
+            (
+                "no headers no query",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com/path"
+                }),
+            ),
+            (
+                "safe query params",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://api.example.com/search?q=hello&page=1&limit=10"
+                }),
+            ),
+            (
+                "empty headers",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": {}
+                }),
+            ),
+            (
+                "invalid url returns false",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": "not a url"
+                }),
+            ),
+        ] {
+            let params = params_2;
+            assert!(!params_contain_manual_credentials(&params), "{case}");
+        }
     }
 
     // ── URL userinfo detection ─────────────────────────────────────────
-
-    #[test]
-    fn test_url_userinfo_with_password_detected() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://user:pass@api.example.com/data"
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
-
-    #[test]
-    fn test_url_userinfo_username_only_detected() {
-        let params = serde_json::json!({
-            "method": "GET",
-            "url": "https://apikey@api.example.com/data"
-        });
-        assert!(params_contain_manual_credentials(&params));
-    }
 
     #[test]
     fn test_url_without_userinfo_not_detected_by_userinfo_check() {
@@ -402,19 +380,74 @@ mod tests {
         // ── B. Unicode edge cases ────────────────────────────────────
 
         #[test]
-        fn header_name_with_zwsp_not_detected() {
-            // ZWSP in header name: "Author\u{200B}ization" is NOT "Authorization"
-            let params = serde_json::json!({
-                "method": "GET",
-                "url": "https://example.com",
-                "headers": {"Author\u{200B}ization": "Bearer token123"}
-            });
-            // The header NAME won't match exact "authorization" due to ZWSP.
-            // But the VALUE still starts with "Bearer " — so value check catches it.
-            assert!(
-                params_contain_manual_credentials(&params),
-                "Bearer prefix in value should still be detected even with ZWSP in header name"
-            );
+        fn header_name_with_zwsp_not_detected_cases() {
+            for (case, params_2) in [
+                (
+                    "header name with zwsp not detected",
+                    serde_json::json!({
+                        "method": "GET",
+                        "url": "https://example.com",
+                        "headers": {"Author\u{200B}ization": "Bearer token123"}
+                    }),
+                ),
+                // ZWNJ (\u{200C}) inserted into "Authorization"
+                // ZWNJ breaks the exact match for "authorization".
+                // Substring check for "auth" still matches "author\u{200C}ization"
+                // because to_lowercase preserves ZWNJ and "auth" appears before it.
+                (
+                    "zwnj in header name",
+                    serde_json::json!({
+                        "method": "GET",
+                        "url": "https://example.com",
+                        "headers": {"Author\u{200C}ization": "some_value"}
+                    }),
+                ),
+                // Turkish İ (U+0130) lowercases to "i̇" (i + combining dot above)
+                // in Unicode, but to_lowercase() in Rust follows Unicode rules.
+                // "Authorization" with Turkish İ: "Authorİzation"
+                // to_lowercase() of İ is "i̇" (2 chars), so "authorİzation" becomes
+                // "authori̇zation" — does NOT match "authorization".
+                // The substring check for "auth" WILL match though.
+                (
+                    "unicode case folding turkish i",
+                    serde_json::json!({
+                        "method": "GET",
+                        "url": "https://example.com",
+                        "headers": {"Author\u{0130}zation": "value"}
+                    }),
+                ),
+                // Non-ASCII username/password in URL userinfo
+                (
+                    "multibyte userinfo in url",
+                    serde_json::json!({
+                        "method": "GET",
+                        "url": "https://用户:密码@api.example.com/data"
+                    }),
+                ),
+                // The param NAME "api_key" still matches regardless of value content.
+                (
+                    "null byte in query value",
+                    serde_json::json!({
+                        "method": "GET",
+                        "url": "https://api.example.com/data?api_key=sec\x00ret"
+                    }),
+                ),
+                // Internationalized domain name (IDN) with credential query param
+                // url::Url::parse handles IDN. Credential param should still detect.
+                (
+                    "idn unicode hostname with credential params",
+                    serde_json::json!({
+                        "method": "GET",
+                        "url": "https://例え.jp/api?api_key=secret123"
+                    }),
+                ),
+            ] {
+                // ZWSP in header name: "Author\u{200B}ization" is NOT "Authorization"
+                let params = params_2;
+                // The header NAME won't match exact "authorization" due to ZWSP.
+                // But the VALUE still starts with "Bearer " — so value check catches it.
+                assert!(params_contain_manual_credentials(&params), "{case}");
+            }
         }
 
         #[test]
@@ -454,23 +487,6 @@ mod tests {
         }
 
         #[test]
-        fn zwnj_in_header_name() {
-            // ZWNJ (\u{200C}) inserted into "Authorization"
-            let params = serde_json::json!({
-                "method": "GET",
-                "url": "https://example.com",
-                "headers": {"Author\u{200C}ization": "some_value"}
-            });
-            // ZWNJ breaks the exact match for "authorization".
-            // Substring check for "auth" still matches "author\u{200C}ization"
-            // because to_lowercase preserves ZWNJ and "auth" appears before it.
-            assert!(
-                params_contain_manual_credentials(&params),
-                "ZWNJ in header name — substring 'auth' check should still catch it"
-            );
-        }
-
-        #[test]
         fn emoji_in_url_path_does_not_panic() {
             let params = serde_json::json!({
                 "method": "GET",
@@ -478,38 +494,6 @@ mod tests {
             });
             // url::Url::parse handles emoji in paths. Credential param should still detect.
             assert!(params_contain_manual_credentials(&params));
-        }
-
-        #[test]
-        fn unicode_case_folding_turkish_i() {
-            // Turkish İ (U+0130) lowercases to "i̇" (i + combining dot above)
-            // in Unicode, but to_lowercase() in Rust follows Unicode rules.
-            // "Authorization" with Turkish İ: "Authorİzation"
-            let params = serde_json::json!({
-                "method": "GET",
-                "url": "https://example.com",
-                "headers": {"Author\u{0130}zation": "value"}
-            });
-            // to_lowercase() of İ is "i̇" (2 chars), so "authorİzation" becomes
-            // "authori̇zation" — does NOT match "authorization".
-            // The substring check for "auth" WILL match though.
-            assert!(
-                params_contain_manual_credentials(&params),
-                "Turkish İ — substring 'auth' check should still catch it"
-            );
-        }
-
-        #[test]
-        fn multibyte_userinfo_in_url() {
-            let params = serde_json::json!({
-                "method": "GET",
-                "url": "https://用户:密码@api.example.com/data"
-            });
-            // Non-ASCII username/password in URL userinfo
-            assert!(
-                params_contain_manual_credentials(&params),
-                "multibyte userinfo should be detected"
-            );
         }
 
         // ── C. Control character variants ────────────────────────────
@@ -563,33 +547,6 @@ mod tests {
             assert!(
                 !result,
                 "BOM prefix makes URL unparseable — query param detection fails (known limitation)"
-            );
-        }
-
-        #[test]
-        fn null_byte_in_query_value() {
-            let params = serde_json::json!({
-                "method": "GET",
-                "url": "https://api.example.com/data?api_key=sec\x00ret"
-            });
-            // The param NAME "api_key" still matches regardless of value content.
-            assert!(
-                params_contain_manual_credentials(&params),
-                "null byte in query value should not prevent param name detection"
-            );
-        }
-
-        #[test]
-        fn idn_unicode_hostname_with_credential_params() {
-            // Internationalized domain name (IDN) with credential query param
-            let params = serde_json::json!({
-                "method": "GET",
-                "url": "https://例え.jp/api?api_key=secret123"
-            });
-            // url::Url::parse handles IDN. Credential param should still detect.
-            assert!(
-                params_contain_manual_credentials(&params),
-                "IDN hostname should not prevent credential param detection"
             );
         }
 

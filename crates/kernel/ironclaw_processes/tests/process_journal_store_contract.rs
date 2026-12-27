@@ -4,11 +4,9 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_filesystem::{
-    AtomicSubtreeEntry, BackendCapabilities, CasExpectation, DirEntry, DiskFilesystem, Entry,
-    EventRecord, Fault, FaultInjecting, FaultKind, FileStat, FilesystemError, FilesystemOperation,
-    Filter, InMemoryBackend, IndexKey, IndexSpec, LibSqlRootFilesystem, OrderedPage, Page,
-    PostgresRootFilesystem, RecordVersion, RootFilesystem, ScopedFilesystem, SeqNo, StorageTxn,
-    VersionedEntry,
+    CasExpectation, DiskFilesystem, Entry, Fault, FaultInjecting, FaultKind, FilesystemError,
+    FilesystemOperation, Filter, InMemoryBackend, IndexKey, LibSqlRootFilesystem, OrderedPage,
+    Page, PostgresRootFilesystem, RootFilesystem, ScopedFilesystem, VersionedEntry,
 };
 use ironclaw_host_api::{
     ids::{AgentId, InvocationId, ProcessId, ProjectId, TenantId, ThreadId, UserId},
@@ -162,6 +160,50 @@ impl ProcessJournalCommitObserver for FailOnceProcessObserver {
     }
 }
 
+fn submit_process_request(
+    process_id: ProcessId,
+    scope: ResourceScope,
+    owner_user_id: Option<UserId>,
+) -> SubmitProcessRequest {
+    SubmitProcessRequest {
+        process_id,
+        scope,
+        owner_user_id,
+        process_kind: ProcessKind::Internal,
+        exclusive_within_scope: false,
+        operation_id: None,
+        concurrency_class: None,
+        parent_process_id: None,
+        root_process_id: None,
+        spawn_tree_descendant_cap: None,
+        dependency: None,
+        checkpoint_ref: None,
+        input: None,
+        created_at: Utc::now(),
+        metadata: serde_json::Value::Null,
+    }
+}
+
+fn claim_processes_request(
+    worker_id: ProcessWorkerId,
+    scope_filter: Option<ResourceScope>,
+) -> ClaimProcessesRequest {
+    ClaimProcessesRequest {
+        worker_id,
+        scope_filter,
+        process_id_filter: None,
+        process_kind_filter: None,
+        max_processes: 1,
+    }
+}
+
+fn get_process_snapshot_request(
+    scope: ResourceScope,
+    process_id: ProcessId,
+) -> GetProcessSnapshotRequest {
+    GetProcessSnapshotRequest { scope, process_id }
+}
+
 #[tokio::test]
 async fn process_journal_fails_closed_when_backend_lacks_multi_key_records() {
     let storage = tempfile::tempdir().expect("temporary process journal directory");
@@ -185,23 +227,11 @@ async fn process_journal_fails_closed_when_backend_lacks_multi_key_records() {
     let scope = scope();
 
     let error = store
-        .submit_process(SubmitProcessRequest {
-            process_id: ProcessId::new(),
-            process_kind: ProcessKind::Internal,
-            scope: scope.clone(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: Some(scope.user_id.clone()),
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+        .submit_process(submit_process_request(
+            ProcessId::new(),
+            scope.clone(),
+            Some(scope.user_id.clone()),
+        ))
         .await
         .expect_err("journal must require queryable multi-key records");
     assert!(matches!(
@@ -316,23 +346,7 @@ async fn group_commit_does_not_replay_a_consumed_one_shot_write_fault() {
         let process_id = *process_id;
         async move {
             store
-                .submit_process(SubmitProcessRequest {
-                    process_id,
-                    process_kind: ProcessKind::Internal,
-                    scope,
-                    exclusive_within_scope: false,
-                    operation_id: None,
-                    owner_user_id: None,
-                    concurrency_class: None,
-                    parent_process_id: None,
-                    root_process_id: None,
-                    spawn_tree_descendant_cap: None,
-                    dependency: None,
-                    checkpoint_ref: None,
-                    input: None,
-                    created_at: Utc::now(),
-                    metadata: serde_json::Value::Null,
-                })
+                .submit_process(submit_process_request(process_id, scope, None))
                 .await
         }
     });
@@ -386,23 +400,7 @@ async fn group_commit_surfaces_retry_exhaustion_to_every_caller() {
         let process_id = *process_id;
         async move {
             store
-                .submit_process(SubmitProcessRequest {
-                    process_id,
-                    process_kind: ProcessKind::Internal,
-                    scope,
-                    exclusive_within_scope: false,
-                    operation_id: None,
-                    owner_user_id: None,
-                    concurrency_class: None,
-                    parent_process_id: None,
-                    root_process_id: None,
-                    spawn_tree_descendant_cap: None,
-                    dependency: None,
-                    checkpoint_ref: None,
-                    input: None,
-                    created_at: Utc::now(),
-                    metadata: serde_json::Value::Null,
-                })
+                .submit_process(submit_process_request(process_id, scope, None))
                 .await
         }
     });
@@ -625,10 +623,10 @@ where
 
     let restarted = ProcessJournalStore::new(filesystem);
     let loaded = restarted
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: request_scope.clone(),
+        .get_process_snapshot(get_process_snapshot_request(
+            request_scope.clone(),
             process_id,
-        })
+        ))
         .await
         .expect("load edge after restart");
     assert_eq!(loaded.status, ProcessLifecycleStatus::Completed);
@@ -790,10 +788,10 @@ async fn checkpointless_failure_redrive_is_bounded_and_durable_on_libsql() {
             drop(store);
             store = ProcessJournalStore::new(Arc::clone(&filesystem));
             let reopened = store
-                .get_process_snapshot(GetProcessSnapshotRequest {
-                    scope: request_scope.clone(),
+                .get_process_snapshot(get_process_snapshot_request(
+                    request_scope.clone(),
                     process_id,
-                })
+                ))
                 .await
                 .expect("load reopened process");
             assert_eq!(reopened.status, ProcessLifecycleStatus::Queued);
@@ -971,10 +969,7 @@ async fn explicit_legacy_materialized_state_imports_before_row_native_commands()
         1
     );
     let imported = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: scope.clone(),
-            process_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope.clone(), process_id))
         .await
         .expect("read imported process");
     assert_eq!(imported.journal_cursor, cursor);
@@ -1004,23 +999,11 @@ async fn normal_process_request_runs_pre_start_migration_and_rejects_malformed_l
     let store = ProcessJournalStore::new(filesystem);
     let scope = scope();
     let error = store
-        .submit_process(SubmitProcessRequest {
-            process_id: ProcessId::new(),
-            process_kind: ProcessKind::Internal,
-            scope: scope.clone(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: Some(scope.user_id.clone()),
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+        .submit_process(submit_process_request(
+            ProcessId::new(),
+            scope.clone(),
+            Some(scope.user_id.clone()),
+        ))
         .await
         .expect_err("pre-start migration must reject malformed legacy state");
     assert!(matches!(
@@ -1397,10 +1380,10 @@ async fn deployed_turn_blob_and_run_state_import_before_first_process_request() 
     imported_scope.thread_id = Some(ThreadId::new("thread-process-test").expect("thread"));
     imported_scope.invocation_id = InvocationId::from_uuid(run_id.as_uuid());
     let turn = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: imported_scope.clone(),
-            process_id: turn_process_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(
+            imported_scope.clone(),
+            turn_process_id,
+        ))
         .await
         .expect("first process request imports deployed state");
     assert_eq!(turn.status, ProcessLifecycleStatus::Suspended);
@@ -1470,18 +1453,18 @@ async fn deployed_turn_blob_and_run_state_import_before_first_process_request() 
     );
 
     let capability = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: capability_scope.clone(),
-            process_id: ProcessId::from_uuid(capability_invocation_id.as_uuid()),
-        })
+        .get_process_snapshot(get_process_snapshot_request(
+            capability_scope.clone(),
+            ProcessId::from_uuid(capability_invocation_id.as_uuid()),
+        ))
         .await
         .expect("read imported capability invocation");
     assert_eq!(capability.status, ProcessLifecycleStatus::Suspended);
     let per_user_capability = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: capability_scope,
-            process_id: ProcessId::from_uuid(per_user_capability_invocation_id.as_uuid()),
-        })
+        .get_process_snapshot(get_process_snapshot_request(
+            capability_scope,
+            ProcessId::from_uuid(per_user_capability_invocation_id.as_uuid()),
+        ))
         .await
         .expect("read imported per-user capability invocation");
     assert_eq!(
@@ -1585,10 +1568,10 @@ async fn deployed_turn_row_layout_imports_materialized_run_rows() {
     imported_scope.thread_id = Some(ThreadId::new("thread-row-migration").expect("thread"));
     imported_scope.invocation_id = InvocationId::from_uuid(run_id.as_uuid());
     let imported = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: imported_scope,
-            process_id: ProcessId::from_uuid(run_id.as_uuid()),
-        })
+        .get_process_snapshot(get_process_snapshot_request(
+            imported_scope,
+            ProcessId::from_uuid(run_id.as_uuid()),
+        ))
         .await
         .expect("row-native deployed run imports");
     assert_eq!(imported.status, ProcessLifecycleStatus::Completed);
@@ -1624,13 +1607,7 @@ async fn explicit_row_native_migration_rebuilds_sparse_process_indexes() {
         )
         .await
         .expect("damage queue projection");
-    let request = ClaimProcessesRequest {
-        worker_id: ProcessWorkerId::from_trusted("migration-worker"),
-        scope_filter: None,
-        process_id_filter: None,
-        process_kind_filter: None,
-        max_processes: 1,
-    };
+    let request = claim_processes_request(ProcessWorkerId::from_trusted("migration-worker"), None);
     assert!(
         store
             .claim_next_processes(request.clone())
@@ -1700,10 +1677,10 @@ async fn interrupted_row_native_index_migration_retries_from_a_stable_boundary()
     );
     let last_process_id = last_process_id.expect("at least one process");
     let snapshot = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: resource_scope,
-            process_id: last_process_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(
+            resource_scope,
+            last_process_id,
+        ))
         .await
         .expect("last row beyond the first migration batch remains queryable");
     assert_eq!(snapshot.process_id, last_process_id);
@@ -1787,10 +1764,7 @@ async fn process_checkpoint_records_are_durable_scoped_and_idempotent() {
     );
     assert_eq!(
         reopened
-            .get_process_snapshot(GetProcessSnapshotRequest {
-                scope: scope.clone(),
-                process_id,
-            })
+            .get_process_snapshot(get_process_snapshot_request(scope.clone(), process_id))
             .await
             .expect("load checkpointed process")
             .checkpoint_ref,
@@ -1896,23 +1870,11 @@ async fn committed_process_mutation_is_not_reported_failed_when_wake_hint_fails(
     let process_id = ProcessId::new();
 
     let submitted = store
-        .submit_process(SubmitProcessRequest {
+        .submit_process(submit_process_request(
             process_id,
-            process_kind: ProcessKind::Internal,
-            scope: scope.clone(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: Some(scope.user_id.clone()),
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+            scope.clone(),
+            Some(scope.user_id.clone()),
+        ))
         .await
         .expect("durably committed submission must remain successful");
 
@@ -1926,23 +1888,11 @@ async fn observer_registration_replays_commits_durably_after_restart() {
     let scope = scope();
     let process_id = ProcessId::new();
     store
-        .submit_process(SubmitProcessRequest {
+        .submit_process(submit_process_request(
             process_id,
-            process_kind: ProcessKind::Internal,
-            scope: scope.clone(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: Some(scope.user_id.clone()),
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+            scope.clone(),
+            Some(scope.user_id.clone()),
+        ))
         .await
         .expect("submit before observer registration");
     let expected_occurred_at = store
@@ -2083,23 +2033,11 @@ async fn observer_callback_can_reenter_store_without_deadlock() {
                 .clone()
                 .ok_or_else(|| "observer store not wired".to_string())?;
             store
-                .submit_process(SubmitProcessRequest {
-                    process_id: ProcessId::new(),
-                    process_kind: ProcessKind::Internal,
-                    scope: self.scope.clone(),
-                    exclusive_within_scope: false,
-                    operation_id: None,
-                    owner_user_id: None,
-                    concurrency_class: None,
-                    parent_process_id: None,
-                    root_process_id: None,
-                    spawn_tree_descendant_cap: None,
-                    dependency: None,
-                    checkpoint_ref: None,
-                    input: None,
-                    created_at: Utc::now(),
-                    metadata: serde_json::Value::Null,
-                })
+                .submit_process(submit_process_request(
+                    ProcessId::new(),
+                    self.scope.clone(),
+                    None,
+                ))
                 .await
                 .map(|_| ())
                 .map_err(|error| error.to_string())
@@ -2138,23 +2076,11 @@ async fn observer_cursor_never_rewinds_from_a_stale_cache() {
     let scope = scope();
     let submit = async |store: &ProcessJournalStore<_>| {
         store
-            .submit_process(SubmitProcessRequest {
-                process_id: ProcessId::new(),
-                process_kind: ProcessKind::Internal,
-                scope: scope.clone(),
-                exclusive_within_scope: false,
-                operation_id: None,
-                owner_user_id: Some(scope.user_id.clone()),
-                concurrency_class: None,
-                parent_process_id: None,
-                root_process_id: None,
-                spawn_tree_descendant_cap: None,
-                dependency: None,
-                checkpoint_ref: None,
-                input: None,
-                created_at: Utc::now(),
-                metadata: serde_json::Value::Null,
-            })
+            .submit_process(submit_process_request(
+                ProcessId::new(),
+                scope.clone(),
+                Some(scope.user_id.clone()),
+            ))
             .await
             .expect("submit");
     };
@@ -2229,23 +2155,11 @@ async fn observer_replays_when_a_second_writer_leaves_a_cursor_gap() {
     let submit = async |store: &ProcessJournalStore<_>| {
         let process_id = ProcessId::new();
         store
-            .submit_process(SubmitProcessRequest {
+            .submit_process(submit_process_request(
                 process_id,
-                process_kind: ProcessKind::Internal,
-                scope: scope.clone(),
-                exclusive_within_scope: false,
-                operation_id: None,
-                owner_user_id: Some(scope.user_id.clone()),
-                concurrency_class: None,
-                parent_process_id: None,
-                root_process_id: None,
-                spawn_tree_descendant_cap: None,
-                dependency: None,
-                checkpoint_ref: None,
-                input: None,
-                created_at: Utc::now(),
-                metadata: serde_json::Value::Null,
-            })
+                scope.clone(),
+                Some(scope.user_id.clone()),
+            ))
             .await
             .expect("submit");
         process_id
@@ -2360,23 +2274,11 @@ async fn observer_failure_retries_until_durable_cursor_is_acknowledged() {
     let store = ProcessJournalStore::new(Arc::clone(&filesystem));
     let scope = scope();
     store
-        .submit_process(SubmitProcessRequest {
-            process_id: ProcessId::new(),
-            process_kind: ProcessKind::Internal,
-            scope: scope.clone(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: Some(scope.user_id.clone()),
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+        .submit_process(submit_process_request(
+            ProcessId::new(),
+            scope.clone(),
+            Some(scope.user_id.clone()),
+        ))
         .await
         .expect("submit before observer registration");
 
@@ -2415,23 +2317,7 @@ async fn permanent_observer_failure_exhausts_replay_without_acknowledging_cursor
     let filesystem = in_memory_backed_processes_filesystem();
     let store = ProcessJournalStore::new(Arc::clone(&filesystem));
     store
-        .submit_process(SubmitProcessRequest {
-            process_id: ProcessId::new(),
-            process_kind: ProcessKind::Internal,
-            scope: scope(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: None,
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+        .submit_process(submit_process_request(ProcessId::new(), scope(), None))
         .await
         .expect("submit before observer registration");
 
@@ -2637,13 +2523,10 @@ async fn group_commit_isolates_a_rejected_command_from_its_batch() {
     let leased_process_id = ProcessId::new();
     submit_internal_process(store.as_ref(), &scope, leased_process_id).await;
     let claim = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id: ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string()),
-            scope_filter: Some(scope.clone()),
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(
+            ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string()),
+            Some(scope.clone()),
+        ))
         .await
         .expect("claim process")
         .pop()
@@ -2814,22 +2697,8 @@ async fn process_claim_pages_past_a_quota_blocked_prefix() {
     let scope = scope();
     let blocked_owner = UserId::new("blocked-owner").expect("blocked owner");
     let eligible_owner = UserId::new("eligible-owner").expect("eligible owner");
-    let submit = |process_id, owner_user_id| SubmitProcessRequest {
-        process_id,
-        process_kind: ProcessKind::Internal,
-        scope: scope.clone(),
-        exclusive_within_scope: false,
-        operation_id: None,
-        owner_user_id: Some(owner_user_id),
-        concurrency_class: None,
-        parent_process_id: None,
-        root_process_id: None,
-        spawn_tree_descendant_cap: None,
-        dependency: None,
-        checkpoint_ref: None,
-        input: None,
-        created_at: Utc::now(),
-        metadata: serde_json::Value::Null,
+    let submit = |process_id, owner_user_id| {
+        submit_process_request(process_id, scope.clone(), Some(owner_user_id))
     };
 
     let running_id = ProcessId::new();
@@ -2861,13 +2730,10 @@ async fn process_claim_pages_past_a_quota_blocked_prefix() {
         .expect("submit eligible process after blocked prefix");
 
     let claimed = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id: ProcessWorkerId::from_trusted("paging-worker"),
-            scope_filter: None,
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(
+            ProcessWorkerId::from_trusted("paging-worker"),
+            None,
+        ))
         .await
         .expect("page beyond blocked candidates");
     assert_eq!(claimed.len(), 1);
@@ -3826,52 +3692,9 @@ impl StripLastPaginationKey {
 }
 
 #[async_trait]
-impl RootFilesystem for StripLastPaginationKey {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn list_dir_bounded(
-        &self,
-        path: &VirtualPath,
-        max_entries: usize,
-    ) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir_bounded(path, max_entries).await
-    }
-
-    async fn list_dir_page(
-        &self,
-        path: &VirtualPath,
-        after: Option<&str>,
-        max_entries: usize,
-    ) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir_page(path, after, max_entries).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
+impl ironclaw_filesystem::RootFilesystemDouble for StripLastPaginationKey {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
     async fn query_ordered(
@@ -3887,91 +3710,6 @@ impl RootFilesystem for StripLastPaginationKey {
             last.entry.indexed.remove(&self.strip_key);
         }
         Ok(batch)
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn read_file_bounded(
-        &self,
-        path: &VirtualPath,
-        max_bytes: usize,
-    ) -> Result<Option<Vec<u8>>, FilesystemError> {
-        self.inner.read_file_bounded(path, max_bytes).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn delete_if_version(
-        &self,
-        path: &VirtualPath,
-        expected_version: RecordVersion,
-    ) -> Result<(), FilesystemError> {
-        self.inner.delete_if_version(path, expected_version).await
-    }
-
-    async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
-        self.inner.begin(path).await
-    }
-
-    async fn create_subtree_atomic(
-        &self,
-        path: &VirtualPath,
-        entries: Vec<AtomicSubtreeEntry>,
-    ) -> Result<Vec<RecordVersion>, FilesystemError> {
-        self.inner.create_subtree_atomic(path, entries).await
-    }
-
-    async fn append(&self, path: &VirtualPath, payload: Vec<u8>) -> Result<SeqNo, FilesystemError> {
-        self.inner.append(path, payload).await
-    }
-
-    async fn append_batch(
-        &self,
-        path: &VirtualPath,
-        payloads: Vec<Vec<u8>>,
-    ) -> Result<Vec<SeqNo>, FilesystemError> {
-        self.inner.append_batch(path, payloads).await
-    }
-
-    async fn tail(
-        &self,
-        path: &VirtualPath,
-        from: SeqNo,
-    ) -> Result<Vec<EventRecord>, FilesystemError> {
-        self.inner.tail(path, from).await
-    }
-
-    async fn tail_bounded(
-        &self,
-        path: &VirtualPath,
-        from: SeqNo,
-        max_records: usize,
-    ) -> Result<Vec<EventRecord>, FilesystemError> {
-        self.inner.tail_bounded(path, from, max_records).await
-    }
-
-    async fn head_seq(
-        &self,
-        path: &VirtualPath,
-        from: SeqNo,
-    ) -> Result<Option<SeqNo>, FilesystemError> {
-        self.inner.head_seq(path, from).await
-    }
-
-    async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError> {
-        self.inner.reserve_sequence(path).await
     }
 }
 
@@ -4850,13 +4588,10 @@ async fn process_journal_store_owns_lifecycle_and_gate_projection() {
     assert_eq!(submitted.status, ProcessLifecycleStatus::Queued);
 
     let claimed = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id: worker_id.clone(),
-            scope_filter: Some(scope.clone()),
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(
+            worker_id.clone(),
+            Some(scope.clone()),
+        ))
         .await
         .expect("claim process");
     assert_eq!(claimed.len(), 1);
@@ -4887,10 +4622,7 @@ async fn process_journal_store_owns_lifecycle_and_gate_projection() {
     );
 
     let heartbeat_snapshot = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: scope.clone(),
-            process_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope.clone(), process_id))
         .await
         .expect("heartbeat-updated process snapshot");
     let claimed_lease = claim.state.lease.as_ref().expect("claimed lease");
@@ -5003,10 +4735,7 @@ async fn process_journal_store_owns_lifecycle_and_gate_projection() {
     );
 
     let snapshot = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: scope.clone(),
-            process_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope.clone(), process_id))
         .await
         .expect("process snapshot");
     assert_eq!(snapshot.status, ProcessLifecycleStatus::Suspended);
@@ -5045,33 +4774,15 @@ async fn process_journal_store_completes_claimed_process() {
     let process_id = ProcessId::new();
     let worker_id = ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string());
     store
-        .submit_process(SubmitProcessRequest {
+        .submit_process(submit_process_request(
             process_id,
-            process_kind: ProcessKind::Internal,
-            scope: scope.clone(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: Some(scope.user_id.clone()),
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+            scope.clone(),
+            Some(scope.user_id.clone()),
+        ))
         .await
         .expect("submit process");
     let mut claimed = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id,
-            scope_filter: Some(scope.clone()),
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(worker_id, Some(scope.clone())))
         .await
         .expect("claim process");
     let claim = claimed.pop().expect("claimed process");
@@ -5100,34 +4811,16 @@ async fn process_journal_store_relinquishes_claim_with_fresh_reclaim_lease() {
     let first_worker = ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string());
     let second_worker = ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string());
     store
-        .submit_process(SubmitProcessRequest {
+        .submit_process(submit_process_request(
             process_id,
-            process_kind: ProcessKind::Internal,
-            scope: scope.clone(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: Some(scope.user_id.clone()),
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+            scope.clone(),
+            Some(scope.user_id.clone()),
+        ))
         .await
         .expect("submit process");
 
     let mut first_claim = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id: first_worker,
-            scope_filter: Some(scope.clone()),
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(first_worker, Some(scope.clone())))
         .await
         .expect("claim process");
     let first_claim = first_claim.pop().expect("claimed process");
@@ -5143,13 +4836,7 @@ async fn process_journal_store_relinquishes_claim_with_fresh_reclaim_lease() {
     assert!(relinquished.lease.is_none());
 
     let mut second_claim = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id: second_worker.clone(),
-            scope_filter: Some(scope),
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(second_worker.clone(), Some(scope)))
         .await
         .expect("reclaim process");
     let second_claim = second_claim.pop().expect("reclaimed process");
@@ -5199,17 +4886,11 @@ async fn expired_leases_cancel_requested_work_and_requeue_safe_crashes() {
         .expect("recover expired leases");
     assert_eq!(recovered.recovered.len(), 2);
     let requeued = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: scope.clone(),
-            process_id: requeue_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope.clone(), requeue_id))
         .await
         .expect("requeued snapshot");
     let cancelled = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope,
-            process_id: cancel_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope, cancel_id))
         .await
         .expect("cancelled snapshot");
     assert_eq!(requeued.status, ProcessLifecycleStatus::Queued);
@@ -5351,10 +5032,7 @@ async fn expired_before_model_checkpoint_is_requeued_after_the_grace_window() {
     drop(store);
     store = ProcessJournalStore::new(Arc::clone(&filesystem)).with_lease_duration(LEASE_TTL);
     let reopened = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: scope.clone(),
-            process_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope.clone(), process_id))
         .await
         .expect("load reopened process");
     assert_eq!(
@@ -5382,10 +5060,7 @@ async fn expired_before_model_checkpoint_is_requeued_after_the_grace_window() {
         "a checkpointed process inside the grace window must not be recovered"
     );
     let still_running = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: scope.clone(),
-            process_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope.clone(), process_id))
         .await
         .expect("in-grace snapshot");
     assert_eq!(still_running.status, ProcessLifecycleStatus::Running);
@@ -5404,7 +5079,7 @@ async fn expired_before_model_checkpoint_is_requeued_after_the_grace_window() {
         .expect("sweep past the grace window");
     assert_eq!(recovered.recovered.len(), 1);
     let requeued = store
-        .get_process_snapshot(GetProcessSnapshotRequest { scope, process_id })
+        .get_process_snapshot(get_process_snapshot_request(scope, process_id))
         .await
         .expect("requeued snapshot");
     assert_eq!(requeued.status, ProcessLifecycleStatus::Queued);
@@ -5468,10 +5143,7 @@ async fn expired_checkpointed_and_reclaim_exhausted_work_fails_boundedly() {
         .await
         .expect("recover checkpointed process");
     let checkpointed = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope: scope.clone(),
-            process_id: checkpointed_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope.clone(), checkpointed_id))
         .await
         .expect("checkpointed snapshot");
     assert_eq!(checkpointed.status, ProcessLifecycleStatus::Failed);
@@ -5510,10 +5182,7 @@ async fn expired_checkpointed_and_reclaim_exhausted_work_fails_boundedly() {
             .expect("recover crash-recovery process");
     }
     let exhausted = store
-        .get_process_snapshot(GetProcessSnapshotRequest {
-            scope,
-            process_id: exhausted_id,
-        })
+        .get_process_snapshot(get_process_snapshot_request(scope, exhausted_id))
         .await
         .expect("exhausted snapshot");
     assert_eq!(exhausted.status, ProcessLifecycleStatus::Failed);
@@ -5529,33 +5198,18 @@ async fn process_journal_store_rejects_wrong_lease() {
     let scope = scope();
     let process_id = ProcessId::new();
     store
-        .submit_process(SubmitProcessRequest {
+        .submit_process(submit_process_request(
             process_id,
-            process_kind: ProcessKind::Internal,
-            scope: scope.clone(),
-            exclusive_within_scope: false,
-            operation_id: None,
-            owner_user_id: Some(scope.user_id.clone()),
-            concurrency_class: None,
-            parent_process_id: None,
-            root_process_id: None,
-            spawn_tree_descendant_cap: None,
-            dependency: None,
-            checkpoint_ref: None,
-            input: None,
-            created_at: Utc::now(),
-            metadata: serde_json::Value::Null,
-        })
+            scope.clone(),
+            Some(scope.user_id.clone()),
+        ))
         .await
         .expect("submit process");
     let mut claimed = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id: ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string()),
-            scope_filter: Some(scope),
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(
+            ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string()),
+            Some(scope),
+        ))
         .await
         .expect("claim process");
     let claim = claimed.pop().expect("claimed process");
@@ -5583,13 +5237,7 @@ async fn process_control_is_scoped_atomic_and_process_kind_neutral() {
     let submitted = submit_internal_process(&store, &scope, process_id).await;
     let worker_id = ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string());
     let mut claimed = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id,
-            scope_filter: Some(scope.clone()),
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(worker_id, Some(scope.clone())))
         .await
         .expect("claim process");
     let claim = claimed.pop().expect("claimed process");
@@ -5672,13 +5320,10 @@ async fn process_control_is_scoped_atomic_and_process_kind_neutral() {
     assert_eq!(replayed, resumed);
 
     let mut reclaimed = store
-        .claim_next_processes(ClaimProcessesRequest {
-            worker_id: ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string()),
-            scope_filter: Some(scope.clone()),
-            process_id_filter: None,
-            process_kind_filter: None,
-            max_processes: 1,
-        })
+        .claim_next_processes(claim_processes_request(
+            ProcessWorkerId::from_trusted(ProcessId::new().as_uuid().to_string()),
+            Some(scope.clone()),
+        ))
         .await
         .expect("reclaim process");
     let claim = reclaimed.pop().expect("reclaimed process");

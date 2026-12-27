@@ -8,16 +8,11 @@
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;
-use std::time::Duration;
 
-use async_trait::async_trait;
 use ironclaw_assistant::{AUTOMATIONS_VIEW, RebornListAutomationsResponse};
 use ironclaw_composition::{
     RebornCompositionProfile, RebornRuntimeIdentity, RebornRuntimeInput,
     RebornRuntimeProcessBinding, build_reborn_runtime,
-};
-use ironclaw_host_api::process::{
-    CommandExecutionOutput, CommandExecutionRequest, RuntimeProcessError, SandboxCommandTransport,
 };
 use ironclaw_host_api::{
     ids::{AgentId, TenantId, UserId},
@@ -32,27 +27,9 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use ironclaw_product_contracts::views::RebornViewPage;
 
 use crate::first_party_support;
+use crate::support::shared::RecordingSandboxTransport;
 
 // ─── minimal sandbox transport stub ──────────────────────────────────────────
-
-#[derive(Debug)]
-struct RecordingSandboxTransport;
-
-#[async_trait]
-impl SandboxCommandTransport for RecordingSandboxTransport {
-    async fn run_command(
-        &self,
-        _request: CommandExecutionRequest,
-    ) -> Result<CommandExecutionOutput, RuntimeProcessError> {
-        Ok(CommandExecutionOutput {
-            output: String::new(),
-            saved_output: None,
-            exit_code: 0,
-            sandboxed: true,
-            duration: Duration::ZERO,
-        })
-    }
-}
 
 // ─── test ─────────────────────────────────────────────────────────────────────
 

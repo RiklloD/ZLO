@@ -2,7 +2,6 @@
 mod support;
 
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
-use support::legacy_capability_fixture_to_v2;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -10,7 +9,7 @@ use async_trait::async_trait;
 use ironclaw_approvals::LeaseApproval;
 use ironclaw_approvals::{ApprovalRequestStore, ApprovalRequestStorePort};
 use ironclaw_authorization::{
-    CapabilityLeaseStatus, CapabilityLeaseStore, CapabilityLeaseStorePort, GrantAuthorizer,
+    CapabilityLeaseStatus, CapabilityLeaseStore, CapabilityLeaseStorePort,
     TrustAwareCapabilityDispatchAuthorizer,
 };
 use ironclaw_event_log::{
@@ -19,20 +18,16 @@ use ironclaw_event_log::{
 use ironclaw_event_store::{
     RebornEventStoreConfig, RebornEventStores, RebornProfile, build_reborn_event_stores,
 };
-use ironclaw_extension_registry::{
-    ExtensionManifest, ExtensionPackage, ExtensionRegistry, ManifestSource,
-};
+use ironclaw_extension_registry::{ExtensionPackage, ExtensionRegistry};
 use ironclaw_filesystem::LibSqlRootFilesystem;
 use ironclaw_filesystem::{DiskFilesystem, RootFilesystem, ScopedFilesystem};
 use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_api::{
-    action::{Action, NetworkPolicy},
-    approval::ApprovalRequest,
+    action::NetworkPolicy,
     capability::{
         CapabilityDescriptor, CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints,
     },
     decision::{Decision, Obligation, Obligations},
-    host_port::HostPortCatalog,
     ids::{
         AgentId, ApprovalRequestId, CapabilityGrantId, CapabilityId, CorrelationId, ExtensionId,
         InvocationId, MissionId, PackageId, ProcessId, ProjectId, RunId, TenantId, ThreadId,
@@ -53,14 +48,12 @@ use ironclaw_processes::{
     ProcessRuntimePort, ProcessServices, ProcessStart, ProcessStatus, capability_process_record,
 };
 use ironclaw_resources::InMemoryResourceGovernor;
-use ironclaw_sandbox::{
-    ScriptBackend, ScriptBackendOutput, ScriptBackendRequest, ScriptExecutionSlot, ScriptRuntime,
-    ScriptRuntimeConfig,
-};
+use ironclaw_sandbox::{ScriptRuntime, ScriptRuntimeConfig};
 use ironclaw_trust::{
     AdminConfig, AdminEntry, HostTrustAssignment, HostTrustPolicy, TrustDecision,
 };
 use serde_json::{Value, json};
+use support::shared::{ApprovalThenGrantAuthorizer, EchoScriptBackend, parse_manifest};
 
 /// This test proves the CAS-migrated
 /// run-state/approval records survive a *real* durable backend reopen by
@@ -659,40 +652,6 @@ fn assert_failed_outcome(outcome: RuntimeCapabilityOutcome, expected: FailureKin
     }
 }
 
-struct ApprovalThenGrantAuthorizer;
-
-#[async_trait]
-impl TrustAwareCapabilityDispatchAuthorizer for ApprovalThenGrantAuthorizer {
-    async fn authorize_dispatch_with_trust(
-        &self,
-        context: &ExecutionContext,
-        descriptor: &CapabilityDescriptor,
-        estimate: &ResourceEstimate,
-        trust_decision: &TrustDecision,
-    ) -> Decision {
-        if context.grants.grants.is_empty() {
-            Decision::RequireApproval {
-                request: ApprovalRequest {
-                    id: ApprovalRequestId::new(),
-                    correlation_id: context.correlation_id,
-                    requested_by: Principal::Extension(context.extension_id.clone()),
-                    action: Box::new(Action::Dispatch {
-                        capability: descriptor.id.clone(),
-                        estimated_resources: estimate.clone(),
-                    }),
-                    invocation_fingerprint: None,
-                    reason: "approval required".to_string(),
-                    reusable_scope: None,
-                },
-            }
-        } else {
-            GrantAuthorizer::new()
-                .authorize_dispatch_with_trust(context, descriptor, estimate, trust_decision)
-                .await
-        }
-    }
-}
-
 struct AuditAuthorizer;
 
 #[async_trait]
@@ -725,19 +684,6 @@ impl ProcessExecutor for SuccessProcessExecutor {
     }
 }
 
-struct EchoScriptBackend;
-
-impl ScriptBackend for EchoScriptBackend {
-    fn execute(
-        &self,
-        request: ScriptBackendRequest,
-        _slot: ScriptExecutionSlot,
-    ) -> Result<ScriptBackendOutput, String> {
-        let value = serde_json::from_str(&request.stdin_json).map_err(|error| error.to_string())?;
-        Ok(ScriptBackendOutput::json(value))
-    }
-}
-
 fn registry_with_manifest(manifest: &str) -> ExtensionRegistry {
     let manifest = parse_manifest(manifest);
     let root = VirtualPath::new(format!("/system/extensions/{}", manifest.id.as_str())).unwrap();
@@ -747,17 +693,6 @@ fn registry_with_manifest(manifest: &str) -> ExtensionRegistry {
     let mut registry = ExtensionRegistry::new();
     registry.insert(package).unwrap();
     registry
-}
-
-fn parse_manifest(manifest: &str) -> ExtensionManifest {
-    let manifest = legacy_capability_fixture_to_v2(manifest);
-    ExtensionManifest::parse(
-        &manifest,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap()
 }
 
 fn execution_context_without_grants_for_scope(scope: ResourceScope) -> ExecutionContext {
@@ -911,14 +846,3 @@ effects = ["dispatch_capability"]
 default_permission = "allow"
 parameters_schema = { type = "object" }
 "#;
-
-fn capability_provider_contracts() -> ironclaw_extension_registry::HostApiContractRegistry {
-    let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
-    contracts
-        .register(std::sync::Arc::new(
-            ironclaw_extension_registry::CapabilityProviderHostApiContract::new()
-                .expect("capability provider contract"),
-        ))
-        .expect("register capability provider contract");
-    contracts
-}

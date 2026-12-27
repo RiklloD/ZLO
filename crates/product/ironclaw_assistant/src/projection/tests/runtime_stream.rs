@@ -48,15 +48,14 @@ async fn product_event_stream_drains_run_status_projection_from_event_stream_man
         event_log,
         ReplyTargetBindingRef::new("webui-events-reply").unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        actor,
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(events.len(), 1);
     let ProductOutboundPayload::ProjectionSnapshot { state } = events[0].payload() else {
@@ -202,15 +201,14 @@ async fn product_event_stream_advances_runtime_cursor_for_empty_visible_snapshot
         event_log,
         ReplyTargetBindingRef::new("webui-empty-snapshot-reply").unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, target_thread_id),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        actor,
+        TurnScope::new(tenant_id, Some(agent_id), None, target_thread_id),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(events.len(), 1);
     assert!(matches!(
@@ -433,13 +431,7 @@ async fn terminal_turn_events_wait_for_next_live_text_projection() {
         .unwrap();
     });
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
     publish_live_text.await.unwrap();
@@ -573,13 +565,7 @@ async fn items_of_completed_turn(answer: &str) -> Vec<ProductProjectionItem> {
         }),
     );
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -616,15 +602,14 @@ async fn product_event_stream_drains_capability_activity_from_projection() {
         event_log,
         ReplyTargetBindingRef::new("webui-activity-reply").unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id.clone()),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        actor,
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id.clone()),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(events.iter().any(|event| {
         matches!(
@@ -668,15 +653,14 @@ async fn product_event_stream_projects_runtime_activity_failure_summary() {
         event_log,
         ReplyTargetBindingRef::new("webui-activity-summary-reply").unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id.clone()),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        TurnActor::new(user_id),
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id.clone()),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(events.iter().any(|event| {
         matches!(
@@ -744,15 +728,14 @@ async fn product_event_stream_enriches_activity_with_display_preview_from_store(
         ReplyTargetBindingRef::new("webui-preview-reply").unwrap(),
     )
     .with_display_previews(Arc::clone(&display_previews));
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id.clone()),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        TurnActor::new(user_id),
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id.clone()),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(
         events.iter().any(|event| {
@@ -862,13 +845,7 @@ async fn product_event_stream_replays_capability_started_before_folded_completio
         event_log_dyn,
         ReplyTargetBindingRef::new("webui-activity-replay-reply").unwrap(),
     );
-    let initial = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
+    let initial = drain(&services, actor.clone(), scope.clone(), None)
         .await
         .unwrap();
 
@@ -902,15 +879,14 @@ async fn product_event_stream_replays_capability_started_before_folded_completio
         .await
         .unwrap();
 
-    let replayed = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(initial[0].projection_cursor().clone()),
-        })
-        .await
-        .unwrap();
+    let replayed = drain(
+        &services,
+        actor,
+        scope,
+        Some(initial[0].projection_cursor().clone()),
+    )
+    .await
+    .unwrap();
 
     let statuses = replayed
         .iter()
@@ -958,15 +934,14 @@ async fn product_event_stream_preserves_sanitized_capability_activity_error_kind
         event_log,
         ReplyTargetBindingRef::new("webui-activity-redacted-reply").unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        actor,
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(events.iter().any(|event| {
         matches!(
@@ -1008,15 +983,14 @@ async fn assert_runtime_failure_summary(
         event_log,
         ReplyTargetBindingRef::new(format!("webui-{test_id}-reply")).unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: None,
-        })
-        .await
-        .expect("event stream drain must succeed");
+    let events = drain(
+        &services,
+        actor,
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        None,
+    )
+    .await
+    .expect("event stream drain must succeed");
 
     assert_eq!(
         run_status_failure_summary(&events, invocation_id).as_deref(),
@@ -1143,15 +1117,14 @@ async fn live_projection_is_keyed_to_run_actor_not_publisher_owner() {
     .unwrap();
 
     // The SSO user (the run actor) receives their own live progress.
-    let sso_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(sso_user.clone()),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let sso_events = drain(
+        &services,
+        TurnActor::new(sso_user.clone()),
+        scope.clone(),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(
         sso_events.iter().any(|event| matches!(
             event.payload(),
@@ -1165,15 +1138,14 @@ async fn live_projection_is_keyed_to_run_actor_not_publisher_owner() {
     );
 
     // The runtime owner (the old, wrong target) must NOT see it.
-    let owner_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(runtime_owner.clone()),
-            scope,
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let owner_events = drain(
+        &services,
+        TurnActor::new(runtime_owner.clone()),
+        scope,
+        None,
+    )
+    .await
+    .unwrap();
     assert!(
         !owner_events.iter().any(|event| matches!(
             event.payload(),
@@ -1227,13 +1199,7 @@ async fn product_event_stream_drains_skill_activation_projection_from_observer()
         feedback: vec!["code-review: force-activated via explicit mention".to_string()],
     });
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -1307,13 +1273,7 @@ async fn product_event_stream_bounds_skill_activation_projection_from_observer()
         feedback,
     });
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -1380,13 +1340,7 @@ async fn product_event_stream_drains_work_summary_projection_from_driver_note() 
     .await
     .unwrap();
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -1449,13 +1403,7 @@ async fn product_event_stream_live_cursor_does_not_poison_runtime_failure_resume
     .await
     .unwrap();
 
-    let live_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
+    let live_events = drain(&services, actor.clone(), scope.clone(), None)
         .await
         .unwrap();
     assert!(live_events.iter().any(|event| {
@@ -1494,15 +1442,14 @@ async fn product_event_stream_live_cursor_does_not_poison_runtime_failure_resume
         .await
         .unwrap();
 
-    let resumed_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(live_events.last().unwrap().projection_cursor().clone()),
-        })
-        .await
-        .unwrap();
+    let resumed_events = drain(
+        &services,
+        actor,
+        scope,
+        Some(live_events.last().unwrap().projection_cursor().clone()),
+    )
+    .await
+    .unwrap();
 
     assert!(
         contains_run_status(&resumed_events, invocation_id, "failed"),
@@ -1603,15 +1550,14 @@ async fn product_event_stream_delivers_prior_completed_activity_before_pending_a
     )
     .with_display_previews(display_previews);
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        TurnActor::new(user_id),
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        None,
+    )
+    .await
+    .unwrap();
 
     let activities = events
         .iter()
@@ -1702,13 +1648,7 @@ async fn product_event_stream_maps_subscription_terminated_work_summary_to_conte
     .await
     .unwrap();
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -1767,13 +1707,7 @@ async fn product_event_stream_skips_empty_work_summary_body() {
     .await
     .unwrap();
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -1812,13 +1746,7 @@ async fn product_event_stream_resumes_inside_multi_payload_runtime_projection_it
         event_log,
         ReplyTargetBindingRef::new("webui-activity-resume-reply").unwrap(),
     );
-    let initial_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
+    let initial_events = drain(&services, actor.clone(), scope.clone(), None)
         .await
         .unwrap();
 
@@ -1837,15 +1765,14 @@ async fn product_event_stream_resumes_inside_multi_payload_runtime_projection_it
     assert!(partial_cursor.runtime_item.is_some());
     assert_eq!(partial_cursor.runtime_payloads_delivered, 1);
 
-    let resumed_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(initial_events[0].projection_cursor().clone()),
-        })
-        .await
-        .unwrap();
+    let resumed_events = drain(
+        &services,
+        actor,
+        scope,
+        Some(initial_events[0].projection_cursor().clone()),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(resumed_events.len(), 1);
     assert!(matches!(
@@ -1892,13 +1819,7 @@ async fn product_event_stream_accepts_legacy_partial_origin_cursor() {
         ReplyTargetBindingRef::new("webui-activity-legacy-reply").unwrap(),
     );
 
-    let resumed_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(legacy_cursor),
-        })
+    let resumed_events = drain(&services, actor, scope, Some(legacy_cursor))
         .await
         .unwrap();
 
@@ -2028,13 +1949,7 @@ async fn product_event_stream_bounds_large_activity_history_before_dto_construct
         event_log,
         ReplyTargetBindingRef::new("webui-activity-overflow-reply").unwrap(),
     );
-    let initial_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
+    let initial_events = drain(&services, actor.clone(), scope.clone(), None)
         .await
         .unwrap();
 
@@ -2055,21 +1970,20 @@ async fn product_event_stream_bounds_large_activity_history_before_dto_construct
         ProductOutboundPayload::ProjectionSnapshot { .. }
     ));
 
-    let resumed_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(
-                initial_events
-                    .last()
-                    .expect("initial event")
-                    .projection_cursor()
-                    .clone(),
-            ),
-        })
-        .await
-        .unwrap();
+    let resumed_events = drain(
+        &services,
+        actor,
+        scope,
+        Some(
+            initial_events
+                .last()
+                .expect("initial event")
+                .projection_cursor()
+                .clone(),
+        ),
+    )
+    .await
+    .unwrap();
 
     assert!(resumed_events.is_empty());
     let emitted_activity_count = initial_events
@@ -2113,15 +2027,14 @@ async fn product_event_stream_mints_resumable_cursors_for_long_valid_scope_ids()
         event_log,
         ReplyTargetBindingRef::new("webui-activity-long-scope-reply").unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        TurnActor::new(user_id),
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(events.len(), PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS);
     assert!(
@@ -2167,13 +2080,7 @@ async fn product_event_stream_rebases_stale_partial_activity_cursor() {
         event_log_dyn,
         ReplyTargetBindingRef::new("webui-activity-stale-reply").unwrap(),
     );
-    let initial_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
+    let initial_events = drain(&services, actor.clone(), scope.clone(), None)
         .await
         .unwrap();
     assert_eq!(initial_events.len(), 2);
@@ -2193,13 +2100,7 @@ async fn product_event_stream_rebases_stale_partial_activity_cursor() {
         .await
         .unwrap();
 
-    let resumed_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(stale_cursor),
-        })
+    let resumed_events = drain(&services, actor, scope, Some(stale_cursor))
         .await
         .unwrap();
 
@@ -2285,15 +2186,14 @@ async fn product_event_stream_drains_completed_and_failed_capability_activity_me
         event_log,
         ReplyTargetBindingRef::new("webui-activity-terminal-reply").unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        actor,
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(events.iter().any(|event| {
         matches!(
@@ -2516,15 +2416,14 @@ async fn product_event_stream_baseline_leaves_out_what_the_timeline_tells() {
         event_log as Arc<dyn DurableEventLog>,
         ReplyTargetBindingRef::new("webui-baseline-reply").unwrap(),
     );
-    let opened = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let opened = drain(
+        &services,
+        TurnActor::new(user_id),
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        None,
+    )
+    .await
+    .unwrap();
 
     let ProductOutboundPayload::ProjectionSnapshot { state } = opened[0].payload() else {
         panic!("the state comes first: {opened:?}");

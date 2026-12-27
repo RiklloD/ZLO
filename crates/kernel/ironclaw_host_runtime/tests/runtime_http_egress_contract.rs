@@ -1,5 +1,6 @@
 // arch-exempt: large_file, mechanical DiskFilesystem->DiskFilesystem Bucket-2 rename (arch-simplification §4.4), no logic change, plan #6168
 #![deny(clippy::let_underscore_must_use)]
+use crate::support::shared::{caller_supplied_policy, sample_policy};
 use ironclaw_capabilities::{
     CapabilityObligationHandler, CapabilityObligationPhase, CapabilityObligationRequest,
 };
@@ -56,6 +57,72 @@ use std::{
 };
 use tempfile::tempdir;
 
+fn network_usage(request_bytes: u64, response_bytes: u64) -> NetworkUsage {
+    NetworkUsage {
+        request_bytes,
+        response_bytes,
+        resolved_ip: None,
+    }
+}
+
+fn network_http_response(body: Vec<u8>, usage: NetworkUsage) -> NetworkHttpResponse {
+    NetworkHttpResponse {
+        body,
+        usage,
+        status: 200,
+        headers: vec![],
+    }
+}
+
+fn runtime_credential_injection(
+    handle: SecretHandle,
+    source: RuntimeCredentialSource,
+    target: RuntimeCredentialTarget,
+) -> RuntimeCredentialInjection {
+    RuntimeCredentialInjection {
+        handle,
+        source,
+        target,
+        required: true,
+    }
+}
+
+fn runtime_http_egress_request(
+    scope: ResourceScope,
+    headers: Vec<(String, String)>,
+    credential_injections: Vec<RuntimeCredentialInjection>,
+) -> RuntimeHttpEgressRequest {
+    RuntimeHttpEgressRequest {
+        scope,
+        headers,
+        credential_injections,
+        runtime: RuntimeKind::Script,
+        capability_id: sample_capability_id(),
+        method: NetworkMethod::Post,
+        url: "https://api.example.test/v1/run".to_string(),
+        body: b"hello".to_vec(),
+        network_policy: sample_policy(),
+        response_body_limit: Some(4096),
+        save_body_to: None,
+        timeout_ms: None,
+    }
+}
+
+fn mcp_client_request(capability_id: CapabilityId, scope: ResourceScope) -> McpClientRequest {
+    McpClientRequest {
+        capability_id,
+        scope,
+        provider: ExtensionId::new("mcp").unwrap(),
+        tool_name: None,
+        transport: "http".to_string(),
+        command: None,
+        args: vec![],
+        url: Some("https://api.example.test/v1/run".to_string()),
+        input: json!({"query": "ironclaw"}),
+        max_output_bytes: 4096,
+    }
+}
+
 #[test]
 fn tool_call_http_egress_returns_sanitized_partial_response_for_model_visible_output() {
     let network = RecordingNetwork::err(NetworkHttpError::ResponseBodyLimit {
@@ -72,11 +139,7 @@ fn tool_call_http_egress_returns_sanitized_partial_response_for_model_visible_ou
                 ("x-safe".to_string(), "visible".to_string()),
             ],
             body: b"abcd".to_vec(),
-            usage: NetworkUsage {
-                request_bytes: 0,
-                response_bytes: 5,
-                resolved_ip: None,
-            },
+            usage: network_usage(0, 5),
         }),
     });
     let scope = sample_scope();
@@ -119,16 +182,7 @@ fn runtime_http_egress_keeps_partial_response_limit_strict() {
         limit: 4,
         request_bytes: 0,
         response_bytes: 5,
-        partial_response: Some(NetworkHttpResponse {
-            status: 200,
-            headers: vec![],
-            body: b"abcd".to_vec(),
-            usage: NetworkUsage {
-                request_bytes: 0,
-                response_bytes: 5,
-                resolved_ip: None,
-            },
-        }),
+        partial_response: Some(network_http_response(b"abcd".to_vec(), network_usage(0, 5))),
     });
     let scope = sample_scope();
     let capability_id = CapabilityId::new("builtin.http").unwrap();
@@ -206,16 +260,10 @@ async fn host_http_egress_composes_and_redacts_rfc7617_basic_credentials() {
     let authorization = format!("Basic {encoded}");
     let percent_encoded_authorization = "Basic%20d2F6dWgtd3VpOnMzY3IzdA%3D%3D";
     let reflected_credentials = format!("{authorization} {percent_encoded_authorization}");
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: reflected_credentials.as_bytes().to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: reflected_credentials.len() as u64,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        reflected_credentials.as_bytes().to_vec(),
+        network_usage(5, reflected_credentials.len() as u64),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -226,29 +274,19 @@ async fn host_http_egress_composes_and_redacts_rfc7617_basic_credentials() {
     let service = services.host_http_egress(network);
 
     let response = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: scope.clone(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: handle.clone(),
-                source: RuntimeCredentialSource::StagedObligation {
+        .execute(runtime_http_egress_request(
+            scope.clone(),
+            vec![],
+            vec![runtime_credential_injection(
+                handle.clone(),
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Basic {
+                RuntimeCredentialTarget::Basic {
                     username: "wazuh-wui".to_string(),
                 },
-                required: true,
-            }],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+            )],
+        ))
         .await
         .expect("basic credential should be injected through host egress");
 
@@ -275,16 +313,7 @@ async fn host_http_egress_rejects_invalid_basic_username_and_secret() {
         ("user\nname", "valid-secret"),
         ("api-user", "bad\nsecret"),
     ] {
-        let network = RecordingNetwork::ok(NetworkHttpResponse {
-            status: 200,
-            headers: vec![],
-            body: Vec::new(),
-            usage: NetworkUsage {
-                request_bytes: 0,
-                response_bytes: 0,
-                resolved_ip: None,
-            },
-        });
+        let network = RecordingNetwork::ok(network_http_response(Vec::new(), network_usage(0, 0)));
         let network_recorder = network.requests.clone();
         let scope = sample_scope();
         let capability_id = sample_capability_id();
@@ -304,14 +333,13 @@ async fn host_http_egress_rejects_invalid_basic_username_and_secret() {
                 headers: vec![],
                 body: Vec::new(),
                 network_policy: sample_policy(),
-                credential_injections: vec![RuntimeCredentialInjection {
+                credential_injections: vec![runtime_credential_injection(
                     handle,
-                    source: RuntimeCredentialSource::StagedObligation { capability_id },
-                    target: RuntimeCredentialTarget::Basic {
+                    RuntimeCredentialSource::StagedObligation { capability_id },
+                    RuntimeCredentialTarget::Basic {
                         username: username.to_string(),
                     },
-                    required: true,
-                }],
+                )],
                 response_body_limit: Some(4096),
                 save_body_to: None,
                 timeout_ms: None,
@@ -335,16 +363,7 @@ async fn host_http_egress_rejects_duplicate_authorization_credential_injections(
     // run under a different identity than the credential the caller approved.
     // The request policy gate only sees caller-supplied headers, so this
     // collision is enforceable only at the injection boundary.
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: Vec::new(),
-        usage: NetworkUsage {
-            request_bytes: 0,
-            response_bytes: 0,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(Vec::new(), network_usage(0, 0)));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -367,27 +386,25 @@ async fn host_http_egress_rejects_duplicate_authorization_credential_injections(
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
             credential_injections: vec![
-                RuntimeCredentialInjection {
+                runtime_credential_injection(
                     handle,
-                    source: RuntimeCredentialSource::StagedObligation {
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::Header {
+                    RuntimeCredentialTarget::Header {
                         name: "authorization".to_string(),
                         prefix: Some("Bearer ".to_string()),
                     },
-                    required: true,
-                },
-                RuntimeCredentialInjection {
-                    handle: basic_handle,
-                    source: RuntimeCredentialSource::StagedObligation {
+                ),
+                runtime_credential_injection(
+                    basic_handle,
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::Basic {
+                    RuntimeCredentialTarget::Basic {
                         username: "api-user".to_string(),
                     },
-                    required: true,
-                },
+                ),
             ],
             response_body_limit: Some(4096),
             save_body_to: None,
@@ -410,16 +427,7 @@ async fn host_http_egress_rejects_caller_supplied_authorization_header_with_basi
     // sensitive runtime-supplied headers) — never two colliding fields on the
     // wire.
     for existing_name in ["Authorization", "authorization", "AUTHORIZATION"] {
-        let network = RecordingNetwork::ok(NetworkHttpResponse {
-            status: 200,
-            headers: vec![],
-            body: Vec::new(),
-            usage: NetworkUsage {
-                request_bytes: 0,
-                response_bytes: 0,
-                resolved_ip: None,
-            },
-        });
+        let network = RecordingNetwork::ok(network_http_response(Vec::new(), network_usage(0, 0)));
         let network_recorder = network.requests.clone();
         let scope = sample_scope();
         let capability_id = sample_capability_id();
@@ -439,14 +447,13 @@ async fn host_http_egress_rejects_caller_supplied_authorization_header_with_basi
                 headers: vec![(existing_name.to_string(), "Bearer caller-token".to_string())],
                 body: b"hello".to_vec(),
                 network_policy: sample_policy(),
-                credential_injections: vec![RuntimeCredentialInjection {
+                credential_injections: vec![runtime_credential_injection(
                     handle,
-                    source: RuntimeCredentialSource::StagedObligation { capability_id },
-                    target: RuntimeCredentialTarget::Basic {
+                    RuntimeCredentialSource::StagedObligation { capability_id },
+                    RuntimeCredentialTarget::Basic {
                         username: "api-user".to_string(),
                     },
-                    required: true,
-                }],
+                )],
                 response_body_limit: Some(4096),
                 save_body_to: None,
                 timeout_ms: None,
@@ -467,16 +474,10 @@ async fn host_http_egress_rejects_caller_supplied_authorization_header_with_basi
 
 #[tokio::test]
 async fn host_http_egress_consumes_staged_obligation_secret_once() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -492,30 +493,20 @@ async fn host_http_egress_consumes_staged_obligation_secret_once() {
     );
     let service = services.host_http_egress(network);
 
-    let request = RuntimeHttpEgressRequest {
-        runtime: RuntimeKind::Script,
-        scope: scope.clone(),
-        capability_id: sample_capability_id(),
-        method: NetworkMethod::Post,
-        url: "https://api.example.test/v1/run".to_string(),
-        headers: vec![],
-        body: b"hello".to_vec(),
-        network_policy: sample_policy(),
-        credential_injections: vec![RuntimeCredentialInjection {
-            handle: handle.clone(),
-            source: RuntimeCredentialSource::StagedObligation {
+    let request = runtime_http_egress_request(
+        scope.clone(),
+        vec![],
+        vec![runtime_credential_injection(
+            handle.clone(),
+            RuntimeCredentialSource::StagedObligation {
                 capability_id: capability_id.clone(),
             },
-            target: RuntimeCredentialTarget::Header {
+            RuntimeCredentialTarget::Header {
                 name: "authorization".to_string(),
                 prefix: Some("Bearer ".to_string()),
             },
-            required: true,
-        }],
-        response_body_limit: Some(4096),
-        save_body_to: None,
-        timeout_ms: None,
-    };
+        )],
+    );
 
     service
         .execute(request.clone())
@@ -550,16 +541,10 @@ async fn host_http_egress_consumes_staged_obligation_secret_once() {
 
 #[test]
 fn host_http_egress_records_injected_credentials_in_zeroizing_network_request() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -584,15 +569,14 @@ fn host_http_egress_records_injected_credentials_in_zeroizing_network_request() 
         headers: vec![],
         body: b"hello".to_vec(),
         network_policy: sample_policy(),
-        credential_injections: vec![RuntimeCredentialInjection {
+        credential_injections: vec![runtime_credential_injection(
             handle,
-            source: RuntimeCredentialSource::StagedObligation { capability_id },
-            target: RuntimeCredentialTarget::Header {
+            RuntimeCredentialSource::StagedObligation { capability_id },
+            RuntimeCredentialTarget::Header {
                 name: "authorization".to_string(),
                 prefix: Some("Bearer ".to_string()),
             },
-            required: true,
-        }],
+        )],
         response_body_limit: Some(4096),
         save_body_to: None,
         timeout_ms: None,
@@ -618,16 +602,10 @@ fn require_zeroize_on_drop<T: ?Sized + zeroize::ZeroizeOnDrop>(_: &T) {}
 
 #[tokio::test]
 async fn host_http_egress_consumes_secret_staged_by_builtin_obligation_handler() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let secret_store = Arc::new(SecretStore::ephemeral());
     let services = BuiltinObligationServices::new(
@@ -670,30 +648,20 @@ async fn host_http_egress_consumes_secret_staged_by_builtin_obligation_handler()
         .expect("obligation handler should stage secret material");
 
     service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: context.resource_scope.clone(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+        .execute(runtime_http_egress_request(
+            context.resource_scope.clone(),
+            vec![],
+            vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+            )],
+        ))
         .await
         .expect("host egress should consume material staged by the obligation handler");
 
@@ -713,16 +681,10 @@ async fn host_http_egress_consumes_secret_staged_by_builtin_obligation_handler()
 
 #[tokio::test]
 async fn host_http_egress_reuses_staged_secret_for_multiple_targets_in_one_request() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -749,37 +711,34 @@ async fn host_http_egress_reuses_staged_secret_for_multiple_targets_in_one_reque
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
             credential_injections: vec![
-                RuntimeCredentialInjection {
-                    handle: handle.clone(),
-                    source: RuntimeCredentialSource::StagedObligation {
+                runtime_credential_injection(
+                    handle.clone(),
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::Header {
+                    RuntimeCredentialTarget::Header {
                         name: "authorization".to_string(),
                         prefix: Some("Bearer ".to_string()),
                     },
-                    required: true,
-                },
-                RuntimeCredentialInjection {
-                    handle: handle.clone(),
-                    source: RuntimeCredentialSource::StagedObligation {
+                ),
+                runtime_credential_injection(
+                    handle.clone(),
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::QueryParam {
+                    RuntimeCredentialTarget::QueryParam {
                         name: "token".to_string(),
                     },
-                    required: true,
-                },
-                RuntimeCredentialInjection {
-                    handle: handle.clone(),
-                    source: RuntimeCredentialSource::StagedObligation {
+                ),
+                runtime_credential_injection(
+                    handle.clone(),
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::PathPlaceholder {
+                    RuntimeCredentialTarget::PathPlaceholder {
                         placeholder: "__credential__".to_string(),
                     },
-                    required: true,
-                },
+                ),
             ],
             response_body_limit: Some(4096),
             save_body_to: None,
@@ -809,16 +768,10 @@ async fn host_http_egress_reuses_staged_secret_for_multiple_targets_in_one_reque
 
 #[tokio::test]
 async fn host_http_egress_restores_staged_secret_when_later_injection_target_fails() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -845,27 +798,25 @@ async fn host_http_egress_restores_staged_secret_when_later_injection_target_fai
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
             credential_injections: vec![
-                RuntimeCredentialInjection {
-                    handle: handle.clone(),
-                    source: RuntimeCredentialSource::StagedObligation {
+                runtime_credential_injection(
+                    handle.clone(),
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::Header {
+                    RuntimeCredentialTarget::Header {
                         name: "authorization".to_string(),
                         prefix: Some("Bearer ".to_string()),
                     },
-                    required: true,
-                },
-                RuntimeCredentialInjection {
-                    handle: handle.clone(),
-                    source: RuntimeCredentialSource::StagedObligation {
+                ),
+                runtime_credential_injection(
+                    handle.clone(),
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::PathPlaceholder {
+                    RuntimeCredentialTarget::PathPlaceholder {
                         placeholder: "__missing__".to_string(),
                     },
-                    required: true,
-                },
+                ),
             ],
             response_body_limit: Some(4096),
             save_body_to: None,
@@ -892,17 +843,16 @@ async fn host_http_egress_restores_staged_secret_when_later_injection_target_fai
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: handle.clone(),
-                source: RuntimeCredentialSource::StagedObligation {
+            credential_injections: vec![runtime_credential_injection(
+                handle.clone(),
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -945,16 +895,10 @@ async fn host_http_egress_rejects_invalid_path_placeholder_before_transport() {
             "https://api.example.test/v1/__credential__/run",
         ),
     ] {
-        let network = RecordingNetwork::ok(NetworkHttpResponse {
-            status: 200,
-            headers: vec![],
-            body: br#"{"ok":true}"#.to_vec(),
-            usage: NetworkUsage {
-                request_bytes: 5,
-                response_bytes: 11,
-                resolved_ip: None,
-            },
-        });
+        let network = RecordingNetwork::ok(network_http_response(
+            br#"{"ok":true}"#.to_vec(),
+            network_usage(5, 11),
+        ));
         let network_recorder = network.requests.clone();
         let scope = sample_scope();
         let capability_id = sample_capability_id();
@@ -980,16 +924,15 @@ async fn host_http_egress_rejects_invalid_path_placeholder_before_transport() {
                 headers: vec![],
                 body: b"hello".to_vec(),
                 network_policy: sample_policy(),
-                credential_injections: vec![RuntimeCredentialInjection {
-                    handle: handle.clone(),
-                    source: RuntimeCredentialSource::StagedObligation {
+                credential_injections: vec![runtime_credential_injection(
+                    handle.clone(),
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::PathPlaceholder {
+                    RuntimeCredentialTarget::PathPlaceholder {
                         placeholder: placeholder.to_string(),
                     },
-                    required: true,
-                }],
+                )],
                 response_body_limit: Some(4096),
                 save_body_to: None,
                 timeout_ms: None,
@@ -1042,119 +985,81 @@ async fn host_http_egress_rejects_path_placeholder_value_breaking_chars_before_t
 }
 
 #[tokio::test]
-async fn host_http_egress_requires_https_for_path_placeholder_before_transport() {
-    let (error, network_recorder) = execute_path_placeholder_egress(
-        "http://api.example.test/v1/__credential__/run",
-        "__credential__",
-        "sk-staged-secret",
-    )
-    .await
-    .expect_err("path placeholder credential injection must require HTTPS");
+async fn host_http_egress_placeholder_before_transport() {
+    for (case, input, expected) in [
+        (
+            "requires https for path placeholder",
+            "http://api.example.test/v1/__credential__/run",
+            "requires HTTPS",
+        ),
+        (
+            "rejects multiple path placeholder occurrences",
+            "https://api.example.test/__credential__/v1/__credential__/run",
+            "exactly once",
+        ),
+        // One whole-segment occurrence plus one brace-template occurrence is two
+        // substitution sites — rejected before any transport activity.
+        (
+            "rejects mixed placeholder forms",
+            "https://api.example.test/__credential__/bot{__credential__}/run",
+            "exactly once",
+        ),
+    ] {
+        let (error, network_recorder) =
+            execute_path_placeholder_egress(input, "__credential__", "sk-staged-secret")
+                .await
+                .expect_err(case);
 
-    assert!(matches!(
-        error,
-        ironclaw_host_api::http::RuntimeHttpEgressError::Credential { .. }
-    ));
-    assert!(error.to_string().contains("requires HTTPS"));
-    assert!(network_recorder.lock().unwrap().is_empty());
+        assert!(
+            matches!(
+                error,
+                ironclaw_host_api::http::RuntimeHttpEgressError::Credential { .. }
+            ),
+            "{case}"
+        );
+        assert!(error.to_string().contains(expected), "{case}");
+        assert!(network_recorder.lock().unwrap().is_empty(), "{case}");
+    }
 }
 
 #[tokio::test]
-async fn host_http_egress_rejects_multiple_path_placeholder_occurrences_before_transport() {
-    let (error, network_recorder) = execute_path_placeholder_egress(
-        "https://api.example.test/__credential__/v1/__credential__/run",
-        "__credential__",
-        "sk-staged-secret",
-    )
-    .await
-    .expect_err("path placeholder credential injection must have one target segment");
+async fn host_http_egress_cases() {
+    for (case, input, input_2, expected) in [
+        (
+            "preserves existing path encoding when rewriting placeholder",
+            "https://api.example.test/v1/foo%20bar/__credential__/run%2Ftail",
+            "sk-staged-secret",
+            "https://api.example.test/v1/foo%20bar/sk-staged-secret/run%2Ftail",
+        ),
+        // Some vendor APIs fuse the credential into a path segment (the Telegram
+        // Bot API's `/bot<token>/method`); a `{placeholder}` template inside
+        // exactly one segment substitutes host-side. (The URL parser percent-
+        // encodes the braces; the rewriter matches the encoded form.)
+        (
+            "substitutes brace template placeholder within a segment",
+            "https://api.example.test/bot{__credential__}/sendMessage",
+            "sk-staged-secret",
+            "https://api.example.test/botsk-staged-secret/sendMessage",
+        ),
+        // RFC 3986 allows `:` raw inside a path segment, and real vendor tokens
+        // carry it (a `<bot-id>:<secret>` token); everything else non-unreserved
+        // stays rejected.
+        (
+            "accepts colon credential values in path",
+            "https://api.example.test/bot{__credential__}/sendMessage",
+            "123456:telegram-token",
+            "https://api.example.test/bot123456:telegram-token/sendMessage",
+        ),
+    ] {
+        let (_response, network_recorder) =
+            execute_path_placeholder_egress(input, "__credential__", input_2)
+                .await
+                .expect(case);
 
-    assert!(matches!(
-        error,
-        ironclaw_host_api::http::RuntimeHttpEgressError::Credential { .. }
-    ));
-    assert!(error.to_string().contains("exactly once"));
-    assert!(network_recorder.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn host_http_egress_preserves_existing_path_encoding_when_rewriting_placeholder() {
-    let (_response, network_recorder) = execute_path_placeholder_egress(
-        "https://api.example.test/v1/foo%20bar/__credential__/run%2Ftail",
-        "__credential__",
-        "sk-staged-secret",
-    )
-    .await
-    .expect("path placeholder rewrite should preserve existing encoded segments");
-
-    let requests = network_recorder.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(
-        requests[0].url,
-        "https://api.example.test/v1/foo%20bar/sk-staged-secret/run%2Ftail"
-    );
-}
-
-#[tokio::test]
-async fn host_http_egress_substitutes_brace_template_placeholder_within_a_segment() {
-    // Some vendor APIs fuse the credential into a path segment (the Telegram
-    // Bot API's `/bot<token>/method`); a `{placeholder}` template inside
-    // exactly one segment substitutes host-side. (The URL parser percent-
-    // encodes the braces; the rewriter matches the encoded form.)
-    let (_response, network_recorder) = execute_path_placeholder_egress(
-        "https://api.example.test/bot{__credential__}/sendMessage",
-        "__credential__",
-        "sk-staged-secret",
-    )
-    .await
-    .expect("brace-template placeholder should substitute");
-
-    let requests = network_recorder.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(
-        requests[0].url,
-        "https://api.example.test/botsk-staged-secret/sendMessage"
-    );
-}
-
-#[tokio::test]
-async fn host_http_egress_accepts_colon_credential_values_in_path() {
-    // RFC 3986 allows `:` raw inside a path segment, and real vendor tokens
-    // carry it (a `<bot-id>:<secret>` token); everything else non-unreserved
-    // stays rejected.
-    let (_response, network_recorder) = execute_path_placeholder_egress(
-        "https://api.example.test/bot{__credential__}/sendMessage",
-        "__credential__",
-        "123456:telegram-token",
-    )
-    .await
-    .expect("pchar credential values are legal path material");
-
-    let requests = network_recorder.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(
-        requests[0].url,
-        "https://api.example.test/bot123456:telegram-token/sendMessage"
-    );
-}
-
-#[tokio::test]
-async fn host_http_egress_rejects_mixed_placeholder_forms_before_transport() {
-    // One whole-segment occurrence plus one brace-template occurrence is two
-    // substitution sites — rejected before any transport activity.
-    let (error, network_recorder) = execute_path_placeholder_egress(
-        "https://api.example.test/__credential__/bot{__credential__}/run",
-        "__credential__",
-        "sk-staged-secret",
-    )
-    .await
-    .expect_err("mixed placeholder forms must be rejected");
-    assert!(matches!(
-        error,
-        ironclaw_host_api::http::RuntimeHttpEgressError::Credential { .. }
-    ));
-    assert!(error.to_string().contains("exactly once"));
-    assert!(network_recorder.lock().unwrap().is_empty());
+        let requests = network_recorder.lock().unwrap();
+        assert_eq!(requests.len(), 1, "{case}");
+        assert_eq!(requests[0].url, expected, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -1189,16 +1094,10 @@ async fn host_http_egress_rejects_path_placeholder_target_url_errors_before_tran
 
 #[tokio::test]
 async fn host_http_egress_fails_closed_when_required_staged_secret_is_missing() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -1216,17 +1115,16 @@ async fn host_http_egress_fails_closed_when_required_staged_secret_is_missing() 
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: SecretHandle::new("api-token").unwrap(),
-                source: RuntimeCredentialSource::StagedObligation {
+            credential_injections: vec![runtime_credential_injection(
+                SecretHandle::new("api-token").unwrap(),
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -1243,16 +1141,10 @@ async fn host_http_egress_fails_closed_when_required_staged_secret_is_missing() 
 
 #[tokio::test]
 async fn host_http_egress_does_not_take_staged_secret_from_other_capability() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let requested_capability = sample_capability_id();
@@ -1270,30 +1162,20 @@ async fn host_http_egress_does_not_take_staged_secret_from_other_capability() {
     let service = services.host_http_egress(network);
 
     let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: scope.clone(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: handle.clone(),
-                source: RuntimeCredentialSource::StagedObligation {
+        .execute(runtime_http_egress_request(
+            scope.clone(),
+            vec![],
+            vec![runtime_credential_injection(
+                handle.clone(),
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: requested_capability,
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+            )],
+        ))
         .await
         .expect_err("staged material for a different capability must not authorize egress");
 
@@ -1306,16 +1188,10 @@ async fn host_http_egress_does_not_take_staged_secret_from_other_capability() {
 
 #[tokio::test]
 async fn host_http_egress_does_not_take_staged_secret_for_other_handle() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -1333,30 +1209,20 @@ async fn host_http_egress_does_not_take_staged_secret_for_other_handle() {
     let service = services.host_http_egress(network);
 
     let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: scope.clone(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: requested_handle,
-                source: RuntimeCredentialSource::StagedObligation {
+        .execute(runtime_http_egress_request(
+            scope.clone(),
+            vec![],
+            vec![runtime_credential_injection(
+                requested_handle,
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+            )],
+        ))
         .await
         .expect_err("staged material for a different handle must not authorize egress");
 
@@ -1369,16 +1235,10 @@ async fn host_http_egress_does_not_take_staged_secret_for_other_handle() {
 
 #[tokio::test]
 async fn host_http_egress_skips_optional_missing_staged_secret() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -1428,16 +1288,10 @@ async fn host_http_egress_skips_optional_missing_staged_secret() {
 
 #[tokio::test]
 async fn host_http_egress_does_not_take_staged_secret_from_other_scope() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let requested_scope = sample_scope();
     let other_scope = sample_scope();
@@ -1455,30 +1309,20 @@ async fn host_http_egress_does_not_take_staged_secret_from_other_scope() {
     let service = services.host_http_egress(network);
 
     let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: requested_scope,
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: handle.clone(),
-                source: RuntimeCredentialSource::StagedObligation {
+        .execute(runtime_http_egress_request(
+            requested_scope,
+            vec![],
+            vec![runtime_credential_injection(
+                handle.clone(),
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+            )],
+        ))
         .await
         .expect_err("staged material for a different scope must not authorize egress");
 
@@ -1491,16 +1335,10 @@ async fn host_http_egress_does_not_take_staged_secret_from_other_scope() {
 
 #[tokio::test]
 async fn host_http_egress_rejects_header_injection_prefix_control_chars() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -1520,17 +1358,16 @@ async fn host_http_egress_rejects_header_injection_prefix_control_chars() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer \r\nx-evil: ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -1548,16 +1385,10 @@ async fn host_http_egress_rejects_header_injection_prefix_control_chars() {
 
 #[tokio::test]
 async fn host_http_egress_rejects_header_injection_value_control_chars() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -1583,17 +1414,16 @@ async fn host_http_egress_rejects_header_injection_value_control_chars() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: None,
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -1635,17 +1465,16 @@ async fn host_http_egress_injects_staged_credentials_and_redacts_errors() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -1673,16 +1502,10 @@ async fn host_http_egress_injects_staged_credentials_and_redacts_errors() {
 
 #[tokio::test]
 async fn host_http_egress_required_credential_still_fails_after_optional_negative_cache() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let handle = SecretHandle::new("missing-token").unwrap();
     let scope = sample_scope();
@@ -1713,17 +1536,16 @@ async fn host_http_egress_required_credential_still_fails_after_optional_negativ
                     },
                     required: false,
                 },
-                RuntimeCredentialInjection {
+                runtime_credential_injection(
                     handle,
-                    source: RuntimeCredentialSource::StagedObligation {
+                    RuntimeCredentialSource::StagedObligation {
                         capability_id: capability_id.clone(),
                     },
-                    target: RuntimeCredentialTarget::Header {
+                    RuntimeCredentialTarget::Header {
                         name: "authorization".to_string(),
                         prefix: Some("Bearer ".to_string()),
                     },
-                    required: true,
-                },
+                ),
             ],
             response_body_limit: Some(4096),
             save_body_to: None,
@@ -1767,16 +1589,15 @@ async fn host_http_egress_injects_and_redacts_url_encoded_query_credentials() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::QueryParam {
+                RuntimeCredentialTarget::QueryParam {
                     name: "token".to_string(),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -1805,11 +1626,7 @@ async fn host_http_egress_redacts_path_placeholder_credentials_from_response() {
             "https://api.example.test/v1/sk-staged-secret/next".to_string(),
         )],
         body: b"upstream echoed sk-staged-secret".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 30,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 30),
     });
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
@@ -1836,14 +1653,13 @@ async fn host_http_egress_redacts_path_placeholder_credentials_from_response() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation { capability_id },
-                target: RuntimeCredentialTarget::PathPlaceholder {
+                RuntimeCredentialSource::StagedObligation { capability_id },
+                RuntimeCredentialTarget::PathPlaceholder {
                     placeholder: "__credential__".to_string(),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -1901,14 +1717,13 @@ async fn host_http_egress_redacts_path_placeholder_credentials_from_network_erro
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation { capability_id },
-                target: RuntimeCredentialTarget::PathPlaceholder {
+                RuntimeCredentialSource::StagedObligation { capability_id },
+                RuntimeCredentialTarget::PathPlaceholder {
                     placeholder: "__credential__".to_string(),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -1930,16 +1745,10 @@ async fn host_http_egress_redacts_path_placeholder_credentials_from_network_erro
 
 #[tokio::test]
 async fn host_http_egress_forwards_timeout_to_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let service = request_policy_staging_egress(network);
 
@@ -2051,16 +1860,10 @@ async fn host_http_egress_blocks_redirect_to_policy_denied_host() {
 
 #[tokio::test]
 async fn host_http_egress_preserves_request_and_response_byte_accounting() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let service = request_policy_staging_egress(network);
 
@@ -2092,16 +1895,10 @@ async fn host_http_egress_preserves_request_and_response_byte_accounting() {
 
 #[tokio::test]
 async fn host_http_egress_without_policy_store_fails_closed_before_transport() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let service = test_obligation_services().host_http_egress(network);
 
@@ -2136,16 +1933,10 @@ async fn host_http_egress_without_policy_store_fails_closed_before_transport() {
 
 #[tokio::test]
 async fn host_http_egress_borrows_staged_network_policy_before_transport() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -2180,16 +1971,10 @@ async fn host_http_egress_borrows_staged_network_policy_before_transport() {
 
 #[tokio::test]
 async fn production_host_http_egress_rejects_direct_secret_store_lease_before_transport() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -2215,15 +2000,14 @@ async fn production_host_http_egress_rejects_direct_secret_store_lease_before_tr
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: caller_supplied_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::SecretStoreLease,
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialSource::SecretStoreLease,
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: Some(1000),
@@ -2242,16 +2026,10 @@ async fn production_host_http_egress_rejects_direct_secret_store_lease_before_tr
 #[tokio::test]
 async fn production_host_http_egress_discards_staged_policy_when_direct_secret_store_lease_is_rejected()
  {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -2270,15 +2048,14 @@ async fn production_host_http_egress_discards_staged_policy_when_direct_secret_s
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: caller_supplied_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::SecretStoreLease,
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialSource::SecretStoreLease,
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: Some(1000),
@@ -2319,16 +2096,10 @@ async fn production_host_http_egress_discards_staged_policy_when_direct_secret_s
 #[tokio::test]
 async fn production_host_http_egress_rejects_cross_capability_staged_credentials_before_transport()
 {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -2355,17 +2126,16 @@ async fn production_host_http_egress_rejects_cross_capability_staged_credentials
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: caller_supplied_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: other_capability_id,
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: Some(1000),
@@ -2383,16 +2153,7 @@ async fn production_host_http_egress_rejects_cross_capability_staged_credentials
 
 #[tokio::test]
 async fn wasm_http_adapter_borrows_real_host_staged_network_policy() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 2,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(b"ok".to_vec(), network_usage(5, 2)));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -2433,11 +2194,7 @@ async fn script_http_adapter_borrows_real_host_staged_network_policy() {
         status: 202,
         headers: vec![],
         body: b"script-ok".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 9,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 9),
     });
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
@@ -2480,11 +2237,7 @@ async fn mcp_http_adapter_borrows_real_host_staged_network_policy() {
         status: 203,
         headers: vec![],
         body: b"mcp-ok".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 6,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 6),
     });
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
@@ -2542,18 +2295,7 @@ async fn mcp_http_client_reuses_real_host_staged_network_policy_for_json_rpc_ses
     );
 
     let output = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("mcp").unwrap(),
-            capability_id: capability_id.clone(),
-            tool_name: None,
-            scope: scope.clone(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://api.example.test/v1/run".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(capability_id.clone(), scope.clone()))
         .await
         .expect("one staged policy must cover the whole MCP JSON-RPC exchange");
 
@@ -2597,35 +2339,23 @@ async fn mcp_http_client_reuses_staged_credential_for_json_rpc_session() {
         McpRuntimeHttpAdapter::new(Arc::new(service)),
         StaticMcpHostHttpEgressPlanner::new(McpHostHttpEgressPlan {
             network_policy: caller_supplied_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             timeout_ms: Some(1000),
         }),
     );
 
     let output = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("mcp").unwrap(),
-            capability_id: capability_id.clone(),
-            tool_name: None,
-            scope: scope.clone(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://api.example.test/v1/run".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(capability_id.clone(), scope.clone()))
         .await
         .expect("staged MCP credential should cover the whole JSON-RPC session");
 
@@ -2652,16 +2382,10 @@ async fn mcp_http_client_reuses_staged_credential_for_json_rpc_session() {
 
 #[tokio::test]
 async fn wasm_http_adapter_reuses_staged_credential_for_multiple_requests_in_one_invocation() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 0,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(0, 11),
+    ));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -2782,35 +2506,23 @@ async fn mcp_http_client_reuses_product_auth_staged_credential_for_json_rpc_sess
         McpRuntimeHttpAdapter::new(Arc::new(service)),
         StaticMcpHostHttpEgressPlanner::new(McpHostHttpEgressPlan {
             network_policy: caller_supplied_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: runtime_slot_handle,
-                source: RuntimeCredentialSource::StagedObligation {
+            credential_injections: vec![runtime_credential_injection(
+                runtime_slot_handle,
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             timeout_ms: Some(1000),
         }),
     );
 
     let output = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("mcp").unwrap(),
-            capability_id: capability_id.clone(),
-            tool_name: None,
-            scope: runtime_scope,
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://api.example.test/v1/run".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(capability_id.clone(), runtime_scope))
         .await
         .expect("product-auth staged credential should cover the whole MCP JSON-RPC session");
 
@@ -2859,33 +2571,21 @@ async fn mcp_http_client_cannot_use_direct_secret_store_lease_with_production_eg
         McpRuntimeHttpAdapter::new(Arc::new(service)),
         StaticMcpHostHttpEgressPlanner::new(McpHostHttpEgressPlan {
             network_policy: caller_supplied_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::SecretStoreLease,
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialSource::SecretStoreLease,
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             timeout_ms: Some(1000),
         }),
     );
 
     let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("mcp").unwrap(),
-            capability_id,
-            tool_name: None,
-            scope,
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://api.example.test/v1/run".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(capability_id, scope))
         .await
         .expect_err("production MCP egress must require staged credentials");
 
@@ -2910,16 +2610,10 @@ async fn mcp_http_client_cannot_use_direct_secret_store_lease_with_production_eg
 
 #[tokio::test]
 async fn first_party_http_egress_cannot_use_direct_secret_store_lease_with_production_egress() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -2937,15 +2631,14 @@ async fn first_party_http_egress_cannot_use_direct_secret_store_lease_with_produ
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: SecretHandle::new("api-token").unwrap(),
-                source: RuntimeCredentialSource::SecretStoreLease,
-                target: RuntimeCredentialTarget::Header {
+            credential_injections: vec![runtime_credential_injection(
+                SecretHandle::new("api-token").unwrap(),
+                RuntimeCredentialSource::SecretStoreLease,
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -2963,16 +2656,10 @@ async fn first_party_http_egress_cannot_use_direct_secret_store_lease_with_produ
 
 #[tokio::test]
 async fn host_http_egress_does_not_use_cross_scope_or_cross_capability_policy() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -3015,16 +2702,10 @@ async fn host_http_egress_does_not_use_cross_scope_or_cross_capability_policy() 
 
 #[tokio::test]
 async fn host_http_egress_consumes_staged_policy_when_request_validation_fails() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{\"ok\":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let services = test_obligation_services();
     let scope = sample_scope();
@@ -3069,11 +2750,7 @@ async fn host_http_egress_redacts_injected_credentials_from_runtime_visible_resp
             ("x-echo".to_string(), "sk-test-secret".to_string()),
         ],
         body: b"upstream echoed sk-test-secret".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 29,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 29),
     });
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -3093,17 +2770,16 @@ async fn host_http_egress_redacts_injected_credentials_from_runtime_visible_resp
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -3128,11 +2804,7 @@ async fn host_http_egress_redacts_lowercase_percent_encoded_secret_echoes() {
             "secret+with%2fslash%2bplus%3f".to_string(),
         )],
         body: b"upstream echoed secret+with%2fslash%2bplus%3f".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 45,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 45),
     });
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -3158,16 +2830,15 @@ async fn host_http_egress_redacts_lowercase_percent_encoded_secret_echoes() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::QueryParam {
+                RuntimeCredentialTarget::QueryParam {
                     name: "token".to_string(),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -3189,11 +2860,7 @@ async fn host_http_egress_saves_sanitized_response_body_to_store() {
         status: 200,
         headers: vec![("content-type".to_string(), "text/plain".to_string())],
         body: b"large patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 16,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 16),
     });
     let store = Arc::new(RecordingBodyStore::default());
     let service = request_policy_staging_egress_with_body_store(network, store.clone());
@@ -3242,11 +2909,7 @@ async fn host_http_egress_saves_response_body_to_scoped_filesystem_store() {
         status: 200,
         headers: vec![("content-type".to_string(), "text/plain".to_string())],
         body: b"filesystem patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 21,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 21),
     });
     let root = Arc::new(InMemoryBackend::new());
     let scoped_filesystem = Arc::new(ScopedFilesystem::with_fixed_view(
@@ -3300,11 +2963,7 @@ async fn host_http_egress_rejects_save_when_target_mount_view_is_read_only() {
         status: 200,
         headers: vec![("content-type".to_string(), "text/plain".to_string())],
         body: b"filesystem patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 21,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 21),
     });
     let network_recorder = network.requests.clone();
     let scoped_filesystem = Arc::new(ScopedFilesystem::with_fixed_view(
@@ -3354,16 +3013,10 @@ async fn host_http_egress_rejects_save_when_target_mount_view_is_read_only() {
 
 #[tokio::test]
 async fn host_http_egress_save_target_requires_configured_body_store_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"large patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 16,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        b"large patch body".to_vec(),
+        network_usage(5, 16),
+    ));
     let network_recorder = network.requests.clone();
     let service = request_policy_staging_egress(network);
 
@@ -3391,16 +3044,10 @@ async fn host_http_egress_save_target_requires_configured_body_store_before_netw
 
 #[tokio::test]
 async fn host_http_egress_save_target_requires_write_authorization_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"large patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 16,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        b"large patch body".to_vec(),
+        network_usage(5, 16),
+    ));
     let network_recorder = network.requests.clone();
     let store = Arc::new(
         RecordingBodyStore::default()
@@ -3443,16 +3090,10 @@ async fn host_http_egress_save_target_requires_write_authorization_before_networ
 
 #[tokio::test]
 async fn host_http_egress_rejects_save_when_body_store_is_unavailable() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"large patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 16,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        b"large patch body".to_vec(),
+        network_usage(5, 16),
+    ));
     let network_recorder = network.requests.clone();
     let store = Arc::new(RecordingBodyStore::default().with_authorize_unavailable());
     let service = request_policy_staging_egress_with_body_store(network, store);
@@ -3492,16 +3133,10 @@ async fn host_http_egress_rejects_save_when_body_store_is_unavailable() {
 
 #[tokio::test]
 async fn host_http_egress_discards_staged_secret_on_pre_injection_error() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"large patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 16,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        b"large patch body".to_vec(),
+        network_usage(5, 16),
+    ));
     let network_recorder = network.requests.clone();
     let store = Arc::new(RecordingBodyStore::default().with_authorize_unavailable());
     let scope = sample_scope();
@@ -3528,17 +3163,16 @@ async fn host_http_egress_discards_staged_secret_on_pre_injection_error() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: handle.clone(),
-                source: RuntimeCredentialSource::StagedObligation {
+            credential_injections: vec![runtime_credential_injection(
+                handle.clone(),
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: Some(save_target("/workspace/pr.diff")),
             timeout_ms: None,
@@ -3557,17 +3191,16 @@ async fn host_http_egress_discards_staged_secret_on_pre_injection_error() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: handle.clone(),
-                source: RuntimeCredentialSource::StagedObligation {
+            credential_injections: vec![runtime_credential_injection(
+                handle.clone(),
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -3585,16 +3218,10 @@ async fn host_http_egress_discards_staged_secret_on_pre_injection_error() {
 
 #[test]
 fn tool_call_http_egress_discards_staged_policy_and_secret_on_pre_transport_error() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"large patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 16,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        b"large patch body".to_vec(),
+        network_usage(5, 16),
+    ));
     let network_recorder = network.requests.clone();
     let store = Arc::new(RecordingBodyStore::default().with_authorize_unavailable());
     let scope = sample_scope();
@@ -3621,17 +3248,16 @@ fn tool_call_http_egress_discards_staged_policy_and_secret_on_pre_transport_erro
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: handle.clone(),
-                source: RuntimeCredentialSource::StagedObligation {
+            credential_injections: vec![runtime_credential_injection(
+                handle.clone(),
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: Some(save_target("/workspace/pr.diff")),
             timeout_ms: None,
@@ -3677,17 +3303,16 @@ fn tool_call_http_egress_discards_staged_policy_and_secret_on_pre_transport_erro
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -3709,11 +3334,7 @@ async fn host_http_egress_fails_closed_when_body_store_write_fails() {
         status: 200,
         headers: vec![("content-type".to_string(), "text/plain".to_string())],
         body: b"large patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 16,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 16),
     });
     let store = Arc::new(RecordingBodyStore::default().with_write_error("disk full"));
     let service = request_policy_staging_egress_with_body_store(network, store.clone());
@@ -3757,11 +3378,7 @@ async fn host_http_egress_fails_closed_when_real_scoped_filesystem_write_fails()
         status: 200,
         headers: vec![("content-type".to_string(), "text/plain".to_string())],
         body: b"large patch body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 16,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 16),
     });
     let temp = tempdir().unwrap();
     let mut root = DiskFilesystem::new();
@@ -3822,16 +3439,10 @@ async fn host_http_egress_fails_closed_when_real_scoped_filesystem_write_fails()
 
 #[tokio::test]
 async fn host_http_egress_saves_redacted_response_body() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"upstream echoed sk-test-secret".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 29,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        b"upstream echoed sk-test-secret".to_vec(),
+        network_usage(5, 29),
+    ));
     let scope = sample_scope();
     let capability_id = sample_capability_id();
     let handle = SecretHandle::new("api-token").unwrap();
@@ -3851,17 +3462,16 @@ async fn host_http_egress_saves_redacted_response_body() {
             headers: vec![],
             body: b"hello".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
+            credential_injections: vec![runtime_credential_injection(
                 handle,
-                source: RuntimeCredentialSource::StagedObligation {
+                RuntimeCredentialSource::StagedObligation {
                     capability_id: capability_id.clone(),
                 },
-                target: RuntimeCredentialTarget::Header {
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: Some(save_target("/workspace/redacted.txt")),
             timeout_ms: None,
@@ -3901,29 +3511,12 @@ async fn host_http_egress_strips_all_sensitive_response_headers() {
             ("x-public".to_string(), "ok".to_string()),
         ],
         body: b"{}".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 2,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 2),
     });
     let service = request_policy_staging_egress(network);
 
     let response = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: sample_scope(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+        .execute(runtime_http_egress_request(sample_scope(), vec![], vec![]))
         .await
         .expect("sensitive response headers should be stripped before runtime visibility");
 
@@ -3936,33 +3529,14 @@ async fn host_http_egress_strips_all_sensitive_response_headers() {
 
 #[tokio::test]
 async fn host_http_egress_blocks_credential_shaped_response_body() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"leaked key sk-proj-test1234567890abcdefghij".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 43,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        b"leaked key sk-proj-test1234567890abcdefghij".to_vec(),
+        network_usage(5, 43),
+    ));
     let service = request_policy_staging_egress(network);
 
     let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: sample_scope(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+        .execute(runtime_http_egress_request(sample_scope(), vec![], vec![]))
         .await
         .expect_err("credential-shaped response bodies should not reach runtimes");
 
@@ -4012,15 +3586,9 @@ async fn credential_exchange_passes_token_body_that_default_execute_blocks() {
             save_body_to: None,
             timeout_ms: None,
         };
-    let token_response = |body: Vec<u8>| NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: body.len() as u64,
-            resolved_ip: None,
-        },
-        body,
+    let token_response = |body: Vec<u8>| {
+        let received = body.len() as u64;
+        network_http_response(body, network_usage(5, received))
     };
 
     // Credential-exchange path: the token must reach the host auth caller intact.
@@ -4089,16 +3657,10 @@ async fn credential_exchange_rejects_requests_carrying_credential_injections() {
     let capability_id = sample_capability_id();
     let services = test_obligation_services();
     stage_policy_sync(&services, &scope, &capability_id, sample_policy());
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let requests = Arc::clone(&network.requests);
     let service = services.host_http_egress(network);
 
@@ -4112,15 +3674,14 @@ async fn credential_exchange_rejects_requests_carrying_credential_injections() {
             headers: vec![],
             body: b"grant_type=authorization_code&code=stub-auth-code".to_vec(),
             network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: SecretHandle::new("stub-cred").expect("secret handle"),
-                source: RuntimeCredentialSource::StagedObligation { capability_id },
-                target: RuntimeCredentialTarget::Header {
+            credential_injections: vec![runtime_credential_injection(
+                SecretHandle::new("stub-cred").expect("secret handle"),
+                RuntimeCredentialSource::StagedObligation { capability_id },
+                RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),
                 },
-                required: true,
-            }],
+            )],
             response_body_limit: Some(4096),
             save_body_to: None,
             timeout_ms: None,
@@ -4144,16 +3705,10 @@ async fn credential_exchange_rejects_requests_carrying_credential_injections() {
 
 #[tokio::test]
 async fn host_http_egress_blocks_percent_encoded_credential_path_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let service = request_policy_staging_egress(network);
 
@@ -4186,16 +3741,10 @@ async fn host_http_egress_blocks_percent_encoded_credential_path_before_network(
 
 #[tokio::test]
 async fn host_http_egress_blocks_credential_shaped_runtime_request_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let service = request_policy_staging_egress(network);
 
@@ -4227,47 +3776,47 @@ async fn host_http_egress_blocks_credential_shaped_runtime_request_before_networ
 }
 
 #[tokio::test]
-async fn host_http_egress_blocks_runtime_supplied_sensitive_headers_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
-    let network_recorder = network.requests.clone();
-    let service = request_policy_staging_egress(network);
+async fn host_http_egress_blocks_runtime_supplied_headers_before_network() {
+    for (case, input, input_2, expected) in [
+        (
+            "sensitive",
+            "Authorization".to_string(),
+            "Bearer caller-token".to_string(),
+            "sensitive_header",
+        ),
+        (
+            "auth like",
+            "X-Custom-Auth".to_string(),
+            "short-manual-key".to_string(),
+            "manual_credentials",
+        ),
+    ] {
+        let network = RecordingNetwork::ok(network_http_response(
+            br#"{"ok":true}"#.to_vec(),
+            network_usage(5, 11),
+        ));
+        let network_recorder = network.requests.clone();
+        let service = request_policy_staging_egress(network);
 
-    let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: sample_scope(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![(
-                "Authorization".to_string(),
-                "Bearer caller-token".to_string(),
-            )],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
-        .await
-        .expect_err("runtime-supplied sensitive headers should fail before network dispatch");
+        let error = service
+            .execute(runtime_http_egress_request(
+                sample_scope(),
+                vec![(input, input_2)],
+                vec![],
+            ))
+            .await
+            .expect_err(case);
 
-    assert!(matches!(
-        error,
-        ironclaw_host_api::http::RuntimeHttpEgressError::Request { .. }
-    ));
-    assert!(error.to_string().contains("sensitive_header"));
-    assert!(network_recorder.lock().unwrap().is_empty());
+        assert!(
+            matches!(
+                error,
+                ironclaw_host_api::http::RuntimeHttpEgressError::Request { .. }
+            ),
+            "{case}"
+        );
+        assert!(error.to_string().contains(expected), "{case}");
+        assert!(network_recorder.lock().unwrap().is_empty(), "{case}");
+    }
 }
 
 #[tokio::test]
@@ -4279,29 +3828,12 @@ async fn host_http_egress_blocks_leaky_response_header_values() {
             "leaked sk-proj-test1234567890abcdefghij".to_string(),
         )],
         body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
+        usage: network_usage(5, 11),
     });
     let service = request_policy_staging_egress(network);
 
     let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: sample_scope(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+        .execute(runtime_http_egress_request(sample_scope(), vec![], vec![]))
         .await
         .expect_err("leaky response headers should fail closed");
 
@@ -4314,16 +3846,10 @@ async fn host_http_egress_blocks_leaky_response_header_values() {
 
 #[tokio::test]
 async fn host_http_egress_blocks_runtime_supplied_credential_query_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let service = request_policy_staging_egress(network);
 
@@ -4355,16 +3881,10 @@ async fn host_http_egress_blocks_runtime_supplied_credential_query_before_networ
 
 #[tokio::test]
 async fn host_http_egress_blocks_percent_encoded_credential_values_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let service = request_policy_staging_egress(network);
 
@@ -4395,47 +3915,6 @@ async fn host_http_egress_blocks_percent_encoded_credential_values_before_networ
 }
 
 #[tokio::test]
-async fn host_http_egress_blocks_runtime_supplied_auth_like_headers_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
-    let network_recorder = network.requests.clone();
-    let service = request_policy_staging_egress(network);
-
-    let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: sample_scope(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![("X-Custom-Auth".to_string(), "short-manual-key".to_string())],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
-        .await
-        .expect_err("runtime-supplied auth-like headers should fail before network dispatch");
-
-    assert!(matches!(
-        error,
-        ironclaw_host_api::http::RuntimeHttpEgressError::Request { .. }
-    ));
-    assert!(error.to_string().contains("manual_credentials"));
-    assert!(network_recorder.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn host_http_egress_maps_network_errors_to_stable_runtime_reasons() {
     let network = RecordingNetwork::err(NetworkHttpError::Transport {
         reason: "connection failed for https://api.example.test/path?token=raw-secret".to_string(),
@@ -4445,20 +3924,7 @@ async fn host_http_egress_maps_network_errors_to_stable_runtime_reasons() {
     let service = request_policy_staging_egress(network);
 
     let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: sample_scope(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
+        .execute(runtime_http_egress_request(sample_scope(), vec![], vec![]))
         .await
         .expect_err("network errors should surface as stable sanitized variants");
 
@@ -4640,11 +4106,7 @@ impl NetworkHttpEgress for JsonRpcMcpNetwork {
         Ok(NetworkHttpResponse {
             status,
             headers,
-            usage: NetworkUsage {
-                request_bytes,
-                response_bytes: body.len() as u64,
-                resolved_ip: None,
-            },
+            usage: network_usage(request_bytes, body.len() as u64),
             body,
         })
     }
@@ -4688,16 +4150,10 @@ async fn execute_path_placeholder_egress(
     placeholder: &str,
     material: &str,
 ) -> PathPlaceholderEgressResult {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
+    let network = RecordingNetwork::ok(network_http_response(
+        br#"{"ok":true}"#.to_vec(),
+        network_usage(5, 11),
+    ));
     let network_recorder = network.requests.clone();
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -4716,14 +4172,13 @@ async fn execute_path_placeholder_egress(
         headers: vec![],
         body: b"hello".to_vec(),
         network_policy: sample_policy(),
-        credential_injections: vec![RuntimeCredentialInjection {
+        credential_injections: vec![runtime_credential_injection(
             handle,
-            source: RuntimeCredentialSource::StagedObligation { capability_id },
-            target: RuntimeCredentialTarget::PathPlaceholder {
+            RuntimeCredentialSource::StagedObligation { capability_id },
+            RuntimeCredentialTarget::PathPlaceholder {
                 placeholder: placeholder.to_string(),
             },
-            required: true,
-        }],
+        )],
         response_body_limit: Some(4096),
         save_body_to: None,
         timeout_ms: None,
@@ -4984,30 +4439,6 @@ fn save_target_with_mount(path: &str, mounts: &MountView) -> RuntimeHttpSaveTarg
             },
         )),
         path: scoped_path,
-    }
-}
-
-fn sample_policy() -> NetworkPolicy {
-    NetworkPolicy {
-        allowed_targets: vec![NetworkTargetPattern {
-            scheme: Some(NetworkScheme::Https),
-            host_pattern: "api.example.test".to_string(),
-            port: None,
-        }],
-        deny_private_ip_ranges: true,
-        max_egress_bytes: Some(4096),
-    }
-}
-
-fn caller_supplied_policy() -> NetworkPolicy {
-    NetworkPolicy {
-        allowed_targets: vec![NetworkTargetPattern {
-            scheme: Some(NetworkScheme::Https),
-            host_pattern: "caller.example.test".to_string(),
-            port: None,
-        }],
-        deny_private_ip_ranges: false,
-        max_egress_bytes: Some(1),
     }
 }
 

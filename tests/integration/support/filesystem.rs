@@ -7,9 +7,7 @@ use ironclaw_product_contracts::binding::ResolvedBinding;
 
 use async_trait::async_trait;
 use ironclaw_filesystem::{
-    BackendCapabilities, CasExpectation, DirEntry, DiskFilesystem, Entry, EventRecord, FileStat,
-    FilesystemError, Filter, IndexSpec, OrderedPage, Page, RecordVersion, RootFilesystem, SeqNo,
-    StorageTxn, VersionedEntry,
+    CasExpectation, DiskFilesystem, Entry, FilesystemError, RecordVersion, RootFilesystem,
 };
 use ironclaw_host_api::path::{HostPath, VirtualPath};
 
@@ -84,12 +82,12 @@ impl<F> BlockingTurnStatePutFilesystem<F> {
 }
 
 #[async_trait]
-impl<F> RootFilesystem for BlockingTurnStatePutFilesystem<F>
+impl<F> ironclaw_filesystem::RootFilesystemDouble for BlockingTurnStatePutFilesystem<F>
 where
     F: RootFilesystem,
 {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn put(
@@ -105,114 +103,5 @@ where
             self.put_blocked.store(false, Ordering::SeqCst);
         }
         self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn list_dir_bounded(
-        &self,
-        path: &VirtualPath,
-        max_entries: usize,
-    ) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir_bounded(path, max_entries).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn query_ordered(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: &OrderedPage,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query_ordered(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    // Forward the CAS-delete / transaction / event-log (append/tail) surface to
-    // the inner backend. This wrapper only special-cases blob `put` (to block a
-    // single write); everything else is a transparent pass-through. These
-    // methods default to `Unsupported` on the trait, so a wrapper that dropped
-    // them would hide the inner backend's journal support — which the row-store
-    // turn state depends on (delta journal append/tail).
-    async fn delete_if_version(
-        &self,
-        path: &VirtualPath,
-        expected_version: RecordVersion,
-    ) -> Result<(), FilesystemError> {
-        self.inner.delete_if_version(path, expected_version).await
-    }
-
-    async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
-        self.inner.begin(path).await
-    }
-
-    async fn append(&self, path: &VirtualPath, payload: Vec<u8>) -> Result<SeqNo, FilesystemError> {
-        self.inner.append(path, payload).await
-    }
-
-    async fn append_batch(
-        &self,
-        path: &VirtualPath,
-        payloads: Vec<Vec<u8>>,
-    ) -> Result<Vec<SeqNo>, FilesystemError> {
-        self.inner.append_batch(path, payloads).await
-    }
-
-    async fn tail(
-        &self,
-        path: &VirtualPath,
-        from: SeqNo,
-    ) -> Result<Vec<EventRecord>, FilesystemError> {
-        self.inner.tail(path, from).await
-    }
-
-    async fn tail_bounded(
-        &self,
-        path: &VirtualPath,
-        from: SeqNo,
-        max_records: usize,
-    ) -> Result<Vec<EventRecord>, FilesystemError> {
-        self.inner.tail_bounded(path, from, max_records).await
-    }
-
-    async fn head_seq(
-        &self,
-        path: &VirtualPath,
-        from: SeqNo,
-    ) -> Result<Option<SeqNo>, FilesystemError> {
-        self.inner.head_seq(path, from).await
-    }
-
-    async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError> {
-        self.inner.reserve_sequence(path).await
     }
 }

@@ -212,31 +212,7 @@ async fn a_stopped_turn_ends_the_session_and_a_finished_one_only_notifies() {
 struct NotFoundSurface;
 
 #[async_trait]
-impl ProductSurface for NotFoundSurface {
-    async fn invoke(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceInvokeRequest,
-    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-
-    async fn query(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-
-    async fn stream_events(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-}
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for NotFoundSurface {}
 
 #[tokio::test]
 async fn the_surface_serves_the_live_view_frames_and_controls_for_the_caller() {

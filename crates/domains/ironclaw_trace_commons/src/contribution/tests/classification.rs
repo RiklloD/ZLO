@@ -103,10 +103,7 @@ async fn trace_card_retention_matches_the_ranked_derivation() {
             &sample_trace(),
             RecordedTraceContributionOptions::default().set_consent_scopes(vec![scope]),
         );
-        let envelope = DeterministicTraceRedactor::default()
-            .redact_trace(raw)
-            .await
-            .expect("redaction should succeed");
+        let envelope = redacted(raw).await;
 
         assert_eq!(
             envelope.trace_card.retention_policy, expected,
@@ -121,14 +118,7 @@ async fn trace_card_retention_matches_the_ranked_derivation() {
 /// while its sibling `duplicate_score` was clamped both ways.
 #[tokio::test]
 async fn novelty_score_is_clamped_at_both_ends() {
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
 
     envelope.embedding_analysis = Some(EmbeddingAnalysisMetadata {
         embedding_model: None,
@@ -203,14 +193,7 @@ async fn novelty_score_is_clamped_at_both_ends() {
 /// or the gate is reading a value nothing maintains.
 #[tokio::test]
 async fn redaction_flags_quarantine_on_the_envelope_it_produces() {
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let envelope = redacted_sample().await;
     assert_eq!(
         envelope.privacy.quarantined,
         envelope.privacy.residual_pii_risk == ResidualPiiRisk::High,
@@ -223,14 +206,7 @@ async fn medium_pii_tool_trace_auto_submits_while_high_is_held() {
     // Below-High residual PII risk must auto-submit: the manual-approval
     // eligibility gate fires only on High, and the value scorecard no
     // longer crushes a Medium tool trace below the 0.35 submission gate.
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
 
     let policy = StandingTraceContributionPolicy::default()
         .set_enabled(true)
@@ -270,14 +246,7 @@ async fn empty_allowed_uses_envelope_fails_closed_not_submitted() {
     // allowed-uses; such an envelope must never be submitted, even with an
     // otherwise-permissive auto-submit policy or an explicit manual-review
     // authorization (there is nothing to submit it for).
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     envelope.trace_card.allowed_uses = Vec::new();
 
     let permissive = StandingTraceContributionPolicy::default()
@@ -311,14 +280,7 @@ async fn eligibility_hold_kind_separates_manual_review_from_policy_gate() {
     // retained for the user to authorize) from a policy/value gate (which
     // is not review-worthy), so the held-review surface is not polluted
     // with low-value traces.
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
 
     // High residual PII risk + manual-approval policy => ManualReview.

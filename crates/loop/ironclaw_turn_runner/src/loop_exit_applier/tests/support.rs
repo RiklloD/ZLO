@@ -23,10 +23,8 @@ use ironclaw_threads::{
     ThreadMessageRecord, ThreadScope, ToolResultSafeSummary,
 };
 use ironclaw_turns::{
-    AgentTurnRuntimePort, CancelRunRequest, CancelRunResponse, GetLoopCheckpointRequest,
-    GetRunStateRequest, LoopCheckpointRecord, LoopCheckpointStore, PutLoopCheckpointRequest,
-    ResumeTurnRequest, ResumeTurnResponse, SubmitTurnRequest, SubmitTurnResponse, TurnError,
-    TurnRunState, runner::ClaimedTurnRun,
+    GetLoopCheckpointRequest, GetRunStateRequest, LoopCheckpointRecord, LoopCheckpointStore,
+    PutLoopCheckpointRequest, TurnError, TurnRunState, runner::ClaimedTurnRun,
 };
 
 use crate::loop_exit_applier::{
@@ -204,23 +202,7 @@ impl StaticAgentTurnRuntime {
 }
 
 #[async_trait]
-impl AgentTurnRuntimePort for StaticAgentTurnRuntime {
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-        _admission_policy: &dyn ironclaw_turns::TurnAdmissionPolicy,
-        _run_profile_resolver: &dyn ironclaw_loop_contracts::RunProfileResolver,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        panic!("submit_turn should not be called by evidence tests")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn should not be called by evidence tests")
-    }
-
+impl ironclaw_turns::AgentTurnRuntimeDouble for StaticAgentTurnRuntime {
     async fn retry_turn(
         &self,
         request: ironclaw_turns::RetryTurnRequest,
@@ -229,13 +211,6 @@ impl AgentTurnRuntimePort for StaticAgentTurnRuntime {
         Err(TurnError::RunNotRetryable {
             run_id: request.run_id,
         })
-    }
-
-    async fn request_cancel(
-        &self,
-        _request: CancelRunRequest,
-    ) -> Result<CancelRunResponse, TurnError> {
-        panic!("request_cancel should not be called by evidence tests")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {

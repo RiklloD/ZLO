@@ -89,6 +89,7 @@ uuid = { workspace = true, features = ["v4", "v5", "serde"] }
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
+ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts", features = ["test-support"] }
 # Binds the process-global Trace Commons base to a temp dir in tests
 # (`location::bind_isolated_base_dir_for_tests`) so they never read or write
 # the developer's real `~/.ironclaw/trace_contributions`.
@@ -139,6 +140,8 @@ tracing-test = { workspace = true, features = ["no-env-filter"] }
 # Deliberately opts out of `[workspace.lints]` due to rustc `unreachable_pub`
 # false positives on re-exports through private modules (see root Cargo.toml).
 # `clippy::let_underscore_must_use` is denied via crate-root attributes instead.
+ironclaw_auth = { path = "../../domains/ironclaw_auth", features = ["test-support"] }
+ironclaw_triggers = { path = "../../domains/ironclaw_triggers", features = ["test-support"] }
 [[test]]
 name = "integration_suite"
 path = "tests/integration_suite.rs"

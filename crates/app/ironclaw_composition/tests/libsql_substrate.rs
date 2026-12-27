@@ -3,6 +3,9 @@ use crate::support;
 
 use std::{sync::Arc, time::Duration};
 
+use crate::support::shared::{
+    EnvVarGuard, RecordingSchedulerWakeNotifier, production_runtime_policy,
+};
 use ironclaw_composition::{
     LibSqlProductionSubstrateConfig, RebornCompositionError, RebornProductionRuntimePolicy,
     build_libsql_production_host_runtime_services,
@@ -10,10 +13,7 @@ use ironclaw_composition::{
 use ironclaw_host_api::process::{
     CommandExecutionOutput, CommandExecutionRequest, RuntimeProcessError, SandboxCommandTransport,
 };
-use ironclaw_host_api::runtime_policy::{
-    AuditMode, DeploymentMode, FilesystemBackendKind, NetworkMode, ProcessBackendKind,
-    RuntimeProfile, SecretMode, {ApprovalPolicy, EffectiveRuntimePolicy},
-};
+use ironclaw_host_api::runtime_policy::ProcessBackendKind;
 use ironclaw_host_api::{
     capability::CapabilitySet,
     ids::{CapabilityId, ExtensionId, InvocationId, ProcessId, UserId},
@@ -23,7 +23,6 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_runtime::{CapabilitySurfaceVersion, ProductionWiringConfig};
 use ironclaw_processes::ProcessStart;
-use ironclaw_turns::{TurnRunWake, TurnRunWakeNotifier, TurnRunWakeNotifyError};
 use secrecy::SecretString;
 use support::production_readiness::{
     assert_required_backend_readiness_diagnostics, required_backend_parity_config,
@@ -32,37 +31,6 @@ use tempfile::tempdir;
 use tokio::sync::Mutex;
 
 static SECRETS_MASTER_KEY_ENV_LOCK: Mutex<()> = Mutex::const_new(());
-
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
-        // SAFETY: callers serialize process-env mutation with
-        // SECRETS_MASTER_KEY_ENV_LOCK. The guard restores the previous value on
-        // drop, including panic unwinds from the awaited builder below.
-        unsafe {
-            std::env::set_var(key, value);
-        }
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        // SAFETY: EnvVarGuard is only constructed while
-        // SECRETS_MASTER_KEY_ENV_LOCK is held by this test module.
-        unsafe {
-            match &self.previous {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-}
 
 #[tokio::test]
 async fn libsql_substrate_builder_wires_production_components_without_local_only_seams() {
@@ -313,20 +281,6 @@ fn production_runtime_policy_rejects_unexpected_user_sandbox_process_port() {
     ));
 }
 
-fn production_runtime_policy() -> EffectiveRuntimePolicy {
-    EffectiveRuntimePolicy {
-        deployment: DeploymentMode::HostedMultiTenant,
-        requested_profile: RuntimeProfile::HostedSafe,
-        resolved_profile: RuntimeProfile::HostedSafe,
-        filesystem_backend: FilesystemBackendKind::TenantWorkspace,
-        process_backend: ProcessBackendKind::UserSandbox,
-        network_mode: NetworkMode::Brokered,
-        secret_mode: SecretMode::TenantBroker,
-        approval_policy: ApprovalPolicy::AskDestructive,
-        audit_mode: AuditMode::Standard,
-    }
-}
-
 struct LibSqlTestServices {
     _dir: tempfile::TempDir,
     unexpected_events_db_path: std::path::PathBuf,
@@ -392,14 +346,5 @@ impl SandboxCommandTransport for RecordingSandboxTransport {
             sandboxed: true,
             duration: Duration::ZERO,
         })
-    }
-}
-
-#[derive(Debug)]
-struct RecordingSchedulerWakeNotifier;
-
-impl TurnRunWakeNotifier for RecordingSchedulerWakeNotifier {
-    fn notify_queued_run(&self, _wake: TurnRunWake) -> Result<(), TurnRunWakeNotifyError> {
-        Ok(())
     }
 }

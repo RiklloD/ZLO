@@ -140,24 +140,7 @@ impl std::fmt::Display for IngressRouteId {
     }
 }
 
-impl Serialize for IngressRouteId {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for IngressRouteId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
+crate::ids::validated_string_serde!(IngressRouteId);
 
 /// Host-local route path pattern.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -185,24 +168,7 @@ impl std::fmt::Display for IngressRoutePattern {
     }
 }
 
-impl Serialize for IngressRoutePattern {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for IngressRoutePattern {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
+crate::ids::validated_string_serde!(IngressRoutePattern);
 
 /// Human-readable reason for intentionally widening ingress exposure.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

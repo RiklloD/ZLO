@@ -68,9 +68,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ratchet_support::{
-    TypeDefOccurrence, collect_type_defs, crate_dir, is_rust_identifier, nested_workspace_roots,
-    owning_crate_name, workspace_root,
+    TypeDefOccurrence, collect_type_defs, crate_dir, is_rust_identifier, workspace_root,
 };
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{cross_crate_re_exports, owning_crate, render};
 
 /// The crate that owns the product tier's contracts.
 const OWNER: &str = "ironclaw_product_contracts";
@@ -138,41 +140,6 @@ const FROZEN_CONTRACT_NAMES: &[&str] = &[
 /// attributable rather than silently passed.
 const COLLISION_EXEMPT: &[&str] = &["ProjectionCursor", "ProjectionSubscriptionRequest"];
 
-/// The crate directory owning `path`, resolved through the crate inventory;
-/// `None` for a file that no crate of THIS workspace owns.
-///
-/// Deliberately NOT "the first path component under `crates/`": that idiom
-/// answers the FAMILY name once a crate sits in `crates/<family>/...`
-/// (PROPOSAL section 5), so every ownership verdict below would compare a
-/// type's owner against a directory name and silently attribute it to the
-/// wrong crate. `owning_crate_name` is outermost-wins over the real inventory
-/// (CHECKLIST WS10).
-///
-/// The only files legitimately owned by nothing are the ones inside a
-/// directory that roots a SEPARATE workspace (the `wasm-src/` guest
-/// components). This workspace never builds them, so they were never in scope
-/// — the flat first-component idiom simply gave them a name that matched no
-/// owner rule. Anything else under `crates/` with no owner means the walk left
-/// the tree, and fails rather than being skipped.
-fn owning_crate(root: &Path, path: &Path) -> Option<String> {
-    let name = owning_crate_name(root, path);
-    if !name.is_empty() {
-        return Some(name);
-    }
-    let relative = path
-        .strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    assert!(
-        nested_workspace_roots(root)
-            .iter()
-            .any(|guest| relative.starts_with(&format!("{guest}/"))),
-        "{relative} sits under crates/ but is owned by no crate and by no nested workspace          root — the ownership walk left the tree (CHECKLIST WS10)"
-    );
-    None
-}
-
 /// Every `.rs` file under `dir`, recursively. Local (not shared) for the same
 /// reason the extension tier's scan keeps its own copy: each test binary
 /// compiles the shared module and uses a different subset of it.
@@ -199,13 +166,6 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-}
-
-fn render(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
 }
 
 /// Every type and trait `ironclaw_product_contracts` defines. Discovery, not
@@ -341,47 +301,6 @@ fn no_crate_re_exports_a_product_contract_it_does_not_own() {
          does not own (PROPOSAL §11.2.4, the re-export-path trap):\n{}",
         violations.join("\n")
     );
-}
-
-/// Every `pub use` statement that names one of `names` *and* resolves outside
-/// the current crate — i.e. names an `ironclaw_*` crate explicitly. An
-/// intra-crate `pub use self::surface::ProductSurface` is module plumbing and
-/// legal inside the owner; `pub use ironclaw_product_contracts::surface::
-/// ProductSurface` from another crate is a second import path and is not.
-///
-/// Statement-oriented, not line-oriented: a multi-line group re-export is one
-/// statement, and `//` comments are stripped so a commented-out example never
-/// counts.
-fn cross_crate_re_exports(source: &str, names: &[&str]) -> Vec<(usize, String)> {
-    let mut out = Vec::new();
-    let mut statement = String::new();
-    let mut statement_line = 0usize;
-    for (index, raw) in source.lines().enumerate() {
-        let line = raw.split("//").next().unwrap_or("").trim();
-        if statement.is_empty() {
-            if !line.starts_with("pub use ") {
-                continue;
-            }
-            statement_line = index + 1;
-        }
-        statement.push(' ');
-        statement.push_str(line);
-        if !line.ends_with(';') {
-            continue;
-        }
-        let finished = std::mem::take(&mut statement);
-        if finished.contains("ironclaw_") {
-            for name in names {
-                if finished
-                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                    .any(|token| token == *name)
-                {
-                    out.push((statement_line, (*name).to_string()));
-                }
-            }
-        }
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------

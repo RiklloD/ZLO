@@ -54,7 +54,6 @@ impl EnvGuard {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) fn set_os(key: &'static str, value: &std::ffi::OsStr) -> Self {
         let prior = std::env::var_os(key);
         // SAFETY: env mutation is process-global; callers hold `lock_runtime_env`

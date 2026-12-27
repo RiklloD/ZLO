@@ -3,34 +3,7 @@ import { test } from "vitest";
 
 import { matchesSearch } from "../lib/settings-search";
 import { runVmModuleForTest } from "../../../test-support/vm-module-harness";
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function findComponentNodes(root, component) {
-  const found = [];
-  visit(root, (node) => {
-    if (Array.isArray(node.values) && node.values.includes(component)) {
-      found.push(node);
-    }
-  });
-  return found;
-}
-
-function component(name) {
-  return function TestComponent() {
-    return name;
-  };
-}
+import { component, findComponentNodes } from "../../../lib/vm-component-harness";
 
 function renderInferenceModule() {
   const context = {

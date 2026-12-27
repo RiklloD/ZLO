@@ -185,15 +185,36 @@ mod tests {
     }
 
     #[test]
-    fn strip_common_root_single_file_no_strip() {
-        let paths = vec![PathBuf::from("SKILL.md")];
-        assert_eq!(strip_common_archive_root(&paths), None);
-    }
-
-    #[test]
-    fn strip_common_root_two_flat_files_no_strip() {
-        let paths = vec![PathBuf::from("SKILL.md"), PathBuf::from("config.json")];
-        assert_eq!(strip_common_archive_root(&paths), None);
+    fn strip_common_root_cases() {
+        for (case, paths_2) in [
+            ("single file no strip", vec![PathBuf::from("SKILL.md")]),
+            (
+                "two flat files no strip",
+                vec![PathBuf::from("SKILL.md"), PathBuf::from("config.json")],
+            ),
+            (
+                "no common prefix",
+                vec![
+                    PathBuf::from("repo-a/SKILL.md"),
+                    PathBuf::from("repo-b/SKILL.md"),
+                ],
+            ),
+            (
+                "absolute components return none",
+                vec![PathBuf::from("/absolute/SKILL.md")],
+            ),
+            (
+                "mixed prefixes return none",
+                vec![
+                    PathBuf::from("v1-skill/SKILL.md"),
+                    PathBuf::from("v1-skill/helper.txt"),
+                    PathBuf::from("v2-skill/README.md"),
+                ],
+            ),
+        ] {
+            let paths = paths_2;
+            assert_eq!(strip_common_archive_root(&paths), None, "{case}");
+        }
     }
 
     #[test]
@@ -206,21 +227,6 @@ mod tests {
             strip_common_archive_root(&paths).as_deref(),
             Some(Path::new("my-skill-repo"))
         );
-    }
-
-    #[test]
-    fn strip_common_root_no_common_prefix() {
-        let paths = vec![
-            PathBuf::from("repo-a/SKILL.md"),
-            PathBuf::from("repo-b/SKILL.md"),
-        ];
-        assert_eq!(strip_common_archive_root(&paths), None);
-    }
-
-    #[test]
-    fn strip_common_root_absolute_components_return_none() {
-        let paths = vec![PathBuf::from("/absolute/SKILL.md")];
-        assert_eq!(strip_common_archive_root(&paths), None);
     }
 
     #[test]
@@ -433,15 +439,5 @@ mod tests {
             strip_common_archive_root(&paths).as_deref(),
             Some(Path::new("my-skill-repo"))
         );
-    }
-
-    #[test]
-    fn strip_common_root_mixed_prefixes_return_none() {
-        let paths = vec![
-            PathBuf::from("v1-skill/SKILL.md"),
-            PathBuf::from("v1-skill/helper.txt"),
-            PathBuf::from("v2-skill/README.md"),
-        ];
-        assert_eq!(strip_common_archive_root(&paths), None);
     }
 }

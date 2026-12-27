@@ -999,11 +999,7 @@ async fn assert_persists_trigger_state_fire_gate(repo: &impl TriggerRepository) 
         .await
         .expect("insert paused");
 
-    let fetched = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get paused")
-        .expect("paused record");
+    let fetched = load(repo, &tenant_id, trigger_id).await;
     assert_eq!(fetched.state, TriggerState::Paused);
     assert_eq!(fetched.schedule, record.schedule);
     assert!(
@@ -1047,11 +1043,7 @@ async fn assert_scoped_state_transition_controls_fire_eligibility(repo: &impl Tr
         .expect("wrong-scope pause");
     assert_eq!(wrong_scope, None);
     assert_eq!(
-        repo.get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("get after wrong-scope pause")
-            .expect("record")
-            .state,
+        load(repo, &tenant_id, trigger_id).await.state,
         TriggerState::Scheduled
     );
 
@@ -1214,14 +1206,7 @@ async fn assert_scoped_rename_updates_only_matching_scope(repo: &impl TriggerRep
         .await
         .expect("wrong-scope rename");
     assert_eq!(wrong_scope, None);
-    assert_eq!(
-        repo.get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("get after wrong-scope rename")
-            .expect("record")
-            .name,
-        record.name
-    );
+    assert_eq!(load(repo, &tenant_id, trigger_id).await.name, record.name);
 
     let renamed = repo
         .rename_scoped_trigger(
@@ -1240,11 +1225,7 @@ async fn assert_scoped_rename_updates_only_matching_scope(repo: &impl TriggerRep
     assert_eq!(renamed.prompt, record.prompt);
     assert_eq!(renamed.next_run_at, record.next_run_at);
 
-    let fetched = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get renamed trigger")
-        .expect("renamed record");
+    let fetched = load(repo, &tenant_id, trigger_id).await;
     assert_eq!(fetched.name, "morning inbox summary");
 }
 /// Screen reads only the person sets: scoped like rename, cleared by an
@@ -1282,11 +1263,7 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
         (set.prompt.as_str(), set.state),
         (record.prompt.as_str(), record.state)
     );
-    let stored = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let stored = load(repo, &tenant_id, trigger_id).await;
     assert_eq!(stored.computer_use_reads, vec![read.clone()]);
     assert_eq!(
         stored
@@ -1302,11 +1279,7 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
     repo.upsert_trigger(same.clone())
         .await
         .expect("same upsert");
-    let kept = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let kept = load(repo, &tenant_id, trigger_id).await;
     assert_eq!(kept.computer_use_reads, vec![read.clone()]);
 
     // Only the setter writes reads: a stale copy saved after the person
@@ -1315,11 +1288,7 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
         .await
         .expect("switch off");
     repo.upsert_trigger(same).await.expect("stale upsert");
-    let stale = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let stale = load(repo, &tenant_id, trigger_id).await;
     assert!(
         stale.computer_use_reads.is_empty(),
         "a save never sets reads"
@@ -1334,11 +1303,7 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
     repo.upsert_trigger(new_prompt)
         .await
         .expect("prompt upsert");
-    let cleared = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let cleared = load(repo, &tenant_id, trigger_id).await;
     assert!(
         cleared.computer_use_reads.is_empty(),
         "prompt change clears reads"
@@ -1348,31 +1313,19 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
     repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read.clone()])
         .await
         .expect("set again");
-    let mut new_schedule = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let mut new_schedule = load(repo, &tenant_id, trigger_id).await;
     new_schedule.schedule = TriggerSchedule::cron("0 9 * * *").expect("cron");
     repo.upsert_trigger(new_schedule)
         .await
         .expect("schedule upsert");
-    let cleared = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let cleared = load(repo, &tenant_id, trigger_id).await;
     assert!(
         cleared.computer_use_reads.is_empty(),
         "schedule change clears reads"
     );
 
     // The legacy migration rewrites the prompt: it clears them too.
-    let mut legacy = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let mut legacy = load(repo, &tenant_id, trigger_id).await;
     legacy.delivery_target = Some(
         TriggerDeliveryTargetId::new("slack:personal-dm:T123:user-a").expect("delivery target"),
     );
@@ -1382,22 +1335,14 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
     repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read.clone()])
         .await
         .expect("set before migration");
-    let legacy = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let legacy = load(repo, &tenant_id, trigger_id).await;
     assert_eq!(legacy.computer_use_reads, vec![read.clone()]);
     assert!(
         repo.migrate_legacy_delivery_target(&legacy, "migrated prompt".to_string())
             .await
             .expect("migrate")
     );
-    let migrated = repo
-        .get_trigger(tenant_id.clone(), trigger_id)
-        .await
-        .expect("get")
-        .expect("row");
+    let migrated = load(repo, &tenant_id, trigger_id).await;
     assert!(
         migrated.computer_use_reads.is_empty(),
         "migration clears reads"
@@ -1413,6 +1358,24 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
         .expect("clear")
         .expect("row");
     assert!(off.computer_use_reads.is_empty());
+}
+
+async fn load(repo: &impl TriggerRepository, tenant: &TenantId, id: TriggerId) -> TriggerRecord {
+    repo.get_trigger(tenant.clone(), id)
+        .await
+        .expect("load")
+        .expect("record present")
+}
+
+async fn assert_claims(
+    repo: &impl TriggerRepository,
+    request: ironclaw_triggers::ClaimDueFireRequest,
+) {
+    let outcome = repo.claim_due_fire(request).await.expect("claim fire");
+    assert!(matches!(
+        outcome,
+        ironclaw_triggers::ClaimDueFireOutcome::Claimed(_)
+    ));
 }
 
 #[tokio::test]
@@ -2466,11 +2429,7 @@ mod fire_claim_contract {
         assert_eq!(claimed.record.active_fire_slot, Some(fire_slot));
         assert_eq!(claimed.record.active_run_ref, None);
 
-        let persisted = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("reload claimed record")
-            .expect("record present");
+        let persisted = load(repo, &tenant_id, trigger_id).await;
         assert_eq!(persisted.active_fire_slot, Some(fire_slot));
         assert_eq!(persisted.active_run_ref, None);
         assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
@@ -3073,11 +3032,7 @@ mod fire_claim_contract {
             wrong_run_clear.is_none(),
             "mismatched run ref must not clear"
         );
-        let reloaded = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("reload mismatched clear")
-            .expect("record present");
+        let reloaded = load(repo, &tenant_id, trigger_id).await;
         assert_eq!(reloaded, active_record);
 
         let wrong_slot_clear = repo
@@ -3094,11 +3049,7 @@ mod fire_claim_contract {
             wrong_slot_clear.is_none(),
             "mismatched fire slot must not clear"
         );
-        let reloaded = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("reload wrong-slot clear")
-            .expect("record present");
+        let reloaded = load(repo, &tenant_id, trigger_id).await;
         assert_eq!(reloaded, active_record);
 
         let wrong_tenant_clear = repo
@@ -3115,11 +3066,7 @@ mod fire_claim_contract {
             wrong_tenant_clear.is_none(),
             "mismatched tenant must not clear"
         );
-        let reloaded = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("reload wrong-tenant clear")
-            .expect("record present");
+        let reloaded = load(repo, &tenant_id, trigger_id).await;
         assert_eq!(reloaded, active_record);
 
         let cleared = repo
@@ -3580,17 +3527,16 @@ mod fire_claim_contract {
         let accepted_at = ts(1_704_067_205);
         let record = sample_record(trigger_id, tenant_id.clone(), fire_slot);
         repo.upsert_trigger(record).await.expect("insert record");
-        assert!(matches!(
-            repo.claim_due_fire(ClaimDueFireRequest {
+        assert_claims(
+            &*repo,
+            ClaimDueFireRequest {
                 tenant_id: tenant_id.clone(),
                 trigger_id,
                 fire_slot,
                 now: fire_slot,
-            })
-            .await
-            .expect("claim fire"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+            },
+        )
+        .await;
 
         let run_id = TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f64").expect("valid run");
         let request = FireAcceptedRequest {
@@ -3648,17 +3594,16 @@ mod fire_claim_contract {
         let replayed_at = ts(1_704_067_205);
         let record = sample_record(trigger_id, tenant_id.clone(), fire_slot);
         repo.upsert_trigger(record).await.expect("insert record");
-        assert!(matches!(
-            repo.claim_due_fire(ClaimDueFireRequest {
+        assert_claims(
+            &*repo,
+            ClaimDueFireRequest {
                 tenant_id: tenant_id.clone(),
                 trigger_id,
                 fire_slot,
                 now: fire_slot,
-            })
-            .await
-            .expect("claim fire"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+            },
+        )
+        .await;
 
         let original_run_id =
             TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f65").expect("valid run");
@@ -4277,12 +4222,7 @@ mod fire_claim_contract {
         assert_eq!(other_tenant_history.len(), 1);
         assert_eq!(other_tenant_history[0].fire_slot, base_fire_slot);
 
-        let same_slot = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("read retention target")
-            .expect("retention target exists")
-            .next_run_at;
+        let same_slot = load(repo, &tenant_id, trigger_id).await.next_run_at;
         repo.claim_manual_fire(ClaimManualFireRequest {
             tenant_id: tenant_id.clone(),
             trigger_id,
@@ -4495,17 +4435,16 @@ mod fire_claim_contract {
         repo.upsert_trigger(sample_record(trigger_id, tenant_id.clone(), fire_slot))
             .await
             .expect("insert record");
-        assert!(matches!(
-            repo.claim_due_fire(ClaimDueFireRequest {
+        assert_claims(
+            &repo,
+            ClaimDueFireRequest {
                 tenant_id: tenant_id.clone(),
                 trigger_id,
                 fire_slot,
                 now: fire_slot,
-            })
-            .await
-            .expect("claim fire"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+            },
+        )
+        .await;
         rewrite_libsql_active_fire_slot_to_equivalent_text(&db, &tenant_id, trigger_id, fire_slot)
             .await;
 
@@ -4543,17 +4482,16 @@ mod fire_claim_contract {
         repo.upsert_trigger(sample_record(trigger_id, tenant_id.clone(), fire_slot))
             .await
             .expect("insert record");
-        assert!(matches!(
-            repo.claim_due_fire(ClaimDueFireRequest {
+        assert_claims(
+            &repo,
+            ClaimDueFireRequest {
                 tenant_id: tenant_id.clone(),
                 trigger_id,
                 fire_slot,
                 now: fire_slot,
-            })
-            .await
-            .expect("claim fire"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+            },
+        )
+        .await;
         rewrite_libsql_active_fire_slot_to_equivalent_text(&db, &tenant_id, trigger_id, fire_slot)
             .await;
 
@@ -4697,17 +4635,16 @@ mod fire_claim_contract {
         repo.upsert_trigger(sample_record(trigger_id, tenant_id.clone(), fire_slot))
             .await
             .expect("insert record");
-        assert!(matches!(
-            repo.claim_due_fire(ClaimDueFireRequest {
+        assert_claims(
+            &repo,
+            ClaimDueFireRequest {
                 tenant_id: tenant_id.clone(),
                 trigger_id,
                 fire_slot,
                 now: fire_slot,
-            })
-            .await
-            .expect("claim fire"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+            },
+        )
+        .await;
 
         rewrite_postgres_active_fire_slot_to_equivalent_text(
             &pool, &tenant_id, trigger_id, fire_slot,
@@ -4755,17 +4692,16 @@ mod fire_claim_contract {
         repo.upsert_trigger(sample_record(trigger_id, tenant_id.clone(), fire_slot))
             .await
             .expect("insert record");
-        assert!(matches!(
-            repo.claim_due_fire(ClaimDueFireRequest {
+        assert_claims(
+            &repo,
+            ClaimDueFireRequest {
                 tenant_id: tenant_id.clone(),
                 trigger_id,
                 fire_slot,
                 now: fire_slot,
-            })
-            .await
-            .expect("claim fire"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+            },
+        )
+        .await;
         rewrite_postgres_active_fire_slot_to_equivalent_text(
             &pool, &tenant_id, trigger_id, fire_slot,
         )
@@ -4895,12 +4831,7 @@ mod fire_claim_contract {
             fire_slot,
             now: fire_slot,
         };
-        assert!(matches!(
-            repo.claim_due_fire(claim.clone())
-                .await
-                .expect("claim last slot"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+        assert_claims(repo, claim.clone()).await;
         let accepted = repo
             .mark_fire_accepted(FireAcceptedRequest {
                 tenant_id: tenant_id.clone(),
@@ -5023,11 +4954,7 @@ mod manual_fire_claim_contract {
             claimed.record.next_run_at, scheduled_next_run_at,
             "manual claim must not consume or shift the scheduled slot"
         );
-        let persisted = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("reload trigger")
-            .expect("trigger remains");
+        let persisted = load(repo, &tenant_id, trigger_id).await;
         assert_eq!(persisted.next_run_at, scheduled_next_run_at);
 
         let history = repo
@@ -5300,17 +5227,16 @@ mod manual_fire_claim_contract {
         .expect("clear manual same-slot fire")
         .expect("manual same-slot fire clears");
 
-        assert!(matches!(
-            repo.claim_due_fire(ClaimDueFireRequest {
+        assert_claims(
+            repo,
+            ClaimDueFireRequest {
                 tenant_id: tenant_id.clone(),
                 trigger_id,
                 fire_slot,
                 now: fire_slot,
-            })
-            .await
-            .expect("claim scheduled same-slot fire"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+            },
+        )
+        .await;
         let scheduled_run_id = TurnRunId::new();
         let scheduled = repo
             .mark_fire_accepted(FireAcceptedRequest {
@@ -5372,28 +5298,23 @@ mod manual_fire_claim_contract {
         .await
         .expect("claim stale manual fire");
 
-        let mut record = repo
-            .get_trigger(tenant_id.clone(), trigger_id)
-            .await
-            .expect("read stale-manual target")
-            .expect("stale-manual target exists");
+        let mut record = load(repo, &tenant_id, trigger_id).await;
         record.active_fire_slot = None;
         record.active_run_ref = None;
         repo.upsert_trigger(record)
             .await
             .expect("simulate a stale manual running row");
 
-        assert!(matches!(
-            repo.claim_due_fire(ClaimDueFireRequest {
+        assert_claims(
+            repo,
+            ClaimDueFireRequest {
                 tenant_id: tenant_id.clone(),
                 trigger_id,
                 fire_slot,
                 now: fire_slot,
-            })
-            .await
-            .expect("claim scheduled fire after stale manual row"),
-            ClaimDueFireOutcome::Claimed(_)
-        ));
+            },
+        )
+        .await;
         let settled = repo
             .mark_fire_accepted(FireAcceptedRequest {
                 tenant_id: tenant_id.clone(),

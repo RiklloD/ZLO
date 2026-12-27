@@ -477,20 +477,11 @@ mod tests {
         MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY, MODEL_CREDITS_EXHAUSTED_CATEGORY,
     };
     use ironclaw_loop_contracts::{
-        AgentLoopHostError, AgentLoopHostErrorKind, AppendCapabilityResultRef, CheckpointSchemaId,
-        FinalizeAssistantMessage, LoadCheckpointPayloadRequest, LoadedCheckpointPayload,
-        LoopCancellationPort, LoopCancellationSignal, LoopCapabilityPort, LoopCheckpointPort,
-        LoopCheckpointRequest, LoopCheckpointStateRef, LoopCompactionError, LoopCompactionOutcome,
-        LoopCompactionPort, LoopCompactionRequest, LoopContextBundle, LoopContextPort,
-        LoopContextRequest, LoopDriverId, LoopInputAckToken, LoopInputBatch, LoopInputCursor,
-        LoopInputPort, LoopModelPort, LoopModelRequest, LoopModelResponse, LoopProgressEvent,
-        LoopProgressPort, LoopPromptBundle, LoopPromptBundleRequest, LoopPromptPort, LoopRequest,
-        LoopRequestBatch, LoopRunContext, LoopRunInfoPort, LoopSafeSummary, LoopTranscriptPort,
-        RedactedCheckpointPayload, StageCheckpointPayloadRequest, VisibleCapabilityRequest,
-        VisibleCapabilitySurface,
+        AgentLoopHostErrorKind, CheckpointSchemaId, LoadedCheckpointPayload, LoopCancellationPort,
+        LoopDriverId, LoopInputCursor, LoopRunContext, LoopSafeSummary, RedactedCheckpointPayload,
     };
-    use ironclaw_turns::{LoopMessageRef, TurnCheckpointId};
-    use std::{collections::VecDeque, sync::Mutex};
+    use ironclaw_turns::TurnCheckpointId;
+    use std::collections::VecDeque;
 
     #[test]
     fn default_planned_driver_descriptor_uses_default_family_identity() {
@@ -720,7 +711,7 @@ mod tests {
             })
         );
         assert_eq!(
-            host.observe_cancellation(),
+            LoopCancellationPort::observe_cancellation(&host),
             None,
             "scripted in-flight model cancellation must not depend on cooperative cancellation"
         );
@@ -1011,10 +1002,10 @@ mod tests {
             )
             .expect("valid checkpoint payload"),
         };
-        let (inner, checkpoints) = MockAgentLoopDriverHost::builder()
+        let (host, checkpoints) = MockAgentLoopDriverHost::builder()
             .run_context(context.clone())
+            .loadable_checkpoint(checkpoint_id, loaded)
             .build();
-        let host = ResumePayloadHost::new(inner, checkpoint_id, loaded);
 
         let result = driver
             .resume(
@@ -1088,10 +1079,10 @@ mod tests {
             payload: RedactedCheckpointPayload::new(b"{}".to_vec())
                 .expect("valid checkpoint payload"),
         };
-        let (inner, _checkpoints) = MockAgentLoopDriverHost::builder()
+        let (host, _checkpoints) = MockAgentLoopDriverHost::builder()
             .run_context(context.clone())
+            .loadable_checkpoint(checkpoint_id, loaded)
             .build();
-        let host = ResumePayloadHost::new(inner, checkpoint_id, loaded);
 
         let result = driver
             .resume(
@@ -1140,10 +1131,10 @@ mod tests {
         context.checkpoint_schema_version = bumped_version;
         context.resolved_run_profile.checkpoint_schema_version = bumped_version;
 
-        let (inner, _checkpoints) = MockAgentLoopDriverHost::builder()
+        let (host, _checkpoints) = MockAgentLoopDriverHost::builder()
             .run_context(context.clone())
+            .loadable_checkpoint(checkpoint_id, loaded)
             .build();
-        let host = ResumePayloadHost::new(inner, checkpoint_id, loaded);
 
         let result = driver
             .resume(
@@ -1186,10 +1177,10 @@ mod tests {
             )
             .expect("valid checkpoint payload"),
         };
-        let (inner, _checkpoints) = MockAgentLoopDriverHost::builder()
+        let (host, _checkpoints) = MockAgentLoopDriverHost::builder()
             .run_context(context.clone())
+            .loadable_checkpoint(checkpoint_id, loaded)
             .build();
-        let host = ResumePayloadHost::new(inner, checkpoint_id, loaded);
 
         let result = driver
             .resume(
@@ -1241,225 +1232,6 @@ mod tests {
                 );
             }
             other => panic!("expected checkpoint_unavailable failed exit, got {other:?}"),
-        }
-    }
-
-    struct ResumePayloadHost {
-        inner: MockAgentLoopDriverHost,
-        checkpoint_id: TurnCheckpointId,
-        loaded: LoadedCheckpointPayload,
-        load_calls: Mutex<usize>,
-    }
-
-    impl ResumePayloadHost {
-        fn new(
-            inner: MockAgentLoopDriverHost,
-            checkpoint_id: TurnCheckpointId,
-            loaded: LoadedCheckpointPayload,
-        ) -> Self {
-            Self {
-                inner,
-                checkpoint_id,
-                loaded,
-                load_calls: Mutex::new(0),
-            }
-        }
-
-        fn load_call_count(&self) -> usize {
-            *self.load_calls.lock().expect("load call lock")
-        }
-
-        fn call_log(&self) -> Vec<MockHostCall> {
-            self.inner.call_log()
-        }
-    }
-
-    impl LoopRunInfoPort for ResumePayloadHost {
-        fn run_context(&self) -> &LoopRunContext {
-            self.inner.run_context()
-        }
-
-        fn finalize_terminal_output<'a>(
-            &'a self,
-            exit: &'a LoopExit,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<(), AgentLoopHostError>> + Send + 'a>,
-        > {
-            self.inner.finalize_terminal_output(exit)
-        }
-
-        fn supplemental_model_usage(&self) -> Option<ironclaw_loop_contracts::LoopModelUsage> {
-            self.inner.supplemental_model_usage()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopCancellationPort for ResumePayloadHost {
-        fn observe_cancellation(&self) -> Option<LoopCancellationSignal> {
-            self.inner.observe_cancellation()
-        }
-
-        async fn cancellation_requested(&self) -> LoopCancellationSignal {
-            self.inner.cancellation_requested().await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopContextPort for ResumePayloadHost {
-        async fn load_loop_context(
-            &self,
-            request: LoopContextRequest,
-        ) -> Result<LoopContextBundle, AgentLoopHostError> {
-            self.inner.load_loop_context(request).await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopPromptPort for ResumePayloadHost {
-        async fn build_prompt_bundle(
-            &self,
-            request: LoopPromptBundleRequest,
-        ) -> Result<LoopPromptBundle, AgentLoopHostError> {
-            self.inner.build_prompt_bundle(request).await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopInputPort for ResumePayloadHost {
-        async fn poll_inputs(
-            &self,
-            after: LoopInputCursor,
-            limit: usize,
-        ) -> Result<LoopInputBatch, AgentLoopHostError> {
-            self.inner.poll_inputs(after, limit).await
-        }
-
-        async fn ack_inputs(
-            &self,
-            tokens: Vec<LoopInputAckToken>,
-        ) -> Result<(), AgentLoopHostError> {
-            self.inner.ack_inputs(tokens).await
-        }
-
-        async fn confirm_inputs_read(
-            &self,
-            tokens: Vec<LoopInputAckToken>,
-        ) -> Result<(), AgentLoopHostError> {
-            self.inner.confirm_inputs_read(tokens).await
-        }
-
-        async fn steering_available(&self, after: LoopInputCursor) {
-            self.inner.steering_available(after).await;
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopModelPort for ResumePayloadHost {
-        async fn stream_model(
-            &self,
-            request: LoopModelRequest,
-        ) -> Result<LoopModelResponse, AgentLoopHostError> {
-            self.inner.stream_model(request).await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopCompactionPort for ResumePayloadHost {
-        async fn compact_loop_context(
-            &self,
-            request: LoopCompactionRequest,
-        ) -> Result<LoopCompactionOutcome, LoopCompactionError> {
-            self.inner.compact_loop_context(request).await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopCapabilityPort for ResumePayloadHost {
-        async fn visible_capabilities(
-            &self,
-            request: VisibleCapabilityRequest,
-        ) -> Result<VisibleCapabilitySurface, AgentLoopHostError> {
-            self.inner.visible_capabilities(request).await
-        }
-
-        async fn invoke_capability(
-            &self,
-            request: LoopRequest,
-        ) -> Result<ironclaw_host_api::resolution::Resolution, AgentLoopHostError> {
-            self.inner.invoke_capability(request).await
-        }
-
-        async fn invoke_capability_batch(
-            &self,
-            request: LoopRequestBatch,
-        ) -> Result<ironclaw_host_api::resolution::ResolutionBatch, AgentLoopHostError> {
-            self.inner.invoke_capability_batch(request).await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopTranscriptPort for ResumePayloadHost {
-        async fn finalize_assistant_message(
-            &self,
-            request: FinalizeAssistantMessage,
-        ) -> Result<LoopMessageRef, AgentLoopHostError> {
-            self.inner.finalize_assistant_message(request).await
-        }
-
-        async fn append_capability_result_ref(
-            &self,
-            request: AppendCapabilityResultRef,
-        ) -> Result<LoopMessageRef, AgentLoopHostError> {
-            self.inner.append_capability_result_ref(request).await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopCheckpointPort for ResumePayloadHost {
-        async fn checkpoint(
-            &self,
-            request: LoopCheckpointRequest,
-        ) -> Result<TurnCheckpointId, AgentLoopHostError> {
-            self.inner.checkpoint(request).await
-        }
-
-        async fn stage_checkpoint_payload(
-            &self,
-            request: StageCheckpointPayloadRequest,
-        ) -> Result<LoopCheckpointStateRef, AgentLoopHostError> {
-            self.inner.stage_checkpoint_payload(request).await
-        }
-
-        async fn load_checkpoint_payload(
-            &self,
-            request: LoadCheckpointPayloadRequest,
-        ) -> Result<LoadedCheckpointPayload, AgentLoopHostError> {
-            *self.load_calls.lock().expect("load call lock") += 1;
-            if request.checkpoint_id != self.checkpoint_id {
-                return Err(AgentLoopHostError::new(
-                    AgentLoopHostErrorKind::Unavailable,
-                    "test checkpoint not found",
-                ));
-            }
-            if request.expected_schema_id != self.loaded.schema_id
-                || request.expected_schema_version != self.loaded.schema_version
-            {
-                return Err(AgentLoopHostError::new(
-                    AgentLoopHostErrorKind::Invalid,
-                    "test checkpoint schema mismatch",
-                ));
-            }
-            Ok(self.loaded.clone())
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl LoopProgressPort for ResumePayloadHost {
-        async fn emit_loop_progress(
-            &self,
-            event: LoopProgressEvent,
-        ) -> Result<(), AgentLoopHostError> {
-            self.inner.emit_loop_progress(event).await
         }
     }
 
@@ -1540,15 +1312,15 @@ mod tests {
         // The denied resume crosses the capability port as a typed terminal
         // auth resume (the host terminalizes it as gate-declined); the loop
         // then continues to the model, which closes the turn.
-        let (inner, _checkpoints) = MockAgentLoopDriverHost::builder()
+        let (host, _checkpoints) = MockAgentLoopDriverHost::builder()
             .run_context(context.clone())
             .script(
                 ScenarioScript::reply_only("denial surfaced").with_capability_outcomes(vec![vec![
                     ScriptedCapabilityOutcome::failed("gate_declined"),
                 ]]),
             )
+            .loadable_checkpoint(checkpoint_id, loaded)
             .build();
-        let host = ResumePayloadHost::new(inner, checkpoint_id, loaded);
 
         let result = driver
             .resume(
@@ -1944,10 +1716,10 @@ mod tests {
         };
         let checkpoint_id = TurnCheckpointId::new();
 
-        let (inner, _checkpoints) = MockAgentLoopDriverHost::builder()
+        let (host, _checkpoints) = MockAgentLoopDriverHost::builder()
             .run_context(context.clone())
+            .loadable_checkpoint(checkpoint_id, loaded)
             .build();
-        let host = ResumePayloadHost::new(inner, checkpoint_id, loaded);
 
         // Resume with approval denied — the key assertion is that the executor
         // does NOT re-block (which would happen if both dispositions were stamped,

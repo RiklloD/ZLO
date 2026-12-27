@@ -833,6 +833,44 @@ pub trait ResourceGovernor: Send + Sync {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`ResourceGovernor`]; see [`ironclaw_host_api::test_double`].
+    ResourceGovernorDouble for ResourceGovernor {
+        fn set_limit(
+            &self,
+            account: ResourceAccount,
+            limits: ResourceLimits
+        ) -> Result<(), ResourceError>;
+        fn reserve_with_outcome(
+            &self,
+            scope: ResourceScope,
+            estimate: ResourceEstimate
+        ) -> Result<ReservationOutcome, ResourceError>;
+        fn reserve_with_id_and_outcome(
+            &self,
+            scope: ResourceScope,
+            estimate: ResourceEstimate,
+            reservation_id: ResourceReservationId
+        ) -> Result<ReservationOutcome, ResourceError>;
+        fn reconcile(
+            &self,
+            reservation_id: ResourceReservationId,
+            actual: ResourceUsage
+        ) -> Result<ResourceReceipt, ResourceError>;
+        fn validate_reservation(&self, reservation: &ResourceReservation) -> Result<(), ResourceError>;
+        fn release(
+            &self,
+            reservation_id: ResourceReservationId
+        ) -> Result<ResourceReceipt, ResourceError>;
+        fn account_snapshot(
+            &self,
+            account: &ResourceAccount
+        ) -> Result<Option<AccountSnapshot>, ResourceError>;
+        defaults {}
+    }
+}
+
 /// Snapshot schema version.
 ///
 /// **v1** (deprecated, read-only-compat) — `usage_by_account` and

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
@@ -42,6 +41,7 @@ import {
   UNKNOWN_RUN_FAILURE_ID,
 } from "./message-types";
 import { groupMessages } from "./message-groups";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
 
 const ENGLISH_FAILURE_COPY = {
   "chat.runStopped": "Stopped",
@@ -68,31 +68,7 @@ function testTranslator(copy: Record<string, string> = ENGLISH_FAILURE_COPY) {
 const t = testTranslator();
 
 function useChatEventsSourceForTest() {
-  const source = readFileSync(
-    new URL("./useChatEvents.ts", import.meta.url),
-    "utf8",
-  );
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(
-      line
-        .replace("export function useChatEvents", "function useChatEvents")
-        .replace(
-          "export function appendRunStoppedMessage",
-          "function appendRunStoppedMessage",
-        ),
-    );
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { useChatEvents, appendRunStoppedMessage };`;
+  return `${moduleSourceForVm(new URL("./useChatEvents.ts", import.meta.url))}\nglobalThis.__testExports = { useChatEvents, appendRunStoppedMessage };`;
 }
 
 function createUseChatEventsHarness({
@@ -228,6 +204,8 @@ function createUseChatEventsHarness({
 
   return {
     handleEvent: (envelope) => currentHandler(envelope),
+    project: (items) =>
+      currentHandler({ type: "projection_update", frame: { state: { items } } }),
     // Model exactly what production does on a thread switch: `useChat` clears
     // every piece of per-thread state it owns (its render-phase reset plus its
     // `[threadId]` effect) and `useHistory` swaps in the new thread's timeline.
@@ -302,33 +280,26 @@ test("useChatEvents: rejects an invalid translator at the injection boundary", (
 test("useChatEvents: projection activity preserves reasoning/tool chronology", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          { thinking: { id: "run-1:1", run_id: "run-1", body: "before tool" } },
-          {
-            capability_activity: {
-              invocation_id: "invocation-1",
-              turn_run_id: "run-1",
-              thread_id: "thread-1",
-              capability_id: "builtin.http",
-              status: "started",
-              provider: null,
-              runtime: null,
-              process_id: null,
-              output_bytes: null,
-              error_kind: null,
-              updated_at: "2026-06-03T11:44:43Z",
-            },
-          },
-          { thinking: { id: "run-1:2", run_id: "run-1", body: "after tool" } },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    { thinking: { id: "run-1:1", run_id: "run-1", body: "before tool" } },
+    {
+      capability_activity: {
+        invocation_id: "invocation-1",
+        turn_run_id: "run-1",
+        thread_id: "thread-1",
+        capability_id: "builtin.http",
+        status: "started",
+        provider: null,
+        runtime: null,
+        process_id: null,
+        output_bytes: null,
+        error_kind: null,
+        updated_at: "2026-06-03T11:44:43Z",
       },
     },
-  });
+    { thinking: { id: "run-1:2", run_id: "run-1", body: "after tool" } },
+  ]);
 
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
@@ -349,17 +320,10 @@ test("useChatEvents: projection activity preserves reasoning/tool chronology", (
 test("useChatEvents: projection text streams into one assistant bubble without ending the run", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          { text: { id: "text:run-1", run_id: "run-1", body: "partial" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    { text: { id: "text:run-1", run_id: "run-1", body: "partial" } },
+  ]);
 
   assert.equal(harness.isProcessing, true);
   assert.deepEqual(plain(harness.activeRun), {
@@ -378,14 +342,7 @@ test("useChatEvents: projection text streams into one assistant bubble without e
     "streamed projection text is still in-flight until terminal reply/timeline finalizes it",
   );
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ text: { id: "text:run-1", run_id: "run-1", body: "partial answer" } }],
-      },
-    },
-  });
+  harness.project([{ text: { id: "text:run-1", run_id: "run-1", body: "partial answer" } }]);
 
   assert.equal(harness.isProcessing, true);
   assert.equal(harness.messages.length, 1);
@@ -393,14 +350,7 @@ test("useChatEvents: projection text streams into one assistant bubble without e
   assert.equal(harness.messages[0].turnRunId, "run-1");
   assert.equal(harness.messages[0].isFinalReply, false);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "completed" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "completed" } }]);
 
   assert.equal(harness.isProcessing, false);
   assert.equal(harness.activeRun, null);
@@ -410,42 +360,28 @@ test("useChatEvents: projection text streams into one assistant bubble without e
 test("useChatEvents: completed projection text adopts the durable timeline identity", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          {
-            text: {
-              id: "live-run-1",
-              run_id: "run-1",
-              body: "final answer",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    {
+      text: {
+        id: "live-run-1",
+        run_id: "run-1",
+        body: "final answer",
       },
     },
-  });
+  ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "completed" } },
-          {
-            text: {
-              id: "assistant-message-1",
-              run_id: "run-1",
-              body: "final answer",
-              finalized: true,
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "completed" } },
+    {
+      text: {
+        id: "assistant-message-1",
+        run_id: "run-1",
+        body: "final answer",
+        finalized: true,
       },
     },
-  });
+  ]);
 
   assert.equal(harness.messages.length, 1);
   assert.equal(harness.messages[0].id, "msg-assistant-message-1");
@@ -463,44 +399,30 @@ test("useChatEvents: finalized text converges the run's live bubble by identity,
   // (pre-tool commentary + the answer); the durable transcript finalizes a
   // different string. Convergence must key on the run's live-text identity —
   // content equality would miss and render the answer twice.
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          {
-            text: {
-              id: "text:run-1",
-              run_id: "run-1",
-              body: "Let me check the workspace.\n\nThe answer is 42.",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    {
+      text: {
+        id: "text:run-1",
+        run_id: "run-1",
+        body: "Let me check the workspace.\n\nThe answer is 42.",
       },
     },
-  });
+  ]);
   assert.equal(harness.messages.length, 1);
   assert.equal(harness.messages[0].isFinalReply, false);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "completed" } },
-          {
-            text: {
-              id: "durable-message-1",
-              run_id: "run-1",
-              body: "The answer is 42.",
-              finalized: true,
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "completed" } },
+    {
+      text: {
+        id: "durable-message-1",
+        run_id: "run-1",
+        body: "The answer is 42.",
+        finalized: true,
       },
     },
-  });
+  ]);
 
   const assistant = harness.messages.filter((m) => m.role === "assistant");
   assert.equal(
@@ -516,22 +438,15 @@ test("useChatEvents: finalized text converges the run's live bubble by identity,
 
   // A late live update for the finalized run (the terminal revision's own
   // publish racing the durable item) must not resurrect the bubble.
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            text: {
-              id: "text:run-1",
-              run_id: "run-1",
-              body: "Let me check the workspace.\n\nThe answer is 42.",
-            },
-          },
-        ],
+  harness.project([
+    {
+      text: {
+        id: "text:run-1",
+        run_id: "run-1",
+        body: "Let me check the workspace.\n\nThe answer is 42.",
       },
     },
-  });
+  ]);
   assert.equal(
     harness.messages.filter((m) => m.role === "assistant").length,
     1,
@@ -542,17 +457,10 @@ test("useChatEvents: finalized text converges the run's live bubble by identity,
 test("useChatEvents: final_reply replaces matching streamed projection bubble", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          { text: { id: "text:run-1", run_id: "run-1", body: "part" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    { text: { id: "text:run-1", run_id: "run-1", body: "part" } },
+  ]);
 
   harness.handleEvent({
     type: "final_reply",
@@ -696,39 +604,25 @@ test("useChatEvents: a narration republish that arrives after the final reply st
 test("useChatEvents: final_reply collapses earlier assistant phases from the same run", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          {
-            text: {
-              id: "text:run-1:1",
-              run_id: "run-1",
-              body: "I’ll research this first.",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    {
+      text: {
+        id: "text:run-1:1",
+        run_id: "run-1",
+        body: "I’ll research this first.",
       },
     },
-  });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            text: {
-              id: "text:run-1:2",
-              run_id: "run-1",
-              body: "Here is the final",
-            },
-          },
-        ],
+  ]);
+  harness.project([
+    {
+      text: {
+        id: "text:run-1:2",
+        run_id: "run-1",
+        body: "Here is the final",
       },
     },
-  });
+  ]);
   harness.handleEvent({
     type: "final_reply",
     frame: {
@@ -908,23 +802,16 @@ test("useChatEvents: unscoped activity uses only unambiguous run candidates", ()
         harness.replaceMessages([replyMessage]);
       },
       emit: (harness) =>
-        harness.handleEvent({
-          type: "projection_update",
-          frame: {
-            state: {
-              items: [
-                { run_status: { run_id: runId, status: "completed" } },
-                {
-                  capability_activity: {
-                    invocation_id: "invocation-projection-install",
-                    capability_id: "builtin.extension_install",
-                    status: "completed",
-                  },
-                },
-              ],
+        harness.project([
+          { run_status: { run_id: runId, status: "completed" } },
+          {
+            capability_activity: {
+              invocation_id: "invocation-projection-install",
+              capability_id: "builtin.extension_install",
+              status: "completed",
             },
           },
-        }),
+        ]),
     },
     {
       label: "mixed terminal and active projection batch",
@@ -954,24 +841,17 @@ test("useChatEvents: unscoped activity uses only unambiguous run candidates", ()
         ]);
       },
       emit: (harness) =>
-        harness.handleEvent({
-          type: "projection_update",
-          frame: {
-            state: {
-              items: [
-                { run_status: { run_id: "run-old", status: "completed" } },
-                { run_status: { run_id: "run-new", status: "running" } },
-                {
-                  capability_activity: {
-                    invocation_id: "invocation-projection-active-install",
-                    capability_id: "builtin.extension_install",
-                    status: "completed",
-                  },
-                },
-              ],
+        harness.project([
+          { run_status: { run_id: "run-old", status: "completed" } },
+          { run_status: { run_id: "run-new", status: "running" } },
+          {
+            capability_activity: {
+              invocation_id: "invocation-projection-active-install",
+              capability_id: "builtin.extension_install",
+              status: "completed",
             },
           },
-        }),
+        ]),
     },
   ]) {
     const harness = createUseChatEventsHarness();
@@ -1063,24 +943,17 @@ test("useChatEvents: unscoped activity stays unscoped when run candidates confli
         timestamp: "2026-07-08T13:00:20Z",
       },
     ]);
-    harness.handleEvent({
-      type: "projection_update",
-      frame: {
-        state: {
-          items: [
-            { run_status: { run_id: "run-old", status: "completed" } },
-            { run_status: { run_id: "run-new", status: "completed" } },
-            {
-              capability_activity: {
-                invocation_id: "invocation-conflicting-projection",
-                capability_id: "builtin.extension_install",
-                status: "completed",
-              },
-            },
-          ],
+    harness.project([
+      { run_status: { run_id: "run-old", status: "completed" } },
+      { run_status: { run_id: "run-new", status: "completed" } },
+      {
+        capability_activity: {
+          invocation_id: "invocation-conflicting-projection",
+          capability_id: "builtin.extension_install",
+          status: "completed",
         },
       },
-    });
+    ]);
 
     const toolMessage = harness.messages.find(
       (message) => message.id === "tool-invocation-conflicting-projection",
@@ -1118,16 +991,9 @@ test("useChatEvents: stale projection text does not duplicate finalized same-run
     },
   ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { text: { id: "text:run-1", run_id: "run-1", body: "stale final answer" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { text: { id: "text:run-1", run_id: "run-1", body: "stale final answer" } },
+  ]);
 
   assert.equal(harness.messages.length, 3);
   assert.deepEqual(
@@ -1162,26 +1028,19 @@ test("useChatEvents: replayed text before activity keeps finalized reply after a
     },
   ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { text: { id: "text:run-1", run_id: "run-1", body: "stale final answer" } },
-          {
-            capability_activity: {
-              invocation_id: "invocation-1",
-              turn_run_id: "run-1",
-              thread_id: "thread-1",
-              capability_id: "builtin.web_search",
-              status: "completed",
-              updated_at: "2026-07-08T13:00:00Z",
-            },
-          },
-        ],
+  harness.project([
+    { text: { id: "text:run-1", run_id: "run-1", body: "stale final answer" } },
+    {
+      capability_activity: {
+        invocation_id: "invocation-1",
+        turn_run_id: "run-1",
+        thread_id: "thread-1",
+        capability_id: "builtin.web_search",
+        status: "completed",
+        updated_at: "2026-07-08T13:00:00Z",
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
@@ -1215,26 +1074,19 @@ test("useChatEvents: replayed activity before text keeps finalized reply after a
     },
   ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            capability_activity: {
-              invocation_id: "invocation-1",
-              turn_run_id: "run-1",
-              thread_id: "thread-1",
-              capability_id: "builtin.web_search",
-              status: "completed",
-              updated_at: "2026-07-08T13:00:00Z",
-            },
-          },
-          { text: { id: "text:run-1", run_id: "run-1", body: "stale final answer" } },
-        ],
+  harness.project([
+    {
+      capability_activity: {
+        invocation_id: "invocation-1",
+        turn_run_id: "run-1",
+        thread_id: "thread-1",
+        capability_id: "builtin.web_search",
+        status: "completed",
+        updated_at: "2026-07-08T13:00:00Z",
       },
     },
-  });
+    { text: { id: "text:run-1", run_id: "run-1", body: "stale final answer" } },
+  ]);
 
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
@@ -1268,14 +1120,7 @@ test("useChatEvents: text replay before a later activity frame keeps tools befor
     },
   ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ text: { id: "text:run-1", run_id: "run-1", body: "pre-tool text" } }],
-      },
-    },
-  });
+  harness.project([{ text: { id: "text:run-1", run_id: "run-1", body: "pre-tool text" } }]);
 
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
@@ -1339,14 +1184,7 @@ test("useChatEvents: text replay after activity does not move finalized reply on
       },
     },
   });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ text: { id: "text:run-1", run_id: "run-1", body: "post-tool text" } }],
-      },
-    },
-  });
+  harness.project([{ text: { id: "text:run-1", run_id: "run-1", body: "post-tool text" } }]);
   harness.handleEvent({
     type: "capability_display_preview",
     frame: {
@@ -1371,22 +1209,15 @@ test("useChatEvents: text replay after activity does not move finalized reply on
 test("useChatEvents: skill activation projection stays out of chat transcript", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            skill_activation: {
-              id: "activation-1",
-              skill_names: ["github"],
-              feedback: ["github: activated after model selection"],
-            },
-          },
-        ],
+  harness.project([
+    {
+      skill_activation: {
+        id: "activation-1",
+        skill_names: ["github"],
+        feedback: ["github: activated after model selection"],
       },
     },
-  });
+  ]);
 
   assert.deepEqual(harness.messages, []);
 });
@@ -1686,24 +1517,17 @@ test("useChatEvents: cleared non-auth gates are not restored by later projection
   const runId = "run-resource-1";
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: runId, status: "blocked_resource" } },
-          {
-            gate: {
-              run_id: runId,
-              gate_kind: "resource",
-              gate_ref: "gate:resource",
-              headline: "Resource unavailable",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: runId, status: "blocked_resource" } },
+    {
+      gate: {
+        run_id: runId,
+        gate_kind: "resource",
+        gate_ref: "gate:resource",
+        headline: "Resource unavailable",
       },
     },
-  });
+  ]);
   assert.deepEqual(plain(harness.pendingGate), {
     kind: "gate",
     gateKind: "resource",
@@ -1726,23 +1550,16 @@ test("useChatEvents: cleared non-auth gates are not restored by later projection
   });
   assert.equal(harness.pendingGate, null);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            gate: {
-              run_id: runId,
-              gate_kind: "resource",
-              gate_ref: "gate:resource",
-              headline: "Resource unavailable",
-            },
-          },
-        ],
+  harness.project([
+    {
+      gate: {
+        run_id: runId,
+        gate_kind: "resource",
+        gate_ref: "gate:resource",
+        headline: "Resource unavailable",
       },
     },
-  });
+  ]);
 
   assert.equal(harness.pendingGate, null);
 });
@@ -1751,26 +1568,19 @@ test("useChatEvents: projection approval gate preserves always-allow affordance"
   const runId = "run-approval";
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: runId, status: "blocked_approval" } },
-          {
-            gate: {
-              run_id: runId,
-              gate_kind: "approval",
-              gate_ref: "gate:approval",
-              invocation_id: "invocation-approval",
-              headline: "Approval required",
-              allow_always: true,
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: runId, status: "blocked_approval" } },
+    {
+      gate: {
+        run_id: runId,
+        gate_kind: "approval",
+        gate_ref: "gate:approval",
+        invocation_id: "invocation-approval",
+        headline: "Approval required",
+        allow_always: true,
       },
     },
-  });
+  ]);
 
   assert.deepEqual(plain(harness.pendingGate), {
     kind: "gate",
@@ -1797,26 +1607,19 @@ test("useChatEvents: projection gate visibility is independent of item order", (
     status: "running",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            gate: {
-              run_id: runId,
-              gate_kind: "approval",
-              gate_ref: "gate:ordered",
-              invocation_id: "invocation-ordered",
-              headline: "Approve ordered action",
-              allow_always: false,
-            },
-          },
-          { run_status: { run_id: runId, status: "blocked_approval" } },
-        ],
+  harness.project([
+    {
+      gate: {
+        run_id: runId,
+        gate_kind: "approval",
+        gate_ref: "gate:ordered",
+        invocation_id: "invocation-ordered",
+        headline: "Approve ordered action",
+        allow_always: false,
       },
     },
-  });
+    { run_status: { run_id: runId, status: "blocked_approval" } },
+  ]);
 
   assert.deepEqual(plain(harness.pendingGate), {
     kind: "gate",
@@ -1838,42 +1641,28 @@ test("useChatEvents: delayed old projection does not restore a previous run gate
   const oldRunId = "run-old";
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: currentRunId, status: "running" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: currentRunId, status: "running" } },
+  ]);
   assert.deepEqual(plain(harness.activeRun), {
     runId: currentRunId,
     threadId: "thread-1",
     status: "running",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: oldRunId, status: "blocked_approval" } },
-          {
-            gate: {
-              run_id: oldRunId,
-              gate_kind: "approval",
-              gate_ref: "gate:old",
-              invocation_id: "invocation-old",
-              headline: "Old approval",
-              allow_always: false,
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: oldRunId, status: "blocked_approval" } },
+    {
+      gate: {
+        run_id: oldRunId,
+        gate_kind: "approval",
+        gate_ref: "gate:old",
+        invocation_id: "invocation-old",
+        headline: "Old approval",
+        allow_always: false,
       },
     },
-  });
+  ]);
 
   assert.equal(harness.pendingGate, null);
   assert.deepEqual(plain(harness.activeRun), {
@@ -1891,24 +1680,17 @@ test("useChatEvents: gate-only projection rebuilds pending gate from gate identi
   const runId = "run-gate-only";
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            gate: {
-              run_id: runId,
-              gate_kind: "auth",
-              gate_ref: "gate:auth-only",
-              headline: "Authentication required",
-              allow_always: false,
-            },
-          },
-        ],
+  harness.project([
+    {
+      gate: {
+        run_id: runId,
+        gate_kind: "auth",
+        gate_ref: "gate:auth-only",
+        headline: "Authentication required",
+        allow_always: false,
       },
     },
-  });
+  ]);
 
   assert.deepEqual(plain(harness.pendingGate), {
     kind: "auth_required",
@@ -1950,24 +1732,17 @@ test("useChatEvents: failed terminal projection appends visible error", () => {
     status: "running",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: "run-failed-1",
-              status: "failed",
-              failure_category: "driver_invalid_request",
-              failure_summary:
-                "The run failed because the execution driver rejected the request.",
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: "run-failed-1",
+        status: "failed",
+        failure_category: "driver_invalid_request",
+        failure_summary:
+          "The run failed because the execution driver rejected the request.",
       },
     },
-  });
+  ]);
 
   assert.equal(harness.isProcessing, false);
   assert.equal(harness.pendingGate, null);
@@ -2052,24 +1827,17 @@ test("useChatEvents: interrupted driver_unavailable projection shows connection 
     status: "running",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: runId,
-              status: "failed",
-              failure_category: "driver_unavailable",
-              failure_summary:
-                "The run failed because the execution driver was temporarily unavailable.",
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: runId,
+        status: "failed",
+        failure_category: "driver_unavailable",
+        failure_summary:
+          "The run failed because the execution driver was temporarily unavailable.",
       },
     },
-  });
+  ]);
 
   assert.equal(harness.messages.length, 1);
   assert.equal(harness.messages[0].id, `err-${runId}`);
@@ -2093,38 +1861,24 @@ test("useChatEvents: repeated failed projection updates existing error content",
     status: "running",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: "run-failed-update",
-              status: "failed",
-              failure_category: "driver_invalid_request",
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: "run-failed-update",
+        status: "failed",
+        failure_category: "driver_invalid_request",
       },
     },
-  });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: "run-failed-update",
-              status: "failed",
-              failure_category: "driver_protocol_violation",
-            },
-          },
-        ],
+  ]);
+  harness.project([
+    {
+      run_status: {
+        run_id: "run-failed-update",
+        status: "failed",
+        failure_category: "driver_protocol_violation",
       },
     },
-  });
+  ]);
 
   assert.equal(harness.messages.length, 1);
   assert.equal(harness.messages[0].id, "err-run-failed-update");
@@ -2182,22 +1936,15 @@ test("useChatEvents: category-only failure update upgrades existing error", () =
     },
   ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: "run-category-upgrade",
-              status: "failed",
-              failure_category: "model_unavailable",
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: "run-category-upgrade",
+        status: "failed",
+        failure_category: "model_unavailable",
       },
     },
-  });
+  ]);
 
   assert.equal(harness.messages.length, 1);
   assert.equal(harness.messages[0].id, "err-run-category-upgrade");
@@ -2220,22 +1967,15 @@ test("useChatEvents: adjacent duplicate run failures collapse across unknown and
       },
     },
   });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: "run-known-failure",
-              status: "failed",
-              failure_category: failureCategory,
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: "run-known-failure",
+        status: "failed",
+        failure_category: failureCategory,
       },
     },
-  });
+  ]);
 
   assert.equal(harness.messages.length, 1);
   assert.equal(harness.messages[0].id, "err-run-known-failure");
@@ -2250,22 +1990,15 @@ test("useChatEvents: adjacent duplicate run failures collapse across unknown and
     ...harness.messages,
     { id: "pending-next", role: "user", content: "try again" },
   ]);
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: "run-next-failure",
-              status: "failed",
-              failure_category: failureCategory,
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: "run-next-failure",
+        status: "failed",
+        failure_category: failureCategory,
       },
     },
-  });
+  ]);
 
   assert.equal(harness.messages.length, 3);
   assert.equal(harness.messages[2].id, "err-run-next-failure");
@@ -2287,33 +2020,26 @@ test("useChatEvents: locally resolved approval gate is not restored by stale pro
     status: "awaiting_gate",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: runId, status: "blocked_approval" } },
-          {
-            gate: {
-              run_id: runId,
-              gate_kind: "approval",
-              gate_ref: gateRef,
-              headline: "Approval required",
-              allow_always: true,
-            },
-          },
-          {
-            capability_activity: {
-              invocation_id: "invocation-denied",
-              turn_run_id: runId,
-              capability_id: "builtin.shell",
-              status: "running",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: runId, status: "blocked_approval" } },
+    {
+      gate: {
+        run_id: runId,
+        gate_kind: "approval",
+        gate_ref: gateRef,
+        headline: "Approval required",
+        allow_always: true,
       },
     },
-  });
+    {
+      capability_activity: {
+        invocation_id: "invocation-denied",
+        turn_run_id: runId,
+        capability_id: "builtin.shell",
+        status: "running",
+      },
+    },
+  ]);
 
   assert.equal(harness.pendingGate, null);
   assert.equal(harness.isProcessing, false);
@@ -2340,33 +2066,26 @@ test("useChatEvents: locally resumed deny allows follow-up activity without rest
     status: "awaiting_gate",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: runId, status: "blocked_approval" } },
-          {
-            gate: {
-              run_id: runId,
-              gate_kind: "approval",
-              gate_ref: gateRef,
-              headline: "Approval required",
-              allow_always: true,
-            },
-          },
-          {
-            capability_activity: {
-              invocation_id: "invocation-follow-up",
-              turn_run_id: runId,
-              capability_id: "nearai.web_search",
-              status: "running",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: runId, status: "blocked_approval" } },
+    {
+      gate: {
+        run_id: runId,
+        gate_kind: "approval",
+        gate_ref: gateRef,
+        headline: "Approval required",
+        allow_always: true,
       },
     },
-  });
+    {
+      capability_activity: {
+        invocation_id: "invocation-follow-up",
+        turn_run_id: runId,
+        capability_id: "nearai.web_search",
+        status: "running",
+      },
+    },
+  ]);
 
   assert.equal(harness.pendingGate, null);
   assert.equal(harness.isProcessing, true);
@@ -2403,16 +2122,9 @@ test("useChatEvents: parent completion after resumed auth cancel clears typing a
     status: "awaiting_gate",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: authRunId, status: "blocked_auth" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: authRunId, status: "blocked_auth" } },
+  ]);
   assert.equal(harness.isProcessing, true);
   assert.deepEqual(plain(harness.activeRun), {
     runId: authRunId,
@@ -2420,16 +2132,9 @@ test("useChatEvents: parent completion after resumed auth cancel clears typing a
     status: "queued",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: parentRunId, status: "completed" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: parentRunId, status: "completed" } },
+  ]);
 
   assert.equal(harness.isProcessing, false);
   assert.equal(harness.pendingGate, null);
@@ -2461,35 +2166,21 @@ test("useChatEvents: failed parent terminal after resumed auth cancel clears typ
     status: "awaiting_gate",
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: authRunId, status: "blocked_auth" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: authRunId, status: "blocked_auth" } },
+  ]);
   assert.equal(harness.isProcessing, true);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: parentRunId,
-              status: "failed",
-              failure_summary:
-                "The run failed after the resolved auth prompt resumed.",
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: parentRunId,
+        status: "failed",
+        failure_summary:
+          "The run failed after the resolved auth prompt resumed.",
       },
     },
-  });
+  ]);
 
   assert.equal(harness.isProcessing, false);
   assert.equal(harness.pendingGate, null);
@@ -2529,23 +2220,16 @@ test("useChatEvents: late started activity cannot downgrade remembered declined 
   // denied gates. The event handler still must remember terminal activity so a
   // later stale projection replay cannot recreate the same invocation as RUN.
   harness.replaceMessages([]);
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            capability_activity: {
-              invocation_id: invocationId,
-              turn_run_id: runId,
-              capability_id: "nearai.web_search",
-              status: "started",
-            },
-          },
-        ],
+  harness.project([
+    {
+      capability_activity: {
+        invocation_id: invocationId,
+        turn_run_id: runId,
+        capability_id: "nearai.web_search",
+        status: "started",
       },
     },
-  });
+  ]);
 
   assert.equal(harness.messages.length, 1);
   assert.equal(harness.messages[0].id, `tool-${invocationId}`);
@@ -2572,42 +2256,35 @@ test("useChatEvents: projection order annotates replayed terminal activity", () 
     },
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            capability_activity: {
-              invocation_id: "invocation-web",
-              turn_run_id: runId,
-              capability_id: "web-access.search",
-              status: "started",
-              activity_order: 1,
-            },
-          },
-          {
-            capability_activity: {
-              invocation_id: "invocation-install",
-              turn_run_id: runId,
-              capability_id: "builtin.extension_install",
-              status: "started",
-              activity_order: 2,
-            },
-          },
-          {
-            capability_activity: {
-              invocation_id: "invocation-nearai",
-              turn_run_id: runId,
-              capability_id: "nearai.web_search",
-              status: "started",
-              activity_order: 3,
-            },
-          },
-        ],
+  harness.project([
+    {
+      capability_activity: {
+        invocation_id: "invocation-web",
+        turn_run_id: runId,
+        capability_id: "web-access.search",
+        status: "started",
+        activity_order: 1,
       },
     },
-  });
+    {
+      capability_activity: {
+        invocation_id: "invocation-install",
+        turn_run_id: runId,
+        capability_id: "builtin.extension_install",
+        status: "started",
+        activity_order: 2,
+      },
+    },
+    {
+      capability_activity: {
+        invocation_id: "invocation-nearai",
+        turn_run_id: runId,
+        capability_id: "nearai.web_search",
+        status: "started",
+        activity_order: 3,
+      },
+    },
+  ]);
 
   const orderById = new Map(
     harness.messages.map((message) => [message.id, message.activityOrder]),
@@ -2626,23 +2303,16 @@ test("useChatEvents: durable activity order updates live activity", () => {
   const runId = "run-live-then-durable-order";
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            capability_activity: {
-              invocation_id: "invocation-web",
-              turn_run_id: runId,
-              capability_id: "web-access.search",
-              status: "started",
-            },
-          },
-        ],
+  harness.project([
+    {
+      capability_activity: {
+        invocation_id: "invocation-web",
+        turn_run_id: runId,
+        capability_id: "web-access.search",
+        status: "started",
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     harness.messages.map((message) => [message.id, message.activityOrder]),
@@ -2714,42 +2384,35 @@ test("useChatEvents: durable activity order updates gate activity", () => {
     [["tool-invocation-web-search", "search", undefined, undefined]],
   );
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            capability_activity: {
-              invocation_id: "invocation-extension-a",
-              turn_run_id: runId,
-              capability_id: "builtin.extension_search",
-              status: "completed",
-              activity_order: 1,
-            },
-          },
-          {
-            capability_activity: {
-              invocation_id: "invocation-extension-b",
-              turn_run_id: runId,
-              capability_id: "builtin.extension_search",
-              status: "completed",
-              activity_order: 2,
-            },
-          },
-          {
-            capability_activity: {
-              invocation_id: "invocation-web-search",
-              turn_run_id: runId,
-              capability_id: "web-access.search",
-              status: "started",
-              activity_order: 3,
-            },
-          },
-        ],
+  harness.project([
+    {
+      capability_activity: {
+        invocation_id: "invocation-extension-a",
+        turn_run_id: runId,
+        capability_id: "builtin.extension_search",
+        status: "completed",
+        activity_order: 1,
       },
     },
-  });
+    {
+      capability_activity: {
+        invocation_id: "invocation-extension-b",
+        turn_run_id: runId,
+        capability_id: "builtin.extension_search",
+        status: "completed",
+        activity_order: 2,
+      },
+    },
+    {
+      capability_activity: {
+        invocation_id: "invocation-web-search",
+        turn_run_id: runId,
+        capability_id: "web-access.search",
+        status: "started",
+        activity_order: 3,
+      },
+    },
+  ]);
 
   assert.deepEqual(
     harness.messages.map((message) => [
@@ -2779,25 +2442,11 @@ test("useChatEvents: durable activity order updates gate activity", () => {
 test("useChatEvents: stale terminal run status does not clear newer run", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "running" } }],
-      },
-    },
-  });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-2", status: "running" } },
-          { run_status: { run_id: "run-1", status: "cancelled" } },
-        ],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "running" } }]);
+  harness.project([
+    { run_status: { run_id: "run-2", status: "running" } },
+    { run_status: { run_id: "run-1", status: "cancelled" } },
+  ]);
 
   assert.equal(harness.isProcessing, true);
   assert.deepEqual(plain(harness.activeRun), {
@@ -2811,28 +2460,14 @@ test("useChatEvents: stale terminal run status does not clear newer run", () => 
 test("useChatEvents: stale terminal status before newer projection does not clear newer run", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "running" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "running" } }]);
   harness.setCurrentActiveRun({
     runId: "run-2",
     threadId: "thread-1",
     status: "queued",
     source: "local",
   });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "cancelled" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "cancelled" } }]);
 
   assert.equal(harness.isProcessing, true);
   assert.deepEqual(plain(harness.activeRun), {
@@ -2852,14 +2487,7 @@ test("useChatEvents: stale running status before newer projection does not repla
     status: "queued",
     source: "local",
   });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "running" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "running" } }]);
 
   assert.deepEqual(plain(harness.activeRun), {
     runId: "run-2",
@@ -2872,25 +2500,11 @@ test("useChatEvents: stale running status before newer projection does not repla
 test("useChatEvents: stale failed run status does not append error", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "running" } }],
-      },
-    },
-  });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-2", status: "running" } },
-          { run_status: { run_id: "run-1", status: "failed" } },
-        ],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "running" } }]);
+  harness.project([
+    { run_status: { run_id: "run-2", status: "running" } },
+    { run_status: { run_id: "run-1", status: "failed" } },
+  ]);
 
   assert.equal(harness.isProcessing, true);
   assert.deepEqual(harness.messages, []);
@@ -2904,25 +2518,11 @@ test("useChatEvents: stale failed run status does not append error", () => {
 test("useChatEvents: stale completed run status does not refetch timeline", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "running" } }],
-      },
-    },
-  });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-2", status: "running" } },
-          { run_status: { run_id: "run-1", status: "completed" } },
-        ],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "running" } }]);
+  harness.project([
+    { run_status: { run_id: "run-2", status: "running" } },
+    { run_status: { run_id: "run-1", status: "completed" } },
+  ]);
 
   assert.deepEqual(harness.settledRuns, []);
   assert.equal(harness.isProcessing, true);
@@ -2936,31 +2536,10 @@ test("useChatEvents: stale completed run status does not refetch timeline", () =
 test("useChatEvents: terminal success settles the run once", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "running" } }],
-      },
-    },
-  });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "completed" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "running" } }]);
+  harness.project([{ run_status: { run_id: "run-1", status: "completed" } }]);
   // Replay of the same terminal projection must not settle twice.
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "completed" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "completed" } }]);
 
   assert.deepEqual(harness.settledRuns, [{ runId: "run-1", success: true }]);
 });
@@ -2968,22 +2547,8 @@ test("useChatEvents: terminal success settles the run once", () => {
 test("useChatEvents: terminal failure settles the run as not successful", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "running" } }],
-      },
-    },
-  });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "failed" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "running" } }]);
+  harness.project([{ run_status: { run_id: "run-1", status: "failed" } }]);
 
   // A failed run still settles so the timeline reload recovers tool
   // input/output previews for tools that ran before it terminated.
@@ -2993,47 +2558,33 @@ test("useChatEvents: terminal failure settles the run as not successful", () => 
 function assertNoProgressFailureClearsDraft(terminalStatus) {
   const harness = createUseChatEventsHarness({ failureMessageForRunStatus });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          {
-            text: {
-              id: "text:run-1:1",
-              run_id: "run-1",
-              body: "I will inspect the available tools.",
-            },
-          },
-          {
-            text: {
-              id: "text:run-1:2",
-              run_id: "run-1",
-              body: "Let me check what capabilities are available to provide more useful",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    {
+      text: {
+        id: "text:run-1:1",
+        run_id: "run-1",
+        body: "I will inspect the available tools.",
       },
     },
-  });
+    {
+      text: {
+        id: "text:run-1:2",
+        run_id: "run-1",
+        body: "Let me check what capabilities are available to provide more useful",
+      },
+    },
+  ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: "run-1",
-              status: terminalStatus,
-              failure_category: "no_progress_detected",
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: "run-1",
+        status: terminalStatus,
+        failure_category: "no_progress_detected",
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.role),
@@ -3048,22 +2599,15 @@ function assertNoProgressFailureClearsDraft(terminalStatus) {
     "It went round in circles and stopped. Say more exactly what you want and try again.",
   );
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            text: {
-              id: "text:run-1:2",
-              run_id: "run-1",
-              body: "a late replay of the unfinished draft",
-            },
-          },
-        ],
+  harness.project([
+    {
+      text: {
+        id: "text:run-1:2",
+        run_id: "run-1",
+        body: "a late replay of the unfinished draft",
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.role),
@@ -3101,22 +2645,15 @@ test("useChatEvents: run failure preserves completed durable timeline phases", (
     },
   ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            run_status: {
-              run_id: "run-1",
-              status: "failed",
-              failure_category: "no_progress_detected",
-            },
-          },
-        ],
+  harness.project([
+    {
+      run_status: {
+        run_id: "run-1",
+        status: "failed",
+        failure_category: "no_progress_detected",
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
@@ -3142,14 +2679,7 @@ test("useChatEvents: terminal cancellation settles the run as not successful", (
 
   const harness = createUseChatEventsHarness({ DateImpl: FixedDate });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "running" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "running" } }]);
   harness.replaceMessages([
     {
       id: "text-live-run-1",
@@ -3160,14 +2690,7 @@ test("useChatEvents: terminal cancellation settles the run as not successful", (
       isStreaming: true,
     },
   ]);
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "cancelled" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "cancelled" } }]);
 
   assert.deepEqual(harness.settledRuns, [{ runId: "run-1", success: false }]);
   assert.deepEqual(plain(harness.messages), [
@@ -3181,14 +2704,7 @@ test("useChatEvents: terminal cancellation settles the run as not successful", (
     },
   ]);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "cancelled" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "cancelled" } }]);
   assert.equal(harness.messages.length, 1, "terminal replay stays deduplicated");
 });
 
@@ -3196,52 +2712,38 @@ test("useChatEvents: a locally stopped run ignores buffered live frames until te
   const harness = createUseChatEventsHarness();
   harness.markLocallyStopped("run-1");
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          {
-            thinking: {
-              id: "run-1:late",
-              run_id: "run-1",
-              body: "late reasoning",
-            },
-          },
-          {
-            text: {
-              id: "text:run-1",
-              run_id: "run-1",
-              body: "late draft",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    {
+      thinking: {
+        id: "run-1:late",
+        run_id: "run-1",
+        body: "late reasoning",
       },
     },
-  });
+    {
+      text: {
+        id: "text:run-1",
+        run_id: "run-1",
+        body: "late draft",
+      },
+    },
+  ]);
 
   assert.deepEqual(harness.messages, []);
   assert.equal(harness.isProcessing, false);
   assert.equal(harness.activeRun, null);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "cancelled" } },
-          {
-            text: {
-              id: "text:run-1",
-              run_id: "run-1",
-              body: "buffered after terminal cancellation",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "cancelled" } },
+    {
+      text: {
+        id: "text:run-1",
+        run_id: "run-1",
+        body: "buffered after terminal cancellation",
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     plain(harness.messages).map(({ id, content }) => ({ id, content })),
@@ -3255,17 +2757,10 @@ test("useChatEvents: a locally stopped run ignores buffered live frames until te
 test("useChatEvents: a locally stopped run that completes anyway retracts the stopped notice and converges its answer", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          { text: { id: "text:run-1", run_id: "run-1", body: "The answer" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    { text: { id: "text:run-1", run_id: "run-1", body: "The answer" } },
+  ]);
   harness.stopRunLocally("run-1");
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
@@ -3276,24 +2771,17 @@ test("useChatEvents: a locally stopped run that completes anyway retracts the st
   // The cancel lost the race: the backend finished the run before honouring
   // it. The "Stopped" claim is now false and the fence would swallow the
   // finalized answer, so the terminal status must retract both.
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "completed" } },
-          {
-            text: {
-              id: "durable-message-1",
-              run_id: "run-1",
-              body: "The answer is 42.",
-              finalized: true,
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "completed" } },
+    {
+      text: {
+        id: "durable-message-1",
+        run_id: "run-1",
+        body: "The answer is 42.",
+        finalized: true,
       },
     },
-  });
+  ]);
 
   const assistant = harness.messages.filter((m) => m.role === "assistant");
   assert.equal(assistant.length, 1, "exactly one assistant message");
@@ -3313,17 +2801,10 @@ test("useChatEvents: a locally stopped run that completes anyway retracts the st
 test("useChatEvents: a final reply for a locally stopped run lifts the stop before any projection status", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          { text: { id: "text:run-1", run_id: "run-1", body: "The answer" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    { text: { id: "text:run-1", run_id: "run-1", body: "The answer" } },
+  ]);
   harness.stopRunLocally("run-1");
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
@@ -3362,63 +2843,35 @@ test("useChatEvents: a final reply for a locally stopped run lifts the stop befo
   assert.equal(harness.isProcessing, false);
 
   // The projection's terminal status then settles the run like any other.
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: "run-1", status: "completed" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: "run-1", status: "completed" } }]);
   assert.deepEqual(harness.settledRuns, [{ runId: "run-1", success: true }]);
 });
 
 test("useChatEvents: finalized text converges only its own run's live bubble when two runs stream in one thread", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          { text: { id: "text:run-1", run_id: "run-1", body: "draft one" } },
-        ],
-      },
-    },
-  });
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-2", status: "running" } },
-          { text: { id: "text:run-2", run_id: "run-2", body: "draft two" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    { text: { id: "text:run-1", run_id: "run-1", body: "draft one" } },
+  ]);
+  harness.project([
+    { run_status: { run_id: "run-2", status: "running" } },
+    { text: { id: "text:run-2", run_id: "run-2", body: "draft two" } },
+  ]);
   const runOneBubble = plain(harness.messages[0]);
   assert.equal(runOneBubble.id, "text-text:run-1");
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-2", status: "completed" } },
-          {
-            text: {
-              id: "durable-2",
-              run_id: "run-2",
-              body: "answer two",
-              finalized: true,
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-2", status: "completed" } },
+    {
+      text: {
+        id: "durable-2",
+        run_id: "run-2",
+        body: "answer two",
+        finalized: true,
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
@@ -3431,24 +2884,17 @@ test("useChatEvents: finalized text converges only its own run's live bubble whe
     "run-1's live bubble is untouched by run-2's finalization",
   );
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "completed" } },
-          {
-            text: {
-              id: "durable-1",
-              run_id: "run-1",
-              body: "answer one",
-              finalized: true,
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-1", status: "completed" } },
+    {
+      text: {
+        id: "durable-1",
+        run_id: "run-1",
+        body: "answer one",
+        finalized: true,
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     plain(harness.messages).map(({ id, content, isFinalReply }) => ({
@@ -3471,39 +2917,25 @@ test("useChatEvents: finalized text converges only its own run's live bubble whe
 test("useChatEvents: a reasoning item republished under the same id is replaced in place", () => {
   const harness = createUseChatEventsHarness();
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-1", status: "running" } },
-          { thinking: { id: "run-1:1", run_id: "run-1", body: "Let me" } },
-          { text: { id: "text:run-1", run_id: "run-1", body: "draft" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: "run-1", status: "running" } },
+    { thinking: { id: "run-1:1", run_id: "run-1", body: "Let me" } },
+    { text: { id: "text:run-1", run_id: "run-1", body: "draft" } },
+  ]);
   assert.deepEqual(
     Array.from(harness.messages, (message) => message.id),
     ["thinking-run-1:1", "text-text:run-1"],
   );
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            thinking: {
-              id: "run-1:1",
-              run_id: "run-1",
-              body: "Let me think about this more carefully.",
-            },
-          },
-        ],
+  harness.project([
+    {
+      thinking: {
+        id: "run-1:1",
+        run_id: "run-1",
+        body: "Let me think about this more carefully.",
       },
     },
-  });
+  ]);
 
   assert.equal(harness.messages.length, 2, "republishing never appends");
   assert.deepEqual(
@@ -3522,17 +2954,10 @@ test("useChatEvents: a run started after a local stop streams normally", () => {
   const harness = createUseChatEventsHarness();
   harness.markLocallyStopped("run-1");
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-2", status: "running" } },
-          { text: { id: "text:run-2", run_id: "run-2", body: "draft two" } },
-        ],
-      },
-    },
-  });
+  harness.project([
+    { run_status: { run_id: "run-2", status: "running" } },
+    { text: { id: "text:run-2", run_id: "run-2", body: "draft two" } },
+  ]);
 
   assert.equal(harness.isProcessing, true);
   assert.deepEqual(plain(harness.activeRun), {
@@ -3549,24 +2974,17 @@ test("useChatEvents: a run started after a local stop streams normally", () => {
     [{ id: "text-text:run-2", content: "draft two", isStreaming: true }],
   );
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-2", status: "completed" } },
-          {
-            text: {
-              id: "durable-2",
-              run_id: "run-2",
-              body: "answer two",
-              finalized: true,
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-2", status: "completed" } },
+    {
+      text: {
+        id: "durable-2",
+        run_id: "run-2",
+        body: "answer two",
+        finalized: true,
       },
     },
-  });
+  ]);
 
   assert.deepEqual(
     plain(harness.messages).map(({ id, content, isFinalReply }) => ({
@@ -3641,14 +3059,7 @@ test("useChatEvents: the local-stop fence drops every typed live frame for the s
   }
   assert.deepEqual(harness.settledRuns, []);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [{ run_status: { run_id: runId, status: "cancelled" } }],
-      },
-    },
-  });
+  harness.project([{ run_status: { run_id: runId, status: "cancelled" } }]);
 
   assert.deepEqual(harness.settledRuns, [{ runId, success: false }]);
   assert.deepEqual(
@@ -3728,23 +3139,16 @@ test("useChatEvents: retryable stream error preserves partial reply until reconn
     onStreamError: (input) => callerStreamErrors.push(input),
   });
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          { run_status: { run_id: "run-replay", status: "running" } },
-          {
-            text: {
-              id: "text:run-replay",
-              run_id: "run-replay",
-              body: "partial",
-            },
-          },
-        ],
+  harness.project([
+    { run_status: { run_id: "run-replay", status: "running" } },
+    {
+      text: {
+        id: "text:run-replay",
+        run_id: "run-replay",
+        body: "partial",
       },
     },
-  });
+  ]);
 
   harness.handleEvent({
     type: "error",
@@ -3765,22 +3169,15 @@ test("useChatEvents: retryable stream error preserves partial reply until reconn
   assert.equal(harness.messages[0].content, "partial");
   assert.deepEqual(plain(callerStreamErrors), []);
 
-  harness.handleEvent({
-    type: "projection_update",
-    frame: {
-      state: {
-        items: [
-          {
-            text: {
-              id: "text:run-replay",
-              run_id: "run-replay",
-              body: "partial reply continued",
-            },
-          },
-        ],
+  harness.project([
+    {
+      text: {
+        id: "text:run-replay",
+        run_id: "run-replay",
+        body: "partial reply continued",
       },
     },
-  });
+  ]);
   assert.equal(harness.isProcessing, true);
   assert.equal(harness.messages[0].content, "partial reply continued");
 

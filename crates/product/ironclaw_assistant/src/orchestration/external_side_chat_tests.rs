@@ -1,6 +1,7 @@
 //! Timelines of CLI-born side chats, which the session thread store never saw.
 
 use super::*;
+use ironclaw_product_contracts::surface::ProductSurface;
 
 /// A CLI-born side chat whose stored scope has `agent_id = None` still serves
 /// its timeline by falling back to the authenticated caller's `agent_id`.

@@ -9,6 +9,22 @@ use crate::{
 };
 use serde_json::json;
 
+fn loop_exit_validation_policy(
+    allow_no_reply_completion: bool,
+    completion_refs_verified: bool,
+) -> LoopExitValidationPolicy {
+    LoopExitValidationPolicy {
+        allow_no_reply_completion,
+        completion_refs_verified,
+        require_final_checkpoint: false,
+        allow_nothing_to_report_completion: false,
+        final_checkpoint_verified: false,
+        host_cancellation_observed: false,
+        blocked_evidence_verified: false,
+        failure_evidence_verified: false,
+    }
+}
+
 #[test]
 fn no_progress_detected_failure_kind_serializes_as_snake_case() {
     assert_eq!(
@@ -142,16 +158,7 @@ fn completed_ask_user_exit_maps_to_trusted_completed_outcome_without_final_check
         model_usage: None,
         exit_id: exit_id.clone(),
     })
-    .validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: true,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    .validate(loop_exit_validation_policy(false, true));
 
     assert_eq!(decision.exit_id, exit_id);
     assert_eq!(decision.violation, None);
@@ -169,16 +176,7 @@ fn completed_exit_without_durable_refs_maps_to_protocol_failure() {
         exit_id: exit_id("exit:missing-refs"),
     });
 
-    let safe_decision = exit.validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: true,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    let safe_decision = exit.validate(loop_exit_validation_policy(false, true));
     assert_eq!(
         safe_decision.mapping,
         TurnRunnerOutcome::Failed {
@@ -205,16 +203,7 @@ fn completed_exit_requires_host_verified_completion_refs_before_trusted_mapping(
         exit_id: exit_id("exit:unverified-completion"),
     });
 
-    let decision = exit.validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: false,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    let decision = exit.validate(loop_exit_validation_policy(false, false));
 
     assert_eq!(
         decision.violation.unwrap().category(),
@@ -381,16 +370,7 @@ fn blocked_exit_requires_host_verified_gate_and_checkpoint_before_trusted_mappin
         state_ref: checkpoint_state_ref(),
         exit_id: exit_id("exit:unverified-blocked"),
     })
-    .validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: false,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    .validate(loop_exit_validation_policy(false, false));
 
     assert_eq!(
         decision.violation.unwrap().category(),
@@ -406,16 +386,9 @@ fn blocked_exit_requires_host_verified_gate_and_checkpoint_before_trusted_mappin
 fn cancelled_exit_requires_observed_host_cancellation() {
     let exit = LoopExit::cancelled_for_observed_interrupt(exit_id("exit:cancelled"));
 
-    let rejected = exit.clone().validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: false,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    let rejected = exit
+        .clone()
+        .validate(loop_exit_validation_policy(false, false));
     assert_eq!(
         rejected.mapping,
         TurnRunnerOutcome::Failed {
@@ -744,16 +717,7 @@ fn no_reply_with_empty_refs_requires_explicit_policy_permission() {
         exit_id: exit_id("exit:no-reply-empty"),
     });
 
-    let decision = exit.validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: true,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    let decision = exit.validate(loop_exit_validation_policy(false, true));
 
     assert_eq!(
         decision.violation.as_ref().unwrap().kind(),
@@ -780,16 +744,7 @@ fn no_reply_with_empty_refs_maps_to_completed_when_policy_allows_it() {
         model_usage: None,
         exit_id: exit_id("exit:no-reply-allowed"),
     })
-    .validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: true,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: false,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    .validate(loop_exit_validation_policy(true, false));
 
     assert_eq!(decision.violation, None);
     assert_eq!(decision.mapping, TurnRunnerOutcome::Completed.into());
@@ -837,16 +792,7 @@ fn delegated_result_with_result_refs_maps_to_trusted_completed() {
         model_usage: None,
         exit_id: exit_id("exit:delegated"),
     })
-    .validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: true,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    .validate(loop_exit_validation_policy(false, true));
 
     assert_eq!(decision.violation, None);
     assert_eq!(decision.mapping, TurnRunnerOutcome::Completed.into());
@@ -862,16 +808,7 @@ fn result_only_with_result_refs_maps_to_trusted_completed() {
         model_usage: None,
         exit_id: exit_id("exit:result-only"),
     })
-    .validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: true,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
+    .validate(loop_exit_validation_policy(false, true));
 
     assert_eq!(decision.violation, None);
     assert_eq!(decision.mapping, TurnRunnerOutcome::Completed.into());
@@ -879,16 +816,7 @@ fn result_only_with_result_refs_maps_to_trusted_completed() {
 
 #[test]
 fn completion_kind_must_match_durable_reference_shape() {
-    let policy = LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: true,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: true,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    };
+    let policy = loop_exit_validation_policy(true, true);
 
     for (completion_kind, reply_message_refs, result_refs, expected_violation) in [
         (

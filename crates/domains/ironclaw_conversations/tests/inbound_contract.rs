@@ -34,18 +34,24 @@ use ironclaw_host_api::turn::{
 // `submit_turn_request` at the bottom of this file and the manifest comment.
 use ironclaw_turns::{SubmitTurnRequest, product_context};
 
+/// Resolve or create the binding for one external event.
+async fn resolve(
+    services: &InMemoryConversationServices,
+    adapter: AdapterKind,
+    actor: ExternalActorRef,
+    conversation: ExternalConversationRef,
+    event_id: &str,
+) -> ConversationBindingResolution {
+    services
+        .resolve_or_create_binding(resolve_request(adapter, actor, conversation, event_id))
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn paired_actor_without_binding_creates_thread_binding_message_and_submits_turn() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(RecordingTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
 
@@ -78,15 +84,7 @@ async fn paired_actor_without_binding_creates_thread_binding_message_and_submits
 #[tokio::test]
 async fn untrusted_inbound_uses_untrusted_binding_resolution_and_preserves_requested_scope_hints() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let binding = UntrustedOnlyBindingService::new(services.clone());
     let coordinator = Arc::new(RecordingTurnCoordinator::default());
     let inbound = InboundTurnService::new(binding.clone(), services.clone(), coordinator);
@@ -133,15 +131,7 @@ async fn unpaired_external_actor_returns_binding_required_before_message_or_turn
 #[tokio::test]
 async fn lookup_binding_does_not_create_missing_conversation_binding() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
 
     let missing = services
         .lookup_binding(resolve_request(
@@ -892,15 +882,7 @@ async fn unpair_external_actor_if_owned_by_preserves_shared_conversation_routes(
 #[tokio::test]
 async fn lookup_binding_miss_does_not_reserve_external_event_route() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
 
     let missing = services
         .lookup_binding(resolve_request(
@@ -928,15 +910,7 @@ async fn lookup_binding_miss_does_not_reserve_external_event_route() {
 #[tokio::test]
 async fn trusted_scope_is_persisted_on_first_bind() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
 
     let first = services
         .resolve_or_create_binding_with_trusted_scope(
@@ -986,15 +960,7 @@ async fn trusted_scope_is_persisted_on_first_bind() {
 #[tokio::test]
 async fn trusted_owner_is_persisted_on_first_bind() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
 
     let first = services
         .resolve_or_create_binding_with_trusted_scope(
@@ -1044,15 +1010,7 @@ async fn trusted_owner_is_persisted_on_first_bind() {
 #[tokio::test]
 async fn trusted_scope_rejects_existing_unscoped_binding() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
 
     let legacy = services
         .resolve_or_create_binding(resolve_request(
@@ -1139,15 +1097,7 @@ async fn trusted_scope_rejects_existing_unscoped_binding() {
 async fn shared_resolve_resumes_legacy_conversation_keyed_binding_without_reowning() {
     let services = InMemoryConversationServices::default();
     for (external, canonical) in [("telegram-user-1", "alice"), ("telegram-user-2", "bob")] {
-        services
-            .pair_external_actor(
-                tenant(),
-                telegram(),
-                default_installation(),
-                external_actor(external),
-                user(canonical),
-            )
-            .await;
+        pair(&services, telegram(), external, canonical).await;
     }
 
     let mut seed = resolve_request(
@@ -1263,15 +1213,7 @@ async fn shared_resolve_resumes_legacy_conversation_keyed_binding_without_reowni
 #[tokio::test]
 async fn shared_route_owner_is_the_actor_even_when_a_trusted_owner_is_passed() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
 
     let mut shared = resolve_request(
         telegram(),
@@ -1298,15 +1240,7 @@ async fn shared_route_owner_is_the_actor_even_when_a_trusted_owner_is_passed() {
 #[tokio::test]
 async fn pairing_is_scoped_by_tenant_and_adapter_installation() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
 
     let cross_tenant = services
         .resolve_or_create_binding(resolve_request_with(
@@ -1368,48 +1302,30 @@ async fn external_ref_keying_cannot_be_collided_with_delimiter_characters() {
         InboundTurnError::BindingRequired { .. }
     ));
 
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
-    let first = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("telegram-user-1"),
-            ExternalConversationRef::new(None, "a;thread=b", Some("c"), None).unwrap(),
-            "conversation-collision-a",
-        ))
-        .await
-        .unwrap();
-    let second = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("telegram-user-1"),
-            ExternalConversationRef::new(None, "a", Some("b;thread=c"), None).unwrap(),
-            "conversation-collision-b",
-        ))
-        .await
-        .unwrap();
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
+    let first = resolve(
+        &services,
+        telegram(),
+        external_actor("telegram-user-1"),
+        ExternalConversationRef::new(None, "a;thread=b", Some("c"), None).unwrap(),
+        "conversation-collision-a",
+    )
+    .await;
+    let second = resolve(
+        &services,
+        telegram(),
+        external_actor("telegram-user-1"),
+        ExternalConversationRef::new(None, "a", Some("b;thread=c"), None).unwrap(),
+        "conversation-collision-b",
+    )
+    .await;
     assert_ne!(first.turn_scope.thread_id, second.turn_scope.thread_id);
 }
 
 #[tokio::test]
 async fn per_message_external_ids_do_not_fork_conversation_bindings() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(RecordingTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
 
@@ -1488,33 +1404,16 @@ async fn per_message_external_ids_do_not_fork_conversation_bindings() {
 #[tokio::test]
 async fn explicit_link_reuses_binding_when_only_external_message_id_changes() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
-    let web_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("browser-session", None),
-            "web-event-1",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
+    let web_resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("browser-session", None),
+        "web-event-1",
+    )
+    .await;
     let first = services
         .link_conversation_to_thread(LinkConversationRequest {
             tenant_id: tenant(),
@@ -1634,24 +1533,8 @@ async fn validated_reply_target_preserves_adapter_installation_and_external_rout
 #[tokio::test]
 async fn explicit_link_cannot_cross_tenant_by_reusing_a_thread_id() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
     services
         .pair_external_actor(
             TenantId::new("tenant-b").unwrap(),
@@ -1661,15 +1544,14 @@ async fn explicit_link_cannot_cross_tenant_by_reusing_a_thread_id() {
             user("alice"),
         )
         .await;
-    let tenant_a = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("browser-session", None),
-            "web-event-1",
-        ))
-        .await
-        .unwrap();
+    let tenant_a = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("browser-session", None),
+        "web-event-1",
+    )
+    .await;
 
     let err = services
         .link_conversation_to_thread(LinkConversationRequest {
@@ -1691,43 +1573,25 @@ async fn explicit_link_cannot_cross_tenant_by_reusing_a_thread_id() {
 #[tokio::test]
 async fn webui_and_telegram_default_to_separate_threads_for_same_user() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
 
-    let web_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("browser-session", None),
-            "web-event-1",
-        ))
-        .await
-        .unwrap();
-    let telegram_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("alice-telegram"),
-            external_conversation("chat-1", None),
-            "telegram-event-1",
-        ))
-        .await
-        .unwrap();
+    let web_resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("browser-session", None),
+        "web-event-1",
+    )
+    .await;
+    let telegram_resolution = resolve(
+        &services,
+        telegram(),
+        external_actor("alice-telegram"),
+        external_conversation("chat-1", None),
+        "telegram-event-1",
+    )
+    .await;
 
     assert_eq!(web_resolution.actor.user_id, user("alice"));
     assert_eq!(telegram_resolution.actor.user_id, user("alice"));
@@ -1740,34 +1604,17 @@ async fn webui_and_telegram_default_to_separate_threads_for_same_user() {
 #[tokio::test]
 async fn explicit_link_attaches_conversation_to_existing_thread_after_access_checks() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
 
-    let web_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("browser-session", None),
-            "web-event-1",
-        ))
-        .await
-        .unwrap();
+    let web_resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("browser-session", None),
+        "web-event-1",
+    )
+    .await;
     let link = services
         .link_conversation_to_thread(LinkConversationRequest {
             tenant_id: tenant(),
@@ -1784,15 +1631,14 @@ async fn explicit_link_attaches_conversation_to_existing_thread_after_access_che
         .unwrap();
 
     assert_eq!(link.thread_id, web_resolution.turn_scope.thread_id);
-    let telegram_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("alice-telegram"),
-            external_conversation("chat-1", None),
-            "telegram-event-2",
-        ))
-        .await
-        .unwrap();
+    let telegram_resolution = resolve(
+        &services,
+        telegram(),
+        external_actor("alice-telegram"),
+        external_conversation("chat-1", None),
+        "telegram-event-2",
+    )
+    .await;
     assert_eq!(
         telegram_resolution.turn_scope.thread_id,
         web_resolution.turn_scope.thread_id
@@ -1958,42 +1804,24 @@ async fn reset_conversation_binding_rejects_a_stale_expected_thread() {
 #[tokio::test]
 async fn explicit_link_refuses_to_retarget_existing_conversation_binding() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
-    let first_thread = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("browser-session-a", None),
-            "web-event-a",
-        ))
-        .await
-        .unwrap();
-    let second_thread = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("browser-session-b", None),
-            "web-event-b",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
+    let first_thread = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("browser-session-a", None),
+        "web-event-a",
+    )
+    .await;
+    let second_thread = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("browser-session-b", None),
+        "web-event-b",
+    )
+    .await;
     services
         .link_conversation_to_thread(LinkConversationRequest {
             tenant_id: tenant(),
@@ -2029,15 +1857,7 @@ async fn explicit_link_refuses_to_retarget_existing_conversation_binding() {
 #[tokio::test]
 async fn first_bind_does_not_trust_unvalidated_requested_scope_hints() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, web(), "alice-web", "alice").await;
 
     let resolution = services
         .resolve_or_create_binding(ironclaw_conversations::ResolveConversationRequest {
@@ -2061,15 +1881,7 @@ async fn first_bind_does_not_trust_unvalidated_requested_scope_hints() {
 #[tokio::test]
 async fn duplicate_external_event_on_different_route_fails_before_second_submit() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(RecordingTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
 
@@ -2100,34 +1912,17 @@ async fn duplicate_external_event_on_different_route_fails_before_second_submit(
 #[tokio::test]
 async fn explicit_link_uses_existing_thread_scope_not_spoofed_link_scope() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
 
-    let web_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("browser-session", None),
-            "web-event-1",
-        ))
-        .await
-        .unwrap();
+    let web_resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("browser-session", None),
+        "web-event-1",
+    )
+    .await;
     services
         .link_conversation_to_thread(LinkConversationRequest {
             tenant_id: tenant(),
@@ -2143,30 +1938,21 @@ async fn explicit_link_uses_existing_thread_scope_not_spoofed_link_scope() {
         .await
         .unwrap();
 
-    let telegram_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("alice-telegram"),
-            external_conversation("chat-1", None),
-            "telegram-event-2",
-        ))
-        .await
-        .unwrap();
+    let telegram_resolution = resolve(
+        &services,
+        telegram(),
+        external_actor("alice-telegram"),
+        external_conversation("chat-1", None),
+        "telegram-event-2",
+    )
+    .await;
     assert_eq!(telegram_resolution.turn_scope, web_resolution.turn_scope);
 }
 
 #[tokio::test]
 async fn duplicate_retry_after_submit_failure_survives_pairing_churn() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(FailFirstTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
     let request = inbound_request(
@@ -2240,15 +2026,7 @@ async fn duplicate_external_event_after_submit_failure_reuses_original_actor() {
 #[tokio::test]
 async fn permanent_turn_error_does_not_rotate_submit_idempotency_key() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(PermanentFailureTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
     let request = inbound_request(
@@ -2283,15 +2061,7 @@ async fn permanent_turn_error_does_not_rotate_submit_idempotency_key() {
 #[tokio::test]
 async fn capacity_exceeded_does_not_rotate_submit_idempotency_key() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(CapacityFailureTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
     let request = inbound_request(
@@ -2326,15 +2096,7 @@ async fn capacity_exceeded_does_not_rotate_submit_idempotency_key() {
 #[tokio::test]
 async fn turn_submission_failure_preserves_structured_turn_error() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(PermanentFailureTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator);
 
@@ -2367,15 +2129,7 @@ async fn turn_submission_failure_preserves_structured_turn_error() {
 #[tokio::test]
 async fn duplicate_external_event_after_transient_submit_failure_retries_same_message_ref() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(FailFirstTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
     let request = inbound_request(
@@ -2408,15 +2162,7 @@ async fn duplicate_external_event_after_transient_submit_failure_retries_same_me
 #[tokio::test]
 async fn busy_thread_retry_uses_fresh_submit_key_for_same_accepted_message() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(BusyFirstUniqueKeyCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
     let mut request = inbound_request(
@@ -2463,15 +2209,7 @@ async fn busy_thread_retry_uses_fresh_submit_key_for_same_accepted_message() {
 #[tokio::test]
 async fn max_length_accepted_message_ref_is_valid_as_submit_idempotency_key() {
     let binding = InMemoryConversationServices::default();
-    binding
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&binding, telegram(), "telegram-user-1", "alice").await;
     let long_ref = "m".repeat(256);
     let session =
         FixedMessageSessionService::new(AcceptedMessageRef::new(long_ref.clone()).unwrap());
@@ -2498,15 +2236,7 @@ async fn max_length_accepted_message_ref_is_valid_as_submit_idempotency_key() {
 #[tokio::test]
 async fn duplicate_external_event_replays_message_and_does_not_submit_duplicate_turn() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
     let coordinator = Arc::new(RecordingTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
     let request = inbound_request(
@@ -2535,33 +2265,16 @@ async fn duplicate_external_event_replays_message_and_does_not_submit_duplicate_
 #[tokio::test]
 async fn direct_route_rejects_borrowed_owner_actor_key() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("bob-web"),
-            user("bob"),
-        )
-        .await;
-    let resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-private-borrowed-key", None),
-            "alice-borrowed-key-event",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, web(), "bob-web", "bob").await;
+    let resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-private-borrowed-key", None),
+        "alice-borrowed-key-event",
+    )
+    .await;
 
     let err = services
         .validate_reply_target(validate_reply_request(
@@ -2601,42 +2314,17 @@ async fn direct_route_rejects_borrowed_owner_actor_key() {
 #[tokio::test]
 async fn failed_shared_route_probe_is_denied_and_never_reclassifies_direct_binding() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("bob-web"),
-            user("bob"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("charlie-web"),
-            user("charlie"),
-        )
-        .await;
-    let resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-direct-probe", None),
-            "alice-direct-probe-event",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, web(), "bob-web", "bob").await;
+    pair(&services, web(), "charlie-web", "charlie").await;
+    let resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-direct-probe", None),
+        "alice-direct-probe-event",
+    )
+    .await;
 
     // Pin changed with the run-acts-as-invoker ruling (#7377): the widen
     // mutation this test once guarded no longer exists in any form. Bindings
@@ -2691,33 +2379,16 @@ async fn failed_shared_route_probe_is_denied_and_never_reclassifies_direct_bindi
 #[tokio::test]
 async fn lookup_binding_shared_probe_never_reclassifies_direct_binding() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("bob-web"),
-            user("bob"),
-        )
-        .await;
-    let resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-direct-lookup-probe", None),
-            "alice-direct-lookup-probe-event",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, web(), "bob-web", "bob").await;
+    let resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-direct-lookup-probe", None),
+        "alice-direct-lookup-probe-event",
+    )
+    .await;
 
     // Pin changed with the run-acts-as-invoker ruling (#7377): the widen
     // mutation is gone and lookups never mutate anything. The OWNER's
@@ -2775,24 +2446,8 @@ async fn lookup_binding_shared_probe_never_reclassifies_direct_binding() {
 #[tokio::test]
 async fn shared_route_rejects_wrong_adapter_context() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
+    pair(&services, web(), "alice-web", "alice").await;
     let mut request = resolve_request(
         telegram(),
         external_actor("alice-telegram"),
@@ -2841,24 +2496,8 @@ async fn shared_route_rejects_wrong_adapter_context() {
 #[tokio::test]
 async fn direct_route_rejects_same_user_different_external_actor_alias() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-primary"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-secondary"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, web(), "alice-primary", "alice").await;
+    pair(&services, web(), "alice-secondary", "alice").await;
     let coordinator = Arc::new(RecordingTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
 
@@ -2901,25 +2540,16 @@ async fn direct_route_rejects_same_user_different_external_actor_alias() {
 #[tokio::test]
 async fn duplicate_external_event_route_is_reserved_before_binding_creation() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("telegram-user-1"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "telegram-user-1", "alice").await;
 
-    services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("telegram-user-1"),
-            external_conversation("chat-1", None),
-            "installation-event-before-accept",
-        ))
-        .await
-        .unwrap();
+    resolve(
+        &services,
+        telegram(),
+        external_actor("telegram-user-1"),
+        external_conversation("chat-1", None),
+        "installation-event-before-accept",
+    )
+    .await;
 
     let err = services
         .resolve_or_create_binding(resolve_request(
@@ -2937,33 +2567,16 @@ async fn duplicate_external_event_route_is_reserved_before_binding_creation() {
 #[tokio::test]
 async fn failed_resolve_does_not_reserve_external_event_route() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("bob-telegram"),
-            user("bob"),
-        )
-        .await;
-    let _alice_direct = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("alice-telegram"),
-            external_conversation("alice-direct-poison-source", None),
-            "alice-direct-poison-source-event",
-        ))
-        .await
-        .unwrap();
+    pair(&services, telegram(), "alice-telegram", "alice").await;
+    pair(&services, telegram(), "bob-telegram", "bob").await;
+    let _alice_direct = resolve(
+        &services,
+        telegram(),
+        external_actor("alice-telegram"),
+        external_conversation("alice-direct-poison-source", None),
+        "alice-direct-poison-source-event",
+    )
+    .await;
 
     // Per-actor shared threads: bob's shared resolve no longer fails against
     // alice's direct binding (it binds his own thread), so the failing probe
@@ -2984,15 +2597,14 @@ async fn failed_resolve_does_not_reserve_external_event_route() {
         InboundTurnError::BindingRequired { .. }
     ));
 
-    let legitimate = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("alice-telegram"),
-            external_conversation("alice-legitimate-after-denied", None),
-            "denied-event-must-not-reserve-route",
-        ))
-        .await
-        .unwrap();
+    let legitimate = resolve(
+        &services,
+        telegram(),
+        external_actor("alice-telegram"),
+        external_conversation("alice-legitimate-after-denied", None),
+        "denied-event-must-not-reserve-route",
+    )
+    .await;
     assert_eq!(legitimate.actor, TurnActor::new(user("alice")));
 }
 
@@ -3018,34 +2630,17 @@ async fn failed_resolve_does_not_reserve_external_event_route() {
 #[tokio::test]
 async fn bound_group_message_from_non_participant_is_denied() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("bob-telegram"),
-            user("bob"),
-        )
-        .await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
+    pair(&services, telegram(), "bob-telegram", "bob").await;
     let group = external_conversation("group-1", Some("topic-a"));
-    let alice_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            external_actor("alice-telegram"),
-            group.clone(),
-            "group-event-1",
-        ))
-        .await
-        .unwrap();
+    let alice_resolution = resolve(
+        &services,
+        telegram(),
+        external_actor("alice-telegram"),
+        group.clone(),
+        "group-event-1",
+    )
+    .await;
     assert_eq!(alice_resolution.access, ThreadAccessDecision::Allowed);
 
     let err = services
@@ -3064,24 +2659,15 @@ async fn bound_group_message_from_non_participant_is_denied() {
 #[tokio::test]
 async fn reply_target_validation_rejects_same_thread_different_actor_route() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    let resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser", None),
-            "alice-web-event-owner",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    let resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser", None),
+        "alice-web-event-owner",
+    )
+    .await;
 
     let err = services
         .validate_reply_target(validate_reply_request(
@@ -3101,15 +2687,7 @@ async fn reply_target_validation_rejects_same_thread_different_actor_route() {
 #[tokio::test]
 async fn accept_inbound_message_rejects_stale_message_scoped_reply_ref() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
+    pair(&services, telegram(), "alice-telegram", "alice").await;
     let coordinator = Arc::new(RecordingTurnCoordinator::default());
     let inbound = InboundTurnService::new(services.clone(), services.clone(), coordinator);
     let group = external_conversation("stale-reply-ref-group", Some("topic-a"));
@@ -3157,24 +2735,15 @@ async fn accept_inbound_message_rejects_stale_message_scoped_reply_ref() {
 #[tokio::test]
 async fn message_scoped_reply_target_rejects_same_thread_different_actor_route() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    let resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser", None),
-            "alice-web-event-message-owner",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    let resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser", None),
+        "alice-web-event-message-owner",
+    )
+    .await;
     let accepted = services
         .accept_inbound_message(AcceptConversationMessageRequest {
             tenant_id: tenant(),
@@ -3220,33 +2789,23 @@ async fn message_scoped_reply_target_rejects_same_thread_different_actor_route()
 #[tokio::test]
 async fn reply_target_validation_rejects_same_actor_wrong_thread_refs() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    let first = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser-a", None),
-            "alice-event-a",
-        ))
-        .await
-        .unwrap();
-    let second = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser-b", None),
-            "alice-event-b",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    let first = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser-a", None),
+        "alice-event-a",
+    )
+    .await;
+    let second = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser-b", None),
+        "alice-event-b",
+    )
+    .await;
 
     let err = services
         .validate_reply_target(validate_reply_request(
@@ -3266,24 +2825,15 @@ async fn reply_target_validation_rejects_same_actor_wrong_thread_refs() {
 #[tokio::test]
 async fn accept_inbound_message_rejects_external_route_mismatch() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    let resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser-a", None),
-            "alice-event-a",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    let resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser-a", None),
+        "alice-event-a",
+    )
+    .await;
 
     let err = services
         .accept_inbound_message(AcceptConversationMessageRequest {
@@ -3311,24 +2861,15 @@ async fn accept_inbound_message_rejects_external_route_mismatch() {
 #[tokio::test]
 async fn duplicate_accept_rejects_external_route_mismatch() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    let resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser-a", None),
-            "alice-event-a",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    let resolution = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser-a", None),
+        "alice-event-a",
+    )
+    .await;
 
     services
         .accept_inbound_message(AcceptConversationMessageRequest {
@@ -3378,33 +2919,23 @@ async fn duplicate_accept_rejects_external_route_mismatch() {
 #[tokio::test]
 async fn accept_inbound_message_rejects_mixed_source_and_reply_bindings() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    let first = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser-a", None),
-            "alice-event-a",
-        ))
-        .await
-        .unwrap();
-    let second = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser-b", None),
-            "alice-event-b",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    let first = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser-a", None),
+        "alice-event-a",
+    )
+    .await;
+    let second = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser-b", None),
+        "alice-event-b",
+    )
+    .await;
 
     let err = services
         .accept_inbound_message(AcceptConversationMessageRequest {
@@ -3471,42 +3002,24 @@ fn serde_deserialization_revalidates_external_ref_invariants() {
 #[tokio::test]
 async fn reply_target_validation_is_scoped_to_actor_and_binding() {
     let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("bob-web"),
-            user("bob"),
-        )
-        .await;
-    let alice = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("alice-browser", None),
-            "alice-event-1",
-        ))
-        .await
-        .unwrap();
-    let bob = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("bob-web"),
-            external_conversation("bob-browser", None),
-            "bob-event-1",
-        ))
-        .await
-        .unwrap();
+    pair(&services, web(), "alice-web", "alice").await;
+    pair(&services, web(), "bob-web", "bob").await;
+    let alice = resolve(
+        &services,
+        web(),
+        external_actor("alice-web"),
+        external_conversation("alice-browser", None),
+        "alice-event-1",
+    )
+    .await;
+    let bob = resolve(
+        &services,
+        web(),
+        external_actor("bob-web"),
+        external_conversation("bob-browser", None),
+        "bob-event-1",
+    )
+    .await;
 
     let target = services
         .validate_reply_target(validate_reply_request(
@@ -3536,6 +3049,24 @@ async fn reply_target_validation_is_scoped_to_actor_and_binding() {
         .await
         .unwrap_err();
     assert!(matches!(err, InboundTurnError::AccessDenied { .. }));
+}
+
+/// Pair `actor` with `user_id` on the default tenant and installation.
+async fn pair(
+    services: &InMemoryConversationServices,
+    adapter: AdapterKind,
+    actor: &str,
+    user_id: &str,
+) {
+    services
+        .pair_external_actor(
+            tenant(),
+            adapter,
+            default_installation(),
+            external_actor(actor),
+            user(user_id),
+        )
+        .await;
 }
 
 fn validate_reply_request(

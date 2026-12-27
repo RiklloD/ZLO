@@ -8,10 +8,11 @@ use ironclaw_host_api::ids::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::OwnedMutexGuard;
 
+use crate::domain::{recovery_projection_for_single_account, validate_refresh_target};
 use crate::{
     AuthProductError, AuthProviderClient, CredentialAccountId, CredentialAccountLabel,
     OAuthProviderIdentity, OAuthProviderRefreshRequest, ProviderScope, Timestamp,
-    ids::AuthProviderId, scope::AuthProductScope, scope_matches,
+    ids::AuthProviderId, scope::AuthProductScope,
 };
 
 /// Credential account status projected to product surfaces.
@@ -1093,28 +1094,6 @@ impl ProviderBackedCredentialAccountService {
         lookup
     }
 
-    fn validate_refresh_target(
-        account: &CredentialAccount,
-        request: &CredentialRefreshRequest,
-    ) -> Result<(), AuthProductError> {
-        if !scope_matches(&request.scope, &account.scope) || account.provider != request.provider {
-            return Err(AuthProductError::CrossScopeDenied);
-        }
-        if !account_is_authorized_for_requester(account, request.requester_extension.as_ref()) {
-            return Err(AuthProductError::CrossScopeDenied);
-        }
-        if matches!(
-            account.status,
-            CredentialAccountStatus::Missing
-                | CredentialAccountStatus::PendingSetup
-                | CredentialAccountStatus::Inactive
-                | CredentialAccountStatus::Revoked
-        ) {
-            return Err(AuthProductError::CredentialMissing);
-        }
-        Ok(())
-    }
-
     fn account_update(
         account: &CredentialAccount,
         access_secret: Option<SecretHandle>,
@@ -1160,7 +1139,9 @@ impl ProviderBackedCredentialAccountService {
             // lookup fails; the refresh mutation has already been applied and
             // the caller still gets the refreshed account snapshot.
             .await
-            .unwrap_or_else(|_| single_account_recovery(account));
+            .unwrap_or_else(|_| {
+                recovery_projection_for_single_account(account.provider.clone(), account)
+            });
         Ok(CredentialRefreshReport {
             account: account.projection(),
             recovery,
@@ -1267,7 +1248,7 @@ impl CredentialAccountService for ProviderBackedCredentialAccountService {
             .get_account(lookup_request.clone())
             .await?
             .ok_or(AuthProductError::CredentialMissing)?;
-        Self::validate_refresh_target(&initial_account, &request)?;
+        validate_refresh_target(&initial_account, &request)?;
         let refresh_lock = self.acquire_refresh_lock(initial_account.id).await;
         let result = async {
             let account = self
@@ -1401,81 +1382,6 @@ impl CredentialAccountService for ProviderBackedCredentialAccountService {
         request: LinkedDeviceLinkCompletion,
     ) -> Result<CredentialAccount, AuthProductError> {
         self.accounts.complete_linked_device_link(request).await
-    }
-}
-
-fn account_is_authorized_for_requester(
-    account: &CredentialAccount,
-    requester_extension: Option<&ExtensionId>,
-) -> bool {
-    match account.ownership {
-        CredentialOwnership::UserReusable => true,
-        CredentialOwnership::ExtensionOwned => account
-            .owner_extension
-            .as_ref()
-            .is_some_and(|owner_extension| requester_extension == Some(owner_extension)),
-        CredentialOwnership::SharedAdminManaged => requester_extension
-            .is_some_and(|requester| account.granted_extensions.contains(requester)),
-        CredentialOwnership::System => false,
-    }
-}
-
-fn single_account_recovery(account: &CredentialAccount) -> CredentialRecoveryProjection {
-    let (kind, reason) = recovery_kind_and_reason_for_status(account.status);
-    match kind {
-        CredentialRecoveryKind::Configured => {
-            CredentialRecoveryProjection::configured(account.provider.clone(), account.projection())
-        }
-        CredentialRecoveryKind::SetupRequired => CredentialRecoveryProjection::setup_required(
-            account.provider.clone(),
-            reason,
-            vec![account.projection()],
-        ),
-        CredentialRecoveryKind::ReauthorizeRequired => {
-            CredentialRecoveryProjection::reauthorize_required(
-                account.provider.clone(),
-                reason,
-                vec![account.projection()],
-            )
-        }
-        CredentialRecoveryKind::AccountSelectionRequired => {
-            unreachable!("single account recovery cannot produce account selection required")
-        }
-    }
-}
-
-fn recovery_kind_and_reason_for_status(
-    status: CredentialAccountStatus,
-) -> (CredentialRecoveryKind, CredentialRecoveryReason) {
-    match status {
-        CredentialAccountStatus::Configured => (
-            CredentialRecoveryKind::Configured,
-            CredentialRecoveryReason::Configured,
-        ),
-        CredentialAccountStatus::PendingSetup => (
-            CredentialRecoveryKind::SetupRequired,
-            CredentialRecoveryReason::PendingSetup,
-        ),
-        CredentialAccountStatus::Missing => (
-            CredentialRecoveryKind::SetupRequired,
-            CredentialRecoveryReason::AccountMissing,
-        ),
-        CredentialAccountStatus::Inactive => (
-            CredentialRecoveryKind::SetupRequired,
-            CredentialRecoveryReason::AccountInactive,
-        ),
-        CredentialAccountStatus::Expired => (
-            CredentialRecoveryKind::ReauthorizeRequired,
-            CredentialRecoveryReason::AccountExpired,
-        ),
-        CredentialAccountStatus::RefreshFailed => (
-            CredentialRecoveryKind::ReauthorizeRequired,
-            CredentialRecoveryReason::RefreshFailed,
-        ),
-        CredentialAccountStatus::Revoked => (
-            CredentialRecoveryKind::ReauthorizeRequired,
-            CredentialRecoveryReason::AccountRevoked,
-        ),
     }
 }
 

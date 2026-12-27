@@ -3,23 +3,21 @@ use chrono::{Duration, Utc};
 use ironclaw_authorization::*;
 use ironclaw_host_api::{
     action::{NetworkPolicy, NetworkScheme, NetworkTargetPattern},
-    capability::{
-        CapabilityDescriptor, CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints,
-        PermissionMode,
-    },
+    capability::{CapabilityDescriptor, CapabilitySet, EffectKind},
     decision::{Decision, DenyReason, Obligation},
     ids::{
-        AgentId, CapabilityGrantId, CapabilityId, CorrelationId, ExtensionId, InvocationId,
-        MissionId, ProjectId, SecretHandle, TenantId, ThreadId, UserId,
+        AgentId, CapabilityId, ExtensionId, MissionId, ProjectId, SecretHandle, TenantId, ThreadId,
+        UserId,
     },
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
-    resource::{ResourceCeiling, ResourceEstimate, ResourceScope, SandboxQuota},
+    resource::{ResourceCeiling, ResourceEstimate, SandboxQuota},
     runtime::{RuntimeKind, TrustClass},
-    scope::{ExecutionContext, Principal},
+    scope::Principal,
 };
-use ironclaw_trust::{AuthorityCeiling, EffectiveTrustClass, TrustDecision, TrustProvenance};
-use serde_json::json;
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{execution_context, grant_for, trust_decision, wasm_descriptor};
 
 #[tokio::test]
 async fn capability_access_denies_without_matching_grant() {
@@ -673,73 +671,50 @@ async fn capability_access_allows_later_grant_that_covers_effects() {
 }
 
 #[tokio::test]
-async fn capability_access_denies_when_resource_estimate_exceeds_grant_ceiling() {
-    let descriptor = wasm_descriptor();
-    let mut grant = grant_for(
-        descriptor.id.clone(),
-        Principal::Extension(ExtensionId::new("caller").unwrap()),
-        vec![EffectKind::DispatchCapability],
-    );
-    grant.constraints.resource_ceiling = Some(ResourceCeiling {
-        max_usd: None,
-        max_input_tokens: Some(10),
-        max_output_tokens: None,
-        max_wall_clock_ms: None,
-        max_output_bytes: None,
-        sandbox: None,
-    });
-
-    let decision = GrantAuthorizer::new()
-        .authorize_dispatch(
-            &execution_context(CapabilitySet {
-                grants: vec![grant],
-            }),
-            &descriptor,
+async fn capability_access_denies_when_grant_ceiling() {
+    for (case, input) in [
+        (
+            "resource estimate exceeds grant ceiling",
             &ResourceEstimate::default().set_input_tokens(11),
-        )
-        .await;
-
-    assert_eq!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::PolicyDenied
-        }
-    );
-}
-
-#[tokio::test]
-async fn capability_access_denies_when_grant_ceiling_dimension_has_no_estimate() {
-    let descriptor = wasm_descriptor();
-    let mut grant = grant_for(
-        descriptor.id.clone(),
-        Principal::Extension(ExtensionId::new("caller").unwrap()),
-        vec![EffectKind::DispatchCapability],
-    );
-    grant.constraints.resource_ceiling = Some(ResourceCeiling {
-        max_usd: None,
-        max_input_tokens: Some(10),
-        max_output_tokens: None,
-        max_wall_clock_ms: None,
-        max_output_bytes: None,
-        sandbox: None,
-    });
-
-    let decision = GrantAuthorizer::new()
-        .authorize_dispatch(
-            &execution_context(CapabilitySet {
-                grants: vec![grant],
-            }),
-            &descriptor,
+        ),
+        (
+            "grant ceiling dimension has no estimate",
             &ResourceEstimate::default(),
-        )
-        .await;
+        ),
+    ] {
+        let descriptor = wasm_descriptor();
+        let mut grant = grant_for(
+            descriptor.id.clone(),
+            Principal::Extension(ExtensionId::new("caller").unwrap()),
+            vec![EffectKind::DispatchCapability],
+        );
+        grant.constraints.resource_ceiling = Some(ResourceCeiling {
+            max_usd: None,
+            max_input_tokens: Some(10),
+            max_output_tokens: None,
+            max_wall_clock_ms: None,
+            max_output_bytes: None,
+            sandbox: None,
+        });
 
-    assert_eq!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::PolicyDenied
-        }
-    );
+        let decision = GrantAuthorizer::new()
+            .authorize_dispatch(
+                &execution_context(CapabilitySet {
+                    grants: vec![grant],
+                }),
+                &descriptor,
+                input,
+            )
+            .await;
+
+        assert_eq!(
+            decision,
+            Decision::Deny {
+                reason: DenyReason::PolicyDenied
+            },
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -849,94 +824,4 @@ async fn capability_access_denies_invalid_execution_context() {
             reason: DenyReason::InternalInvariantViolation
         }
     );
-}
-
-fn wasm_descriptor() -> CapabilityDescriptor {
-    CapabilityDescriptor {
-        id: CapabilityId::new("echo.say").unwrap(),
-        provider: ExtensionId::new("echo").unwrap(),
-        runtime: RuntimeKind::Wasm,
-        trust_ceiling: TrustClass::Sandbox,
-        description: "Echo text".to_string(),
-        parameters_schema: json!({"type": "object"}),
-        effects: vec![EffectKind::DispatchCapability],
-        default_permission: PermissionMode::Allow,
-        runtime_credentials: Vec::new(),
-        network_targets: Vec::new(),
-        max_egress_bytes: None,
-        resource_profile: None,
-        origin_gate_matrix: None,
-        standard_op: None,
-    }
-}
-
-fn trust_decision(
-    allowed_effects: Vec<EffectKind>,
-    max_resource_ceiling: Option<ResourceCeiling>,
-) -> TrustDecision {
-    TrustDecision {
-        effective_trust: EffectiveTrustClass::sandbox(),
-        authority_ceiling: AuthorityCeiling {
-            allowed_effects,
-            max_resource_ceiling,
-        },
-        provenance: TrustProvenance::Default,
-        evaluated_at: Utc::now(),
-    }
-}
-
-fn grant_for(
-    capability: CapabilityId,
-    grantee: Principal,
-    allowed_effects: Vec<EffectKind>,
-) -> CapabilityGrant {
-    CapabilityGrant {
-        id: CapabilityGrantId::new(),
-        capability,
-        grantee,
-        issued_by: Principal::HostRuntime,
-        constraints: GrantConstraints {
-            allowed_effects,
-            mounts: MountView::default(),
-            network: NetworkPolicy::default(),
-            secrets: Vec::new(),
-            resource_ceiling: None,
-            expires_at: None,
-            max_invocations: None,
-        },
-    }
-}
-
-fn execution_context(grants: CapabilitySet) -> ExecutionContext {
-    let invocation_id = InvocationId::new();
-    let resource_scope = ResourceScope {
-        tenant_id: TenantId::new("tenant1").unwrap(),
-        user_id: UserId::new("user1").unwrap(),
-        agent_id: None,
-        project_id: Some(ProjectId::new("project1").unwrap()),
-        mission_id: None,
-        thread_id: None,
-        invocation_id,
-    };
-    ExecutionContext {
-        run_id: None,
-        origin: None,
-        invocation_id,
-        correlation_id: CorrelationId::new(),
-        process_id: None,
-        parent_process_id: None,
-        tenant_id: resource_scope.tenant_id.clone(),
-        user_id: resource_scope.user_id.clone(),
-        authenticated_actor_user_id: None,
-        agent_id: resource_scope.agent_id.clone(),
-        project_id: resource_scope.project_id.clone(),
-        mission_id: resource_scope.mission_id.clone(),
-        thread_id: resource_scope.thread_id.clone(),
-        extension_id: ExtensionId::new("caller").unwrap(),
-        runtime: RuntimeKind::Wasm,
-        trust: TrustClass::Sandbox,
-        grants,
-        mounts: MountView::default(),
-        resource_scope,
-    }
 }

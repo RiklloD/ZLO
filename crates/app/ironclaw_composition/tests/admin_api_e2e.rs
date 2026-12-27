@@ -91,20 +91,6 @@ impl ironclaw_product_contracts::admin_users::AdminApiTokenMinter for SessionTok
     }
 }
 
-fn local_host_effective_policy() -> EffectiveRuntimePolicy {
-    EffectiveRuntimePolicy {
-        deployment: DeploymentMode::LocalSingleUser,
-        requested_profile: RuntimeProfile::LocalHost,
-        resolved_profile: RuntimeProfile::LocalHost,
-        filesystem_backend: FilesystemBackendKind::HostWorkspace,
-        process_backend: ProcessBackendKind::LocalHost,
-        network_mode: NetworkMode::DirectLogged,
-        secret_mode: SecretMode::ScrubbedEnv,
-        approval_policy: ApprovalPolicy::AskDestructive,
-        audit_mode: AuditMode::LocalMinimal,
-    }
-}
-
 // ─── harness ──────────────────────────────────────────────────────────────
 
 struct AdminHarness {
@@ -1024,6 +1010,7 @@ fn production_effective_policy() -> EffectiveRuntimePolicy {
 }
 
 use crate::first_party_support;
+use crate::support::shared::local_host_effective_policy;
 
 async fn build_admin_harness_production() -> AdminHarness {
     use ironclaw_composition::{RebornCompositionProfile, RebornRuntimeProcessBinding};

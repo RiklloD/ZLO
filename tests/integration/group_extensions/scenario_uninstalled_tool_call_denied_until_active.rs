@@ -37,6 +37,7 @@
 //! constructor Scenario 4.5's Phase 2 uses — is the honest fix rather than a
 //! readiness-map carve-out.
 
+use super::install_thread;
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
 use super::reborn_support::reply::RebornScriptedReply;
 use ironclaw_auth::{
@@ -76,17 +77,8 @@ pub async fn run(_g: &RebornIntegrationGroup) -> HarnessResult<()> {
     caller.assert_reply_contains("gmail unavailable").await?;
 
     // ── Sibling thread: real lifecycle verbs over the SAME shared runtime ───
-    let lifecycle = g
-        .thread("ext-uninstalled-gmail-lifecycle")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "gmail"}),
-            ),
-            RebornScriptedReply::text("gmail ready"),
-        ])
-        .build()
-        .await?;
+    let lifecycle =
+        install_thread(g, "ext-uninstalled-gmail-lifecycle", "gmail", "gmail ready").await?;
     // gmail's install credential gate and turn 2's dispatch-time credential
     // staging both select a google account under the CAPABILITY dispatch scope
     // — seed one with real material through the production manual-token flow.

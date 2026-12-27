@@ -13,13 +13,12 @@ use ironclaw_assistant::{
     ProductSurfaceFailure, ResolveAuthInteractionRequest, ResolveAuthInteractionResponse,
 };
 use ironclaw_auth::{
-    AuthChallenge, AuthContinuationRef, AuthFlowId, AuthFlowKind, AuthFlowManager, AuthFlowRecord,
-    AuthFlowStatus, AuthGateRef, AuthProductError, AuthProductScope, AuthSurface,
-    CredentialAccountId, CredentialAccountLabel, CredentialAccountProjection,
-    CredentialAccountStatus, CredentialAccountUpdateBinding, CredentialOwnership,
-    CredentialSelectionInput, ManualTokenCompletionInput, NewAuthFlow, OAuthAuthorizationUrl,
-    OAuthCallbackClaimRequest, OAuthCallbackFailureInput, OAuthCallbackInput, Timestamp,
-    TurnRunRef,
+    AuthChallenge, AuthContinuationRef, AuthFlowId, AuthFlowKind, AuthFlowRecord, AuthFlowStatus,
+    AuthGateRef, AuthProductError, AuthProductScope, AuthSurface, CredentialAccountId,
+    CredentialAccountLabel, CredentialAccountProjection, CredentialAccountStatus,
+    CredentialAccountUpdateBinding, CredentialOwnership, CredentialSelectionInput,
+    ManualTokenCompletionInput, NewAuthFlow, OAuthAuthorizationUrl, OAuthCallbackClaimRequest,
+    OAuthCallbackFailureInput, OAuthCallbackInput, Timestamp, TurnRunRef,
 };
 use ironclaw_filesystem::{InMemoryBackend, ScopedFilesystem};
 use ironclaw_host_api::turn::{
@@ -39,8 +38,7 @@ use ironclaw_notifications::{
 };
 use ironclaw_turns::{
     CancelRunRequest, CancelRunResponse, GateResumeDisposition, GetRunStateRequest,
-    ResumeTurnPrecondition, ResumeTurnRequest, ResumeTurnResponse, SubmitTurnRequest,
-    SubmitTurnResponse, TurnCoordinator, TurnError, TurnRunState,
+    ResumeTurnPrecondition, ResumeTurnRequest, ResumeTurnResponse, TurnError, TurnRunState,
 };
 
 #[derive(Default)]
@@ -103,7 +101,7 @@ impl RecordingFlowManager {
 }
 
 #[async_trait]
-impl AuthFlowManager for RecordingFlowManager {
+impl ironclaw_auth::AuthFlowManagerDouble for RecordingFlowManager {
     async fn create_flow(&self, _request: NewAuthFlow) -> Result<AuthFlowRecord, AuthProductError> {
         Err(AuthProductError::BackendUnavailable)
     }
@@ -241,15 +239,6 @@ impl AuthFlowManager for RecordingFlowManager {
         record.updated_at = emitted_at;
         Ok(record.clone())
     }
-
-    async fn fail_completed_continuation(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-        _error: ironclaw_auth::AuthErrorCode,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("auth interaction contract tests do not fail completed continuations")
-    }
 }
 
 struct RecordingTurnCoordinator {
@@ -316,16 +305,9 @@ impl RecordingTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for RecordingTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for RecordingTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
-    }
-
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        panic!("auth interactions must not submit a turn")
     }
 
     async fn resume_turn(
@@ -360,13 +342,6 @@ impl TurnCoordinator for RecordingTurnCoordinator {
             .expect("lock")
             .insert(cache_key, response.clone());
         Ok(response)
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        panic!("auth interactions must not retry a turn")
     }
 
     async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {

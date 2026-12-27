@@ -1,24 +1,20 @@
 #![deny(clippy::let_underscore_must_use)]
 use ironclaw_authorization::*;
 use ironclaw_host_api::{
-    action::{NetworkPolicy, NetworkScheme, NetworkTargetPattern},
+    action::{NetworkScheme, NetworkTargetPattern},
     capability::{
-        CapabilityDescriptor, CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints,
-        PermissionMode, RuntimeCredentialAccountSetup, RuntimeCredentialRequirement,
-        RuntimeCredentialRequirementSource,
+        CapabilityDescriptor, CapabilitySet, EffectKind, RuntimeCredentialAccountSetup,
+        RuntimeCredentialRequirement, RuntimeCredentialRequirementSource,
     },
     decision::{Decision, DenyReason, Obligation},
     http::RuntimeCredentialTarget,
-    ids::{
-        CapabilityGrantId, CapabilityId, CorrelationId, ExtensionId, InvocationId, ProjectId,
-        SecretHandle, TenantId, UserId, VendorId,
-    },
-    mount::MountView,
-    resource::{ResourceEstimate, ResourceScope},
-    runtime::{RuntimeKind, TrustClass},
-    scope::{ExecutionContext, Principal},
+    ids::{ExtensionId, SecretHandle, VendorId},
+    resource::ResourceEstimate,
+    scope::Principal,
 };
-use serde_json::json;
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{execution_context, grant_for, wasm_descriptor};
 
 #[tokio::test]
 async fn capability_access_uses_declared_runtime_credential_handles() {
@@ -60,39 +56,55 @@ async fn capability_access_uses_declared_runtime_credential_handles() {
 }
 
 #[tokio::test]
-async fn capability_access_denies_when_declared_runtime_credential_is_not_granted() {
-    let descriptor = CapabilityDescriptor {
-        effects: vec![EffectKind::DispatchCapability, EffectKind::UseSecret],
-        runtime_credentials: vec![runtime_credential(
-            SecretHandle::new("github_token").unwrap(),
-            github_audience(),
-            true,
-        )],
-        ..wasm_descriptor()
-    };
-    let mut grant = grant_for(
-        descriptor.id.clone(),
-        Principal::Extension(ExtensionId::new("caller").unwrap()),
-        vec![EffectKind::DispatchCapability, EffectKind::UseSecret],
-    );
-    grant.constraints.secrets = vec![SecretHandle::new("other_token").unwrap()];
+async fn capability_access_denies_runtime() {
+    for (case, effects_2, input, input_2) in [
+        (
+            "when declared runtime credential is not granted",
+            vec![EffectKind::DispatchCapability, EffectKind::UseSecret],
+            vec![EffectKind::DispatchCapability, EffectKind::UseSecret],
+            "other_token",
+        ),
+        (
+            "runtime credentials without use secret effect",
+            vec![EffectKind::DispatchCapability],
+            vec![EffectKind::DispatchCapability],
+            "github_token",
+        ),
+    ] {
+        let descriptor = CapabilityDescriptor {
+            effects: effects_2,
+            runtime_credentials: vec![runtime_credential(
+                SecretHandle::new("github_token").unwrap(),
+                github_audience(),
+                true,
+            )],
+            ..wasm_descriptor()
+        };
+        let mut grant = grant_for(
+            descriptor.id.clone(),
+            Principal::Extension(ExtensionId::new("caller").unwrap()),
+            input,
+        );
+        grant.constraints.secrets = vec![SecretHandle::new(input_2).unwrap()];
 
-    let decision = GrantAuthorizer::new()
-        .authorize_dispatch(
-            &execution_context(CapabilitySet {
-                grants: vec![grant],
-            }),
-            &descriptor,
-            &ResourceEstimate::default(),
-        )
-        .await;
+        let decision = GrantAuthorizer::new()
+            .authorize_dispatch(
+                &execution_context(CapabilitySet {
+                    grants: vec![grant],
+                }),
+                &descriptor,
+                &ResourceEstimate::default(),
+            )
+            .await;
 
-    assert_eq!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::PolicyDenied
-        }
-    );
+        assert_eq!(
+            decision,
+            Decision::Deny {
+                reason: DenyReason::PolicyDenied
+            },
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -285,42 +297,6 @@ async fn capability_access_preserves_oauth_product_auth_account_setup() {
     );
 }
 
-#[tokio::test]
-async fn capability_access_denies_runtime_credentials_without_use_secret_effect() {
-    let descriptor = CapabilityDescriptor {
-        effects: vec![EffectKind::DispatchCapability],
-        runtime_credentials: vec![runtime_credential(
-            SecretHandle::new("github_token").unwrap(),
-            github_audience(),
-            true,
-        )],
-        ..wasm_descriptor()
-    };
-    let mut grant = grant_for(
-        descriptor.id.clone(),
-        Principal::Extension(ExtensionId::new("caller").unwrap()),
-        vec![EffectKind::DispatchCapability],
-    );
-    grant.constraints.secrets = vec![SecretHandle::new("github_token").unwrap()];
-
-    let decision = GrantAuthorizer::new()
-        .authorize_dispatch(
-            &execution_context(CapabilitySet {
-                grants: vec![grant],
-            }),
-            &descriptor,
-            &ResourceEstimate::default(),
-        )
-        .await;
-
-    assert_eq!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::PolicyDenied
-        }
-    );
-}
-
 fn runtime_credential(
     handle: SecretHandle,
     audience: NetworkTargetPattern,
@@ -340,85 +316,10 @@ fn runtime_credential(
     }
 }
 
-fn wasm_descriptor() -> CapabilityDescriptor {
-    CapabilityDescriptor {
-        id: CapabilityId::new("echo.say").unwrap(),
-        provider: ExtensionId::new("echo").unwrap(),
-        runtime: RuntimeKind::Wasm,
-        trust_ceiling: TrustClass::Sandbox,
-        description: "Echo text".to_string(),
-        parameters_schema: json!({"type": "object"}),
-        effects: vec![EffectKind::DispatchCapability],
-        default_permission: PermissionMode::Allow,
-        runtime_credentials: Vec::new(),
-        network_targets: Vec::new(),
-        max_egress_bytes: None,
-        resource_profile: None,
-        origin_gate_matrix: None,
-        standard_op: None,
-    }
-}
-
-fn grant_for(
-    capability: CapabilityId,
-    grantee: Principal,
-    allowed_effects: Vec<EffectKind>,
-) -> CapabilityGrant {
-    CapabilityGrant {
-        id: CapabilityGrantId::new(),
-        capability,
-        grantee,
-        issued_by: Principal::HostRuntime,
-        constraints: GrantConstraints {
-            allowed_effects,
-            mounts: MountView::default(),
-            network: NetworkPolicy::default(),
-            secrets: Vec::new(),
-            resource_ceiling: None,
-            expires_at: None,
-            max_invocations: None,
-        },
-    }
-}
-
 fn github_audience() -> NetworkTargetPattern {
     NetworkTargetPattern {
         scheme: Some(NetworkScheme::Https),
         host_pattern: "api.github.com".to_string(),
         port: None,
-    }
-}
-
-fn execution_context(grants: CapabilitySet) -> ExecutionContext {
-    let invocation_id = InvocationId::new();
-    let resource_scope = ResourceScope {
-        tenant_id: TenantId::new("tenant1").unwrap(),
-        user_id: UserId::new("user1").unwrap(),
-        agent_id: None,
-        project_id: Some(ProjectId::new("project1").unwrap()),
-        mission_id: None,
-        thread_id: None,
-        invocation_id,
-    };
-    ExecutionContext {
-        run_id: None,
-        origin: None,
-        invocation_id,
-        correlation_id: CorrelationId::new(),
-        process_id: None,
-        parent_process_id: None,
-        tenant_id: resource_scope.tenant_id.clone(),
-        user_id: resource_scope.user_id.clone(),
-        authenticated_actor_user_id: None,
-        agent_id: resource_scope.agent_id.clone(),
-        project_id: resource_scope.project_id.clone(),
-        mission_id: resource_scope.mission_id.clone(),
-        thread_id: resource_scope.thread_id.clone(),
-        extension_id: ExtensionId::new("caller").unwrap(),
-        runtime: RuntimeKind::Wasm,
-        trust: TrustClass::Sandbox,
-        grants,
-        mounts: MountView::default(),
-        resource_scope,
     }
 }

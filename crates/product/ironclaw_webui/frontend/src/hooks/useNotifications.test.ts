@@ -1,30 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
 import type { DynamicTestOptions } from "../test-support/dynamic-test-types";
+import { moduleSourceForVm } from "../lib/vm-inline-source";
 
 function sourceForTest() {
-  const source = readFileSync(new URL("./useNotifications.ts", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(
-      line
-        .replace(/^export function /, "function ")
-        .replace(/^export type /, "type "),
-    );
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { useNotifications };`;
+  return `${moduleSourceForVm(new URL("./useNotifications.ts", import.meta.url))}\nglobalThis.__testExports = { useNotifications };`;
 }
 
 function depsEqual(left, right) {

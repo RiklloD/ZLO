@@ -490,36 +490,42 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_goal_without_truncating() {
-        let error = materialize_goal_message(
-            &SubagentPromptGoal {
-                task: "abcd".to_string(),
-                handoff: None,
-            },
-            SubagentPromptLimits::new(3),
-        )
-        .expect_err("oversized goal should fail loud");
+    fn rejects_oversized_goal_without_truncating_cases() {
+        for (case, task_2, input, expected) in [
+            (
+                "rejects oversized goal without truncating",
+                "abcd".to_string(),
+                SubagentPromptLimits::new(3),
+                "too large",
+            ),
+            (
+                "rejects oversized raw goal before sanitizing",
+                "a\n\n\n\nb".to_string(),
+                SubagentPromptLimits {
+                    max_goal_bytes: DEFAULT_SUBAGENT_GOAL_MAX_BYTES,
+                    max_raw_goal_bytes: "Subagent task:\na\n\n\n\n".len(),
+                },
+                "before sanitization",
+            ),
+            (
+                "custom goal budget scales raw guard with sanitized budget",
+                "abcde".to_string(),
+                SubagentPromptLimits::new(9),
+                "before sanitization",
+            ),
+        ] {
+            let error = materialize_goal_message(
+                &SubagentPromptGoal {
+                    task: task_2,
+                    handoff: None,
+                },
+                input,
+            )
+            .expect_err(case);
 
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Invalid);
-        assert!(error.safe_summary.contains("too large"));
-    }
-
-    #[test]
-    fn rejects_oversized_raw_goal_before_sanitizing() {
-        let error = materialize_goal_message(
-            &SubagentPromptGoal {
-                task: "a\n\n\n\nb".to_string(),
-                handoff: None,
-            },
-            SubagentPromptLimits {
-                max_goal_bytes: DEFAULT_SUBAGENT_GOAL_MAX_BYTES,
-                max_raw_goal_bytes: "Subagent task:\na\n\n\n\n".len(),
-            },
-        )
-        .expect_err("oversized raw goal should fail before sanitization");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Invalid);
-        assert!(error.safe_summary.contains("before sanitization"));
+            assert_eq!(error.kind, AgentLoopHostErrorKind::Invalid, "{case}");
+            assert!(error.safe_summary.contains(expected), "{case}");
+        }
     }
 
     #[test]
@@ -536,21 +542,6 @@ mod tests {
         assert_eq!(error.kind, AgentLoopHostErrorKind::Invalid);
         assert!(error.safe_summary.contains("too large"));
         assert!(!error.safe_summary.contains("before sanitization"));
-    }
-
-    #[test]
-    fn custom_goal_budget_scales_raw_guard_with_sanitized_budget() {
-        let error = materialize_goal_message(
-            &SubagentPromptGoal {
-                task: "abcde".to_string(),
-                handoff: None,
-            },
-            SubagentPromptLimits::new(9),
-        )
-        .expect_err("raw goal should fail before sanitization");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Invalid);
-        assert!(error.safe_summary.contains("before sanitization"));
     }
 
     #[test]

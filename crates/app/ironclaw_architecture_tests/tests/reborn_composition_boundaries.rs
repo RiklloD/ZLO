@@ -1039,11 +1039,33 @@ mod markdown_include_scan_tests {
     use super::markdown_include_sites;
 
     #[test]
-    fn single_line_markdown_include_is_detected() {
-        assert_eq!(
-            markdown_include_sites("const A: &str = include_str!(\"../a/prompt.md\");").len(),
-            1
-        );
+    fn single_line_markdown_include_is_detected_cases() {
+        for (case, input) in [
+            (
+                "single line markdown include is detected",
+                "const A: &str = include_str!(\"../a/prompt.md\");",
+            ),
+            // A nested argument macro closes an inner `)` before the path appears, so
+            // a first-paren scan reported clean.
+            (
+                "nested argument macro is detected",
+                "const A: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/prompt.md\"));",
+            ),
+            (
+                "whitespace before the bang is detected",
+                "const A: &str = include_str !(\"../prompt.md\");",
+            ),
+            (
+                "comment inside the argument does not hide the path",
+                "const A: &str = include_str!(\n    // seeded once at boot\n    \"../prompt.md\",\n);",
+            ),
+            (
+                "uppercase markdown extension is detected",
+                "const A: &[u8] = include_bytes!(\"../PROMPT.MD\");",
+            ),
+        ] {
+            assert_eq!(markdown_include_sites(input).len(), 1, "{case}");
+        }
     }
 
     /// `rustfmt` wrapping a long path onto its own line used to make the site
@@ -1055,46 +1077,6 @@ mod markdown_include_scan_tests {
                 "const A: &str = include_str!(\n    \"../../assets/prompts/a-very-long-name.md\"\n);",
             ),
             vec!["include_str!( \"../../assets/prompts/a-very-long-name.md\" )".to_string()]
-        );
-    }
-
-    /// A nested argument macro closes an inner `)` before the path appears, so
-    /// a first-paren scan reported clean.
-    #[test]
-    fn nested_argument_macro_is_detected() {
-        assert_eq!(
-            markdown_include_sites(
-                "const A: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/prompt.md\"));",
-            )
-            .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn whitespace_before_the_bang_is_detected() {
-        assert_eq!(
-            markdown_include_sites("const A: &str = include_str !(\"../prompt.md\");").len(),
-            1
-        );
-    }
-
-    #[test]
-    fn comment_inside_the_argument_does_not_hide_the_path() {
-        assert_eq!(
-            markdown_include_sites(
-                "const A: &str = include_str!(\n    // seeded once at boot\n    \"../prompt.md\",\n);",
-            )
-            .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn uppercase_markdown_extension_is_detected() {
-        assert_eq!(
-            markdown_include_sites("const A: &[u8] = include_bytes!(\"../PROMPT.MD\");").len(),
-            1
         );
     }
 

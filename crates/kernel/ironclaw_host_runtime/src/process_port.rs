@@ -911,6 +911,20 @@ mod tests {
         }
     }
 
+    fn command_execution_request(
+        command: &str,
+        timeout_secs: Option<u64>,
+    ) -> CommandExecutionRequest {
+        CommandExecutionRequest {
+            command: command.to_string(),
+            timeout_secs,
+            scope: ResourceScope::system(),
+            mounts: None,
+            workdir: None,
+            extra_env: HashMap::new(),
+        }
+    }
+
     #[tokio::test]
     async fn staged_credential_process_port_materializes_invocation_placeholders_for_compound_shell()
      {
@@ -1201,14 +1215,7 @@ mod tests {
         let port = UserSandboxProcessPort::new(transport);
 
         let output = port
-            .run_command(CommandExecutionRequest {
-                scope: ResourceScope::system(),
-                mounts: None,
-                command: "echo sandbox".to_string(),
-                workdir: None,
-                timeout_secs: None,
-                extra_env: HashMap::new(),
-            })
+            .run_command(command_execution_request("echo sandbox", None))
             .await
             .unwrap();
 
@@ -1221,16 +1228,9 @@ mod tests {
         let transport = std::sync::Arc::new(RecordingSandboxTransport::default());
         let port = UserSandboxProcessPort::new(transport.clone());
 
-        port.run_command(CommandExecutionRequest {
-            scope: ResourceScope::system(),
-            mounts: None,
-            command: "echo sandbox".to_string(),
-            workdir: None,
-            timeout_secs: None,
-            extra_env: HashMap::new(),
-        })
-        .await
-        .unwrap();
+        port.run_command(command_execution_request("echo sandbox", None))
+            .await
+            .unwrap();
 
         let requests = transport.requests.lock();
         assert_eq!(
@@ -1244,14 +1244,7 @@ mod tests {
         let port = UserSandboxProcessPort::new(std::sync::Arc::new(FailingSandboxTransport));
 
         let error = port
-            .run_command(CommandExecutionRequest {
-                scope: ResourceScope::system(),
-                mounts: None,
-                command: "echo sandbox".to_string(),
-                workdir: None,
-                timeout_secs: None,
-                extra_env: HashMap::new(),
-            })
+            .run_command(command_execution_request("echo sandbox", None))
             .await
             .unwrap_err();
 
@@ -1266,14 +1259,7 @@ mod tests {
         let port = UserSandboxProcessPort::new(std::sync::Arc::new(TimeoutSandboxTransport));
 
         let error = port
-            .run_command(CommandExecutionRequest {
-                scope: ResourceScope::system(),
-                mounts: None,
-                command: "echo sandbox".to_string(),
-                workdir: None,
-                timeout_secs: Some(1),
-                extra_env: HashMap::new(),
-            })
+            .run_command(command_execution_request("echo sandbox", Some(1)))
             .await
             .unwrap_err();
 
@@ -1290,14 +1276,7 @@ mod tests {
         let port = UserSandboxProcessPort::new(transport);
 
         let output = port
-            .run_command(CommandExecutionRequest {
-                scope: ResourceScope::system(),
-                mounts: None,
-                command: "echo sandbox".to_string(),
-                workdir: None,
-                timeout_secs: None,
-                extra_env: HashMap::new(),
-            })
+            .run_command(command_execution_request("echo sandbox", None))
             .await
             .unwrap();
 
@@ -1563,14 +1542,10 @@ mod tests {
             .with_workdir_alias("/workspace", workspace.path().to_path_buf());
 
         let output = port
-            .run_command(CommandExecutionRequest {
-                scope: ResourceScope::system(),
-                mounts: None,
-                command: "printf 'saved to %s\\n' /workspace/out.pdf".to_string(),
-                workdir: None,
-                timeout_secs: Some(5),
-                extra_env: HashMap::new(),
-            })
+            .run_command(command_execution_request(
+                "printf 'saved to %s\\n' /workspace/out.pdf",
+                Some(5),
+            ))
             .await
             .expect("command succeeds");
 
@@ -1586,14 +1561,7 @@ mod tests {
             .with_workdir_alias("/workspace", workspace.path().to_path_buf());
 
         let output = port
-            .run_command(CommandExecutionRequest {
-                scope: ResourceScope::system(),
-                mounts: None,
-                command: "mkdir -p /workspace/qa-coding-smoke && test -d /workspace/qa-coding-smoke && printf ok".to_string(),
-                workdir: None,
-                timeout_secs: Some(5),
-                extra_env: HashMap::new(),
-            })
+            .run_command(command_execution_request("mkdir -p /workspace/qa-coding-smoke && test -d /workspace/qa-coding-smoke && printf ok", Some(5)))
             .await
             .expect("command succeeds");
 

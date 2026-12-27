@@ -7,7 +7,10 @@ use std::{
 use serde::Serialize;
 use serde_json::json;
 
-use crate::report_text::ReportText;
+use crate::report_text::{
+    ReportText, format_duration_ms, format_kb, format_latency_us, format_optional_kb,
+    format_optional_ms, truncate,
+};
 use crate::{Args, CliError, compare, run_once};
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -545,60 +548,10 @@ fn render_sweep_bottleneck_report(results: &[SweepResult]) -> String {
     output
 }
 
-fn format_latency_us(us: u128) -> String {
-    if us >= 1_000_000 {
-        format!("{:.2}s", us as f64 / 1_000_000.0)
-    } else if us >= 1_000 {
-        format!("{:.1}ms", us as f64 / 1_000.0)
-    } else {
-        format!("{us}us")
-    }
-}
-
-fn format_duration_ms(ms: u128) -> String {
-    if ms >= 1_000 {
-        format!("{:.2}s", ms as f64 / 1_000.0)
-    } else {
-        format!("{ms}ms")
-    }
-}
-
-fn format_kb(kb: u64) -> String {
-    if kb >= 1024 * 1024 {
-        format!("{:.2}GB", kb as f64 / 1024.0 / 1024.0)
-    } else if kb >= 1024 {
-        format!("{:.1}MB", kb as f64 / 1024.0)
-    } else {
-        format!("{kb}KB")
-    }
-}
-
-fn format_optional_ms(value: Option<u128>) -> String {
-    value
-        .map(format_duration_ms)
-        .unwrap_or_else(|| "-".to_string())
-}
-
-fn format_optional_kb(value: Option<u64>) -> String {
-    value.map(format_kb).unwrap_or_else(|| "-".to_string())
-}
-
 fn format_active_thread_count(active_thread_count: usize, _users: usize) -> String {
     if active_thread_count == 0 {
         "all".to_string()
     } else {
         active_thread_count.to_string()
     }
-}
-
-fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-    let mut truncated = value
-        .chars()
-        .take(max_chars.saturating_sub(3))
-        .collect::<String>();
-    truncated.push_str("...");
-    truncated
 }

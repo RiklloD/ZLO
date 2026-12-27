@@ -4,6 +4,7 @@ import { test } from "vitest";
 import vm from "node:vm";
 
 import type { DynamicTestOptions } from "../../test-support/dynamic-test-types";
+import { allComponentProps } from "../../lib/vm-component-harness";
 
 const sharedPanelTabs = [
   ["./components/registry-tab.tsx", 2],
@@ -56,23 +57,6 @@ function visit(node, fn) {
   if (!node || typeof node !== "object") return;
   fn(node);
   visit(node.values, fn);
-}
-
-function componentProps(root, component) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (let index = 0; index < node.values.length; index += 1) {
-      if (node.values[index] !== component) continue;
-      const current = {};
-      for (let propIndex = index + 1; propIndex < node.values.length; propIndex += 1) {
-        const name = node.strings[propIndex]?.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-        if (name) current[name] = node.values[propIndex];
-      }
-      props.push(current);
-    }
-  });
-  return props;
 }
 
 function renderExtensionsPage(
@@ -292,13 +276,13 @@ test("ExtensionsPage renders the tools view for the tools tab", () => {
     isRegistryLoading: false,
   });
 
-  const toolsTab = findComponent(rendered, ToolsTab) || componentProps(rendered, ToolsTab)[0];
+  const toolsTab = findComponent(rendered, ToolsTab) || allComponentProps(rendered, ToolsTab)[0];
   assert.ok(toolsTab, "the tools tab content must be rendered");
 });
 
 test("ExtensionsPage removes an extension only after confirming the shared dialog", () => {
   const harness = renderExtensionsPage("registry", { isBusy: true, isRemoving: false });
-  const [registry] = componentProps(harness.rendered, harness.RegistryTab);
+  const [registry] = allComponentProps(harness.rendered, harness.RegistryTab);
   const extension = {
     displayName: "GitHub",
     packageRef: { kind: "extension", id: "github" },
@@ -308,7 +292,7 @@ test("ExtensionsPage removes an extension only after confirming the shared dialo
   assert.deepEqual(harness.removeCalls, []);
 
   const rendered = harness.render();
-  const [dialog] = componentProps(rendered, harness.ConfirmDialog);
+  const [dialog] = allComponentProps(rendered, harness.ConfirmDialog);
   assert.equal(dialog.open, true);
   assert.equal(dialog.title, "common.remove: GitHub");
   assert.equal(dialog.isConfirming, false);
@@ -326,7 +310,7 @@ test("ExtensionsPage restores install-triggered setup focus to the installed car
       installPayload = payload;
     },
   });
-  const [registry] = componentProps(harness.rendered, harness.RegistryTab);
+  const [registry] = allComponentProps(harness.rendered, harness.RegistryTab);
   const installTrigger = { isConnected: true };
   const stableSuccessor = { isConnected: true };
   const configureSuccessor = { isConnected: true };
@@ -361,7 +345,7 @@ test("ExtensionsPage restores install-triggered setup focus to the installed car
   });
 
   const rendered = harness.render();
-  const [modal] = componentProps(rendered, harness.ConfigureModal);
+  const [modal] = allComponentProps(rendered, harness.ConfigureModal);
   assert.equal(typeof modal.returnFocusTo, "function");
   assert.equal(
     modal.returnFocusTo(),
@@ -377,7 +361,7 @@ test("ExtensionsPage restores install focus to a registry-only installed card", 
       installPayload = payload;
     },
   });
-  const [registry] = componentProps(harness.rendered, harness.RegistryTab);
+  const [registry] = allComponentProps(harness.rendered, harness.RegistryTab);
   const installTrigger = { isConnected: true };
   const registryOnlyCard = {
     getAttribute: (name) =>
@@ -403,7 +387,7 @@ test("ExtensionsPage restores install focus to a registry-only installed card", 
     displayName: "GitHub",
   });
 
-  const [modal] = componentProps(harness.render(), harness.ConfigureModal);
+  const [modal] = allComponentProps(harness.render(), harness.ConfigureModal);
   assert.equal(
     modal.returnFocusTo(),
     registryOnlyCard,
@@ -414,7 +398,7 @@ test("ExtensionsPage restores install focus to a registry-only installed card", 
 
 test("custom MCP Done closes registration without opening configure", () => {
   const harness = renderExtensionsPage("registry");
-  const [registration] = componentProps(
+  const [registration] = allComponentProps(
     harness.rendered,
     harness.CustomMcpRegistrationModal,
   );
@@ -422,12 +406,12 @@ test("custom MCP Done closes registration without opening configure", () => {
   registration.onClose();
 
   const rendered = harness.render();
-  const [updatedRegistration] = componentProps(
+  const [updatedRegistration] = allComponentProps(
     rendered,
     harness.CustomMcpRegistrationModal,
   );
   assert.equal(updatedRegistration.open, false);
-  assert.equal(componentProps(rendered, harness.ConfigureModal).length, 0);
+  assert.equal(allComponentProps(rendered, harness.ConfigureModal).length, 0);
 });
 
 test("ExtensionsPage replaces a failed registry with a retryable error banner", () => {
@@ -466,7 +450,7 @@ test("ExtensionsPage keeps installed channels visible when only the registry fai
   // unavailable" message even on a non-registry tab — the banner text follows
   // the failure cause, not the tab. Regression: previously the inline banner on
   // the channels tab hardcoded the partial "Some extension data" text.
-  const [bannerProps] = componentProps(rendered, CatalogErrorBanner);
+  const [bannerProps] = allComponentProps(rendered, CatalogErrorBanner);
   assert.equal(bannerProps.isCatalogError, true);
   const text = templateText(
     CatalogErrorBanner({ isCatalogError: true, isRefetching: false, onRetry: refetch }),
@@ -493,7 +477,7 @@ test("ExtensionsPage keeps the registry visible when installed-extension enrichm
   assert.ok(values.includes(CatalogErrorBanner));
   assert.ok(values.includes(RegistryTab));
   // The inline banner on the registry tab reflects the enrichment failure cause.
-  const [bannerProps] = componentProps(rendered, CatalogErrorBanner);
+  const [bannerProps] = allComponentProps(rendered, CatalogErrorBanner);
   assert.equal(bannerProps.isCatalogError, false);
   assert.match(text, /Some extension data is unavailable/);
   assert.match(text, /The available extension data is shown/);
@@ -511,7 +495,7 @@ test("ExtensionsPage keeps action feedback dismissal and automatic timeout in th
     },
   });
   const text = templateText(notice);
-  const [noticeProps] = componentProps(notice, harness.InlineNotice);
+  const [noticeProps] = allComponentProps(notice, harness.InlineNotice);
 
   assert.match(text, /tone="danger"/);
   assert.match(text, /role="alert"/);

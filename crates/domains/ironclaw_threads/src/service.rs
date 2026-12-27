@@ -619,6 +619,134 @@ pub trait SessionThreadService: Send + Sync {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`SessionThreadService`]; see [`ironclaw_host_api::test_double`].
+    SessionThreadServiceDouble for SessionThreadService {
+        async fn ensure_thread(
+            &self,
+            request: EnsureThreadRequest
+        ) -> Result<SessionThreadRecord, SessionThreadError>;
+        async fn accept_inbound_message(
+            &self,
+            request: AcceptInboundMessageRequest
+        ) -> Result<AcceptedInboundMessage, SessionThreadError>;
+        async fn replay_accepted_inbound_message(
+            &self,
+            request: ReplayAcceptedInboundMessageRequest
+        ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError>;
+        async fn mark_message_submitted(
+            &self,
+            scope: &ThreadScope,
+            thread_id: &ThreadId,
+            message_id: ThreadMessageId,
+            turn_id: String,
+            turn_run_id: String
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn mark_message_rejected_busy(
+            &self,
+            scope: &ThreadScope,
+            thread_id: &ThreadId,
+            message_id: ThreadMessageId
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn append_assistant_draft(
+            &self,
+            request: AppendAssistantDraftRequest
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn append_tool_result_reference(
+            &self,
+            request: AppendToolResultReferenceRequest
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn append_capability_display_preview(
+            &self,
+            request: AppendCapabilityDisplayPreviewRequest
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn update_tool_result_reference(
+            &self,
+            request: UpdateToolResultReferenceRequest
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn update_assistant_draft(
+            &self,
+            request: UpdateAssistantDraftRequest
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn finalize_assistant_message(
+            &self,
+            scope: &ThreadScope,
+            thread_id: &ThreadId,
+            message_id: ThreadMessageId,
+            content: MessageContent
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn redact_message(
+            &self,
+            request: RedactMessageRequest
+        ) -> Result<ThreadMessageRecord, SessionThreadError>;
+        async fn load_context_window(
+            &self,
+            request: LoadContextWindowRequest
+        ) -> Result<ContextWindow, SessionThreadError>;
+        async fn load_context_messages(
+            &self,
+            request: LoadContextMessagesRequest
+        ) -> Result<ContextMessages, SessionThreadError>;
+        async fn list_thread_history(
+            &self,
+            request: ThreadHistoryRequest
+        ) -> Result<ThreadHistory, SessionThreadError>;
+        async fn create_summary_artifact(
+            &self,
+            request: CreateSummaryArtifactRequest
+        ) -> Result<SummaryArtifact, SessionThreadError>;
+        defaults {
+            async fn accept_prepared_context(
+                &self,
+                request: crate::PreparedContextRequest
+            ) -> Result<crate::AcceptedPreparedContext, SessionThreadError>;
+            async fn read_prepared_context(
+                &self,
+                scope: &ThreadScope,
+                thread_id: &ThreadId
+            ) -> Result<Option<crate::PreparedContextRecord>, SessionThreadError>;
+            async fn read_structured_finalization(
+                &self,
+                request: ReadStructuredFinalizationRequest
+            ) -> Result<Option<StructuredFinalizationRecord>, SessionThreadError>;
+            async fn put_structured_finalization(
+                &self,
+                request: PutStructuredFinalizationRequest
+            ) -> Result<StructuredFinalizationRecord, SessionThreadError>;
+            async fn publish_structured_finalization_message(
+                &self,
+                request: PublishStructuredFinalizationMessageRequest
+            ) -> Result<ThreadMessageRecord, SessionThreadError>;
+            async fn append_finalized_assistant_message(
+                &self,
+                request: AppendFinalizedAssistantMessageRequest
+            ) -> Result<ThreadMessageRecord, SessionThreadError>;
+            async fn list_thread_messages_range(
+                &self,
+                request: ThreadMessageRangeRequest
+            ) -> Result<ThreadMessageRange, SessionThreadError>;
+            async fn latest_thread_message(
+                &self,
+                request: LatestThreadMessageRequest
+            ) -> Result<Option<ThreadMessageRecord>, SessionThreadError>;
+            async fn read_thread(
+                &self,
+                request: ThreadHistoryRequest
+            ) -> Result<SessionThreadRecord, SessionThreadError>;
+            async fn delete_thread(
+                &self,
+                scope: &ThreadScope,
+                thread_id: &ThreadId
+            ) -> Result<(), SessionThreadError>;
+            async fn list_threads_for_scope(
+                &self,
+                request: ListThreadsForScopeRequest
+            ) -> Result<ListThreadsForScopeResponse, SessionThreadError>;
+        }
+    }
+}
+
 #[async_trait]
 impl<S> SessionThreadService for Arc<S>
 where

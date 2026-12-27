@@ -7,9 +7,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_filesystem::{
-    BackendCapabilities, CasExpectation, ContentType, DirEntry, Entry, FileStat, FilesystemError,
-    FilesystemOperation, Filter, InMemoryBackend, IndexSpec, LibSqlRootFilesystem, Page,
-    RecordVersion, RootFilesystem, ScopedFilesystem, VersionedEntry,
+    CasExpectation, ContentType, Entry, FilesystemError, FilesystemOperation, Filter,
+    InMemoryBackend, LibSqlRootFilesystem, Page, RecordVersion, RootFilesystem, ScopedFilesystem,
 };
 use ironclaw_host_api::turn::{ReplyTargetBindingRef, TurnActor, TurnRunId, TurnScope};
 use ironclaw_host_api::{
@@ -60,6 +59,21 @@ fn reply_attachment_intent(path: &str, size_bytes: u64) -> ReplyAttachmentIntent
             .to_string(),
         mime_type: "text/plain".to_string(),
         size_bytes,
+    }
+}
+
+fn communication_preference_record(
+    scope: DeliveryDefaultScope,
+    legacy_notification_target: Option<ReplyTargetBindingRef>,
+    updated_by: UserId,
+) -> CommunicationPreferenceRecord {
+    CommunicationPreferenceRecord {
+        scope,
+        legacy_notification_target,
+        updated_by,
+        default_modality: Some(CommunicationModality::Text),
+        notification_targets: Vec::new(),
+        updated_at: now(),
     }
 }
 
@@ -544,14 +558,11 @@ where
     let user_id = UserId::new("user-outbound").unwrap();
     let updated_by = UserId::new("tenant-admin-outbound").unwrap();
     let key = CommunicationPreferenceKey::new(tenant_id.clone(), user_id.clone());
-    let record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(tenant_id.clone(), user_id.clone()),
-        legacy_notification_target: Some(reply_ref("reply-pref-legacy")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: updated_by.clone(),
-    };
+    let record = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_id.clone(), user_id.clone()),
+        Some(reply_ref("reply-pref-legacy")),
+        updated_by.clone(),
+    );
     assert_eq!(record.key(), key);
 
     store
@@ -614,18 +625,15 @@ where
         agent_id.clone(),
         Some(project_id.clone()),
     );
-    let project_record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::shared_agent(
+    let project_record = communication_preference_record(
+        DeliveryDefaultScope::shared_agent(
             tenant_id.clone(),
             agent_id.clone(),
             Some(project_id.clone()),
         ),
-        legacy_notification_target: Some(reply_ref("reply-pref-shared-project")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: updated_by.clone(),
-    };
+        Some(reply_ref("reply-pref-shared-project")),
+        updated_by.clone(),
+    );
     store
         .put_communication_preference(project_record.clone())
         .await
@@ -683,17 +691,14 @@ async fn communication_preferences_reject_empty_updated_by<S>(store: &S)
 where
     S: CommunicationPreferenceRepository + OutboundStateStorePort,
 {
-    let valid_record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(
+    let valid_record = communication_preference_record(
+        DeliveryDefaultScope::personal(
             TenantId::new("tenant-outbound-validation").unwrap(),
             UserId::new("user-outbound-validation").unwrap(),
         ),
-        legacy_notification_target: Some(reply_ref("reply-pref-validation")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("user-outbound-validation-updater").unwrap(),
-    };
+        Some(reply_ref("reply-pref-validation")),
+        UserId::new("user-outbound-validation-updater").unwrap(),
+    );
 
     let mut missing_updater = valid_record.clone();
     missing_updater.updated_by = UserId::from_trusted(String::new());
@@ -721,18 +726,15 @@ async fn communication_preferences_reject_empty_shared_agent_scope<S>(store: &S)
 where
     S: CommunicationPreferenceRepository + OutboundStateStorePort,
 {
-    let valid_record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::shared_agent(
+    let valid_record = communication_preference_record(
+        DeliveryDefaultScope::shared_agent(
             TenantId::new("tenant-outbound-shared-validation").unwrap(),
             AgentId::new("agent-outbound-shared-validation").unwrap(),
             None,
         ),
-        legacy_notification_target: Some(reply_ref("reply-pref-shared-validation")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-shared-validation").unwrap(),
-    };
+        Some(reply_ref("reply-pref-shared-validation")),
+        UserId::new("tenant-admin-outbound-shared-validation").unwrap(),
+    );
 
     let mut missing_tenant = valid_record.clone();
     missing_tenant.scope = DeliveryDefaultScope::shared_agent(
@@ -769,14 +771,11 @@ where
     let tenant_id = TenantId::new("tenant-outbound-duplicate").unwrap();
     let user_id = UserId::new("user-outbound-duplicate").unwrap();
     let key = CommunicationPreferenceKey::personal(tenant_id.clone(), user_id.clone());
-    let record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(tenant_id, user_id),
-        legacy_notification_target: Some(reply_ref("reply-pref-duplicate")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-duplicate").unwrap(),
-    };
+    let record = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_id, user_id),
+        Some(reply_ref("reply-pref-duplicate")),
+        UserId::new("tenant-admin-outbound-duplicate").unwrap(),
+    );
     store
         .put_communication_preference(record.clone())
         .await
@@ -852,14 +851,11 @@ where
     let tenant_id = TenantId::new("tenant-outbound-update-absent").unwrap();
     let user_id = UserId::new("user-outbound-update-absent").unwrap();
     let key = CommunicationPreferenceKey::new(tenant_id.clone(), user_id.clone());
-    let record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(tenant_id, user_id),
-        legacy_notification_target: Some(reply_ref("reply-pref-update-absent-final")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-update-absent").unwrap(),
-    };
+    let record = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_id, user_id),
+        Some(reply_ref("reply-pref-update-absent-final")),
+        UserId::new("tenant-admin-outbound-update-absent").unwrap(),
+    );
     let updated = write_preference_record(store, record.clone(), None)
         .await
         .record;
@@ -875,14 +871,11 @@ where
     let tenant_id = TenantId::new("tenant-outbound-update-error").unwrap();
     let user_id = UserId::new("user-outbound-update-error").unwrap();
     let key = CommunicationPreferenceKey::new(tenant_id.clone(), user_id.clone());
-    let record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(tenant_id, user_id),
-        legacy_notification_target: Some(reply_ref("reply-pref-update-error-final")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("user-outbound-update-error-updater").unwrap(),
-    };
+    let record = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_id, user_id),
+        Some(reply_ref("reply-pref-update-error-final")),
+        UserId::new("user-outbound-update-error-updater").unwrap(),
+    );
     store
         .put_communication_preference(record.clone())
         .await
@@ -923,14 +916,11 @@ where
     let tenant_id = TenantId::new("tenant-outbound-update-invalid").unwrap();
     let user_id = UserId::new("user-outbound-update-invalid").unwrap();
     let key = CommunicationPreferenceKey::new(tenant_id.clone(), user_id.clone());
-    let record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(tenant_id, user_id),
-        legacy_notification_target: Some(reply_ref("reply-pref-update-invalid-final")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("user-outbound-update-invalid-updater").unwrap(),
-    };
+    let record = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_id, user_id),
+        Some(reply_ref("reply-pref-update-invalid-final")),
+        UserId::new("user-outbound-update-invalid-updater").unwrap(),
+    );
     store
         .put_communication_preference(record.clone())
         .await
@@ -1010,14 +1000,11 @@ async fn notification_targets_round_trip_and_default_empty(backend: &Arc<InMemor
     // emits the field).
     let legacy_tenant_id = TenantId::new("tenant-outbound-notification-targets-legacy").unwrap();
     let legacy_user_id = UserId::new("user-outbound-notification-targets-legacy").unwrap();
-    let legacy_record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(legacy_tenant_id, legacy_user_id),
-        legacy_notification_target: Some(reply_ref("reply-pref-notification-targets-legacy")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-notification-targets-legacy").unwrap(),
-    };
+    let legacy_record = communication_preference_record(
+        DeliveryDefaultScope::personal(legacy_tenant_id, legacy_user_id),
+        Some(reply_ref("reply-pref-notification-targets-legacy")),
+        UserId::new("tenant-admin-outbound-notification-targets-legacy").unwrap(),
+    );
     let (legacy_key, legacy_path) =
         put_preference_and_find_virtual_path(backend, &store, legacy_record.clone()).await;
 
@@ -1047,14 +1034,11 @@ async fn outbound_state_store_rejects_mismatched_communication_preference_identi
 ) {
     let tenant_id = TenantId::new("tenant-outbound-corrupt").unwrap();
     let user_id = UserId::new("user-outbound-corrupt").unwrap();
-    let record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(tenant_id.clone(), user_id.clone()),
-        legacy_notification_target: Some(reply_ref("reply-pref-corrupt")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-corrupt").unwrap(),
-    };
+    let record = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_id.clone(), user_id.clone()),
+        Some(reply_ref("reply-pref-corrupt")),
+        UserId::new("tenant-admin-outbound-corrupt").unwrap(),
+    );
     let (key, path) = put_preference_and_find_virtual_path(backend, store, record.clone()).await;
 
     let mut user_mismatch_record = record;
@@ -1074,30 +1058,21 @@ async fn outbound_state_store_rejects_mismatched_communication_preference_identi
 
     let tenant_mismatch_tenant_id = TenantId::new("tenant-outbound-corrupt-tenant").unwrap();
     let tenant_mismatch_user_id = UserId::new("user-outbound-corrupt-tenant").unwrap();
-    let tenant_mismatch_seed = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(
-            tenant_mismatch_tenant_id,
-            tenant_mismatch_user_id.clone(),
-        ),
-        legacy_notification_target: Some(reply_ref("reply-pref-corrupt-tenant-seed")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-corrupt-tenant-seed").unwrap(),
-    };
+    let tenant_mismatch_seed = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_mismatch_tenant_id, tenant_mismatch_user_id.clone()),
+        Some(reply_ref("reply-pref-corrupt-tenant-seed")),
+        UserId::new("tenant-admin-outbound-corrupt-tenant-seed").unwrap(),
+    );
     let (tenant_mismatch_key, tenant_mismatch_path) =
         put_preference_and_find_virtual_path(backend, store, tenant_mismatch_seed).await;
-    let tenant_mismatch_record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(
+    let tenant_mismatch_record = communication_preference_record(
+        DeliveryDefaultScope::personal(
             TenantId::new("tenant-outbound-corrupt-other").unwrap(),
             tenant_mismatch_user_id,
         ),
-        legacy_notification_target: Some(reply_ref("reply-pref-corrupt-tenant")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-corrupt-tenant").unwrap(),
-    };
+        Some(reply_ref("reply-pref-corrupt-tenant")),
+        UserId::new("tenant-admin-outbound-corrupt-tenant").unwrap(),
+    );
     let tenant_mismatch_entry = Entry::bytes(serde_json::to_vec(&tenant_mismatch_record).unwrap())
         .with_content_type(ContentType::json());
     backend
@@ -1123,14 +1098,11 @@ async fn outbound_state_store_personal_and_shared_agent_hashes_are_always_distin
     let shared_id = "same-principal-id";
     let personal_key =
         CommunicationPreferenceKey::personal(tenant_id.clone(), UserId::new(shared_id).unwrap());
-    let personal_record = CommunicationPreferenceRecord {
-        scope: personal_key.scope.clone(),
-        legacy_notification_target: Some(reply_ref("reply-pref-hash-personal")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-hash-personal").unwrap(),
-    };
+    let personal_record = communication_preference_record(
+        personal_key.scope.clone(),
+        Some(reply_ref("reply-pref-hash-personal")),
+        UserId::new("tenant-admin-outbound-hash-personal").unwrap(),
+    );
     let (_, personal_path) =
         put_preference_and_find_virtual_path(&backend, &store, personal_record.clone()).await;
 
@@ -1179,14 +1151,11 @@ async fn outbound_state_store_rejects_communication_preference_put_cas_conflict(
         )
         .await;
 
-    let record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(tenant_id.clone(), user_id.clone()),
-        legacy_notification_target: Some(reply_ref("reply-pref-cas")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-cas").unwrap(),
-    };
+    let record = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_id.clone(), user_id.clone()),
+        Some(reply_ref("reply-pref-cas")),
+        UserId::new("tenant-admin-outbound-cas").unwrap(),
+    );
     let result = store.put_communication_preference(record).await;
     assert!(matches!(result, Err(OutboundError::CasConflict)));
     assert_eq!(
@@ -1254,14 +1223,11 @@ async fn outbound_state_store_rejects_communication_preference_write_on_unsuppor
     let tenant_id = TenantId::new("tenant-outbound-unsupported-cas").unwrap();
     let user_id = UserId::new("user-outbound-unsupported-cas").unwrap();
     let key = CommunicationPreferenceKey::new(tenant_id.clone(), user_id.clone());
-    let record = CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(tenant_id, user_id),
-        legacy_notification_target: Some(reply_ref("reply-pref-unsupported-cas")),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("tenant-admin-outbound-unsupported-cas").unwrap(),
-    };
+    let record = communication_preference_record(
+        DeliveryDefaultScope::personal(tenant_id, user_id),
+        Some(reply_ref("reply-pref-unsupported-cas")),
+        UserId::new("tenant-admin-outbound-unsupported-cas").unwrap(),
+    );
 
     let result = store
         .write_communication_preference(WriteCommunicationPreferenceRequest {
@@ -1872,9 +1838,9 @@ impl VersionRacingBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for VersionRacingBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
+impl ironclaw_filesystem::RootFilesystemDouble for VersionRacingBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
     async fn put(
@@ -1903,39 +1869,6 @@ impl RootFilesystem for VersionRacingBackend {
         }
         self.inner.put(path, entry, cas).await
     }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
 }
 
 /// Test backend that mimics a mount that cannot honor CAS writes for critical
@@ -1961,9 +1894,9 @@ impl UnsupportedCriticalCasBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for UnsupportedCriticalCasBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
+impl ironclaw_filesystem::RootFilesystemDouble for UnsupportedCriticalCasBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
     async fn put(
@@ -1988,39 +1921,6 @@ impl RootFilesystem for UnsupportedCriticalCasBackend {
             });
         }
         self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
     }
 }
 

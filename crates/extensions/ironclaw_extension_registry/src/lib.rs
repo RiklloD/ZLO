@@ -249,6 +249,8 @@ pub use v3::{MANIFEST_SCHEMA_VERSION_V3, ManifestV3Error};
 pub type CapabilityManifest = CapabilityDeclV2;
 
 pub use canonicalization::canonicalize_installation_rows;
+#[cfg(any(test, feature = "test-support"))]
+pub use installations::ExtensionInstallationStoreDouble;
 pub use installations::{
     ExtensionCredentialBinding, ExtensionCredentialHandle, ExtensionInstallation,
     ExtensionInstallationError, ExtensionInstallationId, ExtensionInstallationPersistedParts,

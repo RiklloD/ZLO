@@ -1360,73 +1360,22 @@ mod tests {
     }
 
     #[test]
-    fn record_redacts_secret_shaped_messages() {
+    fn record_redacts_cases() {
+        for (case, input, input_2, expected) in [
+("secret shaped messages", RebornLogLevel::Info, "token sk-proj-test1234567890abcdefghij".to_string(), "[log message redacted: contained blocked secret]"),
+("sensitive host paths", RebornLogLevel::Warn, "failed to read /home/user/.config/gh/hosts.yml, retrying".to_string(), "failed to read [REDACTED_PATH], retrying"),
+("sensitive host paths embedded after prefixes", RebornLogLevel::Warn, "path=/home/user/.config/gh/hosts.yml json={\"path\":\"/home/user/.ssh/id_ed25519\"}"
+                .to_string(), "path=[REDACTED_PATH] json={\"path\":\"[REDACTED_PATH]\"}"),
+("backslash delimited sensitive host paths", RebornLogLevel::Warn, r#"win=C:\Users\alice\.ironclaw\reborn\operator-token.txt escaped=secret\token"#
+                .to_string(), "win=[REDACTED_PATH] escaped=[REDACTED_PATH]"),
+] {
         let buffer = OperatorLogBuffer::new(10);
-        buffer.record(
-            RebornLogLevel::Info,
-            "ironclaw::test",
-            "token sk-proj-test1234567890abcdefghij".to_string(),
-        );
+        buffer.record(input, "ironclaw::test", input_2);
 
         let response = buffer.query(RebornLogQueryRequest::default().set_limit(1));
 
-        assert_eq!(
-            response.entries[0].message,
-            "[log message redacted: contained blocked secret]"
-        );
-    }
-
-    #[test]
-    fn record_redacts_sensitive_host_paths() {
-        let buffer = OperatorLogBuffer::new(10);
-        buffer.record(
-            RebornLogLevel::Warn,
-            "ironclaw::test",
-            "failed to read /home/user/.config/gh/hosts.yml, retrying".to_string(),
-        );
-
-        let response = buffer.query(RebornLogQueryRequest::default().set_limit(1));
-
-        assert_eq!(
-            response.entries[0].message,
-            "failed to read [REDACTED_PATH], retrying"
-        );
-    }
-
-    #[test]
-    fn record_redacts_sensitive_host_paths_embedded_after_prefixes() {
-        let buffer = OperatorLogBuffer::new(10);
-        buffer.record(
-            RebornLogLevel::Warn,
-            "ironclaw::test",
-            "path=/home/user/.config/gh/hosts.yml json={\"path\":\"/home/user/.ssh/id_ed25519\"}"
-                .to_string(),
-        );
-
-        let response = buffer.query(RebornLogQueryRequest::default().set_limit(1));
-
-        assert_eq!(
-            response.entries[0].message,
-            "path=[REDACTED_PATH] json={\"path\":\"[REDACTED_PATH]\"}"
-        );
-    }
-
-    #[test]
-    fn record_redacts_backslash_delimited_sensitive_host_paths() {
-        let buffer = OperatorLogBuffer::new(10);
-        buffer.record(
-            RebornLogLevel::Warn,
-            "ironclaw::test",
-            r#"win=C:\Users\alice\.ironclaw\reborn\operator-token.txt escaped=secret\token"#
-                .to_string(),
-        );
-
-        let response = buffer.query(RebornLogQueryRequest::default().set_limit(1));
-
-        assert_eq!(
-            response.entries[0].message,
-            "win=[REDACTED_PATH] escaped=[REDACTED_PATH]"
-        );
+        assert_eq!(response.entries[0].message, expected, "{case}");
+}
     }
 
     #[test]

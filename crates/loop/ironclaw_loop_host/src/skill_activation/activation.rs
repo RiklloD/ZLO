@@ -4748,35 +4748,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn selector_reports_source_unavailable_on_bundle_list_error() {
-        let source = Arc::new(ErroringListSkillBundleSource::new(
-            SkillBundleSourceError::SourceUnavailable,
-        ));
-        let selectable =
-            SelectableSkillContextSource::new(source, SkillActivationSelectorConfig::default());
-        let context = run_context().await;
+    async fn selector_reports_why_a_source_is_unusable() {
+        for (case, input, expected) in [
+            (
+                "source unavailable on bundle list error",
+                Arc::new(ErroringListSkillBundleSource::new(
+                    SkillBundleSourceError::SourceUnavailable,
+                )) as Arc<dyn SkillBundleSource>,
+                SkillActivationSelectionError::SourceUnavailable,
+            ),
+            (
+                "internal on internal bundle list error",
+                Arc::new(ErroringListSkillBundleSource::new(
+                    SkillBundleSourceError::Internal,
+                )) as Arc<dyn SkillBundleSource>,
+                SkillActivationSelectionError::Internal,
+            ),
+            (
+                "trust missing on descriptor without trust",
+                Arc::new(StaticSkillBundleSource {
+                    descriptors: vec![SkillBundleDescriptor::new(
+                        SkillBundleId::new(SkillSourceKind::User, "code-review").unwrap(),
+                        None,
+                        Some(SkillVisibility::Visible),
+                        "code review description",
+                    )],
+                    files: HashMap::new(),
+                }),
+                SkillActivationSelectionError::TrustDataMissing,
+            ),
+            (
+                "visibility missing on descriptor without visibility",
+                Arc::new(StaticSkillBundleSource {
+                    descriptors: vec![SkillBundleDescriptor::new(
+                        SkillBundleId::new(SkillSourceKind::User, "code-review").unwrap(),
+                        Some(SkillTrust::Trusted),
+                        None,
+                        "code review description",
+                    )],
+                    files: HashMap::new(),
+                }),
+                SkillActivationSelectionError::VisibilityDataMissing,
+            ),
+        ] {
+            let selectable =
+                SelectableSkillContextSource::new(input, SkillActivationSelectorConfig::default());
+            let context = run_context().await;
 
-        let error = selectable
-            .selected_candidates(&context, "review", false)
-            .await
-            .expect_err("list error should fail closed");
-        assert_eq!(error, SkillActivationSelectionError::SourceUnavailable);
-    }
-
-    #[tokio::test]
-    async fn selector_reports_internal_on_internal_bundle_list_error() {
-        let source = Arc::new(ErroringListSkillBundleSource::new(
-            SkillBundleSourceError::Internal,
-        ));
-        let selectable =
-            SelectableSkillContextSource::new(source, SkillActivationSelectorConfig::default());
-        let context = run_context().await;
-
-        let error = selectable
-            .selected_candidates(&context, "review", false)
-            .await
-            .expect_err("internal error should fail closed");
-        assert_eq!(error, SkillActivationSelectionError::Internal);
+            let error = selectable
+                .selected_candidates(&context, "review", false)
+                .await
+                .expect_err(case);
+            assert_eq!(error, expected, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -4802,50 +4826,6 @@ mod tests {
             .await
             .expect_err("invalid skill md should fail closed");
         assert_eq!(error, SkillActivationSelectionError::ParseFailed);
-    }
-
-    #[tokio::test]
-    async fn selector_reports_trust_missing_on_descriptor_without_trust() {
-        let source = Arc::new(StaticSkillBundleSource {
-            descriptors: vec![SkillBundleDescriptor::new(
-                SkillBundleId::new(SkillSourceKind::User, "code-review").unwrap(),
-                None,
-                Some(SkillVisibility::Visible),
-                "code review description",
-            )],
-            files: HashMap::new(),
-        });
-        let selectable =
-            SelectableSkillContextSource::new(source, SkillActivationSelectorConfig::default());
-        let context = run_context().await;
-
-        let error = selectable
-            .selected_candidates(&context, "review", false)
-            .await
-            .expect_err("missing trust should fail closed");
-        assert_eq!(error, SkillActivationSelectionError::TrustDataMissing);
-    }
-
-    #[tokio::test]
-    async fn selector_reports_visibility_missing_on_descriptor_without_visibility() {
-        let source = Arc::new(StaticSkillBundleSource {
-            descriptors: vec![SkillBundleDescriptor::new(
-                SkillBundleId::new(SkillSourceKind::User, "code-review").unwrap(),
-                Some(SkillTrust::Trusted),
-                None,
-                "code review description",
-            )],
-            files: HashMap::new(),
-        });
-        let selectable =
-            SelectableSkillContextSource::new(source, SkillActivationSelectorConfig::default());
-        let context = run_context().await;
-
-        let error = selectable
-            .selected_candidates(&context, "review", false)
-            .await
-            .expect_err("missing visibility should fail closed");
-        assert_eq!(error, SkillActivationSelectionError::VisibilityDataMissing);
     }
 
     #[tokio::test]

@@ -66,24 +66,7 @@ impl std::fmt::Display for HostPortId {
     }
 }
 
-impl Serialize for HostPortId {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for HostPortId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
+crate::ids::validated_string_serde!(HostPortId);
 
 /// One host port granted into a scoped invocation view.
 ///

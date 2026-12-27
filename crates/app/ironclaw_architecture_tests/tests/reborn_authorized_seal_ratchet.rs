@@ -35,6 +35,9 @@ use ratchet_support::impl_census::{
 use ratchet_support::{
     cfg_test_only_files, is_pruned_dir, strip_comments_and_strings, workspace_root,
 };
+#[path = "support/shared.rs"]
+mod shared;
+use shared::MIN_SCANNED_FILES;
 
 /// The single crate permitted to implement `CapabilityAuthorizer` (the kernel
 /// authorizer that owns `authorize()`).
@@ -42,16 +45,6 @@ const KERNEL_CRATE_DIR: &str = "ironclaw_capabilities";
 
 /// The sealing trait whose implementations confer `AuthorizationGrant`.
 const TRAIT_NAME: &str = "CapabilityAuthorizer";
-
-/// Sanity floor for the production walk. Far below the real count (~1300) — it
-/// is not a ratchet and is never expected to bind. It exists because this gate
-/// used to resolve its scan root as `CARGO_MANIFEST_DIR.parent()`, i.e. one
-/// level up, which under a family move lands on `crates/<family>` — a directory
-/// that *exists*. The walk then quietly covered one family instead of the
-/// workspace and the gate still passed: measured at 45 files instead of 1309 on
-/// a partially-moved tree, with no error. A security gate that can pass having
-/// scanned a fraction of the tree is the defect (CHECKLIST WS0, #6963).
-const MIN_SCANNED_FILES: usize = 500;
 
 /// Read a file the walk already found. An I/O failure fails the gate.
 ///

@@ -18,6 +18,7 @@
 
 #![deny(clippy::let_underscore_must_use)]
 
+use crate::support::{send_get, send_json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -26,21 +27,16 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::Form;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use chrono::Duration as ChronoDuration;
 use http_body_util::BodyExt;
-use ironclaw_host_api::ids::TenantId;
-use ironclaw_webui::{
-    EmailUserDirectory, GitHubOAuthConfig, GitHubProvider, OAuthProvider, OAuthRouterConfig,
-    SignedTokenSessionStore, signed_session_store, webui_v2_auth_router,
-};
+use ironclaw_webui::{GitHubOAuthConfig, GitHubProvider, OAuthProvider};
 use secrecy::SecretString;
 use serde::Deserialize;
-use tower::ServiceExt;
 
 use crate::support;
+use crate::support::shared::{build_router, session_store, state_from_location};
 use support::{AbortOnDrop, MockEmail, spawn_router};
 
 // ── mock GitHub HTTP server ───────────────────────────────────────────
@@ -132,32 +128,6 @@ fn github_provider(addr: SocketAddr) -> Arc<dyn OAuthProvider> {
     )
 }
 
-fn tenant() -> TenantId {
-    TenantId::new("tenant-a").expect("tenant")
-}
-
-fn session_store() -> Arc<SignedTokenSessionStore> {
-    signed_session_store(
-        &SecretString::from("operator-secret".to_string()),
-        &tenant(),
-    )
-}
-
-fn build_router(
-    providers: Vec<Arc<dyn OAuthProvider>>,
-    session_store: Arc<SignedTokenSessionStore>,
-) -> axum::Router {
-    let config = OAuthRouterConfig::new(
-        tenant(),
-        session_store,
-        Arc::new(EmailUserDirectory),
-        providers,
-        "https://gateway.example",
-    )
-    .with_session_lifetime(ChronoDuration::hours(1));
-    webui_v2_auth_router(config).router
-}
-
 async fn body_string(body: Body) -> String {
     let bytes = body.collect().await.expect("collect body").to_bytes();
     String::from_utf8(bytes.to_vec()).expect("utf-8")
@@ -181,16 +151,6 @@ fn header_str(resp: &axum::response::Response, name: header::HeaderName) -> &str
         .expect("utf-8")
 }
 
-fn state_from_location(location: &str) -> String {
-    let query = location.split_once('?').expect("query").1;
-    for pair in query.split('&') {
-        if let Some(value) = pair.strip_prefix("state=") {
-            return urlencoding::decode(value).expect("urldecode").into_owned();
-        }
-    }
-    panic!("no state in {location}");
-}
-
 fn ticket_from_landing(landing: &str) -> String {
     let query = landing.split_once('?').expect("query").1;
     for pair in query.split('&') {
@@ -203,53 +163,30 @@ fn ticket_from_landing(landing: &str) -> String {
 
 /// Drive login → callback and return `(login_ticket, landing_url)`.
 async fn login_and_callback(router: &axum::Router) -> String {
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/github?redirect_after=%2F")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(router, "/auth/login/github?redirect_after=%2F").await;
     assert_eq!(login.status(), StatusCode::TEMPORARY_REDIRECT);
     let state = state_from_location(header_str(&login, header::LOCATION));
 
-    let callback = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/github?code=gh-auth-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        router,
+        format!(
+            "/auth/callback/github?code=gh-auth-code&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     header_str(&callback, header::LOCATION).to_string()
 }
 
 async fn redeem_ticket(router: &axum::Router, ticket: &str) -> String {
-    let resp = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/session/exchange")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::json!({ "ticket": ticket }).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_json(
+        router,
+        Method::POST,
+        "/auth/session/exchange",
+        serde_json::json!({ "ticket": ticket }).to_string(),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let payload: SessionExchangeResponse =
         serde_json::from_str(&body_string(resp.into_body()).await).expect("json");
@@ -263,16 +200,7 @@ async fn providers_lists_configured_github() {
     let (addr, _server) = spawn_stub_github(StubGitHub::octocat()).await;
     let router = build_router(vec![github_provider(addr)], session_store());
 
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/providers")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(&router, "/auth/providers").await;
     assert_eq!(resp.status(), StatusCode::OK);
     let payload: ProvidersResponse =
         serde_json::from_str(&body_string(resp.into_body()).await).expect("json");
@@ -286,16 +214,7 @@ async fn login_redirects_to_github_with_state_and_scope_and_no_pkce() {
     let (addr, _server) = spawn_stub_github(StubGitHub::octocat()).await;
     let router = build_router(vec![github_provider(addr)], session_store());
 
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/github?redirect_after=%2F")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let resp = send_get(&router, "/auth/login/github?redirect_after=%2F").await;
     assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
     let location = header_str(&resp, header::LOCATION);
     assert!(location.starts_with("https://github.test/login/oauth/authorize"));
@@ -419,32 +338,17 @@ async fn callback_exchange_failure_redirects_with_exchange_failed() {
     );
     let router = build_router(vec![provider], session_store());
 
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/github")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/github").await;
     let state = state_from_location(header_str(&login, header::LOCATION));
 
-    let callback = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/github?code=gh-auth-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        &router,
+        format!(
+            "/auth/callback/github?code=gh-auth-code&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         header_str(&callback, header::LOCATION),
@@ -488,32 +392,17 @@ async fn callback_profile_fetch_failure_redirects_with_exchange_failed() {
     );
     let router = build_router(vec![provider], session_store());
 
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/github")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/github").await;
     let state = state_from_location(header_str(&login, header::LOCATION));
 
-    let callback = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/github?code=gh-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        &router,
+        format!(
+            "/auth/callback/github?code=gh-code&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         header_str(&callback, header::LOCATION),
@@ -554,32 +443,17 @@ async fn callback_exchange_timeout_redirects_with_exchange_failed() {
     );
     let router = build_router(vec![provider], session_store());
 
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/github")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let login = send_get(&router, "/auth/login/github").await;
     let state = state_from_location(header_str(&login, header::LOCATION));
 
-    let callback = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/github?code=gh-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let callback = send_get(
+        &router,
+        format!(
+            "/auth/callback/github?code=gh-code&state={}",
+            urlencoding::encode(&state)
+        ),
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         header_str(&callback, header::LOCATION),

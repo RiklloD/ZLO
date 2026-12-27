@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { EventSourcePlus as PackagedEventSourcePlus } from "event-source-plus";
 import { test, vi } from "vitest";
 import vm from "node:vm";
@@ -7,23 +6,10 @@ import vm from "node:vm";
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 
 import { CONNECTION_STATUS } from "./connection-status";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
 
 function useSSESourceForTest() {
-  const source = readFileSync(new URL("../hooks/useSSE.ts", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace("export function useSSE", "function useSSE"));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { useSSE };`;
+  return `${moduleSourceForVm(new URL("../hooks/useSSE.ts", import.meta.url))}\nglobalThis.__testExports = { useSSE };`;
 }
 
 function createSessionStorage(initial = {}) {

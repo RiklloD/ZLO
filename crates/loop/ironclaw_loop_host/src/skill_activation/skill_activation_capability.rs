@@ -352,37 +352,29 @@ mod tests {
     }
 
     #[test]
-    fn parse_skill_activate_names_rejects_missing_names_field() {
-        let error = parse_skill_activate_names(&serde_json::json!({}))
-            .expect_err("missing names field should fail");
+    fn parse_skill_activate_names_rejects() {
+        for (case, input) in [
+            ("missing names field", &serde_json::json!({})),
+            (
+                "empty or whitespace names",
+                &serde_json::json!({"names": ["  "]}),
+            ),
+            ("empty array", &serde_json::json!({"names": []})),
+            (
+                "too many names",
+                &serde_json::json!({
+                    "names": vec!["skill"; DEFAULT_MAX_ACTIVE_SKILLS + 1]
+                }),
+            ),
+        ] {
+            let error = parse_skill_activate_names(input).expect_err(case);
 
-        assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-    }
-
-    #[test]
-    fn parse_skill_activate_names_rejects_empty_or_whitespace_names() {
-        let error = parse_skill_activate_names(&serde_json::json!({"names": ["  "]}))
-            .expect_err("empty names should fail");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-    }
-
-    #[test]
-    fn parse_skill_activate_names_rejects_empty_array() {
-        let error = parse_skill_activate_names(&serde_json::json!({"names": []}))
-            .expect_err("empty array should fail");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-    }
-
-    #[test]
-    fn parse_skill_activate_names_rejects_too_many_names() {
-        let error = parse_skill_activate_names(&serde_json::json!({
-            "names": vec!["skill"; DEFAULT_MAX_ACTIVE_SKILLS + 1]
-        }))
-        .expect_err("oversized names list should fail");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
+            assert_eq!(
+                error.kind,
+                AgentLoopHostErrorKind::InvalidInvocation,
+                "{case}"
+            );
+        }
     }
 
     #[test]

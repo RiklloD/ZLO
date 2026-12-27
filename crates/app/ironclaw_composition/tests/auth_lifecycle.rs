@@ -2,6 +2,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::support::shared::NoopContinuationDispatcher;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ironclaw_assistant::ProductAuthTurnGateResumeDispatcher;
@@ -26,30 +27,9 @@ use ironclaw_host_api::{
     resource::ResourceScope,
 };
 use ironclaw_turns::{
-    CancelRunRequest, CancelRunResponse, GateResumeDisposition, GetRunStateRequest,
-    ResumeTurnPrecondition, ResumeTurnRequest, ResumeTurnResponse, RetryTurnRequest,
-    RetryTurnResponse, SubmitTurnRequest, SubmitTurnResponse, TurnCoordinator, TurnError,
-    TurnRunState,
+    GateResumeDisposition, GetRunStateRequest, ResumeTurnPrecondition, ResumeTurnRequest,
+    ResumeTurnResponse, TurnError, TurnRunState,
 };
-
-#[derive(Debug, Default)]
-struct NoopContinuationDispatcher;
-
-#[async_trait]
-impl RebornAuthContinuationDispatcher for NoopContinuationDispatcher {
-    async fn dispatch_auth_continuation(
-        &self,
-        _event: AuthContinuationEvent,
-    ) -> Result<(), AuthProductError> {
-        Ok(())
-    }
-    async fn dispatch_canceled_auth_continuation(
-        &self,
-        _event: AuthContinuationEvent,
-    ) -> Result<(), AuthProductError> {
-        Ok(())
-    }
-}
 
 struct AccessOnlyRefreshProvider;
 
@@ -160,16 +140,9 @@ impl LifecycleTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for LifecycleTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for LifecycleTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
-    }
-
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        panic!("lifecycle cleanup must not submit turns")
     }
 
     async fn resume_turn(
@@ -186,14 +159,6 @@ impl TurnCoordinator for LifecycleTurnCoordinator {
             status: TurnStatus::Queued,
             event_cursor: EventCursor(2),
         })
-    }
-
-    async fn retry_turn(&self, _request: RetryTurnRequest) -> Result<RetryTurnResponse, TurnError> {
-        panic!("lifecycle cleanup must not retry turns")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        panic!("lifecycle cleanup must deny the auth gate, not cancel the run")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {

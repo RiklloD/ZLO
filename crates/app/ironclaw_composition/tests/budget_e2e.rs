@@ -50,16 +50,15 @@ use ironclaw_composition::{
 };
 use ironclaw_config::BudgetDefaults;
 use ironclaw_host_api::resource::ResourceUsage;
-use ironclaw_host_api::runtime_policy::{
-    ApprovalPolicy, AuditMode, DeploymentMode, EffectiveRuntimePolicy, FilesystemBackendKind,
-    NetworkMode, ProcessBackendKind, RuntimeProfile, SecretMode,
-};
 use ironclaw_loop_contracts::ModelProfileId;
 use ironclaw_loop_host::{ModelCost, ModelCostTable, StaticModelCostTable};
 use ironclaw_resources::BudgetEvent;
 use ironclaw_turns::TurnStatus;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+#[path = "support/shared.rs"]
+mod shared;
+use shared::standalone_runtime_policy;
 
 /// How long the runtime polls for a turn to complete before giving up.
 /// Generous so the turn still finishes when the whole suite of full-runtime
@@ -80,20 +79,6 @@ async fn budget_e2e_serial_guard() -> tokio::sync::OwnedMutexGuard<()> {
         .get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
         .clone();
     gate.lock_owned().await
-}
-
-fn standalone_runtime_policy() -> EffectiveRuntimePolicy {
-    EffectiveRuntimePolicy {
-        deployment: DeploymentMode::LocalSingleUser,
-        requested_profile: RuntimeProfile::LocalHost,
-        resolved_profile: RuntimeProfile::LocalHost,
-        filesystem_backend: FilesystemBackendKind::HostWorkspace,
-        process_backend: ProcessBackendKind::LocalHost,
-        network_mode: NetworkMode::DirectLogged,
-        secret_mode: SecretMode::ScrubbedEnv,
-        approval_policy: ApprovalPolicy::AskDestructive,
-        audit_mode: AuditMode::LocalMinimal,
-    }
 }
 
 /// Compiled production budget defaults with no env overlay. Seeds the

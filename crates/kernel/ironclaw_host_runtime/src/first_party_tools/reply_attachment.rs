@@ -389,22 +389,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reply_attachment_rejects_missing_run_id() {
-        let harness = harness();
-        let error = harness
-            .handler
-            .dispatch(request(
-                harness.root,
+    async fn reply_attachment_rejects_cases() {
+        for (case, input, path, input_2) in [
+            (
+                "missing run id",
                 None,
-                Some(workspace_mount()),
-                json!({"path": "/workspace/report.txt"}),
-            ))
-            .await
-            .expect_err("missing run must fail");
-        assert_eq!(
-            error.kind(),
-            Some(RuntimeDispatchErrorKind::OperationFailed)
-        );
+                "/workspace/report.txt",
+                RuntimeDispatchErrorKind::OperationFailed,
+            ),
+            (
+                "path outside workspace",
+                Some(RunId::new()),
+                "/artifacts/report.txt",
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+            (
+                "missing file",
+                Some(RunId::new()),
+                "/workspace/missing.txt",
+                RuntimeDispatchErrorKind::InputEncode,
+            ),
+        ] {
+            let harness = harness();
+            let error = harness
+                .handler
+                .dispatch(request(
+                    harness.root,
+                    input,
+                    Some(workspace_mount()),
+                    json!({"path": path}),
+                ))
+                .await
+                .expect_err(case);
+            assert_eq!(error.kind(), Some(input_2), "{case}");
+        }
     }
 
     #[tokio::test]
@@ -427,22 +445,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reply_attachment_rejects_path_outside_workspace() {
-        let harness = harness();
-        let error = harness
-            .handler
-            .dispatch(request(
-                harness.root,
-                Some(RunId::new()),
-                Some(workspace_mount()),
-                json!({"path": "/artifacts/report.txt"}),
-            ))
-            .await
-            .expect_err("outside-workspace path must fail");
-        assert_eq!(error.kind(), Some(RuntimeDispatchErrorKind::InputEncode));
-    }
-
-    #[tokio::test]
     async fn reply_attachment_rejects_directory_path() {
         let harness = harness();
         seed_file(
@@ -461,22 +463,6 @@ mod tests {
             ))
             .await
             .expect_err("directory attachment must fail");
-        assert_eq!(error.kind(), Some(RuntimeDispatchErrorKind::InputEncode));
-    }
-
-    #[tokio::test]
-    async fn reply_attachment_rejects_missing_file() {
-        let harness = harness();
-        let error = harness
-            .handler
-            .dispatch(request(
-                harness.root,
-                Some(RunId::new()),
-                Some(workspace_mount()),
-                json!({"path": "/workspace/missing.txt"}),
-            ))
-            .await
-            .expect_err("missing attachment must fail");
         assert_eq!(error.kind(), Some(RuntimeDispatchErrorKind::InputEncode));
     }
 

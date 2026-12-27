@@ -340,83 +340,89 @@ mod tests {
     }
 
     #[test]
-    fn command_alias_rewrite_quotes_unquoted_paths_with_spaces() {
-        let alias = alias("/workspace", "/tmp/work space");
+    fn command_alias_rewrite_cases() {
+        for (case, input, input_2, expected) in [
+            (
+                "quotes unquoted paths with spaces",
+                "/tmp/work space",
+                "ls /workspace/qa",
+                "ls '/tmp/work space'/qa",
+            ),
+            (
+                "escapes single quote context",
+                "/tmp/work'space",
+                "printf '%s' '/workspace/qa'",
+                "printf '%s' '/tmp/work'\\''space/qa'",
+            ),
+            (
+                "escapes double quote context",
+                "/tmp/work$space`quoted`",
+                "printf \"%s\" \"/workspace/qa\"",
+                "printf \"%s\" \"/tmp/work\\$space\\`quoted\\`/qa\"",
+            ),
+            (
+                "respects escaped aliases",
+                "/tmp/workspace",
+                "printf \\/workspace /workspace",
+                "printf \\/workspace '/tmp/workspace'",
+            ),
+            (
+                "at start of command",
+                "/tmp/workspace",
+                "/workspace/run.sh",
+                "'/tmp/workspace'/run.sh",
+            ),
+            (
+                "followed by semicolon boundary",
+                "/tmp/workspace",
+                "cd /workspace; ls",
+                "cd '/tmp/workspace'; ls",
+            ),
+            (
+                "handles command substitution paths",
+                "/tmp/workspace",
+                "printf \"$(cat /workspace/file)\"",
+                "printf \"$(cat /tmp/workspace/file)\"",
+            ),
+        ] {
+            let alias = alias("/workspace", input);
 
-        assert_eq!(
-            rewrite_local_host_command_aliases("ls /workspace/qa", &[alias]),
-            "ls '/tmp/work space'/qa"
-        );
+            assert_eq!(
+                rewrite_local_host_command_aliases(input_2, &[alias]),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]
-    fn command_alias_rewrite_escapes_single_quote_context() {
-        let alias = alias("/workspace", "/tmp/work'space");
+    fn output_alias_rewrite_cases() {
+        for (case, input, expected) in [
+            (
+                "maps host subpath back to alias",
+                "PDF created at /Users/alice/proj/out.pdf",
+                "PDF created at /workspace/out.pdf",
+            ),
+            // `proj-backup` is a different directory that merely shares the prefix.
+            (
+                "leaves sibling paths untouched",
+                "/Users/alice/proj-backup/x",
+                "/Users/alice/proj-backup/x",
+            ),
+            (
+                "handles multiple occurrences",
+                "a /Users/alice/proj/x and /Users/alice/proj/y",
+                "a /workspace/x and /workspace/y",
+            ),
+        ] {
+            let aliases = [alias("/workspace", "/Users/alice/proj")];
 
-        assert_eq!(
-            rewrite_local_host_command_aliases("printf '%s' '/workspace/qa'", &[alias]),
-            "printf '%s' '/tmp/work'\\''space/qa'"
-        );
-    }
-
-    #[test]
-    fn command_alias_rewrite_escapes_double_quote_context() {
-        let alias = alias("/workspace", "/tmp/work$space`quoted`");
-
-        assert_eq!(
-            rewrite_local_host_command_aliases("printf \"%s\" \"/workspace/qa\"", &[alias]),
-            "printf \"%s\" \"/tmp/work\\$space\\`quoted\\`/qa\""
-        );
-    }
-
-    #[test]
-    fn command_alias_rewrite_respects_escaped_aliases() {
-        let alias = alias("/workspace", "/tmp/workspace");
-
-        assert_eq!(
-            rewrite_local_host_command_aliases("printf \\/workspace /workspace", &[alias]),
-            "printf \\/workspace '/tmp/workspace'"
-        );
-    }
-
-    #[test]
-    fn command_alias_rewrite_at_start_of_command() {
-        let alias = alias("/workspace", "/tmp/workspace");
-
-        assert_eq!(
-            rewrite_local_host_command_aliases("/workspace/run.sh", &[alias]),
-            "'/tmp/workspace'/run.sh"
-        );
-    }
-
-    #[test]
-    fn command_alias_rewrite_followed_by_semicolon_boundary() {
-        let alias = alias("/workspace", "/tmp/workspace");
-
-        assert_eq!(
-            rewrite_local_host_command_aliases("cd /workspace; ls", &[alias]),
-            "cd '/tmp/workspace'; ls"
-        );
-    }
-
-    #[test]
-    fn command_alias_rewrite_handles_command_substitution_paths() {
-        let alias = alias("/workspace", "/tmp/workspace");
-
-        assert_eq!(
-            rewrite_local_host_command_aliases("printf \"$(cat /workspace/file)\"", &[alias]),
-            "printf \"$(cat /tmp/workspace/file)\""
-        );
-    }
-
-    #[test]
-    fn output_alias_rewrite_maps_host_subpath_back_to_alias() {
-        let aliases = [alias("/workspace", "/Users/alice/proj")];
-
-        assert_eq!(
-            rewrite_local_host_output_aliases("PDF created at /Users/alice/proj/out.pdf", &aliases),
-            "PDF created at /workspace/out.pdf"
-        );
+            assert_eq!(
+                rewrite_local_host_output_aliases(input, &aliases),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -440,17 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn output_alias_rewrite_leaves_sibling_paths_untouched() {
-        let aliases = [alias("/workspace", "/Users/alice/proj")];
-
-        // `proj-backup` is a different directory that merely shares the prefix.
-        assert_eq!(
-            rewrite_local_host_output_aliases("/Users/alice/proj-backup/x", &aliases),
-            "/Users/alice/proj-backup/x"
-        );
-    }
-
-    #[test]
     fn output_alias_rewrite_prefers_longest_host_path() {
         // Host home and workspace share a root; the deeper workspace mapping wins
         // for paths inside it, and the home mapping covers the rest.
@@ -466,19 +461,6 @@ mod tests {
         assert_eq!(
             rewrite_local_host_output_aliases("/Users/alice/notes.txt", &aliases),
             "/host/notes.txt"
-        );
-    }
-
-    #[test]
-    fn output_alias_rewrite_handles_multiple_occurrences() {
-        let aliases = [alias("/workspace", "/Users/alice/proj")];
-
-        assert_eq!(
-            rewrite_local_host_output_aliases(
-                "a /Users/alice/proj/x and /Users/alice/proj/y",
-                &aliases
-            ),
-            "a /workspace/x and /workspace/y"
         );
     }
 

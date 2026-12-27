@@ -248,15 +248,7 @@ async fn product_event_stream_projects_retryable_flag_for_failed_run() {
         }),
     );
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(&services, actor, scope, None).await.unwrap();
 
     assert!(
         events.iter().any(|event| match event.payload() {
@@ -326,15 +318,7 @@ async fn assert_failed_run_status_summary_for_event(
         services
     };
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(&services, actor, scope, None).await.unwrap();
 
     assert!(events.iter().any(|event| match event.payload() {
         ProductOutboundPayload::ProjectionUpdate { state } => state.items.iter().any(|item| {
@@ -503,15 +487,7 @@ async fn product_event_stream_uses_model_failure_explanation_when_available() {
                 .to_string(),
     }));
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(&services, actor, scope, None).await.unwrap();
 
     assert!(events.iter().any(|event| match event.payload() {
         ProductOutboundPayload::ProjectionUpdate { state } => state.items.iter().any(|item| {
@@ -580,13 +556,7 @@ async fn product_event_stream_caches_model_failure_explanation_across_replay() {
     }));
 
     for _ in 0..2 {
-        let events = services
-            .product_event_stream()
-            .drain(ProjectionSubscriptionRequest {
-                actor: actor.clone(),
-                scope: scope.clone(),
-                after_cursor: None,
-            })
+        let events = drain(&services, actor.clone(), scope.clone(), None)
             .await
             .unwrap();
 
@@ -655,15 +625,7 @@ async fn product_event_stream_projects_recovery_required_failure_summary() {
         }),
     );
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(&services, actor, scope, None).await.unwrap();
 
     assert!(events.iter().any(|event| match event.payload() {
         ProductOutboundPayload::ProjectionUpdate { state } => state.items.iter().any(|item| {
@@ -732,15 +694,7 @@ async fn failure_details_returns_fallback_when_model_gateway_times_out() {
         SlowSystemInference,
     ))));
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(&services, actor, scope, None).await.unwrap();
 
     assert!(events.iter().any(|event| match event.payload() {
         ProductOutboundPayload::ProjectionUpdate { state } => state.items.iter().any(|item| {

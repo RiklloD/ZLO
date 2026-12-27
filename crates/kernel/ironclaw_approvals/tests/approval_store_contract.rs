@@ -9,8 +9,8 @@ use std::{
 use async_trait::async_trait;
 use ironclaw_approvals::*;
 use ironclaw_filesystem::{
-    DirEntry, DiskFilesystem, FileStat, FilesystemError, FilesystemOperation, InMemoryBackend,
-    RootFilesystem, ScopedFilesystem,
+    DiskFilesystem, FilesystemError, FilesystemOperation, InMemoryBackend, RootFilesystem,
+    ScopedFilesystem,
 };
 use ironclaw_host_api::{
     action::Action,
@@ -493,42 +493,9 @@ impl RaceApproveOnFirstRead {
 }
 
 #[async_trait]
-impl RootFilesystem for RaceApproveOnFirstRead {
-    async fn read_file(&self, path: &VirtualPath) -> Result<Vec<u8>, FilesystemError> {
-        self.inner.read_file(path).await
-    }
-
-    async fn write_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
-        self.inner.write_file(path, bytes).await
-    }
-
-    async fn append_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
-        self.inner.append_file(path, bytes).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.create_dir_all(path).await
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: ironclaw_filesystem::Entry,
-        cas: ironclaw_filesystem::CasExpectation,
-    ) -> Result<ironclaw_filesystem::RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
+impl ironclaw_filesystem::RootFilesystemDouble for RaceApproveOnFirstRead {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
     async fn get(
@@ -572,7 +539,11 @@ impl ConcurrentMissingReadFilesystem {
 }
 
 #[async_trait]
-impl RootFilesystem for ConcurrentMissingReadFilesystem {
+impl ironclaw_filesystem::RootFilesystemDouble for ConcurrentMissingReadFilesystem {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
+    }
+
     async fn read_file(&self, path: &VirtualPath) -> Result<Vec<u8>, FilesystemError> {
         match self.inner.read_file(path).await {
             Ok(bytes) => Ok(bytes),
@@ -586,39 +557,6 @@ impl RootFilesystem for ConcurrentMissingReadFilesystem {
             }
             Err(error) => Err(error),
         }
-    }
-
-    async fn write_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
-        self.inner.write_file(path, bytes).await
-    }
-
-    async fn append_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
-        self.inner.append_file(path, bytes).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.create_dir_all(path).await
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: ironclaw_filesystem::Entry,
-        cas: ironclaw_filesystem::CasExpectation,
-    ) -> Result<ironclaw_filesystem::RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
     }
 
     async fn get(
@@ -653,7 +591,11 @@ impl DisappearingApprovalReadFilesystem {
 }
 
 #[async_trait]
-impl RootFilesystem for DisappearingApprovalReadFilesystem {
+impl ironclaw_filesystem::RootFilesystemDouble for DisappearingApprovalReadFilesystem {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
+    }
+
     async fn read_file(&self, path: &VirtualPath) -> Result<Vec<u8>, FilesystemError> {
         if path.as_str().contains("/approvals/")
             && path.as_str().ends_with(".json")
@@ -665,39 +607,6 @@ impl RootFilesystem for DisappearingApprovalReadFilesystem {
             });
         }
         self.inner.read_file(path).await
-    }
-
-    async fn write_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
-        self.inner.write_file(path, bytes).await
-    }
-
-    async fn append_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
-        self.inner.append_file(path, bytes).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.create_dir_all(path).await
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: ironclaw_filesystem::Entry,
-        cas: ironclaw_filesystem::CasExpectation,
-    ) -> Result<ironclaw_filesystem::RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
     }
 
     async fn get(

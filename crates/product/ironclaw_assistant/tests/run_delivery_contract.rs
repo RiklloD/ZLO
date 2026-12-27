@@ -1197,6 +1197,16 @@ async fn seed_final_message_with_attachments(
 
 // ── Observer rows ──────────────────────────────────────────────────────────
 
+impl Harness {
+    /// The user's direct chat message `event_id` started `run_id`.
+    async fn observe_direct_chat(&self, event_id: &str, run_id: TurnRunId) {
+        let message = user_message_envelope(ProductTriggerReason::DirectChat, event_id);
+        self.observer
+            .observe_ack(message, accepted_ack(run_id))
+            .await;
+    }
+}
+
 #[tokio::test]
 async fn observer_publishes_the_final_reply_through_the_channels_reply_sink() {
     let harness = build_harness(
@@ -1208,13 +1218,7 @@ async fn observer_publishes_the_final_reply_through_the_channels_reply_sink() {
     let run_id = TurnRunId::new();
     seed_final_message(&harness.threads, run_id, "hello from the run").await;
 
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-final"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-final", run_id).await;
 
     assert!(
         harness.adapter.texts().is_empty(),
@@ -1276,13 +1280,7 @@ async fn observer_publishes_a_nothing_to_report_completion_as_an_empty_terminal_
     );
     let run_id = TurnRunId::new();
 
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-suppressed"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-suppressed", run_id).await;
 
     assert!(
         harness.adapter.texts().is_empty(),
@@ -1346,13 +1344,7 @@ async fn observer_publishes_finalized_attachments_with_the_terminal_revision() {
     )
     .await;
 
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-file-final"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-file-final", run_id).await;
 
     assert!(harness.adapter.envelopes().is_empty());
     let requests = harness.reply_sink.requests();
@@ -1583,13 +1575,7 @@ async fn observer_skips_resolution_ack_after_final_reply_was_delivered() {
 
     // The original user-message loop delivers the final reply and exits,
     // releasing its single-flight claim.
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-user-msg"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-user-msg", run_id).await;
     assert_eq!(
         terminal_answers(&harness.reply_sink),
         vec!["approved and finished".to_string()]
@@ -1639,13 +1625,7 @@ async fn observer_posts_working_indicator_and_retracts_it_after_final_reply() {
     let run_id = TurnRunId::new();
     seed_final_message(&harness.threads, run_id, "done thinking").await;
 
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-working"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-working", run_id).await;
 
     let texts = harness.adapter.texts();
     assert_eq!(
@@ -2139,13 +2119,7 @@ async fn observer_refreshes_working_indicator_with_escalating_nudges_on_a_long_r
     let run_id = TurnRunId::new();
     seed_final_message(&harness.threads, run_id, "slow done").await;
 
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-nudge"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-nudge", run_id).await;
 
     let texts = harness.adapter.texts();
     assert!(
@@ -2203,13 +2177,7 @@ async fn observer_keeps_watching_a_healthy_run_past_the_previous_two_minute_cuto
     seed_final_message(&harness.threads, run_id, "slow run finished").await;
 
     let started = tokio::time::Instant::now();
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-slow-run"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-slow-run", run_id).await;
 
     assert!(
         tokio::time::Instant::now().duration_since(started) > Duration::from_secs(2 * 60),
@@ -2252,11 +2220,7 @@ async fn observer_retracts_working_indicator_and_auth_prompt_after_auth_completi
     seed_final_message(&harness.threads, run_id, "authenticated and finished").await;
 
     harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-auth-cleanup"),
-            accepted_ack(run_id),
-        )
+        .observe_direct_chat("evt-auth-cleanup", run_id)
         .await;
 
     let texts = harness.adapter.texts();
@@ -2319,11 +2283,7 @@ async fn observer_keeps_resource_block_off_channels_and_continues_after_recovery
     seed_final_message(&harness.threads, run_id, "resource recovered").await;
 
     harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-resource-block"),
-            accepted_ack(run_id),
-        )
+        .observe_direct_chat("evt-resource-block", run_id)
         .await;
 
     assert_eq!(
@@ -2367,11 +2327,7 @@ async fn observer_does_not_treat_gate_less_resource_block_as_surfaced() {
     let run_id = TurnRunId::new();
 
     harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-gate-less-resource"),
-            accepted_ack(run_id),
-        )
+        .observe_direct_chat("evt-gate-less-resource", run_id)
         .await;
 
     let texts = harness.adapter.texts();
@@ -2522,13 +2478,7 @@ async fn observer_delivers_a_prompt_for_each_distinct_approval_gate() {
     );
     let run_id = TurnRunId::new();
 
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-two-gates"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-two-gates", run_id).await;
 
     let texts = harness.adapter.texts();
     let prompts: Vec<&String> = texts
@@ -3091,13 +3041,7 @@ async fn observer_connect_nudge_reopens_after_connected_message_is_accepted() {
             rejected.clone(),
         )
         .await;
-    harness
-        .observer
-        .observe_ack(
-            user_message_envelope(ProductTriggerReason::DirectChat, "evt-connected"),
-            accepted_ack(run_id),
-        )
-        .await;
+    harness.observe_direct_chat("evt-connected", run_id).await;
     harness
         .observer
         .observe_ack(
@@ -4858,43 +4802,56 @@ async fn triggered_failure_cannot_be_suppressed_by_a_stale_execution_outcome() {
 }
 
 #[tokio::test]
-async fn triggered_failed_run_with_failure_category_delivers_category_summary() {
-    // A scheduled run that died with a sanitized failure category delivers
-    // the per-category summary so the creator sees *why* it died, not
-    // silence (#6896).
-    let harness = build_triggered_harness(
-        vec![scripted_failed_state(TurnStatus::Failed, "model_error")],
-        None,
-        vec![DM_TARGET, SHARED_TARGET],
-    );
-    seed_notification_targets(&harness.store, &[DM_TARGET, SHARED_TARGET]).await;
-    let run_id = TurnRunId::new();
+async fn triggered_run_delivers_cases() {
+    for (case, input, expected, expected_2) in [
+        (
+            "failed run with failure category delivers category summary",
+            scripted_failed_state(TurnStatus::Failed, "model_error"),
+            "The model could not be reached",
+            "From a triggered event: “watch the deploys”.",
+        ),
+        // A scheduled run the host cancelled (auth-auto-deny, policy,
+        // supersession, or an operator action) gets the fixed cancellation
+        // notice — a cancel is not a failure (#6896).
+        (
+            "cancelled run delivers cancellation notice",
+            scripted_state(TurnStatus::Cancelled, None),
+            "canceled before it could finish",
+            "From a triggered event:",
+        ),
+        // A run that never reaches an actionable state before `max_wait` used to
+        // only log a warn and record `Failed` — hiding the hang from the creator.
+        // It now delivers the timeout notice as a terminal reply (#6896).
+        (
+            "run that times out before actionable delivers timeout notice",
+            scripted_state(TurnStatus::Running, None),
+            "taking longer than expected",
+            "From a triggered event:",
+        ),
+    ] {
+        // A scheduled run that died with a sanitized failure category delivers
+        // the per-category summary so the creator sees *why* it died, not
+        // silence (#6896).
+        let harness = build_triggered_harness(vec![input], None, vec![DM_TARGET, SHARED_TARGET]);
+        seed_notification_targets(&harness.store, &[DM_TARGET, SHARED_TARGET]).await;
+        let run_id = TurnRunId::new();
 
-    harness
-        .driver
-        .on_trigger_submitted(triggered_request(run_id, false))
-        .await;
+        harness
+            .driver
+            .on_trigger_submitted(triggered_request(run_id, false))
+            .await;
 
-    let outcome = wait_for_outcome(&harness.delivery_store, run_id).await;
-    assert_eq!(outcome, TriggeredRunDeliveryOutcomeKind::Delivered);
-    let texts = harness.adapter.texts();
-    assert_eq!(
-        texts.len(),
-        2,
-        "one per-category notice per target: {texts:?}"
-    );
-    assert!(
-        texts
-            .iter()
-            .all(|text| text.contains("The model could not be reached")),
-        "per-category failure summary reaches every channel: {texts:?}"
-    );
-    assert!(
-        texts
-            .iter()
-            .all(|text| text.contains("From a triggered event: “watch the deploys”.")),
-        "the notice names the routine: {texts:?}"
-    );
+        let outcome = wait_for_outcome(&harness.delivery_store, run_id).await;
+        assert_eq!(
+            outcome,
+            TriggeredRunDeliveryOutcomeKind::Delivered,
+            "{case}"
+        );
+        let texts = harness.adapter.texts();
+        assert_eq!(texts.len(), 2, "{case}");
+        assert!(texts.iter().all(|text| text.contains(expected)), "{case}");
+        assert!(texts.iter().all(|text| text.contains(expected_2)), "{case}");
+    }
 }
 
 #[tokio::test]
@@ -4927,46 +4884,6 @@ async fn triggered_recovery_required_run_delivers_failure_summary() {
         texts[0]
     );
     assert!(texts[0].contains("From a triggered event:"));
-}
-
-#[tokio::test]
-async fn triggered_cancelled_run_delivers_cancellation_notice() {
-    // A scheduled run the host cancelled (auth-auto-deny, policy,
-    // supersession, or an operator action) gets the fixed cancellation
-    // notice — a cancel is not a failure (#6896).
-    let harness = build_triggered_harness(
-        vec![scripted_state(TurnStatus::Cancelled, None)],
-        None,
-        vec![DM_TARGET, SHARED_TARGET],
-    );
-    seed_notification_targets(&harness.store, &[DM_TARGET, SHARED_TARGET]).await;
-    let run_id = TurnRunId::new();
-
-    harness
-        .driver
-        .on_trigger_submitted(triggered_request(run_id, false))
-        .await;
-
-    let outcome = wait_for_outcome(&harness.delivery_store, run_id).await;
-    assert_eq!(outcome, TriggeredRunDeliveryOutcomeKind::Delivered);
-    let texts = harness.adapter.texts();
-    assert_eq!(
-        texts.len(),
-        2,
-        "one cancellation notice per target: {texts:?}"
-    );
-    assert!(
-        texts
-            .iter()
-            .all(|text| text.contains("canceled before it could finish")),
-        "cancellation notice reaches every channel: {texts:?}"
-    );
-    assert!(
-        texts
-            .iter()
-            .all(|text| text.contains("From a triggered event:")),
-        "the notice names the routine: {texts:?}"
-    );
 }
 
 #[tokio::test]
@@ -5075,41 +4992,6 @@ async fn triggered_run_that_outlasts_the_wait_after_a_declined_gate_still_delive
             .iter()
             .any(|text| text.contains("taking longer than expected")),
         "the hung run still gets its timeout notice: {texts:?}"
-    );
-}
-
-#[tokio::test]
-async fn triggered_run_that_times_out_before_actionable_delivers_timeout_notice() {
-    // A run that never reaches an actionable state before `max_wait` used to
-    // only log a warn and record `Failed` — hiding the hang from the creator.
-    // It now delivers the timeout notice as a terminal reply (#6896).
-    let harness = build_triggered_harness(
-        vec![scripted_state(TurnStatus::Running, None)],
-        None,
-        vec![DM_TARGET, SHARED_TARGET],
-    );
-    seed_notification_targets(&harness.store, &[DM_TARGET, SHARED_TARGET]).await;
-    let run_id = TurnRunId::new();
-
-    harness
-        .driver
-        .on_trigger_submitted(triggered_request(run_id, false))
-        .await;
-    let outcome = wait_for_outcome(&harness.delivery_store, run_id).await;
-    assert_eq!(outcome, TriggeredRunDeliveryOutcomeKind::Delivered);
-    let texts = harness.adapter.texts();
-    assert_eq!(texts.len(), 2, "one timeout notice per target: {texts:?}");
-    assert!(
-        texts
-            .iter()
-            .all(|text| text.contains("taking longer than expected")),
-        "timeout notice text present: {texts:?}"
-    );
-    assert!(
-        texts
-            .iter()
-            .all(|text| text.contains("From a triggered event:")),
-        "triggered footer present: {texts:?}"
     );
 }
 

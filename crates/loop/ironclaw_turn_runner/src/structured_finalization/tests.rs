@@ -16,20 +16,13 @@ use ironclaw_loop_contracts::{
     SystemInferenceError, SystemInferencePort, SystemInferenceRequest, SystemInferenceResponse,
 };
 use ironclaw_threads::{
-    AcceptInboundMessageRequest, AcceptedInboundMessage, AcceptedInboundMessageReplay,
-    AppendAssistantDraftRequest, AppendCapabilityDisplayPreviewRequest,
-    AppendToolResultReferenceRequest, ContextMessages, ContextWindow, CreateSummaryArtifactRequest,
-    EnsureThreadRequest, InMemorySessionThreadService, LoadContextMessagesRequest,
-    LoadContextWindowRequest, MessageContent, RedactMessageRequest,
-    ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-    SessionThreadService, StructuredFinalizationRecord, SummaryArtifact, ThreadHistory,
-    ThreadHistoryRequest, ThreadMessageId, ThreadMessageRecord, ThreadScope,
-    UpdateAssistantDraftRequest, UpdateToolResultReferenceRequest,
+    AcceptInboundMessageRequest, AppendAssistantDraftRequest, EnsureThreadRequest,
+    InMemorySessionThreadService, MessageContent, SessionThreadError, SessionThreadService,
+    StructuredFinalizationRecord, ThreadScope,
 };
 use ironclaw_turns::{
-    AgentTurnRuntimePort, AgentTurnSpawnTreeRuntimePort, GetRunStateRequest, ResumeTurnRequest,
-    RetryTurnRequest, SubmitChildRunRequest, SubmitTurnRequest, TurnAdmissionPolicy, TurnError,
-    TurnRunProfile, TurnRunRecord, TurnRunState,
+    AgentTurnSpawnTreeRuntimePort, SubmitChildRunRequest, TurnAdmissionPolicy, TurnError,
+    TurnRunProfile, TurnRunRecord,
 };
 
 use super::{
@@ -116,41 +109,7 @@ impl LeaseRuntime {
 }
 
 #[async_trait]
-impl AgentTurnRuntimePort for LeaseRuntime {
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-        _admission_policy: &dyn TurnAdmissionPolicy,
-        _run_profile_resolver: &dyn RunProfileResolver,
-    ) -> Result<ironclaw_host_api::turn::SubmitTurnResponse, TurnError> {
-        unreachable!("coordinator test runtime does not submit turns")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ironclaw_turns::ResumeTurnResponse, TurnError> {
-        unreachable!("coordinator test runtime does not resume turns")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        unreachable!("coordinator test runtime does not retry turns")
-    }
-
-    async fn request_cancel(
-        &self,
-        _request: ironclaw_turns::CancelRunRequest,
-    ) -> Result<ironclaw_turns::CancelRunResponse, TurnError> {
-        unreachable!("coordinator test runtime does not cancel turns")
-    }
-
-    async fn get_run_state(&self, _request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
-        unreachable!("coordinator test runtime does not read run state")
-    }
-}
+impl ironclaw_turns::AgentTurnRuntimeDouble for LeaseRuntime {}
 
 #[async_trait]
 impl AgentTurnSpawnTreeRuntimePort for LeaseRuntime {
@@ -244,139 +203,9 @@ impl ConflictInjectingThreadService {
 }
 
 #[async_trait::async_trait]
-impl SessionThreadService for ConflictInjectingThreadService {
-    async fn ensure_thread(
-        &self,
-        request: EnsureThreadRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        self.inner.ensure_thread(request).await
-    }
-
-    async fn accept_inbound_message(
-        &self,
-        request: AcceptInboundMessageRequest,
-    ) -> Result<AcceptedInboundMessage, SessionThreadError> {
-        self.inner.accept_inbound_message(request).await
-    }
-
-    async fn replay_accepted_inbound_message(
-        &self,
-        request: ReplayAcceptedInboundMessageRequest,
-    ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError> {
-        self.inner.replay_accepted_inbound_message(request).await
-    }
-
-    async fn mark_message_submitted(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ironclaw_host_api::ids::ThreadId,
-        message_id: ThreadMessageId,
-        turn_id: String,
-        turn_run_id: String,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .mark_message_submitted(scope, thread_id, message_id, turn_id, turn_run_id)
-            .await
-    }
-
-    async fn mark_message_rejected_busy(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ironclaw_host_api::ids::ThreadId,
-        message_id: ThreadMessageId,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .mark_message_rejected_busy(scope, thread_id, message_id)
-            .await
-    }
-
-    async fn append_assistant_draft(
-        &self,
-        request: AppendAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_assistant_draft(request).await
-    }
-
-    async fn append_tool_result_reference(
-        &self,
-        request: AppendToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_tool_result_reference(request).await
-    }
-
-    async fn append_capability_display_preview(
-        &self,
-        request: AppendCapabilityDisplayPreviewRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_capability_display_preview(request).await
-    }
-
-    async fn update_tool_result_reference(
-        &self,
-        request: UpdateToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.update_tool_result_reference(request).await
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.update_assistant_draft(request).await
-    }
-
-    async fn finalize_assistant_message(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ironclaw_host_api::ids::ThreadId,
-        message_id: ThreadMessageId,
-        content: MessageContent,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .finalize_assistant_message(scope, thread_id, message_id, content)
-            .await
-    }
-
-    async fn redact_message(
-        &self,
-        request: RedactMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.redact_message(request).await
-    }
-
-    async fn load_context_window(
-        &self,
-        request: LoadContextWindowRequest,
-    ) -> Result<ContextWindow, SessionThreadError> {
-        self.inner.load_context_window(request).await
-    }
-
-    async fn load_context_messages(
-        &self,
-        request: LoadContextMessagesRequest,
-    ) -> Result<ContextMessages, SessionThreadError> {
-        self.inner.load_context_messages(request).await
-    }
-
-    async fn list_thread_history(
-        &self,
-        request: ThreadHistoryRequest,
-    ) -> Result<ThreadHistory, SessionThreadError> {
-        self.inner.list_thread_history(request).await
-    }
-
-    async fn create_summary_artifact(
-        &self,
-        request: CreateSummaryArtifactRequest,
-    ) -> Result<SummaryArtifact, SessionThreadError> {
-        self.inner.create_summary_artifact(request).await
-    }
-
-    async fn read_structured_finalization(
-        &self,
-        request: ironclaw_threads::ReadStructuredFinalizationRequest,
-    ) -> Result<Option<StructuredFinalizationRecord>, SessionThreadError> {
-        self.inner.read_structured_finalization(request).await
+impl ironclaw_threads::SessionThreadServiceDouble for ConflictInjectingThreadService {
+    fn inner(&self) -> Option<&dyn SessionThreadService> {
+        Some(self.inner.as_ref())
     }
 
     async fn put_structured_finalization(
@@ -398,15 +227,6 @@ impl SessionThreadService for ConflictInjectingThreadService {
             });
         }
         self.inner.put_structured_finalization(request).await
-    }
-
-    async fn publish_structured_finalization_message(
-        &self,
-        request: ironclaw_threads::PublishStructuredFinalizationMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .publish_structured_finalization_message(request)
-            .await
     }
 }
 

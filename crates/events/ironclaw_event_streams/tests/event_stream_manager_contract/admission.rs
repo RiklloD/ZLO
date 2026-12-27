@@ -1,17 +1,26 @@
 use super::*;
 
+fn projection_stream_limits(
+    per_tenant: usize,
+    per_actor: usize,
+    per_scope: usize,
+    global: usize,
+) -> ProjectionStreamLimits {
+    ProjectionStreamLimits {
+        per_tenant,
+        per_actor,
+        per_scope,
+        global,
+    }
+}
+
 #[tokio::test]
 async fn tenant_admission_limit_is_enforced_independently() {
     let first = projection_scope_for("tenant-a", "user-a", "thread-a");
     let second = projection_scope_for("tenant-a", "user-b", "thread-b");
 
     assert_second_subscription_denied_by_admission(
-        ProjectionStreamLimits {
-            per_tenant: 1,
-            per_actor: 10,
-            per_scope: 10,
-            global: 10,
-        },
+        projection_stream_limits(1, 10, 10, 10),
         first,
         second,
     )
@@ -24,12 +33,7 @@ async fn actor_admission_limit_is_enforced_independently() {
     let second = projection_scope_for("tenant-a", "user-a", "thread-b");
 
     assert_second_subscription_denied_by_admission(
-        ProjectionStreamLimits {
-            per_tenant: 10,
-            per_actor: 1,
-            per_scope: 10,
-            global: 10,
-        },
+        projection_stream_limits(10, 1, 10, 10),
         first,
         second,
     )
@@ -41,12 +45,7 @@ async fn scope_admission_limit_is_enforced_independently() {
     let scope = projection_scope_for("tenant-a", "user-a", "thread-a");
 
     assert_second_subscription_denied_by_admission(
-        ProjectionStreamLimits {
-            per_tenant: 10,
-            per_actor: 10,
-            per_scope: 1,
-            global: 10,
-        },
+        projection_stream_limits(10, 10, 1, 10),
         scope.clone(),
         scope,
     )
@@ -59,12 +58,7 @@ async fn global_admission_limit_is_enforced_independently() {
     let second = projection_scope_for("tenant-b", "user-b", "thread-b");
 
     assert_second_subscription_denied_by_admission(
-        ProjectionStreamLimits {
-            per_tenant: 10,
-            per_actor: 10,
-            per_scope: 10,
-            global: 1,
-        },
+        projection_stream_limits(10, 10, 10, 1),
         first,
         second,
     )
@@ -76,12 +70,7 @@ async fn per_actor_admission_is_scoped_by_tenant() {
     let scope_a = projection_scope_for("tenant-a", "user-a", "thread-a");
     let scope_b = projection_scope_for("tenant-b", "user-a", "thread-b");
     let admission = Arc::new(InMemoryProjectionStreamAdmissionPolicy::new(
-        ProjectionStreamLimits {
-            per_tenant: 1,
-            per_actor: 1,
-            per_scope: 1,
-            global: 2,
-        },
+        projection_stream_limits(1, 1, 1, 2),
     ));
     let manager_a = EventStreamManager::new(
         Arc::new(FakeProjectionService::new(scope_a.clone())),
@@ -112,12 +101,7 @@ async fn per_actor_admission_is_scoped_by_tenant() {
 async fn subscribe_error_after_admission_releases_permit() {
     let scope = projection_scope("thread-a");
     let admission = Arc::new(InMemoryProjectionStreamAdmissionPolicy::new(
-        ProjectionStreamLimits {
-            per_tenant: 1,
-            per_actor: 1,
-            per_scope: 1,
-            global: 1,
-        },
+        projection_stream_limits(1, 1, 1, 1),
     ));
     let failing_manager = EventStreamManager::new(
         Arc::new(FakeProjectionService::new(scope.clone())),
@@ -167,12 +151,7 @@ async fn subscribe_without_cursor_maps_projection_snapshot_errors_and_releases_a
         ),
     ] {
         let admission = Arc::new(InMemoryProjectionStreamAdmissionPolicy::new(
-            ProjectionStreamLimits {
-                per_tenant: 1,
-                per_actor: 1,
-                per_scope: 1,
-                global: 1,
-            },
+            projection_stream_limits(1, 1, 1, 1),
         ));
         let failing_manager = EventStreamManager::new(
             Arc::new(FailingSnapshotProjectionService {
@@ -211,12 +190,7 @@ async fn dropping_subscription_releases_admission_permit() {
         Arc::new(FakeProjectionService::new(scope.clone())),
         Arc::new(AllowAllProjectionAccessPolicy),
         Arc::new(InMemoryProjectionStreamAdmissionPolicy::new(
-            ProjectionStreamLimits {
-                per_tenant: 1,
-                per_actor: 1,
-                per_scope: 1,
-                global: 1,
-            },
+            projection_stream_limits(1, 1, 1, 1),
         )),
         Arc::new(InMemoryProjectionUpdateSource::new(8)),
         Arc::new(NoExposureProjectionRedactionValidator),
@@ -249,12 +223,7 @@ async fn terminal_lag_releases_admission_permit_before_subscription_drop() {
         Arc::new(FakeProjectionService::new(scope.clone())),
         Arc::new(AllowAllProjectionAccessPolicy),
         Arc::new(InMemoryProjectionStreamAdmissionPolicy::new(
-            ProjectionStreamLimits {
-                per_tenant: 1,
-                per_actor: 1,
-                per_scope: 1,
-                global: 1,
-            },
+            projection_stream_limits(1, 1, 1, 1),
         )),
         Arc::clone(&source),
         Arc::new(NoExposureProjectionRedactionValidator),
@@ -305,12 +274,7 @@ async fn terminal_lag_releases_admission_permit_before_subscription_drop() {
 #[tokio::test]
 async fn concurrent_stream_admission_enforces_global_limit_once() {
     let admission = Arc::new(InMemoryProjectionStreamAdmissionPolicy::new(
-        ProjectionStreamLimits {
-            per_tenant: 10,
-            per_actor: 10,
-            per_scope: 10,
-            global: 1,
-        },
+        projection_stream_limits(10, 10, 10, 1),
     ));
     let barrier = Arc::new(Barrier::new(8));
     let mut handles = Vec::new();

@@ -34,7 +34,7 @@ impl BlockingSubmitCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for BlockingSubmitCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for BlockingSubmitCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
     }
@@ -57,24 +57,6 @@ impl TurnCoordinator for BlockingSubmitCoordinator {
             event_cursor: EventCursor(23),
             accepted_message_ref: request.accepted_message_ref,
         })
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn is not used by delete submit serialization tests")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        panic!("retry_turn is not used by delete submit serialization tests")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        panic!("cancel_run is not used by delete submit serialization tests")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {

@@ -16,20 +16,12 @@ use ironclaw_host_api::turn::{
 use ironclaw_loop_host::RejectingInputEnqueue;
 use ironclaw_product_contracts::inbound::{ProductRejectionKind, UserMessagePayload};
 use ironclaw_threads::{
-    AcceptInboundMessageRequest, AcceptedInboundMessage, AcceptedInboundMessageReplay,
-    AppendAssistantDraftRequest, AppendCapabilityDisplayPreviewRequest,
-    AppendToolResultReferenceRequest, ContextMessages, ContextWindow, CreateSummaryArtifactRequest,
-    EnsureThreadRequest, InboundMessageReplayMetadata, ListThreadsForScopeRequest,
-    ListThreadsForScopeResponse, LoadContextMessagesRequest, LoadContextWindowRequest,
-    MessageContent, RedactMessageRequest, ReplayAcceptedInboundMessageRequest, SessionThreadError,
-    SessionThreadRecord, SummaryArtifact, ThreadHistory, ThreadHistoryRequest, ThreadMessageId,
-    ThreadMessageRecord, ThreadScope, UpdateAssistantDraftRequest,
-    UpdateToolResultReferenceRequest,
+    AcceptedInboundMessageReplay, InboundMessageReplayMetadata,
+    ReplayAcceptedInboundMessageRequest, SessionThreadError, ThreadMessageId, ThreadMessageRecord,
+    ThreadScope,
 };
 use ironclaw_turns::{
-    CancelRunRequest, CancelRunResponse, GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse,
-    RetryTurnRequest, RetryTurnResponse, SubmitTurnRequest, SubmitTurnResponse, TurnCoordinator,
-    TurnError, TurnOriginKind, TurnRunState, TurnSurfaceType,
+    SubmitTurnRequest, SubmitTurnResponse, TurnError, TurnOriginKind, TurnSurfaceType,
 };
 
 use super::*;
@@ -48,7 +40,7 @@ impl CapturingTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for CapturingTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for CapturingTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
     }
@@ -70,45 +62,12 @@ impl TurnCoordinator for CapturingTurnCoordinator {
             accepted_message_ref: message_ref,
         })
     }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn retry_turn(&self, _request: RetryTurnRequest) -> Result<RetryTurnResponse, TurnError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn get_run_state(&self, _request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
-        unimplemented!("not used in submit path tests")
-    }
 }
 
 struct StubSessionThreadService;
 
 #[async_trait]
-impl ironclaw_threads::SessionThreadService for StubSessionThreadService {
-    async fn ensure_thread(
-        &self,
-        _request: EnsureThreadRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn accept_inbound_message(
-        &self,
-        _request: AcceptInboundMessageRequest,
-    ) -> Result<AcceptedInboundMessage, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
+impl ironclaw_threads::SessionThreadServiceDouble for StubSessionThreadService {
     async fn replay_accepted_inbound_message(
         &self,
         _request: ReplayAcceptedInboundMessageRequest,
@@ -125,102 +84,6 @@ impl ironclaw_threads::SessionThreadService for StubSessionThreadService {
         _turn_run_id: String,
     ) -> Result<ThreadMessageRecord, SessionThreadError> {
         Ok(stub_message_record(_message_id))
-    }
-
-    async fn mark_message_rejected_busy(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn append_assistant_draft(
-        &self,
-        _request: AppendAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn append_tool_result_reference(
-        &self,
-        _request: AppendToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn append_capability_display_preview(
-        &self,
-        _request: AppendCapabilityDisplayPreviewRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn update_tool_result_reference(
-        &self,
-        _request: UpdateToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        _request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn finalize_assistant_message(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _content: MessageContent,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn redact_message(
-        &self,
-        _request: RedactMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn load_context_window(
-        &self,
-        _request: LoadContextWindowRequest,
-    ) -> Result<ContextWindow, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn load_context_messages(
-        &self,
-        _request: LoadContextMessagesRequest,
-    ) -> Result<ContextMessages, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn list_thread_history(
-        &self,
-        _request: ThreadHistoryRequest,
-    ) -> Result<ThreadHistory, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn create_summary_artifact(
-        &self,
-        _request: CreateSummaryArtifactRequest,
-    ) -> Result<SummaryArtifact, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
-    }
-
-    async fn list_threads_for_scope(
-        &self,
-        _request: ListThreadsForScopeRequest,
-    ) -> Result<ListThreadsForScopeResponse, SessionThreadError> {
-        unimplemented!("not used in submit path tests")
     }
 }
 

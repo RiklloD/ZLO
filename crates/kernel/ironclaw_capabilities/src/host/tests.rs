@@ -11,7 +11,7 @@ use ironclaw_host_api::{
     invocation::Actor,
     lane::RuntimeLane,
 };
-use ironclaw_processes::{ProcessInvocationError, ProcessInvocationStart, ProcessInvocationStatus};
+use ironclaw_processes::{ProcessInvocationError, ProcessInvocationStatus};
 use ironclaw_trust::TrustDecision;
 
 use super::authorize::{WITNESS_DEFAULT_TTL, witness_deadline};
@@ -908,30 +908,7 @@ struct PendingClaimLeaseStore {
 }
 
 #[async_trait::async_trait]
-impl CapabilityLeaseStorePort for PendingClaimLeaseStore {
-    async fn issue(
-        &self,
-        _lease: CapabilityLease,
-    ) -> Result<CapabilityLease, ironclaw_authorization::CapabilityLeaseError> {
-        unimplemented!("authorize_resumed does not issue leases")
-    }
-
-    async fn revoke(
-        &self,
-        _scope: &ResourceScope,
-        _lease_id: CapabilityGrantId,
-    ) -> Result<CapabilityLease, ironclaw_authorization::CapabilityLeaseError> {
-        unimplemented!("authorize_resumed does not revoke leases")
-    }
-
-    async fn get(
-        &self,
-        _scope: &ResourceScope,
-        _lease_id: CapabilityGrantId,
-    ) -> Option<CapabilityLease> {
-        unimplemented!("authorize_resumed does not read leases")
-    }
-
+impl ironclaw_authorization::CapabilityLeaseStoreDouble for PendingClaimLeaseStore {
     async fn claim(
         &self,
         scope: &ResourceScope,
@@ -956,31 +933,6 @@ impl CapabilityLeaseStorePort for PendingClaimLeaseStore {
         lease.status = ironclaw_authorization::CapabilityLeaseStatus::Consumed;
         Ok(lease)
     }
-
-    async fn begin_dispatch_claimed(
-        &self,
-        _scope: &ResourceScope,
-        _lease_id: CapabilityGrantId,
-        _invocation_fingerprint: &InvocationFingerprint,
-    ) -> Result<CapabilityLease, ironclaw_authorization::CapabilityLeaseError> {
-        unimplemented!("authorize_resumed does not transition leases")
-    }
-
-    async fn abort_dispatch_claimed(
-        &self,
-        _scope: &ResourceScope,
-        _lease_id: CapabilityGrantId,
-    ) -> Result<CapabilityLease, ironclaw_authorization::CapabilityLeaseError> {
-        unimplemented!("authorize_resumed does not transition leases")
-    }
-
-    async fn leases_for_scope(&self, _scope: &ResourceScope) -> Vec<CapabilityLease> {
-        unimplemented!("authorize_resumed does not enumerate leases")
-    }
-
-    async fn active_leases_for_context(&self, _context: &ExecutionContext) -> Vec<CapabilityLease> {
-        unimplemented!("authorize_resumed does not enumerate leases")
-    }
 }
 
 // Run-state double for the successful resume tail: only the post-dispatch
@@ -988,32 +940,7 @@ impl CapabilityLeaseStorePort for PendingClaimLeaseStore {
 struct CompletionInvocationStateStore;
 
 #[async_trait::async_trait]
-impl ProcessInvocationStatePort for CompletionInvocationStateStore {
-    async fn start(
-        &self,
-        _start: ProcessInvocationStart,
-    ) -> Result<ironclaw_processes::ProcessInvocationRecord, ProcessInvocationError> {
-        unimplemented!("authorize_resumed Allow path does not mutate invocation state")
-    }
-
-    async fn block_approval(
-        &self,
-        _scope: &ResourceScope,
-        _invocation_id: InvocationId,
-        _approval: ironclaw_host_api::approval::ApprovalRequest,
-    ) -> Result<ironclaw_processes::ProcessInvocationRecord, ProcessInvocationError> {
-        unimplemented!("authorize_resumed Allow path does not mutate invocation state")
-    }
-
-    async fn block_auth(
-        &self,
-        _scope: &ResourceScope,
-        _invocation_id: InvocationId,
-        _error_kind: String,
-    ) -> Result<ironclaw_processes::ProcessInvocationRecord, ProcessInvocationError> {
-        unimplemented!("authorize_resumed Allow path does not mutate invocation state")
-    }
-
+impl ironclaw_processes::ProcessInvocationStateDouble for CompletionInvocationStateStore {
     async fn complete(
         &self,
         scope: &ResourceScope,
@@ -1028,30 +955,6 @@ impl ProcessInvocationStatePort for CompletionInvocationStateStore {
             approval_request_id: None,
             error_kind: None,
         })
-    }
-
-    async fn fail(
-        &self,
-        _scope: &ResourceScope,
-        _invocation_id: InvocationId,
-        _error_kind: String,
-    ) -> Result<ironclaw_processes::ProcessInvocationRecord, ProcessInvocationError> {
-        unimplemented!("authorize_resumed Allow path does not mutate invocation state")
-    }
-
-    async fn get(
-        &self,
-        _scope: &ResourceScope,
-        _invocation_id: InvocationId,
-    ) -> Result<Option<ironclaw_processes::ProcessInvocationRecord>, ProcessInvocationError> {
-        unimplemented!("authorize_resumed Allow path does not read invocation state")
-    }
-
-    async fn records_for_scope(
-        &self,
-        _scope: &ResourceScope,
-    ) -> Result<Vec<ironclaw_processes::ProcessInvocationRecord>, ProcessInvocationError> {
-        unimplemented!("authorize_resumed Allow path does not read invocation state")
     }
 }
 

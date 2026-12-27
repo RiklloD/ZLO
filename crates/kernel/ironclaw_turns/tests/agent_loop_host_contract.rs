@@ -51,6 +51,84 @@ use ironclaw_turns::{
 };
 use ironclaw_turns::{HostManagedLoopModelPort, HostManagedLoopPromptPort};
 
+fn context_bundle(instruction_snippets: Vec<LoopContextSnippet>) -> LoopContextBundle {
+    LoopContextBundle {
+        instruction_snippets,
+        identity_messages: Vec::new(),
+        messages: Vec::new(),
+        compaction_message_index: Vec::new(),
+        recent_window_truncation: None,
+        memory_snippets: Vec::new(),
+    }
+}
+
+fn instruction_bundle_request(
+    context_bundle: LoopContextBundle,
+    runtime_context: Option<LoopRuntimeContext>,
+) -> InstructionBundleRequest {
+    InstructionBundleRequest {
+        context_bundle,
+        runtime_context,
+        visible_surface: None,
+        safety_context: None,
+        inline_messages: Vec::new(),
+    }
+}
+
+fn loop_prompt_bundle_request(
+    surface_version: Option<CapabilitySurfaceVersion>,
+    checkpoint_state_ref: Option<LoopCheckpointStateRef>,
+    max_messages: Option<u32>,
+) -> LoopPromptBundleRequest {
+    LoopPromptBundleRequest {
+        surface_version,
+        checkpoint_state_ref,
+        max_messages,
+        mode: PromptMode::TextOnly,
+        context_cursor: None,
+        inline_messages: Vec::new(),
+        capability_view: None,
+    }
+}
+
+fn loop_context_bundle(
+    messages: Vec<LoopContextMessage>,
+    instruction_snippets: Vec<LoopContextSnippet>,
+) -> LoopContextBundle {
+    LoopContextBundle {
+        messages,
+        instruction_snippets,
+        identity_messages: vec![LoopContextMessage {
+            message_ref: Some(LoopMessageRef::new("msg:identity").unwrap()),
+            role: "system".to_string(),
+            safe_summary: "identity safe".to_string(),
+            compaction: None,
+        }],
+        compaction_message_index: Vec::new(),
+        recent_window_truncation: None,
+        memory_snippets: Vec::new(),
+    }
+}
+
+fn loop_model_request(
+    surface_version: Option<CapabilitySurfaceVersion>,
+    model_preference: Option<ironclaw_loop_contracts::ModelProfileId>,
+) -> LoopModelRequest {
+    LoopModelRequest {
+        surface_version,
+        model_preference,
+        inline_messages: Vec::new(),
+        messages: vec![LoopModelMessage {
+            role: "user".to_string(),
+            content_ref: LoopMessageRef::new("msg:user-message").unwrap(),
+        }],
+        fallback_index: 0,
+        iteration: 0,
+        capability_view: None,
+        tool_choice: None,
+    }
+}
+
 #[test]
 fn loop_compaction_outcome_serializes_and_deserializes_wire_shape() {
     let compacted = LoopCompactionOutcome::Compacted(LoopCompactionResponse {
@@ -287,19 +365,10 @@ async fn host_managed_model_port_routes_gateway_and_emits_model_milestones() {
         HostManagedLoopModelPort::new(context.clone(), gateway.clone(), milestone_sink.clone());
 
     let response = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: vec![LoopModelMessage {
-                role: "user".to_string(),
-                content_ref: LoopMessageRef::new("msg:user-message").unwrap(),
-            }],
-            surface_version: Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
-            model_preference: Some(context.resolved_run_profile.model_profile_id.clone()),
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(loop_model_request(
+            Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
+            Some(context.resolved_run_profile.model_profile_id.clone()),
+        ))
         .await
         .unwrap();
 
@@ -748,38 +817,22 @@ async fn instruction_bundle_keeps_untrusted_descriptions_out_of_the_system_promp
 async fn instruction_bundle_renders_runtime_context_section() {
     let context = claimed_run_context().await;
     let builder = InstructionBundleBuilder::new(context);
-    let request = InstructionBundleRequest {
-        context_bundle: LoopContextBundle {
-            identity_messages: vec![LoopContextMessage {
-                message_ref: Some(LoopMessageRef::new("msg:identity").unwrap()),
-                role: "system".to_string(),
-                safe_summary: "identity safe".to_string(),
-                compaction: None,
-            }],
-            // A thread message is REQUIRED here: without one the ordering
-            // assertions below only prove runtime context follows identity and
-            // instructions, and a regression that put it ahead of the
-            // transcript would still pass (#6985).
-            messages: vec![LoopContextMessage {
+    let request = instruction_bundle_request(
+        loop_context_bundle(
+            vec![LoopContextMessage {
                 message_ref: Some(LoopMessageRef::new("msg:thread").unwrap()),
                 role: "user".to_string(),
                 safe_summary: "the user's question".to_string(),
                 compaction: None,
             }],
-            compaction_message_index: Vec::new(),
-            recent_window_truncation: None,
-            instruction_snippets: vec![LoopContextSnippet {
+            vec![LoopContextSnippet {
                 snippet_ref: "instruction:system".to_string(),
                 model_content: "system rule".to_string(),
                 safe_summary: "system rule".to_string(),
                 metadata: None,
             }],
-            memory_snippets: Vec::new(),
-        },
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: Some(LoopRuntimeContext {
+        ),
+        Some(LoopRuntimeContext {
             loop_started_at_utc: chrono::Utc
                 .with_ymd_and_hms(2026, 6, 11, 21, 32, 0)
                 .unwrap(),
@@ -787,7 +840,7 @@ async fn instruction_bundle_renders_runtime_context_section() {
             product_context: None,
             user_profile: None,
         }),
-    };
+    );
 
     let first = builder.build(request.clone()).unwrap();
     let second = builder.build(request.clone()).unwrap();
@@ -868,8 +921,8 @@ async fn instruction_bundle_renders_memory_section_from_memory_snippets() {
     // alphabetical re-sort ("memory:long-term" < "memory:short-term") would REVERSE
     // the insertion order — the rendered order proves whether the builder preserves
     // it or re-sorts.
-    let request = InstructionBundleRequest {
-        context_bundle: LoopContextBundle {
+    let request = instruction_bundle_request(
+        LoopContextBundle {
             identity_messages: Vec::new(),
             messages: Vec::new(),
             compaction_message_index: Vec::new(),
@@ -890,11 +943,8 @@ async fn instruction_bundle_renders_memory_section_from_memory_snippets() {
                 },
             ],
         },
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: None,
-    };
+        None,
+    );
 
     let bundle = builder.build(request).unwrap();
 
@@ -940,31 +990,19 @@ async fn instruction_bundle_runtime_fingerprint_stable_within_minute() {
     let context = claimed_run_context().await;
     let builder = InstructionBundleBuilder::new(context);
 
-    let base_bundle = LoopContextBundle {
-        identity_messages: vec![LoopContextMessage {
-            message_ref: Some(LoopMessageRef::new("msg:identity").unwrap()),
-            role: "system".to_string(),
-            safe_summary: "identity safe".to_string(),
-            compaction: None,
-        }],
-        messages: Vec::new(),
-        compaction_message_index: Vec::new(),
-        recent_window_truncation: None,
-        instruction_snippets: vec![LoopContextSnippet {
+    let base_bundle = loop_context_bundle(
+        Vec::new(),
+        vec![LoopContextSnippet {
             snippet_ref: "instruction:system".to_string(),
             model_content: "system rule".to_string(),
             safe_summary: "system rule".to_string(),
             metadata: None,
         }],
-        memory_snippets: Vec::new(),
-    };
+    );
 
-    let request_early = InstructionBundleRequest {
-        context_bundle: base_bundle.clone(),
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: Some(LoopRuntimeContext {
+    let request_early = instruction_bundle_request(
+        base_bundle.clone(),
+        Some(LoopRuntimeContext {
             loop_started_at_utc: chrono::Utc
                 .with_ymd_and_hms(2026, 6, 11, 21, 32, 7)
                 .unwrap(),
@@ -972,14 +1010,11 @@ async fn instruction_bundle_runtime_fingerprint_stable_within_minute() {
             product_context: None,
             user_profile: None,
         }),
-    };
+    );
 
-    let request_late = InstructionBundleRequest {
-        context_bundle: base_bundle,
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: Some(LoopRuntimeContext {
+    let request_late = instruction_bundle_request(
+        base_bundle,
+        Some(LoopRuntimeContext {
             loop_started_at_utc: chrono::Utc
                 .with_ymd_and_hms(2026, 6, 11, 21, 32, 46)
                 .unwrap(),
@@ -987,7 +1022,7 @@ async fn instruction_bundle_runtime_fingerprint_stable_within_minute() {
             product_context: None,
             user_profile: None,
         }),
-    };
+    );
 
     let bundle_early = builder.build(request_early).unwrap();
     let bundle_late = builder.build(request_late).unwrap();
@@ -1027,29 +1062,17 @@ async fn instruction_bundle_renders_runtime_context_exactly_once_per_build() {
     // and as a transcript message).
     let context = claimed_run_context().await;
     let builder = InstructionBundleBuilder::new(context);
-    let request = InstructionBundleRequest {
-        context_bundle: LoopContextBundle {
-            identity_messages: vec![LoopContextMessage {
-                message_ref: Some(LoopMessageRef::new("msg:identity").unwrap()),
-                role: "system".to_string(),
-                safe_summary: "identity safe".to_string(),
-                compaction: None,
-            }],
-            messages: Vec::new(),
-            compaction_message_index: Vec::new(),
-            recent_window_truncation: None,
-            instruction_snippets: vec![LoopContextSnippet {
+    let request = instruction_bundle_request(
+        loop_context_bundle(
+            Vec::new(),
+            vec![LoopContextSnippet {
                 snippet_ref: "instruction:system".to_string(),
                 model_content: "system rule".to_string(),
                 safe_summary: "system rule".to_string(),
                 metadata: None,
             }],
-            memory_snippets: Vec::new(),
-        },
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: Some(LoopRuntimeContext {
+        ),
+        Some(LoopRuntimeContext {
             loop_started_at_utc: chrono::Utc
                 .with_ymd_and_hms(2026, 6, 11, 21, 32, 0)
                 .unwrap(),
@@ -1057,7 +1080,7 @@ async fn instruction_bundle_renders_runtime_context_exactly_once_per_build() {
             product_context: None,
             user_profile: None,
         }),
-    };
+    );
 
     // Simulate what a real loop does: the prompt bundle is rebuilt on every
     // model call (for checkpointing / surface-version refresh). Neither the
@@ -1093,30 +1116,18 @@ async fn instruction_bundle_renders_runtime_context_exactly_once_per_build() {
 async fn instruction_bundle_without_runtime_context_renders_no_runtime_section() {
     let context = claimed_run_context().await;
     let builder = InstructionBundleBuilder::new(context);
-    let request = InstructionBundleRequest {
-        context_bundle: LoopContextBundle {
-            identity_messages: vec![LoopContextMessage {
-                message_ref: Some(LoopMessageRef::new("msg:identity").unwrap()),
-                role: "system".to_string(),
-                safe_summary: "identity safe".to_string(),
-                compaction: None,
-            }],
-            messages: Vec::new(),
-            compaction_message_index: Vec::new(),
-            recent_window_truncation: None,
-            instruction_snippets: vec![LoopContextSnippet {
+    let request = instruction_bundle_request(
+        loop_context_bundle(
+            Vec::new(),
+            vec![LoopContextSnippet {
                 snippet_ref: "instruction:system".to_string(),
                 model_content: "system rule".to_string(),
                 safe_summary: "system rule".to_string(),
                 metadata: None,
             }],
-            memory_snippets: Vec::new(),
-        },
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: None,
-    };
+        ),
+        None,
+    );
 
     let first = builder.build(request.clone()).unwrap();
     let second = builder.build(request.clone()).unwrap();
@@ -1179,27 +1190,15 @@ async fn instruction_bundle_builder_allows_safe_domain_terms_in_summaries() {
     let builder = InstructionBundleBuilder::new(context);
 
     builder
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "instruction:system".to_string(),
-                    model_content: "Explain how to rotate a secret without exposing values"
-                        .to_string(),
-                    safe_summary: "Explain how to rotate a secret without exposing values"
-                        .to_string(),
-                    metadata: None,
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+        .build(instruction_bundle_request(
+            context_bundle(vec![LoopContextSnippet {
+                snippet_ref: "instruction:system".to_string(),
+                model_content: "Explain how to rotate a secret without exposing values".to_string(),
+                safe_summary: "Explain how to rotate a secret without exposing values".to_string(),
+                metadata: None,
+            }]),
+            None,
+        ))
         .unwrap();
 }
 
@@ -1209,25 +1208,15 @@ async fn instruction_bundle_builder_allows_terms_inside_larger_words() {
     let builder = InstructionBundleBuilder::new(context);
 
     builder
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "instruction:system".to_string(),
-                    model_content: "Explain preauthorization sync behavior".to_string(),
-                    safe_summary: "Explain preauthorization sync behavior".to_string(),
-                    metadata: None,
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+        .build(instruction_bundle_request(
+            context_bundle(vec![LoopContextSnippet {
+                snippet_ref: "instruction:system".to_string(),
+                model_content: "Explain preauthorization sync behavior".to_string(),
+                safe_summary: "Explain preauthorization sync behavior".to_string(),
+                metadata: None,
+            }]),
+            None,
+        ))
         .unwrap();
 }
 
@@ -1237,25 +1226,15 @@ async fn instruction_bundle_builder_preserves_secret_for_final_redaction() {
     let builder = InstructionBundleBuilder::new(context);
 
     let bundle = builder
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "instruction:system".to_string(),
-                    model_content: "client secret: abc123def456".to_string(),
-                    safe_summary: "client secret: abc123def456".to_string(),
-                    metadata: None,
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+        .build(instruction_bundle_request(
+            context_bundle(vec![LoopContextSnippet {
+                snippet_ref: "instruction:system".to_string(),
+                model_content: "client secret: abc123def456".to_string(),
+                safe_summary: "client secret: abc123def456".to_string(),
+                metadata: None,
+            }]),
+            None,
+        ))
         .expect("credential content must not reject prompt construction");
 
     assert!(
@@ -1282,15 +1261,7 @@ async fn instruction_bundle_builder_allows_tool_result_reference_context_message
     );
 
     let bundle = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(8),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, Some(8)))
         .await
         .unwrap();
 
@@ -1304,25 +1275,15 @@ async fn instruction_bundle_builder_allows_tool_result_reference_context_message
 async fn instruction_bundle_serialization_hides_materialized_content() {
     let context = claimed_run_context().await;
     let bundle = InstructionBundleBuilder::new(context)
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "instruction:system".to_string(),
-                    model_content: "RAW_MATERIALIZED_PROMPT_SENTINEL".to_string(),
-                    safe_summary: "RAW_MATERIALIZED_PROMPT_SENTINEL".to_string(),
-                    metadata: None,
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+        .build(instruction_bundle_request(
+            context_bundle(vec![LoopContextSnippet {
+                snippet_ref: "instruction:system".to_string(),
+                model_content: "RAW_MATERIALIZED_PROMPT_SENTINEL".to_string(),
+                safe_summary: "RAW_MATERIALIZED_PROMPT_SENTINEL".to_string(),
+                metadata: None,
+            }]),
+            None,
+        ))
         .unwrap();
 
     assert!(
@@ -1346,28 +1307,18 @@ async fn instruction_bundle_materializes_oversized_snippet_content_separate_from
     assert!(model_content.len() > 4096);
 
     let bundle = InstructionBundleBuilder::new(context)
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "skill:github".to_string(),
-                    model_content: model_content.clone(),
-                    safe_summary: "GitHub skill".to_string(),
-                    metadata: Some(LoopContextSnippetMetadata {
-                        source_name: "github".to_string(),
-                        trust_level: SkillTrustLevel::Trusted,
-                    }),
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+        .build(instruction_bundle_request(
+            context_bundle(vec![LoopContextSnippet {
+                snippet_ref: "skill:github".to_string(),
+                model_content: model_content.clone(),
+                safe_summary: "GitHub skill".to_string(),
+                metadata: Some(LoopContextSnippetMetadata {
+                    source_name: "github".to_string(),
+                    trust_level: SkillTrustLevel::Trusted,
+                }),
+            }]),
+            None,
+        ))
         .unwrap();
 
     assert!(bundle.materialized_messages.iter().any(|message| {
@@ -1384,98 +1335,60 @@ fn skill_instruction_request(
     safe_summary: impl Into<String>,
     trust_level: SkillTrustLevel,
 ) -> InstructionBundleRequest {
-    InstructionBundleRequest {
-        context_bundle: LoopContextBundle {
-            identity_messages: Vec::new(),
-            messages: Vec::new(),
-            compaction_message_index: Vec::new(),
-            recent_window_truncation: None,
-            instruction_snippets: vec![LoopContextSnippet {
-                snippet_ref: "skill:github".to_string(),
-                model_content: model_content.into(),
-                safe_summary: safe_summary.into(),
-                metadata: Some(LoopContextSnippetMetadata {
-                    source_name: "github".to_string(),
-                    trust_level,
-                }),
-            }],
-            memory_snippets: Vec::new(),
-        },
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: None,
+    instruction_bundle_request(
+        context_bundle(vec![LoopContextSnippet {
+            snippet_ref: "skill:github".to_string(),
+            model_content: model_content.into(),
+            safe_summary: safe_summary.into(),
+            metadata: Some(LoopContextSnippetMetadata {
+                source_name: "github".to_string(),
+                trust_level,
+            }),
+        }]),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn instruction_bundle_rejects_model_content() {
+    for (case, snippet_ref_2, model_content, safe_summary, source_name_2) in [
+        (
+            "empty",
+            "skill:empty".to_string(),
+            String::new(),
+            "empty skill".to_string(),
+            "empty".to_string(),
+        ),
+        (
+            "oversized",
+            "skill:oversized".to_string(),
+            "x".repeat(LOOP_CONTEXT_SNIPPET_MODEL_CONTENT_MAX_BYTES + 1),
+            "oversized skill".to_string(),
+            "oversized".to_string(),
+        ),
+    ] {
+        let context = claimed_run_context().await;
+        let error = InstructionBundleBuilder::new(context)
+            .build(instruction_bundle_request(
+                context_bundle(vec![LoopContextSnippet {
+                    snippet_ref: snippet_ref_2,
+                    model_content,
+                    safe_summary,
+                    metadata: Some(LoopContextSnippetMetadata {
+                        source_name: source_name_2,
+                        trust_level: SkillTrustLevel::Trusted,
+                    }),
+                }]),
+                None,
+            ))
+            .unwrap_err();
+
+        assert_eq!(error.kind, AgentLoopHostErrorKind::PolicyDenied, "{case}");
+        assert_eq!(
+            error.safe_summary, "context snippet content is not model-safe",
+            "{case}"
+        );
     }
-}
-
-#[tokio::test]
-async fn instruction_bundle_rejects_empty_model_content() {
-    let context = claimed_run_context().await;
-    let error = InstructionBundleBuilder::new(context)
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "skill:empty".to_string(),
-                    model_content: String::new(),
-                    safe_summary: "empty skill".to_string(),
-                    metadata: Some(LoopContextSnippetMetadata {
-                        source_name: "empty".to_string(),
-                        trust_level: SkillTrustLevel::Trusted,
-                    }),
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
-        .unwrap_err();
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::PolicyDenied);
-    assert_eq!(
-        error.safe_summary,
-        "context snippet content is not model-safe"
-    );
-}
-
-#[tokio::test]
-async fn instruction_bundle_rejects_oversized_model_content() {
-    let context = claimed_run_context().await;
-    let error = InstructionBundleBuilder::new(context)
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "skill:oversized".to_string(),
-                    model_content: "x".repeat(LOOP_CONTEXT_SNIPPET_MODEL_CONTENT_MAX_BYTES + 1),
-                    safe_summary: "oversized skill".to_string(),
-                    metadata: Some(LoopContextSnippetMetadata {
-                        source_name: "oversized".to_string(),
-                        trust_level: SkillTrustLevel::Trusted,
-                    }),
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
-        .unwrap_err();
-
-    assert_eq!(error.kind, AgentLoopHostErrorKind::PolicyDenied);
-    assert_eq!(
-        error.safe_summary,
-        "context snippet content is not model-safe"
-    );
 }
 
 #[tokio::test]
@@ -1505,46 +1418,45 @@ async fn instruction_bundle_allows_security_vocabulary_in_model_content() {
 }
 
 #[tokio::test]
-async fn instruction_bundle_allows_trusted_skill_credential_shaped_value() {
-    // Credential content never rejects prompt construction. Trust provenance
-    // does not bypass or alter the final provider-bound redaction pass.
-    let body = "Use Authorization: Bearer ghp_secretvalue123".to_string();
-    let context = claimed_run_context().await;
-    let bundle = InstructionBundleBuilder::new(context)
-        .build(skill_instruction_request(
-            body.clone(),
-            "GitHub skill",
+async fn instruction_bundle_allows_skill() {
+    for (case, body_2, input) in [
+        (
+            "trusted skill credential shaped value",
+            "Use Authorization: Bearer ghp_secretvalue123".to_string(),
             SkillTrustLevel::Trusted,
-        ))
-        .expect("credential content must not reject prompt construction");
-
-    assert!(
-        bundle
-            .materialized_messages
-            .iter()
-            .any(|message| message.model_content == body)
-    );
-}
-
-#[tokio::test]
-async fn instruction_bundle_allows_trusted_skill_authorization_scheme_value() {
-    // Authorization content reaches the source-independent final redactor.
-    let body = "Use Authorization: Basic QWxhZGRpbjpvcGVuIHNlc2FtZTEyMzQ".to_string();
-    let context = claimed_run_context().await;
-    let bundle = InstructionBundleBuilder::new(context)
-        .build(skill_instruction_request(
-            body.clone(),
-            "GitHub skill",
+        ),
+        // Authorization content reaches the source-independent final redactor.
+        (
+            "trusted skill authorization scheme value",
+            "Use Authorization: Basic QWxhZGRpbjpvcGVuIHNlc2FtZTEyMzQ".to_string(),
             SkillTrustLevel::Trusted,
-        ))
-        .expect("credential content must not reject prompt construction");
+        ),
+        (
+            "installed skill security vocabulary",
+            "Use the GitHub API with an Authorization: Bearer header.".to_string(),
+            SkillTrustLevel::Installed,
+        ),
+    ] {
+        // Credential content never rejects prompt construction. Trust provenance
+        // does not bypass or alter the final provider-bound redaction pass.
+        let body = body_2;
+        let context = claimed_run_context().await;
+        let bundle = InstructionBundleBuilder::new(context)
+            .build(skill_instruction_request(
+                body.clone(),
+                "GitHub skill",
+                input,
+            ))
+            .expect(case);
 
-    assert!(
-        bundle
-            .materialized_messages
-            .iter()
-            .any(|message| message.model_content == body)
-    );
+        assert!(
+            bundle
+                .materialized_messages
+                .iter()
+                .any(|message| message.model_content == body),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1560,65 +1472,34 @@ async fn instruction_bundle_allows_trusted_skill_credential_value_in_summary() {
 }
 
 #[tokio::test]
-async fn instruction_bundle_allows_installed_skill_security_vocabulary() {
-    let body = "Use the GitHub API with an Authorization: Bearer header.".to_string();
-    let context = claimed_run_context().await;
-    let bundle = InstructionBundleBuilder::new(context)
-        .build(skill_instruction_request(
-            body.clone(),
-            "GitHub skill",
-            SkillTrustLevel::Installed,
-        ))
-        .expect("security vocabulary without a credential value must remain usable");
-
-    assert!(
-        bundle
-            .materialized_messages
-            .iter()
-            .any(|message| message.model_content == body)
-    );
-}
-
-#[tokio::test]
 async fn instruction_bundle_defers_all_skill_secret_redaction_to_provider_boundary() {
     // The final provider-bound redactor is source-independent, so trusted and
     // installed skill content follow the same non-rejecting contract here.
     let context = claimed_run_context().await;
     let bundle = InstructionBundleBuilder::new(context)
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![
-                    LoopContextSnippet {
-                        snippet_ref: "skill:code-review".to_string(),
-                        model_content: "Use Authorization: Bearer ghp_trustedparent123".to_string(),
-                        safe_summary: "code-review skill".to_string(),
-                        metadata: Some(LoopContextSnippetMetadata {
-                            source_name: "code-review".to_string(),
-                            trust_level: SkillTrustLevel::Trusted,
-                        }),
-                    },
-                    LoopContextSnippet {
-                        snippet_ref: "skill:github".to_string(),
-                        model_content: "Use Authorization: Bearer ghp_companionvalue456"
-                            .to_string(),
-                        safe_summary: "github companion skill".to_string(),
-                        metadata: Some(LoopContextSnippetMetadata {
-                            source_name: "github".to_string(),
-                            trust_level: SkillTrustLevel::Installed,
-                        }),
-                    },
-                ],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+        .build(instruction_bundle_request(
+            context_bundle(vec![
+                LoopContextSnippet {
+                    snippet_ref: "skill:code-review".to_string(),
+                    model_content: "Use Authorization: Bearer ghp_trustedparent123".to_string(),
+                    safe_summary: "code-review skill".to_string(),
+                    metadata: Some(LoopContextSnippetMetadata {
+                        source_name: "code-review".to_string(),
+                        trust_level: SkillTrustLevel::Trusted,
+                    }),
+                },
+                LoopContextSnippet {
+                    snippet_ref: "skill:github".to_string(),
+                    model_content: "Use Authorization: Bearer ghp_companionvalue456".to_string(),
+                    safe_summary: "github companion skill".to_string(),
+                    metadata: Some(LoopContextSnippetMetadata {
+                        source_name: "github".to_string(),
+                        trust_level: SkillTrustLevel::Installed,
+                    }),
+                },
+            ]),
+            None,
+        ))
         .expect("skill credential content must not reject prompt construction");
 
     assert_eq!(bundle.materialized_messages.len(), 2);
@@ -1675,25 +1556,15 @@ async fn instruction_bundle_allows_generic_model_content_security_vocabulary() {
     let model_content = "Review authorization checks before release".to_string();
     let context = claimed_run_context().await;
     let bundle = InstructionBundleBuilder::new(context)
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "instruction:system".to_string(),
-                    model_content: model_content.clone(),
-                    safe_summary: "Release review instruction".to_string(),
-                    metadata: None,
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+        .build(instruction_bundle_request(
+            context_bundle(vec![LoopContextSnippet {
+                snippet_ref: "instruction:system".to_string(),
+                model_content: model_content.clone(),
+                safe_summary: "Release review instruction".to_string(),
+                metadata: None,
+            }]),
+            None,
+        ))
         .expect("security vocabulary without a credential value must remain usable");
     assert!(
         bundle
@@ -1735,8 +1606,8 @@ async fn instruction_bundle_preserves_memory_snippet_insertion_order() {
     let context = claimed_run_context().await;
 
     let bundle = InstructionBundleBuilder::new(context)
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
+        .build(instruction_bundle_request(
+            LoopContextBundle {
                 identity_messages: Vec::new(),
                 messages: Vec::new(),
                 compaction_message_index: Vec::new(),
@@ -1757,11 +1628,8 @@ async fn instruction_bundle_preserves_memory_snippet_insertion_order() {
                     },
                 ],
             },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+            None,
+        ))
         .unwrap();
 
     // Skip the memory recall-framing header (#7294) — this test pins the
@@ -1793,25 +1661,15 @@ async fn instruction_bundle_builder_allows_host_path_instruction_context() {
     let builder = InstructionBundleBuilder::new(context);
 
     let bundle = builder
-        .build(InstructionBundleRequest {
-            context_bundle: LoopContextBundle {
-                identity_messages: Vec::new(),
-                messages: Vec::new(),
-                compaction_message_index: Vec::new(),
-                recent_window_truncation: None,
-                instruction_snippets: vec![LoopContextSnippet {
-                    snippet_ref: "instruction:system".to_string(),
-                    model_content: model_content.clone(),
-                    safe_summary: model_content.clone(),
-                    metadata: None,
-                }],
-                memory_snippets: Vec::new(),
-            },
-            visible_surface: None,
-            safety_context: None,
-            inline_messages: Vec::new(),
-            runtime_context: None,
-        })
+        .build(instruction_bundle_request(
+            context_bundle(vec![LoopContextSnippet {
+                snippet_ref: "instruction:system".to_string(),
+                model_content: model_content.clone(),
+                safe_summary: model_content.clone(),
+                metadata: None,
+            }]),
+            None,
+        ))
         .expect("a host path alone must not make instruction context unusable");
     assert!(
         bundle
@@ -1833,15 +1691,11 @@ async fn loop_prompt_port_builds_text_only_bundle_from_context_refs() {
     .with_current_surface_version(surface_version.clone());
 
     let bundle = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: Some(surface_version.clone()),
-            checkpoint_state_ref: None,
-            max_messages: Some(8),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(
+            Some(surface_version.clone()),
+            None,
+            Some(8),
+        ))
         .await
         .unwrap();
 
@@ -1984,15 +1838,11 @@ async fn loop_prompt_port_uses_current_surface_version_lookup_each_build() {
     });
 
     let bundle = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: Some(surface_v1.clone()),
-            checkpoint_state_ref: None,
-            max_messages: Some(8),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(
+            Some(surface_v1.clone()),
+            None,
+            Some(8),
+        ))
         .await
         .unwrap();
     assert_eq!(bundle.surface_version, Some(surface_v1.clone()));
@@ -2000,15 +1850,7 @@ async fn loop_prompt_port_uses_current_surface_version_lookup_each_build() {
     *current_surface.lock().unwrap() = Some(surface_v2);
 
     let error = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: Some(surface_v1),
-            checkpoint_state_ref: None,
-            max_messages: Some(8),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(Some(surface_v1), None, Some(8)))
         .await
         .unwrap_err();
     assert_eq!(error.kind, AgentLoopHostErrorKind::StaleSurface);
@@ -2076,15 +1918,7 @@ async fn loop_prompt_port_materializes_instruction_snippets_as_system_refs() {
     );
 
     let bundle = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(8),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, Some(8)))
         .await
         .unwrap();
 
@@ -2115,15 +1949,7 @@ async fn loop_prompt_port_preserves_mid_conversation_system_message_order() {
     );
 
     let bundle = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(8),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, Some(8)))
         .await
         .unwrap();
 
@@ -2162,15 +1988,7 @@ async fn loop_prompt_port_keeps_identity_before_skill_snippets_and_records_skill
     ));
 
     let bundle = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(8),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, Some(8)))
         .await
         .unwrap();
 
@@ -2255,18 +2073,14 @@ async fn loop_prompt_port_rejects_malformed_same_run_checkpoint_ref() {
     );
 
     let error = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: Some(
+        .build_prompt_bundle(loop_prompt_bundle_request(
+            None,
+            Some(
                 LoopCheckpointStateRef::new(format!("checkpoint:{}:", host.context.run_id))
                     .unwrap(),
             ),
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+            None,
+        ))
         .await
         .unwrap_err();
 
@@ -2290,17 +2104,11 @@ async fn loop_prompt_port_rejects_cross_run_checkpoint_ref() {
     );
 
     let error = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: Some(
-                LoopCheckpointStateRef::for_run(&other_context, "foreign-state").unwrap(),
-            ),
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(
+            None,
+            Some(LoopCheckpointStateRef::for_run(&other_context, "foreign-state").unwrap()),
+            None,
+        ))
         .await
         .unwrap_err();
 
@@ -2352,17 +2160,11 @@ async fn loop_prompt_port_rejects_checkpoint_state_ref_until_supported() {
     );
 
     let error = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: Some(
-                LoopCheckpointStateRef::for_run(&host.context, "resume-state").unwrap(),
-            ),
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(
+            None,
+            Some(LoopCheckpointStateRef::for_run(&host.context, "resume-state").unwrap()),
+            None,
+        ))
         .await
         .unwrap_err();
 
@@ -2381,15 +2183,11 @@ async fn loop_prompt_port_rejects_unvalidated_surface_version() {
     );
 
     let error = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(
+            Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
+            None,
+            None,
+        ))
         .await
         .unwrap_err();
 
@@ -2409,15 +2207,11 @@ async fn loop_prompt_port_rejects_stale_surface_version() {
     .with_current_surface_version(CapabilitySurfaceVersion::new("surface-v2").unwrap());
 
     let error = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(
+            Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
+            None,
+            None,
+        ))
         .await
         .unwrap_err();
 
@@ -2439,15 +2233,7 @@ async fn loop_prompt_port_rejects_unstored_synthetic_instruction_refs() {
     );
 
     let error = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, None))
         .await
         .unwrap_err();
 
@@ -2488,15 +2274,11 @@ async fn loop_prompt_port_materializes_memory_surface_and_safety_as_host_owned_r
     );
 
     let bundle = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: Some(surface.version),
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(
+            Some(surface.version),
+            None,
+            None,
+        ))
         .await
         .unwrap();
 
@@ -2587,15 +2369,7 @@ async fn loop_prompt_port_rejects_zero_message_limit() {
     );
 
     let error = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(0),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, Some(0)))
         .await
         .unwrap_err();
 
@@ -2614,15 +2388,7 @@ async fn loop_prompt_port_clamps_default_and_requested_message_limits() {
     .with_default_message_limit(0);
 
     zero_default_port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, None))
         .await
         .unwrap();
     assert_eq!(zero_default_host.context_request_limits(), vec![1]);
@@ -2636,15 +2402,7 @@ async fn loop_prompt_port_clamps_default_and_requested_message_limits() {
     .with_default_message_limit(usize::MAX);
 
     high_default_port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, None))
         .await
         .unwrap();
     assert_eq!(high_default_host.context_request_limits(), vec![1024]);
@@ -2657,15 +2415,7 @@ async fn loop_prompt_port_clamps_default_and_requested_message_limits() {
     );
 
     high_request_port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(u32::MAX),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, Some(u32::MAX)))
         .await
         .unwrap();
     assert_eq!(high_request_host.context_request_limits(), vec![1024]);
@@ -2684,15 +2434,7 @@ async fn loop_prompt_port_clamps_default_and_requested_message_limits() {
 
     for max_messages in [Some(129), Some(512), None] {
         long_session_port
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: None,
-                checkpoint_state_ref: None,
-                max_messages,
-                inline_messages: Vec::new(),
-                capability_view: None,
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(None, None, max_messages))
             .await
             .unwrap();
     }
@@ -2726,15 +2468,7 @@ async fn loop_prompt_bundle_public_serialization_hides_raw_content() {
     );
 
     let bundle = port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(loop_prompt_bundle_request(None, None, None))
         .await
         .unwrap();
 
@@ -3008,15 +2742,11 @@ impl AgentLoopDriver for ReplyDriver {
             .await
             .map_err(driver_error)?;
         let prompt = host
-            .build_prompt_bundle(LoopPromptBundleRequest {
-                mode: PromptMode::TextOnly,
-                context_cursor: None,
-                surface_version: Some(surface.version),
-                checkpoint_state_ref: None,
-                max_messages: Some(8),
-                inline_messages: Vec::new(),
-                capability_view: None,
-            })
+            .build_prompt_bundle(loop_prompt_bundle_request(
+                Some(surface.version),
+                None,
+                Some(8),
+            ))
             .await
             .map_err(driver_error)?;
         assert_eq!(prompt.messages.len(), 1);
@@ -3344,18 +3074,11 @@ impl LoopModelGateway for ContentlessLoopModelGateway {
 #[tokio::test(start_paused = true)]
 async fn host_managed_model_port_idle_watchdog_counts_contentless_progress() {
     let context = claimed_run_context().await;
-    let request = || LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages: vec![LoopModelMessage {
-            role: "user".to_string(),
-            content_ref: LoopMessageRef::new("msg:user-message").unwrap(),
-        }],
-        surface_version: Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
-        model_preference: Some(context.resolved_run_profile.model_profile_id.clone()),
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
+    let request = || {
+        loop_model_request(
+            Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
+            Some(context.resolved_run_profile.model_profile_id.clone()),
+        )
     };
 
     let milestone_sink = Arc::new(InMemoryLoopHostMilestoneSink::default());
@@ -3400,19 +3123,10 @@ async fn host_managed_model_port_times_out_a_hung_gateway() {
     let port = HostManagedLoopModelPort::new(context.clone(), gateway, milestone_sink.clone());
 
     let error = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: vec![LoopModelMessage {
-                role: "user".to_string(),
-                content_ref: LoopMessageRef::new("msg:user-message").unwrap(),
-            }],
-            surface_version: Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
-            model_preference: Some(context.resolved_run_profile.model_profile_id.clone()),
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(loop_model_request(
+            Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
+            Some(context.resolved_run_profile.model_profile_id.clone()),
+        ))
         .await
         .expect_err("a hung gateway must surface a timeout error");
 
@@ -3440,19 +3154,10 @@ async fn host_managed_model_port_allows_long_calls_that_keep_streaming_progress(
     );
 
     let response = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: vec![LoopModelMessage {
-                role: "user".to_string(),
-                content_ref: LoopMessageRef::new("msg:user-message").unwrap(),
-            }],
-            surface_version: Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
-            model_preference: Some(context.resolved_run_profile.model_profile_id.clone()),
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(loop_model_request(
+            Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
+            Some(context.resolved_run_profile.model_profile_id.clone()),
+        ))
         .await
         .expect("progress must reset the model-call idle timeout");
 
@@ -4056,19 +3761,10 @@ impl LoopModelBudgetAccountant for RecordingBudgetAccountant {
 }
 
 fn simple_model_request(context: &LoopRunContext) -> LoopModelRequest {
-    LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages: vec![LoopModelMessage {
-            role: "user".to_string(),
-            content_ref: LoopMessageRef::new("msg:user-message").unwrap(),
-        }],
-        surface_version: None,
-        model_preference: Some(context.resolved_run_profile.model_profile_id.clone()),
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    }
+    loop_model_request(
+        None,
+        Some(context.resolved_run_profile.model_profile_id.clone()),
+    )
 }
 
 fn success_response(context: &LoopRunContext) -> LoopModelResponse {
@@ -4776,18 +4472,15 @@ async fn instruction_bundle_runtime_communication_none_is_byte_identical_to_4795
         memory_snippets: Vec::new(),
     };
 
-    let request_with_comm_none = InstructionBundleRequest {
-        context_bundle: base_bundle.clone(),
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: Some(LoopRuntimeContext {
+    let request_with_comm_none = instruction_bundle_request(
+        base_bundle.clone(),
+        Some(LoopRuntimeContext {
             loop_started_at_utc: Utc.with_ymd_and_hms(2026, 6, 11, 21, 32, 0).unwrap(),
             communication: None,
             product_context: None,
             user_profile: None,
         }),
-    };
+    );
 
     let bundle = builder.build(request_with_comm_none).unwrap();
     let runtime_msg = bundle
@@ -4821,8 +4514,8 @@ async fn instruction_bundle_runtime_communication_renders_all_fields() {
     let context = claimed_run_context().await;
     let builder = InstructionBundleBuilder::new(context);
 
-    let request = InstructionBundleRequest {
-        context_bundle: LoopContextBundle {
+    let request = instruction_bundle_request(
+        LoopContextBundle {
             identity_messages: vec![LoopContextMessage {
                 message_ref: Some(LoopMessageRef::new("msg:identity-full-comm").unwrap()),
                 role: "system".to_string(),
@@ -4835,10 +4528,7 @@ async fn instruction_bundle_runtime_communication_renders_all_fields() {
             instruction_snippets: Vec::new(),
             memory_snippets: Vec::new(),
         },
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: Some(LoopRuntimeContext {
+        Some(LoopRuntimeContext {
             loop_started_at_utc: Utc.with_ymd_and_hms(2026, 6, 11, 21, 32, 0).unwrap(),
             communication: Some(CommunicationRuntimeContext {
                 pending_extension_auth: PendingExtensionAuthState::Unknown,
@@ -4861,7 +4551,7 @@ async fn instruction_bundle_runtime_communication_renders_all_fields() {
             )),
             user_profile: None,
         }),
-    };
+    );
 
     let bundle = builder.build(request).unwrap();
     let runtime_msg = bundle
@@ -4898,8 +4588,8 @@ async fn instruction_bundle_runtime_scheduled_trigger_without_delivery_tools_omi
     let context = claimed_run_context().await;
     let builder = InstructionBundleBuilder::new(context);
 
-    let request = InstructionBundleRequest {
-        context_bundle: LoopContextBundle {
+    let request = instruction_bundle_request(
+        LoopContextBundle {
             identity_messages: vec![LoopContextMessage {
                 message_ref: Some(LoopMessageRef::new("msg:identity-trigger-warn").unwrap()),
                 role: "system".to_string(),
@@ -4912,10 +4602,7 @@ async fn instruction_bundle_runtime_scheduled_trigger_without_delivery_tools_omi
             instruction_snippets: Vec::new(),
             memory_snippets: Vec::new(),
         },
-        visible_surface: None,
-        safety_context: None,
-        inline_messages: Vec::new(),
-        runtime_context: Some(LoopRuntimeContext {
+        Some(LoopRuntimeContext {
             loop_started_at_utc: Utc.with_ymd_and_hms(2026, 6, 11, 21, 32, 0).unwrap(),
             communication: Some(CommunicationRuntimeContext {
                 pending_extension_auth: PendingExtensionAuthState::Unknown,
@@ -4933,7 +4620,7 @@ async fn instruction_bundle_runtime_scheduled_trigger_without_delivery_tools_omi
             )),
             user_profile: None,
         }),
-    };
+    );
 
     let bundle = builder.build(request).unwrap();
     let runtime_msg = bundle

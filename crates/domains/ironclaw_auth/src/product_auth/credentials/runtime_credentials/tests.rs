@@ -670,29 +670,38 @@ async fn resolver_prefers_user_nearai_account_over_host_managed_nearai_account()
 }
 
 #[tokio::test]
-async fn resolver_does_not_share_host_managed_nearai_account_with_other_requester() {
-    let accounts = Arc::new(InMemoryAuthProductServices::new());
-    let host_scope = owner_auth_scope("reborn-cli");
-    let user_scope = owner_auth_scope("alice");
-    ConfiguredAccount::new(host_scope.clone(), "nearai")
-        .ownership(CredentialOwnership::ExtensionOwned)
-        .owner_extension("nearai")
-        .create(&accounts)
-        .await;
-    let resolver = resolver_with_host_managed_nearai_scope(accounts, host_scope);
+async fn resolver_does_not_share_host_managed_other() {
+    for (case, input, input_2) in [
+        (
+            "nearai account with other requester",
+            "nearai",
+            "third-party",
+        ),
+        ("scope for other provider", "github", "github"),
+    ] {
+        let accounts = Arc::new(InMemoryAuthProductServices::new());
+        let host_scope = owner_auth_scope("reborn-cli");
+        let user_scope = owner_auth_scope("alice");
+        ConfiguredAccount::new(host_scope.clone(), input)
+            .ownership(CredentialOwnership::ExtensionOwned)
+            .owner_extension(input)
+            .create(&accounts)
+            .await;
+        let resolver = resolver_with_host_managed_nearai_scope(accounts, host_scope);
 
-    let error = resolver
-        .resolve_access_secret(RuntimeCredentialAccountRequest {
-            scope: &user_scope.resource,
-            provider: &VendorId::new("nearai").unwrap(),
-            setup: &RuntimeCredentialAccountSetup::ManualToken,
-            provider_scopes: &[],
-            requester_extension: &ExtensionId::new("third-party").unwrap(),
-        })
-        .await
-        .expect_err("host-managed NEAR AI fallback is scoped to the nearai requester");
+        let error = resolver
+            .resolve_access_secret(RuntimeCredentialAccountRequest {
+                scope: &user_scope.resource,
+                provider: &VendorId::new(input).unwrap(),
+                setup: &RuntimeCredentialAccountSetup::ManualToken,
+                provider_scopes: &[],
+                requester_extension: &ExtensionId::new(input_2).unwrap(),
+            })
+            .await
+            .expect_err(case);
 
-    assert_eq!(error, CredentialStageError::AuthRequired);
+        assert_eq!(error, CredentialStageError::AuthRequired, "{case}");
+    }
 }
 
 /// PROPOSAL §4.5: a linked device is never eligible for the host-managed
@@ -880,32 +889,6 @@ async fn resolver_uses_project_scoped_host_managed_nearai_account_for_same_proje
 
     assert_eq!(resolved.handle, host_access_secret);
     assert_eq!(resolved.scope, host_scope.resource);
-}
-
-#[tokio::test]
-async fn resolver_does_not_share_host_managed_scope_for_other_provider() {
-    let accounts = Arc::new(InMemoryAuthProductServices::new());
-    let host_scope = owner_auth_scope("reborn-cli");
-    let user_scope = owner_auth_scope("alice");
-    ConfiguredAccount::new(host_scope.clone(), "github")
-        .ownership(CredentialOwnership::ExtensionOwned)
-        .owner_extension("github")
-        .create(&accounts)
-        .await;
-    let resolver = resolver_with_host_managed_nearai_scope(accounts, host_scope);
-
-    let error = resolver
-        .resolve_access_secret(RuntimeCredentialAccountRequest {
-            scope: &user_scope.resource,
-            provider: &VendorId::new("github").unwrap(),
-            setup: &RuntimeCredentialAccountSetup::ManualToken,
-            provider_scopes: &[],
-            requester_extension: &ExtensionId::new("github").unwrap(),
-        })
-        .await
-        .expect_err("host-managed fallback must not apply to non-NEAR AI providers");
-
-    assert_eq!(error, CredentialStageError::AuthRequired);
 }
 
 #[tokio::test]

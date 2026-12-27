@@ -3,37 +3,18 @@ import { test } from "vitest";
 
 import { runVmModuleForTest } from "../test-support/vm-module-harness";
 import type { DynamicTestValue } from "../test-support/dynamic-test-types";
+import {
+  collectScalars,
+  collectTemplateText,
+  valuesAfter,
+  visit,
+} from "../lib/vm-component-harness";
 
 function cn(...classes) {
   return classes.flat().filter(Boolean).join(" ");
 }
 
 function Icon() {}
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function collectScalars(root) {
-  const scalars = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (const value of node.values) {
-      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-        scalars.push(value);
-      }
-    }
-  });
-  return scalars;
-}
 
 function collectObjects(root) {
   const objects = [];
@@ -58,25 +39,6 @@ function collectObjects(root) {
     }
   });
   return objects;
-}
-
-function collectTemplateText(root) {
-  const text = [];
-  visit(root, (node) => {
-    if (Array.isArray(node.strings)) text.push(...node.strings);
-  });
-  return text.join("");
-}
-
-function valuesAfter(root, fragment) {
-  const values = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.strings) || !Array.isArray(node.values)) return;
-    node.strings.forEach((part, index) => {
-      if (part.includes(fragment)) values.push(node.values[index]);
-    });
-  });
-  return values;
 }
 
 function firstValueAfter(root, fragment) {

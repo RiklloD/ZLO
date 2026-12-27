@@ -29,14 +29,13 @@ use crate::{
     SecretSubmitResult, Timestamp, TurnGateAuthFlowQuery, binding_scope_owns_account,
     cleanup::SecretCleanupAction::Deactivate,
     domain::{
-        PreparedCallbackFlow, account_is_authorized_for_requester, prepare_callback_flow,
-        recovery_projection_for_single_account, recovery_projection_for_unconfigured_accounts,
-        update_account_from_exchange, update_account_from_request,
-        validate_bound_account_update_target, validate_bound_update_authority,
-        validate_callback_claim, validate_credential_status_transition,
-        validate_flow_update_binding, validate_manual_token_flow,
-        validate_manual_token_update_binding, validate_new_credential_account,
-        validate_refresh_target, validate_selection_flow,
+        PreparedCallbackFlow, prepare_callback_flow, recovery_projection_for_single_account,
+        recovery_projection_for_unconfigured_accounts, update_account_from_exchange,
+        update_account_from_request, validate_bound_account_update_target,
+        validate_bound_update_authority, validate_callback_claim,
+        validate_credential_status_transition, validate_flow_update_binding,
+        validate_manual_token_flow, validate_manual_token_update_binding,
+        validate_new_credential_account, validate_refresh_target, validate_selection_flow,
     },
     flow::credential_status_for_completed_flow,
     flow_matches_turn_gate_query,
@@ -764,7 +763,7 @@ impl CredentialAccountService for InMemoryAuthProductServices {
         if !scope_matches(&request.scope, &account.scope) {
             return Err(AuthProductError::CrossScopeDenied);
         }
-        if !account_is_authorized_for_requester(account, request.requester_extension.as_ref()) {
+        if !account.is_authorized_for_requester(request.requester_extension.as_ref()) {
             return Err(AuthProductError::CrossScopeDenied);
         }
         Ok(Some(account.clone()))
@@ -783,10 +782,7 @@ impl CredentialAccountService for InMemoryAuthProductServices {
                 scope_matches(&request.scope, &account.scope)
                     && account.provider == request.provider
                     && request.cursor.is_none_or(|cursor| account.id > cursor)
-                    && account_is_authorized_for_requester(
-                        account,
-                        request.requester_extension.as_ref(),
-                    )
+                    && account.is_authorized_for_requester(request.requester_extension.as_ref())
             })
             .map(CredentialAccount::projection)
             .collect::<Vec<_>>();
@@ -845,7 +841,7 @@ impl CredentialAccountService for InMemoryAuthProductServices {
             .iter()
             .copied()
             .filter(|account| {
-                account_is_authorized_for_requester(account, request.requester_extension.as_ref())
+                account.is_authorized_for_requester(request.requester_extension.as_ref())
             })
             .collect::<Vec<_>>();
         match selectable.as_slice() {
@@ -882,7 +878,7 @@ impl CredentialAccountService for InMemoryAuthProductServices {
             .iter()
             .copied()
             .filter(|account| {
-                account_is_authorized_for_requester(account, request.requester_extension.as_ref())
+                account.is_authorized_for_requester(request.requester_extension.as_ref())
             })
             .collect::<Vec<_>>();
         if authorized.is_empty() {
@@ -948,7 +944,7 @@ impl CredentialAccountService for InMemoryAuthProductServices {
         if account.status != CredentialAccountStatus::Configured {
             return Err(AuthProductError::CredentialMissing);
         }
-        if !account_is_authorized_for_requester(account, request.requester_extension.as_ref()) {
+        if !account.is_authorized_for_requester(request.requester_extension.as_ref()) {
             return Err(AuthProductError::CrossScopeDenied);
         }
         Ok(account.projection())

@@ -7,6 +7,8 @@
 
 use std::fmt::{self, Write as _};
 
+use crate::sweep::RunMetrics;
+
 pub(crate) trait ReportText {
     /// Appends `args`.
     fn push_fmt(&mut self, args: fmt::Arguments<'_>);
@@ -25,6 +27,64 @@ impl ReportText for String {
             reason = "fmt::Write for String cannot fail"
         )]
         let _ = self.write_fmt(args);
+    }
+}
+
+pub(crate) fn format_latency_us(us: u128) -> String {
+    if us >= 1_000_000 {
+        format!("{:.2}s", us as f64 / 1_000_000.0)
+    } else if us >= 1_000 {
+        format!("{:.1}ms", us as f64 / 1_000.0)
+    } else {
+        format!("{us}us")
+    }
+}
+
+pub(crate) fn format_duration_ms(ms: u128) -> String {
+    if ms >= 1_000 {
+        format!("{:.2}s", ms as f64 / 1_000.0)
+    } else {
+        format!("{ms}ms")
+    }
+}
+
+pub(crate) fn format_kb(kb: u64) -> String {
+    if kb >= 1024 * 1024 {
+        format!("{:.2}GB", kb as f64 / 1024.0 / 1024.0)
+    } else if kb >= 1024 {
+        format!("{:.1}MB", kb as f64 / 1024.0)
+    } else {
+        format!("{kb}KB")
+    }
+}
+
+pub(crate) fn format_optional_ms(value: Option<u128>) -> String {
+    value
+        .map(format_duration_ms)
+        .unwrap_or_else(|| "-".to_string())
+}
+
+pub(crate) fn format_optional_kb(value: Option<u64>) -> String {
+    value.map(format_kb).unwrap_or_else(|| "-".to_string())
+}
+
+pub(crate) fn truncate(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    let mut truncated = value
+        .chars()
+        .take(max_chars.saturating_sub(3))
+        .collect::<String>();
+    truncated.push_str("...");
+    truncated
+}
+
+pub(crate) fn failure_rate(metrics: RunMetrics) -> f64 {
+    if metrics.attempted == 0 {
+        0.0
+    } else {
+        metrics.failed as f64 / metrics.attempted as f64
     }
 }
 

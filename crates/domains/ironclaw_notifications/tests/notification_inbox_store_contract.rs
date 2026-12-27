@@ -6,9 +6,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use ironclaw_filesystem::{
-    BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat, FilesystemError, Filter,
-    InMemoryBackend, IndexSpec, LibSqlRootFilesystem, Page, RecordVersion, RootFilesystem,
-    ScopedFilesystem, VersionedEntry,
+    CasExpectation, Entry, FilesystemError, InMemoryBackend, LibSqlRootFilesystem, RecordVersion,
+    RootFilesystem, ScopedFilesystem,
 };
 use ironclaw_host_api::{
     ids::{TenantId, ThreadId, UserId, VendorId},
@@ -71,6 +70,19 @@ fn request(id: &str, timestamp: i64) -> PublishNotificationRequest {
     }
 }
 
+fn list_notifications_request(
+    limit: usize,
+    cursor: Option<String>,
+    include_archived: bool,
+) -> ListNotificationsRequest {
+    ListNotificationsRequest {
+        limit,
+        cursor,
+        include_archived,
+        recipient: recipient(),
+    }
+}
+
 #[tokio::test]
 async fn notification_inbox_is_durable_paginated_and_idempotent() {
     let backend = Arc::new(InMemoryBackend::new());
@@ -100,12 +112,7 @@ async fn notification_inbox_is_durable_paginated_and_idempotent() {
         Err(NotificationInboxError::InvalidRequest { .. })
     ));
     let unchanged = first
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: true,
-        })
+        .list(list_notifications_request(10, None, true))
         .await
         .expect("read after conflicting publish");
     assert_eq!(unchanged.notifications.len(), 1);
@@ -142,12 +149,7 @@ async fn notification_inbox_is_durable_paginated_and_idempotent() {
 
     let reopened = NotificationInboxStore::new(scoped(backend), NOTIFICATION_INBOX_MAX_RECORDS);
     let page = reopened
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 1,
-            cursor: None,
-            include_archived: false,
-        })
+        .list(list_notifications_request(1, None, false))
         .await
         .expect("list first page");
     assert_eq!(page.notifications.len(), 1);
@@ -163,12 +165,7 @@ async fn notification_inbox_is_durable_paginated_and_idempotent() {
         .await
         .expect("archive page anchor");
     let second_page = reopened
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 1,
-            cursor: Some(cursor),
-            include_archived: false,
-        })
+        .list(list_notifications_request(1, Some(cursor), false))
         .await
         .expect("resume after archived anchor");
     assert_eq!(second_page.notifications[0].id.as_str(), "notification-1");
@@ -200,12 +197,7 @@ async fn auth_notification_retry_enriches_legacy_provider_metadata_without_cross
         .expect("mixed-version replay preserves enrichment");
 
     let page = store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: true,
-        })
+        .list(list_notifications_request(10, None, true))
         .await
         .expect("list enriched notification");
     assert_eq!(
@@ -259,12 +251,7 @@ async fn terminal_retry_repairs_legacy_open_state_without_reopening_lifecycle() 
 
     let reopened = NotificationInboxStore::new(scoped(Arc::clone(&backend)), 1);
     let before = reopened
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: true,
-        })
+        .list(list_notifications_request(10, None, true))
         .await
         .expect("read legacy record before reconciliation")
         .notifications
@@ -348,12 +335,7 @@ async fn notification_lifecycle_is_scoped_archivable_and_idempotent() {
         NotificationMutationOutcome::AlreadySettled,
     );
     let reopened_page = store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: true,
-        })
+        .list(list_notifications_request(10, None, true))
         .await
         .expect("list reopened notification");
     let reopened_lifecycle = reopened_page
@@ -381,12 +363,7 @@ async fn notification_lifecycle_is_scoped_archivable_and_idempotent() {
         .await
         .expect("resolve unread notification");
     let resolved_page = store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: false,
-        })
+        .list(list_notifications_request(10, None, false))
         .await
         .expect("list resolved notification");
     let resolved_unread = resolved_page
@@ -424,12 +401,7 @@ async fn notification_lifecycle_is_scoped_archivable_and_idempotent() {
         .expect("mark visible notifications read");
 
     let visible = store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: false,
-        })
+        .list(list_notifications_request(10, None, false))
         .await
         .expect("list visible");
     assert_eq!(visible.notifications.len(), 2);
@@ -443,12 +415,7 @@ async fn notification_lifecycle_is_scoped_archivable_and_idempotent() {
     assert!(lifecycle.resolved_at.is_some());
 
     let all = store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: true,
-        })
+        .list(list_notifications_request(10, None, true))
         .await
         .expect("list archived");
     let archived = all
@@ -549,12 +516,7 @@ async fn explicit_reopen_reactivates_lifecycle_without_weakening_publish_idempot
     );
 
     let page = store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: true,
-        })
+        .list(list_notifications_request(10, None, true))
         .await
         .expect("list reopened notification");
     assert_eq!(page.notifications.len(), 1);
@@ -577,12 +539,7 @@ async fn explicit_reopen_reactivates_lifecycle_without_weakening_publish_idempot
 async fn unwired_notification_store_fails_closed_for_reads_and_writes() {
     let store = NoopNotificationInboxStore;
     let list_error = store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: false,
-        })
+        .list(list_notifications_request(10, None, false))
         .await
         .expect_err("an unwired inbox must not look empty");
     assert!(matches!(list_error, NotificationInboxError::Backend { .. }));
@@ -627,12 +584,11 @@ async fn a_lowered_bound_drains_the_snapshot_instead_of_locking_the_recipient_ou
     // Reading never rejects an over-bound snapshot: a lowered bound must not turn
     // a configuration change into a locked-out inbox.
     let before = tightened
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: NOTIFICATION_PAGE_LIMIT_MAX,
-            cursor: None,
-            include_archived: true,
-        })
+        .list(list_notifications_request(
+            NOTIFICATION_PAGE_LIMIT_MAX,
+            None,
+            true,
+        ))
         .await
         .expect("an over-bound snapshot stays readable");
     assert_eq!(before.notifications.len(), TEST_CAPACITY * 3);
@@ -647,12 +603,11 @@ async fn a_lowered_bound_drains_the_snapshot_instead_of_locking_the_recipient_ou
         .expect("the new gate is admitted");
 
     let after = tightened
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: NOTIFICATION_PAGE_LIMIT_MAX,
-            cursor: None,
-            include_archived: true,
-        })
+        .list(list_notifications_request(
+            NOTIFICATION_PAGE_LIMIT_MAX,
+            None,
+            true,
+        ))
         .await
         .expect("list after draining");
     assert_eq!(
@@ -683,12 +638,7 @@ async fn notification_inbox_enforces_limits_and_bounds_cas_retries() {
     for limit in [0, NOTIFICATION_PAGE_LIMIT_MAX + 1] {
         assert!(matches!(
             store
-                .list(ListNotificationsRequest {
-                    recipient: recipient(),
-                    limit,
-                    cursor: None,
-                    include_archived: false,
-                })
+                .list(list_notifications_request(limit, None, false))
                 .await,
             Err(NotificationInboxError::InvalidRequest { .. })
         ));
@@ -735,12 +685,7 @@ async fn notification_inbox_enforces_limits_and_bounds_cas_retries() {
         Err(NotificationInboxError::Backend { .. })
     ));
     let surviving = racing_store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: false,
-        })
+        .list(list_notifications_request(10, None, false))
         .await
         .expect("surviving page");
     assert_eq!(surviving.notifications.len(), 1);
@@ -841,12 +786,7 @@ async fn a_full_inbox_evicts_closed_records_so_a_new_gate_still_arrives() {
         .expect("a closed record is evicted so the newest gate still arrives");
 
     let page = store
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 1,
-            cursor: None,
-            include_archived: false,
-        })
+        .list(list_notifications_request(1, None, false))
         .await
         .expect("list");
     assert_eq!(
@@ -863,12 +803,11 @@ async fn a_full_inbox_evicts_closed_records_so_a_new_gate_still_arrives() {
     let mut cursor = None;
     loop {
         let page = store
-            .list(ListNotificationsRequest {
-                recipient: recipient(),
-                limit: NOTIFICATION_PAGE_LIMIT_MAX,
+            .list(list_notifications_request(
+                NOTIFICATION_PAGE_LIMIT_MAX,
                 cursor,
-                include_archived: true,
-            })
+                true,
+            ))
             .await
             .expect("list including archived");
         ids.extend(
@@ -1022,12 +961,7 @@ async fn notification_inbox_persists_across_libsql_reopen() {
     root.run_migrations().await.expect("rerun migrations");
     let reopened = NotificationInboxStore::new(scoped(root), NOTIFICATION_INBOX_MAX_RECORDS);
     let page = reopened
-        .list(ListNotificationsRequest {
-            recipient: recipient(),
-            limit: 10,
-            cursor: None,
-            include_archived: false,
-        })
+        .list(list_notifications_request(10, None, false))
         .await
         .expect("read reopened notification");
     assert_eq!(page.unread_count, 1);
@@ -1070,9 +1004,9 @@ impl VersionRacingBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for VersionRacingBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
+impl ironclaw_filesystem::RootFilesystemDouble for VersionRacingBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
     async fn put(
@@ -1099,38 +1033,5 @@ impl RootFilesystem for VersionRacingBackend {
             }
         }
         self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
     }
 }

@@ -10,41 +10,19 @@ use ironclaw_host_api::ids::{ActivityId, CapabilityId, TenantId, ThreadId, UserI
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
-    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceQueryRequest,
 };
 use serde_json::{Value, json};
 
 use super::schedules::RoutineSchedulePlanner;
 use super::surface::{OrchestratedProductSurface, scope_of};
+use ironclaw_product_contracts::surface::ProductSurface;
 
 struct Inner;
 
 #[async_trait]
-impl ProductSurface for Inner {
-    async fn invoke(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceInvokeRequest,
-    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn query(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-}
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {}
 
 fn caller(user: &str) -> ProductSurfaceCaller {
     ProductSurfaceCaller::new(

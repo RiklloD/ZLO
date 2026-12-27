@@ -1,7 +1,6 @@
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;
 
-use chrono::Utc;
 use ironclaw_authorization::*;
 use ironclaw_filesystem::{
     DiskFilesystem, FaultInjecting, FilesystemOperation, InMemoryBackend, RootFilesystem,
@@ -9,24 +8,19 @@ use ironclaw_filesystem::{
 };
 use ironclaw_host_api::{
     Timestamp,
-    action::NetworkPolicy,
     approval::InvocationFingerprint,
-    capability::{
-        CapabilityDescriptor, CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints,
-        PermissionMode,
-    },
+    capability::{CapabilityDescriptor, CapabilitySet, EffectKind, PermissionMode},
     decision::{Decision, DenyReason},
-    ids::{
-        AgentId, CapabilityGrantId, CapabilityId, CorrelationId, ExtensionId, InvocationId,
-        ProjectId, TenantId, UserId,
-    },
+    ids::{AgentId, CapabilityId, ExtensionId, ProjectId, TenantId},
     mount::{MountGrant, MountPermissions, MountView},
     path::{HostPath, MountAlias, VirtualPath},
-    resource::{ResourceCeiling, ResourceEstimate, ResourceScope},
+    resource::{ResourceEstimate, ResourceScope},
     runtime::{RuntimeKind, TrustClass},
     scope::{ExecutionContext, Principal},
 };
-use ironclaw_trust::{AuthorityCeiling, EffectiveTrustClass, TrustDecision, TrustProvenance};
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{execution_context, grant_for, trust_decision};
 
 /// The production `CapabilityLeaseStore` over a fresh in-memory backend
 /// — the drop-in for the deleted `InMemoryCapabilityLeaseStore`
@@ -42,20 +36,27 @@ fn in_memory_lease_store() -> CapabilityLeaseStore<InMemoryBackend> {
     ))
 }
 
+/// A lease that lets the context's extension dispatch `descriptor`.
+fn dispatch_lease(
+    context: &ExecutionContext,
+    descriptor: &CapabilityDescriptor,
+) -> CapabilityLease {
+    let grantee = Principal::Extension(context.extension_id.clone());
+    let grant = grant_for(
+        descriptor.id.clone(),
+        grantee,
+        vec![EffectKind::DispatchCapability],
+    );
+    CapabilityLease::new(context.resource_scope.clone(), grant)
+}
+
 #[tokio::test]
 async fn lease_authorizer_allows_matching_active_lease_without_context_grant() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
 
-    let lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let lease = dispatch_lease(&context, &descriptor);
     leases.issue(lease.clone()).await.unwrap();
 
     let authorizer = LeaseBackedAuthorizer::new(&leases);
@@ -118,14 +119,7 @@ async fn fingerprinted_approval_lease_does_not_authorize_plain_dispatch() {
         &serde_json::json!({"message": "approved"}),
     )
     .unwrap();
-    let mut lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let mut lease = dispatch_lease(&context, &descriptor);
     lease.invocation_fingerprint = Some(fingerprint);
     leases.issue(lease).await.unwrap();
 
@@ -154,14 +148,7 @@ async fn claim_marks_fingerprinted_lease_claimed_and_hides_it_from_authorizer() 
         &serde_json::json!({"message": "approved"}),
     )
     .unwrap();
-    let mut lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let mut lease = dispatch_lease(&context, &descriptor);
     lease.invocation_fingerprint = Some(fingerprint.clone());
     let lease_id = lease.grant.id;
     leases.issue(lease).await.unwrap();
@@ -203,14 +190,7 @@ async fn claim_rejects_fingerprint_mismatch_without_mutating_lease() {
         &serde_json::json!({"message": "tampered"}),
     )
     .unwrap();
-    let mut lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let mut lease = dispatch_lease(&context, &descriptor);
     lease.invocation_fingerprint = Some(fingerprint);
     let lease_id = lease.grant.id;
     leases.issue(lease).await.unwrap();
@@ -283,14 +263,7 @@ async fn lease_store_hides_leases_across_agent_scope() {
     let mut other_scope = context.resource_scope.clone();
     other_scope.agent_id = Some(AgentId::new("agent-b").unwrap());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let lease = dispatch_lease(&context, &descriptor);
     let lease_id = lease.grant.id;
     leases.issue(lease).await.unwrap();
 
@@ -309,14 +282,7 @@ async fn lease_store_hides_leases_across_project_scope() {
     let mut other_scope = context.resource_scope.clone();
     other_scope.project_id = Some(ProjectId::new("project2").unwrap());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let lease = dispatch_lease(&context, &descriptor);
     let lease_id = lease.grant.id;
     leases.issue(lease).await.unwrap();
 
@@ -336,14 +302,7 @@ async fn lease_authorizer_denies_other_agent_context() {
     context.resource_scope.agent_id = context.agent_id.clone();
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
     leases
-        .issue(CapabilityLease::new(
-            context.resource_scope.clone(),
-            grant_for(
-                descriptor.id.clone(),
-                Principal::Extension(context.extension_id.clone()),
-                vec![EffectKind::DispatchCapability],
-            ),
-        ))
+        .issue(dispatch_lease(&context, &descriptor))
         .await
         .unwrap();
 
@@ -393,14 +352,7 @@ async fn revocation_is_scoped_to_tenant_and_user() {
         invocation_id: context.invocation_id,
     };
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let lease = dispatch_lease(&context, &descriptor);
     let lease_id = lease.grant.id;
     store_tenant1.issue(lease.clone()).await.unwrap();
 
@@ -430,14 +382,7 @@ async fn lease_authorizer_denies_invalid_context_before_grant_match() {
     context.tenant_id = TenantId::new("tenant2").unwrap();
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
     leases
-        .issue(CapabilityLease::new(
-            context.resource_scope.clone(),
-            grant_for(
-                descriptor.id.clone(),
-                Principal::Extension(context.extension_id.clone()),
-                vec![EffectKind::DispatchCapability],
-            ),
-        ))
+        .issue(dispatch_lease(&context, &descriptor))
         .await
         .unwrap();
 
@@ -466,14 +411,7 @@ async fn one_off_lease_does_not_authorize_different_invocation_in_same_tenant() 
     next_invocation_context.resource_scope.user_id = context.user_id.clone();
     next_invocation_context.resource_scope.project_id = context.project_id.clone();
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let lease = dispatch_lease(&context, &descriptor);
     leases.issue(lease).await.unwrap();
 
     let authorizer = LeaseBackedAuthorizer::new(&leases);
@@ -573,14 +511,7 @@ async fn fingerprinted_lease_cannot_be_consumed_before_claim() {
         &serde_json::json!({"message": "approved"}),
     )
     .unwrap();
-    let mut lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let mut lease = dispatch_lease(&context, &descriptor);
     lease.invocation_fingerprint = Some(fingerprint);
     let lease_id = lease.grant.id;
     leases.issue(lease).await.unwrap();
@@ -616,14 +547,7 @@ async fn fingerprinted_lease_without_invocation_limit_is_consumed_after_one_use(
         &serde_json::json!({"message": "approved"}),
     )
     .unwrap();
-    let mut lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let mut lease = dispatch_lease(&context, &descriptor);
     lease.invocation_fingerprint = Some(fingerprint.clone());
     let lease_id = lease.grant.id;
     leases.issue(lease).await.unwrap();
@@ -876,14 +800,7 @@ async fn filesystem_fingerprinted_lease_cannot_be_consumed_before_claim() {
         &serde_json::json!({"message": "approved"}),
     )
     .unwrap();
-    let mut lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let mut lease = dispatch_lease(&context, &descriptor);
     lease.invocation_fingerprint = Some(fingerprint);
     let lease_id = lease.grant.id;
     let store = CapabilityLeaseStore::new(Arc::clone(&fs));
@@ -920,14 +837,7 @@ async fn filesystem_fingerprinted_lease_without_invocation_limit_is_consumed_aft
         &serde_json::json!({"message": "approved"}),
     )
     .unwrap();
-    let mut lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let mut lease = dispatch_lease(&context, &descriptor);
     lease.invocation_fingerprint = Some(fingerprint.clone());
     let lease_id = lease.grant.id;
     let store = CapabilityLeaseStore::new(Arc::clone(&fs));
@@ -962,14 +872,7 @@ async fn filesystem_lease_store_is_tenant_user_invocation_scoped() {
     other_invocation_scope.user_id = context.resource_scope.user_id.clone();
     other_invocation_scope.project_id = context.resource_scope.project_id.clone();
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let lease = dispatch_lease(&context, &descriptor);
     let lease_id = lease.grant.id;
     let store = CapabilityLeaseStore::new(Arc::clone(&fs));
     store.issue(lease.clone()).await.unwrap();
@@ -1084,14 +987,7 @@ async fn filesystem_capability_lease_store_writes_tenant_id_indexed_projection()
     let store = CapabilityLeaseStore::new(Arc::clone(&scoped));
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let lease = dispatch_lease(&context, &descriptor);
     store.issue(lease).await.unwrap();
 
     // Resolve the alias-relative owner prefix through the same MountView
@@ -1148,14 +1044,7 @@ async fn revoked_lease_no_longer_authorizes_dispatch() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let lease = CapabilityLease::new(
-        context.resource_scope.clone(),
-        grant_for(
-            descriptor.id.clone(),
-            Principal::Extension(context.extension_id.clone()),
-            vec![EffectKind::DispatchCapability],
-        ),
-    );
+    let lease = dispatch_lease(&context, &descriptor);
     let lease_id = lease.grant.id;
     leases.issue(lease).await.unwrap();
     leases
@@ -1176,21 +1065,6 @@ async fn revoked_lease_no_longer_authorizes_dispatch() {
     ));
 }
 
-fn trust_decision(
-    allowed_effects: Vec<EffectKind>,
-    max_resource_ceiling: Option<ResourceCeiling>,
-) -> TrustDecision {
-    TrustDecision {
-        effective_trust: EffectiveTrustClass::sandbox(),
-        authority_ceiling: AuthorityCeiling {
-            allowed_effects,
-            max_resource_ceiling,
-        },
-        provenance: TrustProvenance::Default,
-        evaluated_at: Utc::now(),
-    }
-}
-
 fn descriptor(id: CapabilityId) -> CapabilityDescriptor {
     CapabilityDescriptor {
         provider: ExtensionId::new(id.as_str().split('.').next().unwrap()).unwrap(),
@@ -1207,28 +1081,6 @@ fn descriptor(id: CapabilityId) -> CapabilityDescriptor {
         resource_profile: None,
         origin_gate_matrix: None,
         standard_op: None,
-    }
-}
-
-fn grant_for(
-    capability: CapabilityId,
-    grantee: Principal,
-    allowed_effects: Vec<EffectKind>,
-) -> CapabilityGrant {
-    CapabilityGrant {
-        id: CapabilityGrantId::new(),
-        capability,
-        grantee,
-        issued_by: Principal::HostRuntime,
-        constraints: GrantConstraints {
-            allowed_effects,
-            mounts: MountView::default(),
-            network: NetworkPolicy::default(),
-            secrets: Vec::new(),
-            resource_ceiling: None,
-            expires_at: None,
-            max_invocations: None,
-        },
     }
 }
 
@@ -1275,40 +1127,6 @@ where
     )])
     .expect("mount view");
     Arc::new(ScopedFilesystem::with_fixed_view(backend, mounts))
-}
-
-fn execution_context(grants: CapabilitySet) -> ExecutionContext {
-    let invocation_id = InvocationId::new();
-    let resource_scope = ResourceScope {
-        tenant_id: TenantId::new("tenant1").unwrap(),
-        user_id: UserId::new("user1").unwrap(),
-        agent_id: None,
-        project_id: Some(ProjectId::new("project1").unwrap()),
-        mission_id: None,
-        thread_id: None,
-        invocation_id,
-    };
-    ExecutionContext {
-        run_id: None,
-        origin: None,
-        invocation_id,
-        correlation_id: CorrelationId::new(),
-        process_id: None,
-        parent_process_id: None,
-        tenant_id: resource_scope.tenant_id.clone(),
-        user_id: resource_scope.user_id.clone(),
-        authenticated_actor_user_id: None,
-        agent_id: resource_scope.agent_id.clone(),
-        project_id: resource_scope.project_id.clone(),
-        mission_id: resource_scope.mission_id.clone(),
-        thread_id: resource_scope.thread_id.clone(),
-        extension_id: ExtensionId::new("caller").unwrap(),
-        runtime: RuntimeKind::Wasm,
-        trust: TrustClass::Sandbox,
-        grants,
-        mounts: MountView::default(),
-        resource_scope,
-    }
 }
 
 #[tokio::test]

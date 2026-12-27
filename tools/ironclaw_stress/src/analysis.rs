@@ -9,7 +9,7 @@ use std::{
 use ironclaw_stress::db_probe::DbProbeSummary;
 use serde_json::Value;
 
-use crate::report_text::ReportText;
+use crate::report_text::{ReportText, format_duration_ms, format_latency_us};
 use crate::{
     Args, RunSummary,
     capture::CapturedRun,
@@ -194,8 +194,8 @@ fn analyze_stage_latency(stages: &UserTurnStageLatencySummary, findings: &mut Ve
         evidence: format!(
             "{} p95={} p99={} count={}",
             name,
-            format_duration_us(stage.latency.p95_us),
-            format_duration_us(stage.latency.p99_us),
+            format_latency_us(stage.latency.p95_us),
+            format_latency_us(stage.latency.p99_us),
             stage.count
         ),
         next_probe: stage_probe(name),
@@ -223,8 +223,8 @@ fn analyze_operation_attribution(
         evidence: format!(
             "{} p95={} p99={} count={}",
             name,
-            format_duration_us(group.latency.p95_us),
-            format_duration_us(group.latency.p99_us),
+            format_latency_us(group.latency.p95_us),
+            format_latency_us(group.latency.p99_us),
             group.count
         ),
         next_probe: operation_attribution_probe(name),
@@ -493,7 +493,7 @@ fn analyze_trace(args: &Args, findings: &mut Vec<Finding>) {
                 worst_latency.path,
                 worst_latency.sequence.unwrap_or(0),
                 worst_latency.phase.as_deref().unwrap_or("unknown"),
-                format_duration_us(p95),
+                format_latency_us(p95),
                 worst_latency.recent_ops_sec.unwrap_or(0.0)
             ),
             next_probe: "Use the trace sequence and elapsed_ms to correlate latency spikes with DB growth, RSS growth, and stderr spans.".to_string(),
@@ -644,24 +644,6 @@ fn max_i128(left: Option<i128>, right: Option<i128>) -> Option<i128> {
         (Some(left), None) => Some(left),
         (None, Some(right)) => Some(right),
         (None, None) => None,
-    }
-}
-
-fn format_duration_us(value: u128) -> String {
-    if value >= 1_000_000 {
-        format!("{:.2}s", value as f64 / 1_000_000.0)
-    } else if value >= 1_000 {
-        format!("{:.1}ms", value as f64 / 1_000.0)
-    } else {
-        format!("{value}us")
-    }
-}
-
-fn format_duration_ms(value: u128) -> String {
-    if value >= 1_000 {
-        format!("{:.2}s", value as f64 / 1_000.0)
-    } else {
-        format!("{value}ms")
     }
 }
 

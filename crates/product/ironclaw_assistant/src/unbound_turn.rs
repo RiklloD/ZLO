@@ -372,7 +372,7 @@ mod tests {
 
     use async_trait::async_trait;
     use ironclaw_host_api::ids::{AgentId, TenantId, ThreadId, UserId};
-    use ironclaw_host_api::turn::{TurnId, TurnRunId, TurnScope};
+    use ironclaw_host_api::turn::{TurnId, TurnRunId};
     use ironclaw_host_api::{output::OutputContract, prepared_context::PreparedTurnDeclarations};
     use ironclaw_threads::{
         AppendAssistantDraftRequest, InMemorySessionThreadService, MessageContent,
@@ -604,14 +604,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl TurnCoordinator for StubTurnCoordinator {
-        async fn prepare_turn(
-            &self,
-            _scope: TurnScope,
-        ) -> Result<TurnRunId, ironclaw_turns::TurnError> {
-            unimplemented!("not exercised by native readback tests")
-        }
-
+    impl ironclaw_turns::TurnCoordinatorDouble for StubTurnCoordinator {
         async fn submit_turn(
             &self,
             request: SubmitTurnRequest,
@@ -627,34 +620,6 @@ mod tests {
                 event_cursor: ironclaw_turns::EventCursor(0),
                 accepted_message_ref,
             })
-        }
-
-        async fn resume_turn(
-            &self,
-            _request: ironclaw_turns::ResumeTurnRequest,
-        ) -> Result<ironclaw_turns::ResumeTurnResponse, ironclaw_turns::TurnError> {
-            unimplemented!("not exercised by native readback tests")
-        }
-
-        async fn retry_turn(
-            &self,
-            _request: ironclaw_turns::RetryTurnRequest,
-        ) -> Result<ironclaw_turns::RetryTurnResponse, ironclaw_turns::TurnError> {
-            unimplemented!("not exercised by native readback tests")
-        }
-
-        async fn cancel_run(
-            &self,
-            _request: ironclaw_turns::CancelRunRequest,
-        ) -> Result<ironclaw_turns::CancelRunResponse, ironclaw_turns::TurnError> {
-            unimplemented!("not exercised by native readback tests")
-        }
-
-        async fn get_run_state(
-            &self,
-            _request: GetRunStateRequest,
-        ) -> Result<ironclaw_turns::TurnRunState, ironclaw_turns::TurnError> {
-            unimplemented!("not exercised by native readback tests")
         }
     }
 

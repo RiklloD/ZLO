@@ -819,6 +819,16 @@ mod tests {
         Arc::new(TestConnections::with_connections(entries))
     }
 
+    fn lifecycle_installed_extension_summary(
+        summary: LifecycleExtensionSummary,
+    ) -> LifecycleInstalledExtensionSummary {
+        LifecycleInstalledExtensionSummary {
+            summary,
+            phase: InstallationState::Active,
+            install_scope: None,
+        }
+    }
+
     #[tokio::test]
     async fn static_channel_connection_service_fails_disconnect_closed() {
         let error = StaticChannelConnectionService
@@ -833,11 +843,7 @@ mod tests {
     #[tokio::test]
     async fn list_marks_active_credentialed_extension_unauthenticated_without_caller_account() {
         let service = ListingService {
-            extension: LifecycleInstalledExtensionSummary {
-                summary: summary_with_onboarding(),
-                phase: InstallationState::Active,
-                install_scope: None,
-            },
+            extension: lifecycle_installed_extension_summary(summary_with_onboarding()),
         };
         let credentials = Arc::new(RecordingCredentials::default());
         let caller = caller();
@@ -887,11 +893,7 @@ mod tests {
             CredentialAccountStatus::PendingSetup,
         ] {
             let service = ListingService {
-                extension: LifecycleInstalledExtensionSummary {
-                    summary: summary_with_onboarding(),
-                    phase: InstallationState::Active,
-                    install_scope: None,
-                },
+                extension: lifecycle_installed_extension_summary(summary_with_onboarding()),
             };
             let credentials: Arc<dyn ExtensionCredentialSetupService> =
                 Arc::new(RecordingCredentials::with_account_status(account_status));
@@ -937,15 +939,11 @@ mod tests {
     #[tokio::test]
     async fn scope_subset_account_stays_active_and_reports_the_recipe_delta() {
         let service = ListingService {
-            extension: LifecycleInstalledExtensionSummary {
-                summary: summary_with_oauth_ceiling(&[
-                    "read:things",
-                    "write:things",
-                    "react:things",
-                ]),
-                phase: InstallationState::Active,
-                install_scope: None,
-            },
+            extension: lifecycle_installed_extension_summary(summary_with_oauth_ceiling(&[
+                "read:things",
+                "write:things",
+                "react:things",
+            ])),
         };
         let credentials = Arc::new(RecordingCredentials::with_configured_scopes(&[
             "read:things",
@@ -1000,11 +998,7 @@ mod tests {
     #[tokio::test]
     async fn list_preserves_lifecycle_state_when_credential_status_is_retryably_unavailable() {
         let service = ListingService {
-            extension: LifecycleInstalledExtensionSummary {
-                summary: summary_with_onboarding(),
-                phase: InstallationState::Active,
-                install_scope: None,
-            },
+            extension: lifecycle_installed_extension_summary(summary_with_onboarding()),
         };
         let credentials = UnavailableCredentials;
 
@@ -1029,11 +1023,9 @@ mod tests {
     #[tokio::test]
     async fn list_marks_active_host_managed_credential_extension_ready_without_setup_prompt() {
         let service = ListingService {
-            extension: LifecycleInstalledExtensionSummary {
-                summary: summary_without_browser_setup_credentials(),
-                phase: InstallationState::Active,
-                install_scope: None,
-            },
+            extension: lifecycle_installed_extension_summary(
+                summary_without_browser_setup_credentials(),
+            ),
         };
         let credentials = Arc::new(RecordingCredentials::default());
         let credentials_service: Arc<dyn ExtensionCredentialSetupService> = credentials.clone();
@@ -1061,10 +1053,10 @@ mod tests {
     async fn list_checks_extension_readiness_with_bounded_concurrency() {
         let service = MultiListingService {
             extensions: (0..EXTENSION_READINESS_CONCURRENCY + 3)
-                .map(|index| LifecycleInstalledExtensionSummary {
-                    summary: summary_with_onboarding_for(&format!("fixture-{index}")),
-                    phase: InstallationState::Active,
-                    install_scope: None,
+                .map(|index| {
+                    lifecycle_installed_extension_summary(summary_with_onboarding_for(&format!(
+                        "fixture-{index}"
+                    )))
                 })
                 .collect(),
         };
@@ -1138,11 +1130,7 @@ mod tests {
         summary.surface_kinds = vec![CapabilitySurfaceKind::Channel];
         summary.credential_requirements = Vec::new();
         let service = ListingService {
-            extension: LifecycleInstalledExtensionSummary {
-                summary,
-                phase: InstallationState::Active,
-                install_scope: None,
-            },
+            extension: lifecycle_installed_extension_summary(summary),
         };
 
         let response = list_extensions(
@@ -1180,13 +1168,7 @@ mod tests {
             unconnected_summary.channel_connection = Some(test_channel_connection(strategy));
             let unconnected = list_extensions(
                 Arc::new(ListingService {
-                    extension: LifecycleInstalledExtensionSummary {
-                        summary: unconnected_summary,
-                        // The host is serving the extension: only the caller's
-                        // missing personal connection separates this from ready.
-                        phase: InstallationState::Active,
-                        install_scope: None,
-                    },
+                    extension: lifecycle_installed_extension_summary(unconnected_summary),
                 }),
                 None,
                 channel_connections(&[("fixture", false)]),
@@ -1230,11 +1212,7 @@ mod tests {
             absent_summary.channel_connection = Some(test_channel_connection(strategy));
             let absent = list_extensions(
                 Arc::new(ListingService {
-                    extension: LifecycleInstalledExtensionSummary {
-                        summary: absent_summary,
-                        phase: InstallationState::Active,
-                        install_scope: None,
-                    },
+                    extension: lifecycle_installed_extension_summary(absent_summary),
                 }),
                 None,
                 no_channel_connections(),
@@ -1257,11 +1235,7 @@ mod tests {
             connected_summary.channel_connection = Some(test_channel_connection(strategy));
             let connected = list_extensions(
                 Arc::new(ListingService {
-                    extension: LifecycleInstalledExtensionSummary {
-                        summary: connected_summary,
-                        phase: InstallationState::Active,
-                        install_scope: None,
-                    },
+                    extension: lifecycle_installed_extension_summary(connected_summary),
                 }),
                 None,
                 channel_connections(&[("fixture", true)]),
@@ -1301,11 +1275,7 @@ mod tests {
 
         let response = list_extensions(
             Arc::new(ListingService {
-                extension: LifecycleInstalledExtensionSummary {
-                    summary,
-                    phase: InstallationState::Active,
-                    install_scope: None,
-                },
+                extension: lifecycle_installed_extension_summary(summary),
             }),
             Some(credentials),
             channel_connections(&[("fixture", true)]),
@@ -1355,11 +1325,7 @@ mod tests {
             summary
         };
         let service = RegistryListingService {
-            installed: LifecycleInstalledExtensionSummary {
-                summary: installed_summary,
-                phase: InstallationState::Active,
-                install_scope: None,
-            },
+            installed: lifecycle_installed_extension_summary(installed_summary),
             registry: vec![
                 search_extension_summary(registry_installed_summary),
                 search_extension_summary(registry_uninstalled_summary),

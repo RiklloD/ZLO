@@ -56,23 +56,8 @@
 //! below it is a permanent, detectable demotion, and the gate then demands a
 //! [`DowngradePin`] whose frozen consumer set is enforced on every commit.
 //!
-//! Both origin rows were derived from `git log`, not assumed: across all 67
-//! layered crates exactly one downward re-layer has ever happened
-//! (`ironclaw_extension_registry` `loops` → `substrates`, #7094 / WS2), alongside two
-//! promotions (`hooks` `substrates` → `loops`, `runner` `kernel` → `loops`)
-//! which need no pin because moving up narrows reach.
-//!
-//! ✎ **That census is a snapshot of when this gate was authored and is no
-//! longer the live count — read [`DOWNGRADE_PINS`], not this paragraph.** Three
-//! more demotions have landed since: `ironclaw_host_ingress` `products` →
-//! `substrates` (#7143, the move that motivated the rule), `ironclaw_skills`
-//! `loops` → `substrates` (#7141 / WS4), and `ironclaw_extension_support`
-//! `loops` → `runtimes` (WS3 closeout). The last of those is worth naming here
-//! because it is the first demotion taken *for* the exception register rather
-//! than alongside it: it deleted `LAYER_MATRIX_EXCEPTIONS`' final entry, so the
-//! consumer-side pin is now the only structural check standing over that edge.
-//! Kept as four rows rather than folded into a count, since a pin's whole value
-//! is naming who may reach the demoted crate.
+//! The live demotions are the rows of [`DOWNGRADE_PINS`]; promotions need no
+//! pin because moving up narrows reach.
 //!
 //! ⚠ **Every test function here must keep its `reborn_` prefix.** The file name
 //! is not what selects it: `code_style.yml` runs
@@ -88,11 +73,12 @@
 mod ratchet_support;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
 
 use serde_json::Value;
 
-use ratchet_support::workspace_root;
+#[path = "support/shared.rs"]
+mod shared;
+use shared::cargo_metadata;
 
 /// The layer ladder, lowest first. Mirrors `IRONCLAW_CRATE_LAYERS` in
 /// `reborn_dependency_boundaries.rs` minus `legacy`, which is not a rung — it
@@ -771,93 +757,17 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
     },
 ];
 
-/// The same-layer edge count on `origin/main` @ `676d86ce02` (2026-08-04).
+/// The same-layer edge count on `origin/main`.
 ///
 /// Measured from `cargo metadata --no-deps`, counting **deduplicated
 /// `(crate, dependency)` pairs where both ends declare the same layer and the
 /// dependency is a `normal` kind** — the same filter
 /// `reborn_workspace_crates_declare_layers_and_follow_layer_matrix` applies
 /// when it consults the layer matrix, so the two gates measure one graph.
-/// Recounted here rather than inherited: #7149 quotes 68 from an earlier tree,
-/// and 68 is not what this tree holds.
-///
-/// ✎ **73 → 70 when #7143 merged.** Its `host_ingress` re-layer turned
-/// `extension_host`/`operator`/`webui → host_ingress` from `products →
-/// products` into legal cross-layer edges. The stale-row half of the gate
-/// caught all three by name, and the baseline is lowered in the same change
-/// so the improvement is banked as a floor rather than left as headroom.
-/// Recounted on the merged tree, not derived by subtracting three.
-///
-/// ✎ **72 → 74 (WS6, the composition policy eviction).** Two edges are *added*
-/// — the only growth this number has taken — and both are the same kernel crate
-/// paying for a module that left the app layer: `approvals → trust` and
-/// `approvals → runtime_policy`, both arriving with the profile approval gate
-/// (`profile_gate.rs` / `profile_gate_policy.rs`) evicted from
-/// `ironclaw_composition`. Neither is avoidable at the destination: the
-/// gate *implements* `ironclaw_authorization`'s
-/// `TrustAwareCapabilityDispatchAuthorizer`, whose method signature names
-/// `ironclaw_trust::TrustDecision`, and it consumes `MinimalApprovalBypass`,
-/// which §4.4 pins to `ironclaw_runtime_policy` as "the one place that
-/// classification lives". The trade is deliberate and stated rather than
-/// hidden: 2,178 lines of authorization semantics stop living in the assembly
-/// root, at the cost of two edges inside a kernel family that already carries
-/// twelve (`capabilities` and `host_runtime` hold six each). Growth here is a
-/// reviewed decision, not drift — see PROPOSAL §6.5.2/§6.10.1.
-///
-/// ✎ **Still 72 after the WS6 renames (#7152) folded onto this batch — one row
-/// moved, the count did not.** The trusted-trigger prompt scan moved *behind*
-/// the seam: it now runs in `TrustedTriggerSubmitRequest::new`, so
-/// "this prompt passed the scan" is an invariant of the sealed type rather than
-/// a step one submitter performs. That deletes `conversations → safety` (which
-/// `reborn_dependency_boundaries.rs` now forbids by name) and adds
-/// `triggers → safety` in its place — a swap, not growth. `ironclaw_safety` is
-/// an I/O-free `substrates` leaf with no ironclaw dependencies, so either
-/// spelling is a peer edge rather than a reach upward. See PROPOSAL
-/// §6.4.2/§6.4.3.
-///
-/// Both halves were found by the gate rather than by reading the diff: the new
-/// edge tripped the not-inventoried arm and the dead one tripped the stale-row
-/// arm, on a merge that is the first tree where both sides of the swap exist.
-/// The equality is what made the second half loud — under a `<=` ratchet the
-/// stale row would have sat green as one entry of slack.
-///
-/// ✎ **72 → 71 (WS10, the `projects` → `identity` merge, 2026-08-05).** The
-/// §12.10 consolidation audit's single clear merge verdict landed:
-/// `ironclaw_projects` is gone and its records are `ironclaw_identity`'s
-/// `projects` module, so `projects → filesystem` died and `identity →
-/// filesystem` — already inventoried — absorbed it. **One** row deleted, none
-/// added: the merged module's only workspace dependencies were
-/// `ironclaw_host_api` and `ironclaw_filesystem`, exactly the two
-/// `reborn_dependency_boundaries.rs` already pins `ironclaw_identity` to, which
-/// is why the fold costs no edge. Found by this gate's stale-row arm rather than
-/// by reading the diff, and recounted on the merged tree (65 layered crates,
-/// 387 workspace edges, 71 same-layer) rather than derived by subtracting one.
 ///
 /// The target is fewer, and every wave that deletes one must lower this number
 /// in the same PR — the equality below refuses both growth *and* slack, so a
 /// forgotten decrement is red rather than banked as headroom.
-/// ✎ **2026-08-05 (WS8): 72 → 71; the projects merge in the same batch took it to 70.** The dissolution of
-/// `ironclaw_first_party_extension_ports` into `ironclaw_loop_host` removed the
-/// `loops` pair the two of them formed. No edge was re-plumbed and none was
-/// added: the crate's five workspace dependencies were already `loop_host`'s.
-// 72 -> 73 (#7688): the dedicated notification-record domain is introduced
-// directly at the substrates layer and stores its grammar through the shared
-// filesystem substrate rather than coupling notification state to outbound.
-// 80 -> 81: CLI drivers redact approval-card text through `ironclaw_safety`
-// instead of a second copy of the display sanitizer.
-// 80 -> 81 (this tree): `ironclaw_llm` embeddings reach providers through
-// `ironclaw_network`'s policy egress (root AGENTS.md: external HTTP goes
-// through ironclaw_network) rather than another hardened reqwest client.
-// 81 -> 82 (ZLO skill manager, 2026-11-21): `ironclaw_cli_providers` lists
-// its skills from `ironclaw_skills::usage` — the one ledger, pin set and
-// listing policy the harness uses — instead of keeping its own copy of the
-// policy and an ad-hoc state file off the persistence plane.
-// 82 -> 81 (workspace dep centralization, 2026-11-24): `ironclaw_capabilities`
-// declared `ironclaw_turns` but named nothing from it (cargo-shear); the
-// unused edge is removed.
-// 82 -> 83 (ZLO cross-device file reads, 2026-12-17): `ironclaw_orchestrator`
-// refuses credential paths in `t3_files` with `ironclaw_safety`'s denylist
-// rather than a second copy of it.
 const SAME_LAYER_EDGE_BASELINE: usize = 83;
 
 /// Sanity floors for the metadata walk. A gate that scans nothing must never
@@ -906,7 +816,7 @@ const CRATE_LAYER_ORIGINS: &[(&str, &str)] = &[
     ("ironclaw_extension_host", "products"),
     ("ironclaw_extension_manager", "products"),
     ("ironclaw_extension_support", "loops"),
-    // The one downward re-layer in this repo's history — see DOWNGRADE_PINS.
+    // A downward re-layer: see DOWNGRADE_PINS.
     ("ironclaw_extension_registry", "loops"),
     ("ironclaw_extractors", "substrates"),
     ("ironclaw_filesystem", "substrates"),
@@ -1119,27 +1029,6 @@ const DOWNGRADE_PINS: &[DowngradePin] = &[
 // ---------------------------------------------------------------------------
 // Metadata
 // ---------------------------------------------------------------------------
-
-fn cargo_metadata() -> Value {
-    let manifest_path = workspace_root().join("Cargo.toml");
-    let output = Command::new("cargo")
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-            "--manifest-path",
-        ])
-        .arg(&manifest_path)
-        .output()
-        .unwrap_or_else(|error| panic!("failed to run cargo metadata: {error}"));
-    assert!(
-        output.status.success(),
-        "cargo metadata failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("cargo metadata output must be JSON")
-}
 
 fn is_ironclaw_package(name: &str) -> bool {
     name == "ironclaw" || name.starts_with("ironclaw_")

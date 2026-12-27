@@ -68,19 +68,11 @@ fn aborted_stop_kind_preserves_failure_variant_tags() {
 }
 
 mod default_stop_condition_strategy {
-    use ironclaw_host_api::ids::{CapabilityId, TenantId, ThreadId};
+    use crate::test_support::test_run_context;
+    use ironclaw_host_api::ids::CapabilityId;
     use ironclaw_host_api::prepared_context::STRUCTURED_RESULT_CAPABILITY_ID;
-    use ironclaw_host_api::turn::{
-        LoopMessageRef, RunProfileId, RunProfileVersion, TurnId, TurnRunId, TurnScope,
-    };
-    use ironclaw_loop_contracts::{
-        AgentLoopDriverDescriptor, CancellationPolicy, CapabilitySurfaceProfileId,
-        CheckpointPolicy, CheckpointSchemaId, ConcurrencyClass, ContentDigest, ContextProfileId,
-        LoopDriverId, LoopFailureKind, LoopRunContext, ModelProfileId,
-        RedactedRunProfileProvenance, ResolvedRunProfile, ResourceBudgetPolicy, ResourceBudgetTier,
-        RunClassId, RunProfileFingerprint, RuntimeProfileConstraints, SchedulingClass,
-        SteeringPolicy,
-    };
+    use ironclaw_host_api::turn::LoopMessageRef;
+    use ironclaw_loop_contracts::{ContentDigest, LoopFailureKind};
     use serde_json::json;
 
     use super::super::{
@@ -91,81 +83,6 @@ mod default_stop_condition_strategy {
         CapabilityCallSignature, CapabilityOutputObservation, LoopExecutionState,
         RepeatedCallWarningPhase, RepeatedCallWarningState, StopStrategyState,
     };
-
-    fn test_run_context() -> LoopRunContext {
-        let scope = TurnScope::new(
-            TenantId::new("tenant-default-stop").expect("valid"),
-            None,
-            None,
-            ThreadId::new("thread-default-stop").expect("valid"),
-        );
-        let descriptor = AgentLoopDriverDescriptor {
-            id: LoopDriverId::new("default_stop_test_driver").expect("valid"),
-            version: RunProfileVersion::new(1),
-            checkpoint_schema_id: Some(
-                CheckpointSchemaId::new("default_stop_test_checkpoint").expect("valid"),
-            ),
-            checkpoint_schema_version: Some(RunProfileVersion::new(1)),
-        };
-        let resolved_run_profile = ResolvedRunProfile {
-            run_class_id: RunClassId::new("default_stop_test_class").expect("valid"),
-            profile_id: RunProfileId::default_profile(),
-            profile_version: RunProfileVersion::new(1),
-            loop_driver: descriptor.clone(),
-            checkpoint_schema_id: descriptor
-                .checkpoint_schema_id
-                .clone()
-                .expect("descriptor checkpoint id"),
-            checkpoint_schema_version: descriptor
-                .checkpoint_schema_version
-                .expect("descriptor checkpoint version"),
-            model_profile_id: ModelProfileId::new("default_stop_test_model").expect("valid"),
-            capability_surface_profile_id: CapabilitySurfaceProfileId::new(
-                "default_stop_test_capabilities",
-            )
-            .expect("valid"),
-            context_profile_id: ContextProfileId::new("default_stop_test_context").expect("valid"),
-            steering_policy: SteeringPolicy {
-                allow_steering: false,
-                allow_interrupt: true,
-                allow_driver_specific_nudges: false,
-            },
-            cancellation_policy: CancellationPolicy {
-                allow_cancel: true,
-                require_checkpoint_before_cancel: false,
-            },
-            checkpoint_policy: CheckpointPolicy {
-                require_before_model: false,
-                require_before_side_effect: false,
-                require_before_block: true,
-                max_checkpoint_bytes: 64 * 1024,
-                require_final_checkpoint: false,
-                allow_no_reply_completion: false,
-                before_model_checkpoint_interval: 1,
-            },
-            resource_budget_policy: ResourceBudgetPolicy {
-                tier: ResourceBudgetTier::new("default_stop_test_tier").expect("valid"),
-                max_model_calls: 32,
-                max_capability_invocations: 64,
-                max_wall_clock_seconds: None,
-            },
-            personal_context_policy: ironclaw_loop_contracts::PersonalContextPolicy::Excluded,
-            runtime_constraints: RuntimeProfileConstraints {
-                allow_raw_runtime_backend_selection: false,
-                allow_broad_capability_surface: false,
-            },
-            runner_pool_id: None,
-            scheduling_class: SchedulingClass::new("interactive").expect("valid"),
-            concurrency_class: ConcurrencyClass::new("thread_serial").expect("valid"),
-            resolution_fingerprint: RunProfileFingerprint::new("default-stop-test-fingerprint")
-                .expect("valid"),
-            provenance: RedactedRunProfileProvenance {
-                sources: vec![],
-                effective_privileges: vec![],
-            },
-        };
-        LoopRunContext::new(scope, TurnId::new(), TurnRunId::new(), resolved_run_profile)
-    }
 
     fn after_batch() -> TurnSummary {
         TurnSummary {
@@ -207,7 +124,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn no_signal_continues_with_turns_completed_incremented() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         state.stop_state = StopStrategyState {
             turns_completed: 4,
             trailing_rejected_replies: 0,
@@ -223,7 +140,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn completed_structured_result_is_recorded_in_typed_stop_state() {
         let strategy = DefaultStopConditionStrategy::default();
-        let state = LoopExecutionState::initial_for_run(&test_run_context());
+        let state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         let summary = after_batch_with_capability_summary(CapabilityBatchTurnSummary {
             invocation_count: 1,
             terminate_hint_count: 1,
@@ -250,7 +167,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn all_results_terminate_hint_returns_graceful_stop() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         state.stop_state = StopStrategyState {
             turns_completed: 1,
             trailing_rejected_replies: 0,
@@ -276,7 +193,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn partial_terminate_hint_batch_continues() {
         let strategy = DefaultStopConditionStrategy::default();
-        let state = LoopExecutionState::initial_for_run(&test_run_context());
+        let state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         let summary = after_batch_with_capability_summary(CapabilityBatchTurnSummary {
             invocation_count: 2,
             terminate_hint_count: 1,
@@ -291,7 +208,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn reply_only_returns_graceful_stop() {
         let strategy = DefaultStopConditionStrategy::default();
-        let state = LoopExecutionState::initial_for_run(&test_run_context());
+        let state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
 
         let (state, outcome) = observe_and_decide(
             &strategy,
@@ -319,7 +236,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn non_rejected_turn_resets_trailing_rejected_replies() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         state.stop_state.trailing_rejected_replies = 2;
 
         let (state, outcome) = observe_and_decide(&strategy, state, after_batch()).await;
@@ -331,7 +248,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn terminate_hint_ignored_when_batch_was_empty() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         // invocation_count == 0: no batch this turn — strategy must not
         // graceful-stop on a vacuous "all-terminated" check.
         state.stop_state = StopStrategyState {
@@ -362,7 +279,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn same_signature_three_times_arms_warning_and_continues() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         let signature = CapabilityCallSignature::from_call(
             CapabilityId::new("demo.echo").expect("valid"),
             &json!({"x": 1}),
@@ -386,7 +303,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn rendered_repeated_signature_warning_remains_advisory() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         let signature = CapabilityCallSignature::from_call(
             CapabilityId::new("demo.echo").expect("valid"),
             &json!({"x": 1}),
@@ -415,7 +332,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn non_consecutive_repetition_does_not_arm_warning() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         let repeated = CapabilityCallSignature::from_call(
             CapabilityId::new("demo.echo").expect("valid"),
             &json!({"x": 1}),
@@ -457,7 +374,7 @@ mod default_stop_condition_strategy {
         // 32-wide window whose only dominant group is the target — same
         // call AND same output, not call alone.
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         for i in 0..24 {
             state
                 .seen_capability_output_digests
@@ -492,7 +409,7 @@ mod default_stop_condition_strategy {
         }
 
         let mut same_signature_changing_output =
-            LoopExecutionState::initial_for_run(&test_run_context());
+            LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         for i in 0..8 {
             same_signature_changing_output
                 .seen_capability_output_digests
@@ -500,7 +417,8 @@ mod default_stop_condition_strategy {
         }
         continues(same_signature_changing_output).await;
 
-        let mut seven_identical = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut seven_identical =
+            LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         for _ in 0..7 {
             seven_identical
                 .seen_capability_output_digests
@@ -508,7 +426,10 @@ mod default_stop_condition_strategy {
         }
         continues(seven_identical).await;
 
-        continues(LoopExecutionState::initial_for_run(&test_run_context())).await;
+        continues(LoopExecutionState::initial_for_run(&test_run_context(
+            "default-stop",
+        )))
+        .await;
     }
 
     #[tokio::test]
@@ -516,7 +437,7 @@ mod default_stop_condition_strategy {
         // #7486 anchor: 4 identical observations arm the advisory but
         // stay far below no_progress_threshold (8).
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         let observation = output_observation("demo.poll", 1, 5);
         for _ in 0..4 {
             state
@@ -538,7 +459,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn same_failure_kind_three_times_does_not_trigger_no_progress() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         for _ in 0..3 {
             state.recent_failure_kinds.push(LoopFailureKind::ModelError);
         }
@@ -551,7 +472,7 @@ mod default_stop_condition_strategy {
     #[tokio::test]
     async fn rejected_reply_run_triggers_invalid_model_output() {
         let strategy = DefaultStopConditionStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-stop"));
         let summary = TurnSummary::reply_rejected();
 
         for _ in 0..3 {

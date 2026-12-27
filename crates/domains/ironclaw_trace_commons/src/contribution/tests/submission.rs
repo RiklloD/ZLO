@@ -244,14 +244,7 @@ async fn policy_aware_submit_rejects_redirects_without_resending_bearer_token() 
         let _ = axum::serve(listener, app).await;
     });
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
 
     let error = submit_trace_envelope_to_endpoint_with_policy(
@@ -320,14 +313,7 @@ async fn policy_aware_submit_uses_bounded_request_timeout() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
 
     let result = TEST_REMOTE_REQUEST_TIMEOUT_OVERRIDE
@@ -413,14 +399,7 @@ async fn policy_aware_direct_submit_uses_default_credential_provider() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     apply_credit_estimate_to_envelope(&mut envelope);
     let policy = StandingTraceContributionPolicy::default()
         .set_bearer_token_env("IRONCLAW_TRACE_COMMONS_DIRECT_SUBMIT_TEST_TOKEN".to_string());
@@ -500,14 +479,7 @@ async fn spawn_truncated_body_trace_mock(status_line: &'static str) -> String {
 async fn submit_preserves_response_body_read_failure_as_request_failure() {
     let endpoint = spawn_truncated_body_trace_mock("HTTP/1.1 200 OK").await;
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let envelope = redacted_sample().await;
 
     let failure = submit_trace_envelope_to_endpoint_with_token(&envelope, &endpoint, "test-token")
         .await
@@ -538,14 +510,7 @@ async fn submit_preserves_response_body_read_failure_as_request_failure() {
 async fn submit_preserves_rejection_body_read_failure_cause_with_status() {
     let endpoint = spawn_truncated_body_trace_mock("HTTP/1.1 503 Service Unavailable").await;
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let envelope = redacted_sample().await;
 
     let failure = submit_trace_envelope_to_endpoint_with_token(&envelope, &endpoint, "test-token")
         .await
@@ -618,14 +583,7 @@ async fn submit_rejects_success_response_without_explicit_server_status() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let envelope = redacted_sample().await;
 
     for case in ["empty object", "status-less object"] {
         let failure =

@@ -1122,6 +1122,46 @@ pub trait LlmProvider: Send + Sync {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`LlmProvider`]; see [`ironclaw_host_api::test_double`].
+    LlmProviderDouble for LlmProvider {
+        fn model_name(&self) -> &str;
+        fn cost_per_token(&self) -> (Decimal, Decimal);
+        async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError>;
+        async fn complete_with_tools(
+            &self,
+            request: ToolCompletionRequest
+        ) -> Result<ToolCompletionResponse, LlmError>;
+        defaults {
+            fn provider_id(&self) -> String;
+            fn effective_model_name(&self, requested_model: Option<&str>) -> String;
+            fn fallback_route(
+                &self,
+                fallback_index: u32,
+                requested_model: Option<&str>
+            ) -> Result<ModelFallbackRoute, LlmError>;
+            fn active_model_name(&self) -> String;
+            fn set_model(&self, model: &str) -> Result<(), LlmError>;
+            fn cache_write_multiplier(&self) -> Decimal;
+            fn cache_read_discount(&self) -> Decimal;
+            async fn complete_streaming(
+                &self,
+                request: CompletionRequest,
+                sink: Arc<dyn CompletionStreamSink>
+            ) -> Result<CompletionResponse, LlmError>;
+            async fn complete_with_tools_streaming(
+                &self,
+                request: ToolCompletionRequest,
+                sink: Arc<dyn CompletionStreamSink>
+            ) -> Result<ToolCompletionResponse, LlmError>;
+            async fn list_models(&self) -> Result<Vec<String>, LlmError>;
+            async fn list_model_catalog(&self) -> Result<Vec<crate::models::DiscoveredModel>, LlmError>;
+            async fn model_metadata(&self) -> Result<ModelMetadata, LlmError>;
+        }
+    }
+}
+
 #[async_trait]
 pub trait CompletionStreamSink: Send + Sync {
     async fn text_delta(&self, delta: String);
@@ -1188,7 +1228,7 @@ mod model_override_tests {
     struct StubProvider;
 
     #[async_trait]
-    impl LlmProvider for StubProvider {
+    impl crate::LlmProviderDouble for StubProvider {
         fn model_name(&self) -> &str {
             "stub-model"
         }
@@ -1196,25 +1236,11 @@ mod model_override_tests {
         fn cost_per_token(&self) -> (Decimal, Decimal) {
             (Decimal::ZERO, Decimal::ZERO)
         }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            unreachable!("test-only stub")
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            unreachable!("test-only stub")
-        }
     }
 
     #[test]
     fn effective_model_name_treats_default_as_no_override() {
-        let provider = StubProvider;
+        let provider: &dyn LlmProvider = &StubProvider;
         assert_eq!(provider.effective_model_name(Some("default")), "stub-model");
         assert_eq!(
             provider.effective_model_name(Some("  DEFAULT  ")),
@@ -1224,7 +1250,8 @@ mod model_override_tests {
 
     #[test]
     fn default_missing_fallback_does_not_mislabel_the_model_as_provider() {
-        let error = StubProvider
+        let provider: &dyn LlmProvider = &StubProvider;
+        let error = provider
             .fallback_route(1, Some("requested-model"))
             .expect_err("leaf providers expose only fallback index zero");
 

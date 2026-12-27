@@ -589,55 +589,222 @@ pub fn webui_v2_routes_with_artifact_flags(
     admin_thread_scrape_enabled: bool,
 ) -> Vec<IngressRouteDescriptor> {
     let mut routes = vec![
-        get_session_descriptor(),
-        create_thread_descriptor(),
-        delete_thread_descriptor(),
+        projection_read_route(
+            WEBUI_V2_ROUTE_GET_SESSION,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_GET_SESSION,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_CREATE_THREAD,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_CREATE_THREAD,
+            16,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_DELETE_THREAD,
+            NetworkMethod::Delete,
+            WEBUI_V2_PATTERN_DELETE_THREAD,
+        ),
         session_channel_message_descriptor(),
-        list_threads_descriptor(),
-        list_notifications_descriptor(),
-        mark_notification_read_descriptor(),
-        mark_all_notifications_read_descriptor(),
-        archive_notification_descriptor(),
-        get_timeline_descriptor(),
-        logs_descriptor(),
+        projection_read_route(
+            WEBUI_V2_ROUTE_LIST_THREADS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_THREADS,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_LIST_NOTIFICATIONS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_NOTIFICATIONS,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_MARK_NOTIFICATION_READ,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MARK_NOTIFICATION_READ,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_MARK_ALL_NOTIFICATIONS_READ,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MARK_ALL_NOTIFICATIONS_READ,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_ARCHIVE_NOTIFICATION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ARCHIVE_NOTIFICATION,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_GET_TIMELINE,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_GET_TIMELINE,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_LOGS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LOGS,
+        ),
         get_attachment_descriptor(),
-        stream_events_descriptor(),
+        sse_route(WEBUI_V2_ROUTE_STREAM_EVENTS, WEBUI_V2_PATTERN_STREAM_EVENTS),
         cancel_run_descriptor(),
-        orchestrator_thread_tasks_descriptor(),
-        orchestrator_thread_queue_descriptor(),
-        orchestrator_queue_mutate_descriptor(),
-        orchestrator_thread_lineage_descriptor(),
-        orchestrator_thread_runs_descriptor(),
-        orchestrator_thread_telemetry_descriptor(),
-        orchestrator_thread_context_descriptor(),
-        orchestrator_thread_fork_descriptor(),
-        orchestrator_thread_route_descriptor(),
-        orchestrator_thread_route_set_descriptor(),
-        orchestrator_providers_descriptor(),
-        orchestrator_providers_rescan_descriptor(),
-        cli_updates_status_descriptor(),
-        cli_updates_check_descriptor(),
-        cli_update_start_descriptor(),
-        cli_update_cancel_descriptor(),
-        orchestrator_thread_merge_back_descriptor(),
-        orchestrator_thread_worktree_descriptor(),
-        orchestrator_thread_offload_descriptor(),
-        thread_move_export_descriptor(),
-        thread_move_done_descriptor(),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_TASKS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TASKS,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_QUEUE,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_QUEUE,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_QUEUE_MUTATE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_QUEUE_MUTATE,
+            64,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_LINEAGE,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_LINEAGE,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_RUNS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_RUNS,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_TELEMETRY,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TELEMETRY,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_CONTEXT,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_CONTEXT,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_FORK,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_FORK,
+            64,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_ROUTE,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ROUTE,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_ROUTE_SET,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ROUTE_SET,
+            16,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_CLI_UPDATES_STATUS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_CLI_UPDATES_STATUS,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_CLI_UPDATES_CHECK,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_CLI_UPDATES_CHECK,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_CLI_UPDATE_START,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_CLI_UPDATE_START,
+            1,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_CLI_UPDATE_CANCEL,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_CLI_UPDATE_CANCEL,
+            1,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_MERGE_BACK,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_MERGE_BACK,
+            64,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_WORKTREE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_WORKTREE,
+            16,
+        ),
+        // Attached files ride in the body (base64).
+        mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_OFFLOAD,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_OFFLOAD,
+            16 * 1024,
+        ),
+        transfer_route(
+            WEBUI_V2_ROUTE_THREAD_MOVE_EXPORT,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_THREAD_MOVE_EXPORT,
+            16,
+        ),
+        transfer_route(
+            WEBUI_V2_ROUTE_THREAD_MOVE_DONE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_THREAD_MOVE_DONE,
+            16,
+        ),
         transfer_route(
             "webui.v2.attachment_chunk",
             NetworkMethod::Post,
             WEBUI_V2_PATTERN_ATTACHMENT_CHUNK,
             (ironclaw_attachments::transfer::ATTACHMENT_CHUNK_BYTES / 1024) as u64,
         ),
-        thread_move_import_descriptor(),
+        // One part: rows bounded at the export's part size, or one attachment
+        // (`THREAD_MOVE_MAX_FILE_BASE64`), under the config-sync snapshot limit.
+        transfer_route(
+            WEBUI_V2_ROUTE_THREAD_MOVE_IMPORT,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_THREAD_MOVE_IMPORT,
+            4096,
+        ),
         thread_git_descriptor(),
-        thread_git_change_descriptor(),
+        mutation_route(
+            WEBUI_V2_ROUTE_THREAD_GIT_CHANGE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_THREAD_GIT,
+            256,
+        ),
         thread_console_descriptor(),
-        thread_console_control_descriptor(),
-        orchestrator_thread_action_descriptor(),
-        orchestrator_task_descriptor(),
-        orchestrator_task_cancel_descriptor(),
+        mutation_route(
+            WEBUI_V2_ROUTE_THREAD_CONSOLE_CONTROL,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_THREAD_CONSOLE,
+            16,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_ACTION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ACTION,
+            16,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_TASK,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_TASK,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ORCHESTRATOR_TASK_CANCEL,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ORCHESTRATOR_TASK_CANCEL,
+            64,
+        ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_SCHEDULES_LIST,
             NetworkMethod::Get,
@@ -728,8 +895,16 @@ pub fn webui_v2_routes_with_artifact_flags(
             NetworkMethod::Get,
             WEBUI_V2_PATTERN_PROFILE_ICON,
         ),
-        usage_report_descriptor(),
-        usage_history_descriptor(),
+        read_route(
+            WEBUI_V2_ROUTE_USAGE_REPORT,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_USAGE_REPORT,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_USAGE_HISTORY,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_USAGE_HISTORY,
+        ),
         memory_route_descriptor(
             WEBUI_V2_ROUTE_MEMORY_TREE,
             NetworkMethod::Get,
@@ -843,8 +1018,17 @@ pub fn webui_v2_routes_with_artifact_flags(
             NetworkMethod::Put,
             WEBUI_V2_PATTERN_EXTENSION_SETTING,
         ),
-        computer_use_session_descriptor(),
-        computer_use_control_descriptor(),
+        read_route(
+            WEBUI_V2_ROUTE_COMPUTER_USE_SESSION,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_COMPUTER_USE,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_COMPUTER_USE_CONTROL,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_COMPUTER_USE,
+            4,
+        ),
         computer_use_live_descriptor(
             WEBUI_V2_ROUTE_COMPUTER_USE_STATE,
             WEBUI_V2_PATTERN_COMPUTER_USE_STATE,
@@ -853,7 +1037,14 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_ROUTE_COMPUTER_USE_FRAME,
             WEBUI_V2_PATTERN_COMPUTER_USE_FRAME,
         ),
-        computer_use_readiness_descriptor(),
+        // The viewer polls these while an agent drives apps: the state about once a
+        // second and one window's picture at up to 10 frames a second.
+        // Operator read of host facts; the product surface refuses other callers.
+        read_route(
+            WEBUI_V2_ROUTE_COMPUTER_USE_READINESS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_COMPUTER_USE_READINESS,
+        ),
         read_route(
             WEBUI_V2_ROUTE_COMPUTER_USE_PLUGIN,
             NetworkMethod::Get,
@@ -872,7 +1063,7 @@ pub fn webui_v2_routes_with_artifact_flags(
             NetworkMethod::Get,
             WEBUI_V2_PATTERN_INBOX,
         ),
-        inbox_events_descriptor(),
+        sse_route(WEBUI_V2_ROUTE_INBOX_EVENTS, WEBUI_V2_PATTERN_INBOX_EVENTS),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_INBOX_MUTATE,
             NetworkMethod::Post,
@@ -893,7 +1084,10 @@ pub fn webui_v2_routes_with_artifact_flags(
             NetworkMethod::Get,
             WEBUI_V2_PATTERN_MISSION_LEDGER,
         ),
-        mission_events_descriptor(),
+        sse_route(
+            WEBUI_V2_ROUTE_MISSION_EVENTS,
+            WEBUI_V2_PATTERN_MISSION_EVENTS,
+        ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_MISSION_ATTENTION_MARK,
             NetworkMethod::Post,
@@ -976,120 +1170,578 @@ pub fn webui_v2_routes_with_artifact_flags(
         ),
         resolve_gate_descriptor(),
         retry_run_descriptor(),
-        list_commands_descriptor(),
-        execute_command_descriptor(),
-        list_automations_descriptor(),
-        pause_automation_descriptor(),
+        read_route(
+            WEBUI_V2_ROUTE_LIST_COMMANDS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_COMMANDS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_EXECUTE_COMMAND,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_EXECUTE_COMMAND,
+            4,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_LIST_AUTOMATIONS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_AUTOMATIONS,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_PAUSE_AUTOMATION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_PAUSE_AUTOMATION,
+        ),
         run_automation_descriptor(),
-        resume_automation_descriptor(),
-        rename_automation_descriptor(),
-        automation_screen_reads_descriptor(),
-        delete_automation_descriptor(),
-        suggestions_list_descriptor(),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_RESUME_AUTOMATION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_RESUME_AUTOMATION,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_RENAME_AUTOMATION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_AUTOMATION_DETAIL,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_AUTOMATION_SCREEN_READS,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_AUTOMATION_SCREEN_READS,
+            1,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_DELETE_AUTOMATION,
+            NetworkMethod::Delete,
+            WEBUI_V2_PATTERN_AUTOMATION_DETAIL,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_SUGGESTIONS_LIST,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_SUGGESTIONS_LIST,
+        ),
         suggestions_generate_descriptor(),
-        suggestion_start_descriptor(),
-        suggestion_dismiss_descriptor(),
-        trace_credits_descriptor(),
-        trace_account_traces_descriptor(),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_SUGGESTION_START,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_SUGGESTION_START,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_SUGGESTION_DISMISS,
+            NetworkMethod::Delete,
+            WEBUI_V2_PATTERN_SUGGESTION_DETAIL,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_TRACE_CREDITS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_TRACE_CREDITS,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_TRACE_ACCOUNT_TRACES,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_TRACE_ACCOUNT_TRACES,
+        ),
         trace_account_login_link_descriptor(),
-        authorize_trace_hold_descriptor(),
-        list_outbound_delivery_targets_descriptor(),
-        get_notification_channels_descriptor(),
-        set_notification_channels_descriptor(),
-        notification_setup_status_descriptor(),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_TRACE_HOLD_AUTHORIZE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_TRACE_HOLD_AUTHORIZE,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_LIST_OUTBOUND_DELIVERY_TARGETS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OUTBOUND_DELIVERY_TARGETS,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_GET_NOTIFICATION_CHANNELS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_NOTIFICATION_CHANNELS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_NOTIFICATION_CHANNELS,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_NOTIFICATION_CHANNELS,
+            8,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_NOTIFICATION_SETUP_STATUS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_NOTIFICATION_SETUP_STATUS,
+        ),
         notification_setup_enable_descriptor(),
-        notification_setup_disable_descriptor(),
-        list_extensions_descriptor(),
-        list_extension_registry_descriptor(),
-        install_extension_descriptor(),
-        ironhub_deliver_install_descriptor(),
-        register_hosted_mcp_extension_descriptor(),
-        import_extension_descriptor(),
-        remove_extension_descriptor(),
-        grant_extension_consent_descriptor(),
-        get_extension_setup_descriptor(),
-        setup_extension_descriptor(),
-        list_skills_descriptor(),
-        search_skills_descriptor(),
-        install_skill_descriptor(),
-        get_skill_descriptor(),
-        update_skill_descriptor(),
-        remove_skill_descriptor(),
-        set_skill_auto_activate_descriptor(),
-        set_auto_activate_learned_descriptor(),
-        get_skill_listing_descriptor(),
-        set_skill_listing_pin_descriptor(),
-        list_settings_tools_descriptor(),
-        set_settings_tools_auto_approve_descriptor(),
-        set_settings_tool_permission_descriptor(),
-        get_llm_config_descriptor(),
-        upsert_llm_provider_descriptor(),
-        delete_llm_provider_descriptor(),
-        set_active_llm_descriptor(),
-        get_user_model_catalog_descriptor(),
-        get_user_model_preference_descriptor(),
-        set_user_model_preference_descriptor(),
-        set_user_model_policy_descriptor(),
-        test_llm_connection_descriptor(),
-        list_llm_models_descriptor(),
-        start_nearai_login_descriptor(),
-        complete_nearai_wallet_login_descriptor(),
-        start_codex_login_descriptor(),
-        operator_get_setup_descriptor(),
-        operator_run_setup_descriptor(),
-        operator_list_config_descriptor(),
-        operator_get_config_key_descriptor(),
-        operator_set_config_key_descriptor(),
-        operator_validate_config_descriptor(),
-        operator_config_sync_manifest_descriptor(),
-        operator_config_sync_export_descriptor(),
-        operator_config_sync_apply_descriptor(),
-        operator_diagnostics_descriptor(),
-        operator_status_descriptor(),
-        operator_logs_descriptor(),
-        operator_service_lifecycle_descriptor(),
-        inspector_snapshot_descriptor(),
-        inspector_prompt_descriptor(),
-        inspector_tool_descriptor(),
+        mutation_route(
+            WEBUI_V2_ROUTE_NOTIFICATION_SETUP_DISABLE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_NOTIFICATION_SETUP_DISABLE,
+            8,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_LIST_EXTENSIONS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_EXTENSIONS,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_LIST_EXTENSION_REGISTRY,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_EXTENSION_REGISTRY,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_INSTALL_EXTENSION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_INSTALL_EXTENSION,
+            16,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_IRONHUB_DELIVER_INSTALL,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_IRONHUB_DELIVER_INSTALL,
+            16,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_REGISTER_HOSTED_MCP_EXTENSION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_REGISTER_HOSTED_MCP_EXTENSION,
+            16,
+        ),
+        // `POST /api/webchat/v2/extensions/import` — admin uploads a standalone tool
+        // bundle (zip). 8 MiB cap covers a WASM module plus manifest/schemas/prompts.
+        mutation_route(
+            WEBUI_V2_ROUTE_IMPORT_EXTENSION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_IMPORT_EXTENSION,
+            8192,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_REMOVE_EXTENSION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_REMOVE_EXTENSION,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_GRANT_EXTENSION_CONSENT,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_GRANT_EXTENSION_CONSENT,
+            4,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_GET_EXTENSION_SETUP,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_SETUP_EXTENSION,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SETUP_EXTENSION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_SETUP_EXTENSION,
+            16,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_LIST_SKILLS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_SKILLS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SEARCH_SKILLS,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_SEARCH_SKILLS,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_INSTALL_SKILL,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_INSTALL_SKILL,
+            128,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_GET_SKILL,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_SKILL_DETAIL,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_UPDATE_SKILL,
+            NetworkMethod::Put,
+            WEBUI_V2_PATTERN_SKILL_DETAIL,
+            128,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_REMOVE_SKILL,
+            NetworkMethod::Delete,
+            WEBUI_V2_PATTERN_SKILL_DETAIL,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_SKILL_AUTO_ACTIVATE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_SET_SKILL_AUTO_ACTIVATE,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_AUTO_ACTIVATE_LEARNED,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_SET_AUTO_ACTIVATE_LEARNED,
+            4,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_GET_SKILL_LISTING,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_SKILL_LISTING,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_SKILL_LISTING_PIN,
+            NetworkMethod::Put,
+            WEBUI_V2_PATTERN_SKILL_LISTING_PIN,
+            4,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_LIST_SETTINGS_TOOLS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_SETTINGS_TOOLS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_SETTINGS_TOOLS_AUTO_APPROVE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_SETTINGS_TOOLS,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_SETTINGS_TOOL_PERMISSION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_SETTINGS_TOOL_PERMISSION,
+            4,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_GET_LLM_CONFIG,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_GET_LLM_CONFIG,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_UPSERT_LLM_PROVIDER,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_UPSERT_LLM_PROVIDER,
+            16,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_DELETE_LLM_PROVIDER,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_DELETE_LLM_PROVIDER,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_ACTIVE_LLM,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_SET_ACTIVE_LLM,
+            4,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_GET_USER_MODEL_CATALOG,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_USER_MODEL_CATALOG,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_GET_USER_MODEL_PREFERENCE,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_USER_MODEL_PREFERENCE,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_USER_MODEL_PREFERENCE,
+            NetworkMethod::Put,
+            WEBUI_V2_PATTERN_USER_MODEL_PREFERENCE,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_SET_USER_MODEL_POLICY,
+            NetworkMethod::Put,
+            WEBUI_V2_PATTERN_USER_MODEL_POLICY,
+            64,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_TEST_LLM_CONNECTION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_TEST_LLM_CONNECTION,
+            16,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_LIST_LLM_MODELS,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_LIST_LLM_MODELS,
+            16,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_START_NEARAI_LOGIN,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_START_NEARAI_LOGIN,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_COMPLETE_NEARAI_WALLET_LOGIN,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_COMPLETE_NEARAI_WALLET_LOGIN,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_START_CODEX_LOGIN,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_START_CODEX_LOGIN,
+            4,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_GET_SETUP,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_SETUP,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_OPERATOR_RUN_SETUP,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_OPERATOR_SETUP,
+            16,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_LIST_CONFIG,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_CONFIG,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_GET_CONFIG_KEY,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_CONFIG_KEY,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_OPERATOR_SET_CONFIG_KEY,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_OPERATOR_CONFIG_KEY,
+            16,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_OPERATOR_VALIDATE_CONFIG,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_OPERATOR_CONFIG_VALIDATE,
+            16,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_MANIFEST,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_MANIFEST,
+        ),
+        // A page request names what the other side already holds (item key to
+        // hash), up to a page's worth of items.
+        transfer_route(
+            WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_EXPORT,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_EXPORT,
+            1024,
+        ),
+        // A snapshot subset is the whole body: bounded at the contract's
+        // `CONFIG_SYNC_MAX_SNAPSHOT_BYTES` (4 MiB).
+        transfer_route(
+            WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_APPLY,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_APPLY,
+            4096,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_DIAGNOSTICS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_DIAGNOSTICS,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_STATUS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_STATUS,
+        ),
+        projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_LOGS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_LOGS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_OPERATOR_SERVICE_LIFECYCLE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_OPERATOR_SERVICE_LIFECYCLE,
+            4,
+        ),
+        inspector_read_descriptor(
+            WEBUI_V2_ROUTE_INSPECTOR_SNAPSHOT,
+            WEBUI_V2_PATTERN_INSPECTOR_SNAPSHOT,
+        ),
+        inspector_read_descriptor(
+            WEBUI_V2_ROUTE_INSPECTOR_PROMPT,
+            WEBUI_V2_PATTERN_INSPECTOR_PROMPT,
+        ),
+        inspector_read_descriptor(
+            WEBUI_V2_ROUTE_INSPECTOR_TOOL,
+            WEBUI_V2_PATTERN_INSPECTOR_TOOL,
+        ),
         inspector_updates_descriptor(),
-        operator_list_extension_configuration_descriptor(),
-        operator_replace_extension_configuration_descriptor(),
-        list_project_files_descriptor(),
-        stat_project_file_descriptor(),
-        read_project_file_descriptor(),
+        projection_read_route(
+            WEBUI_V2_ROUTE_OPERATOR_LIST_EXTENSION_CONFIGURATION,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_OPERATOR_EXTENSION_CONFIGURATION,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_OPERATOR_REPLACE_EXTENSION_CONFIGURATION,
+            NetworkMethod::Put,
+            WEBUI_V2_PATTERN_OPERATOR_EXTENSION_CONFIGURATION_GROUP,
+            16,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_LIST_PROJECT_FILES,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_PROJECT_FILES,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_STAT_PROJECT_FILE,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_STAT_PROJECT_FILE,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_READ_PROJECT_FILE,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_READ_PROJECT_FILE,
+        ),
         index_project_files_descriptor(),
-        list_fs_mounts_descriptor(),
-        browse_fs_dir_descriptor(),
-        stat_fs_path_descriptor(),
-        read_fs_file_descriptor(),
-        list_projects_descriptor(),
-        create_project_descriptor(),
-        get_project_descriptor(),
-        update_project_descriptor(),
-        delete_project_descriptor(),
-        list_project_members_descriptor(),
-        add_project_member_descriptor(),
-        update_project_member_descriptor(),
-        remove_project_member_descriptor(),
-        admin_list_users_descriptor(),
-        admin_create_user_descriptor(),
-        admin_get_user_descriptor(),
-        admin_update_user_descriptor(),
-        admin_delete_user_descriptor(),
-        admin_set_user_status_descriptor(),
-        admin_set_user_role_descriptor(),
-        admin_list_user_secrets_descriptor(),
-        admin_put_user_secret_descriptor(),
-        admin_delete_user_secret_descriptor(),
+        read_route(
+            WEBUI_V2_ROUTE_LIST_FS_MOUNTS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_FS_MOUNTS,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_BROWSE_FS_DIR,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_BROWSE_FS_DIR,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_STAT_FS_PATH,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_STAT_FS_PATH,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_READ_FS_FILE,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_READ_FS_FILE,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_LIST_PROJECTS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_LIST_PROJECTS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_CREATE_PROJECT,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_CREATE_PROJECT,
+            16,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_GET_PROJECT,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_PROJECT_DETAIL,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_UPDATE_PROJECT,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_PROJECT_DETAIL,
+            16,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_DELETE_PROJECT,
+            NetworkMethod::Delete,
+            WEBUI_V2_PATTERN_PROJECT_DETAIL,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_LIST_PROJECT_MEMBERS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_PROJECT_MEMBERS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ADD_PROJECT_MEMBER,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_PROJECT_MEMBERS,
+            16,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_UPDATE_PROJECT_MEMBER,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_PROJECT_MEMBER_DETAIL,
+            16,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_REMOVE_PROJECT_MEMBER,
+            NetworkMethod::Delete,
+            WEBUI_V2_PATTERN_PROJECT_MEMBER_DETAIL,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ADMIN_LIST_USERS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ADMIN_USERS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ADMIN_CREATE_USER,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ADMIN_USERS,
+            16,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ADMIN_GET_USER,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ADMIN_USER,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ADMIN_UPDATE_USER,
+            NetworkMethod::Patch,
+            WEBUI_V2_PATTERN_ADMIN_USER,
+            16,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_ADMIN_DELETE_USER,
+            NetworkMethod::Delete,
+            WEBUI_V2_PATTERN_ADMIN_USER,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ADMIN_SET_USER_STATUS,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ADMIN_USER_STATUS,
+            4,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ADMIN_SET_USER_ROLE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ADMIN_USER_ROLE,
+            4,
+        ),
+        read_route(
+            WEBUI_V2_ROUTE_ADMIN_LIST_USER_SECRETS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ADMIN_USER_SECRETS,
+        ),
+        mutation_route(
+            WEBUI_V2_ROUTE_ADMIN_PUT_USER_SECRET,
+            NetworkMethod::Put,
+            WEBUI_V2_PATTERN_ADMIN_USER_SECRET,
+            16,
+        ),
+        bodyless_mutation_route(
+            WEBUI_V2_ROUTE_ADMIN_DELETE_USER_SECRET,
+            NetworkMethod::Delete,
+            WEBUI_V2_PATTERN_ADMIN_USER_SECRET,
+        ),
     ];
     if regression_artifact_export_enabled {
-        routes.push(get_run_artifact_descriptor());
+        routes.push(projection_read_route(
+            WEBUI_V2_ROUTE_GET_RUN_ARTIFACT,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_GET_RUN_ARTIFACT,
+        ));
         routes.push(get_thread_artifact_descriptor());
     }
     if admin_thread_scrape_enabled {
-        routes.push(admin_list_thread_scrape_threads_descriptor());
+        routes.push(read_route(
+            WEBUI_V2_ROUTE_ADMIN_LIST_THREAD_SCRAPE_THREADS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ADMIN_THREAD_SCRAPE_THREADS,
+        ));
         routes.push(admin_get_thread_scrape_artifact_descriptor());
-        routes.push(admin_get_thread_scrape_run_artifact_descriptor());
+        routes.push(read_route(
+            WEBUI_V2_ROUTE_ADMIN_GET_THREAD_SCRAPE_RUN_ARTIFACT,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_ADMIN_THREAD_SCRAPE_RUN_ARTIFACT,
+        ));
     }
     routes
 }
@@ -1158,23 +1810,6 @@ pub fn is_webui_v2_operator_webui_config_route_id(route_id: &str) -> bool {
     )
 }
 
-fn get_session_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_GET_SESSION,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_GET_SESSION,
-    )
-}
-
-fn create_thread_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_CREATE_THREAD,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_CREATE_THREAD,
-        16,
-    )
-}
-
 fn session_channel_message_descriptor() -> IngressRouteDescriptor {
     descriptor(
         WEBUI_V2_ROUTE_SESSION_CHANNEL_MESSAGE,
@@ -1193,99 +1828,6 @@ fn session_channel_message_descriptor() -> IngressRouteDescriptor {
     )
 }
 
-fn admin_list_users_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ADMIN_LIST_USERS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ADMIN_USERS,
-    )
-}
-
-fn admin_create_user_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ADMIN_CREATE_USER,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ADMIN_USERS,
-        16,
-    )
-}
-
-fn admin_get_user_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ADMIN_GET_USER,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ADMIN_USER,
-    )
-}
-
-fn admin_update_user_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ADMIN_UPDATE_USER,
-        NetworkMethod::Patch,
-        WEBUI_V2_PATTERN_ADMIN_USER,
-        16,
-    )
-}
-
-fn admin_delete_user_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_ADMIN_DELETE_USER,
-        NetworkMethod::Delete,
-        WEBUI_V2_PATTERN_ADMIN_USER,
-    )
-}
-
-fn admin_set_user_status_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ADMIN_SET_USER_STATUS,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ADMIN_USER_STATUS,
-        4,
-    )
-}
-
-fn admin_set_user_role_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ADMIN_SET_USER_ROLE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ADMIN_USER_ROLE,
-        4,
-    )
-}
-
-fn admin_list_user_secrets_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ADMIN_LIST_USER_SECRETS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ADMIN_USER_SECRETS,
-    )
-}
-
-fn admin_put_user_secret_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ADMIN_PUT_USER_SECRET,
-        NetworkMethod::Put,
-        WEBUI_V2_PATTERN_ADMIN_USER_SECRET,
-        16,
-    )
-}
-
-fn admin_delete_user_secret_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_ADMIN_DELETE_USER_SECRET,
-        NetworkMethod::Delete,
-        WEBUI_V2_PATTERN_ADMIN_USER_SECRET,
-    )
-}
-
-fn admin_list_thread_scrape_threads_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ADMIN_LIST_THREAD_SCRAPE_THREADS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ADMIN_THREAD_SCRAPE_THREADS,
-    )
-}
-
 fn admin_get_thread_scrape_artifact_descriptor() -> IngressRouteDescriptor {
     descriptor(
         WEBUI_V2_ROUTE_ADMIN_GET_THREAD_SCRAPE_ARTIFACT,
@@ -1297,30 +1839,6 @@ fn admin_get_thread_scrape_artifact_descriptor() -> IngressRouteDescriptor {
             AllowedEffectPath::ProductSurface,
             StreamingMode::None,
         ),
-    )
-}
-
-fn admin_get_thread_scrape_run_artifact_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ADMIN_GET_THREAD_SCRAPE_RUN_ARTIFACT,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ADMIN_THREAD_SCRAPE_RUN_ARTIFACT,
-    )
-}
-
-fn delete_thread_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_DELETE_THREAD,
-        NetworkMethod::Delete,
-        WEBUI_V2_PATTERN_DELETE_THREAD,
-    )
-}
-
-fn list_project_files_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_LIST_PROJECT_FILES,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_PROJECT_FILES,
     )
 }
 
@@ -1337,146 +1855,6 @@ fn index_project_files_descriptor() -> IngressRouteDescriptor {
             AllowedEffectPath::ProductSurface,
             StreamingMode::None,
         ),
-    )
-}
-
-fn stat_project_file_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_STAT_PROJECT_FILE,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_STAT_PROJECT_FILE,
-    )
-}
-
-fn read_project_file_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_READ_PROJECT_FILE,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_READ_PROJECT_FILE,
-    )
-}
-
-fn list_fs_mounts_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_LIST_FS_MOUNTS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_FS_MOUNTS,
-    )
-}
-
-fn list_projects_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_LIST_PROJECTS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_PROJECTS,
-    )
-}
-
-fn browse_fs_dir_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_BROWSE_FS_DIR,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_BROWSE_FS_DIR,
-    )
-}
-
-fn create_project_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_CREATE_PROJECT,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_CREATE_PROJECT,
-        16,
-    )
-}
-
-fn get_project_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_GET_PROJECT,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_PROJECT_DETAIL,
-    )
-}
-
-fn stat_fs_path_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_STAT_FS_PATH,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_STAT_FS_PATH,
-    )
-}
-
-fn update_project_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_UPDATE_PROJECT,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_PROJECT_DETAIL,
-        16,
-    )
-}
-
-fn delete_project_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_DELETE_PROJECT,
-        NetworkMethod::Delete,
-        WEBUI_V2_PATTERN_PROJECT_DETAIL,
-    )
-}
-
-fn list_project_members_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_LIST_PROJECT_MEMBERS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_PROJECT_MEMBERS,
-    )
-}
-
-fn read_fs_file_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_READ_FS_FILE,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_READ_FS_FILE,
-    )
-}
-
-fn add_project_member_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ADD_PROJECT_MEMBER,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_PROJECT_MEMBERS,
-        16,
-    )
-}
-
-fn update_project_member_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_UPDATE_PROJECT_MEMBER,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_PROJECT_MEMBER_DETAIL,
-        16,
-    )
-}
-
-fn remove_project_member_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_REMOVE_PROJECT_MEMBER,
-        NetworkMethod::Delete,
-        WEBUI_V2_PATTERN_PROJECT_MEMBER_DETAIL,
-    )
-}
-
-fn get_timeline_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_GET_TIMELINE,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_GET_TIMELINE,
-    )
-}
-
-fn get_run_artifact_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_GET_RUN_ARTIFACT,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_GET_RUN_ARTIFACT,
     )
 }
 
@@ -1511,113 +1889,6 @@ fn get_attachment_descriptor() -> IngressRouteDescriptor {
     )
 }
 
-fn stream_events_descriptor() -> IngressRouteDescriptor {
-    descriptor(
-        WEBUI_V2_ROUTE_STREAM_EVENTS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_STREAM_EVENTS,
-        read_policy(
-            stream_rate_limit(),
-            AuditTraceClass::StreamingSubscription,
-            AllowedEffectPath::ProjectionOnly,
-            StreamingMode::Sse,
-        ),
-    )
-}
-
-fn inbox_events_descriptor() -> IngressRouteDescriptor {
-    descriptor(
-        WEBUI_V2_ROUTE_INBOX_EVENTS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_INBOX_EVENTS,
-        read_policy(
-            stream_rate_limit(),
-            AuditTraceClass::StreamingSubscription,
-            AllowedEffectPath::ProjectionOnly,
-            StreamingMode::Sse,
-        ),
-    )
-}
-
-fn mission_events_descriptor() -> IngressRouteDescriptor {
-    descriptor(
-        WEBUI_V2_ROUTE_MISSION_EVENTS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_MISSION_EVENTS,
-        read_policy(
-            stream_rate_limit(),
-            AuditTraceClass::StreamingSubscription,
-            AllowedEffectPath::ProjectionOnly,
-            StreamingMode::Sse,
-        ),
-    )
-}
-
-fn list_threads_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_LIST_THREADS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_THREADS,
-    )
-}
-
-fn list_notifications_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_LIST_NOTIFICATIONS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_NOTIFICATIONS,
-    )
-}
-
-fn mark_notification_read_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_MARK_NOTIFICATION_READ,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_MARK_NOTIFICATION_READ,
-    )
-}
-
-fn mark_all_notifications_read_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_MARK_ALL_NOTIFICATIONS_READ,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_MARK_ALL_NOTIFICATIONS_READ,
-    )
-}
-
-fn archive_notification_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_ARCHIVE_NOTIFICATION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ARCHIVE_NOTIFICATION,
-    )
-}
-
-fn list_commands_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_LIST_COMMANDS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_COMMANDS,
-    )
-}
-
-fn execute_command_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_EXECUTE_COMMAND,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_EXECUTE_COMMAND,
-        4,
-    )
-}
-
-fn list_automations_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_LIST_AUTOMATIONS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_AUTOMATIONS,
-    )
-}
-
 fn run_automation_descriptor() -> IngressRouteDescriptor {
     descriptor(
         WEBUI_V2_ROUTE_RUN_AUTOMATION,
@@ -1632,56 +1903,6 @@ fn run_automation_descriptor() -> IngressRouteDescriptor {
     )
 }
 
-fn pause_automation_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_PAUSE_AUTOMATION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_PAUSE_AUTOMATION,
-    )
-}
-
-fn resume_automation_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_RESUME_AUTOMATION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_RESUME_AUTOMATION,
-    )
-}
-
-fn rename_automation_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_RENAME_AUTOMATION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_AUTOMATION_DETAIL,
-        4,
-    )
-}
-
-fn automation_screen_reads_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_AUTOMATION_SCREEN_READS,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_AUTOMATION_SCREEN_READS,
-        1,
-    )
-}
-
-fn delete_automation_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_DELETE_AUTOMATION,
-        NetworkMethod::Delete,
-        WEBUI_V2_PATTERN_AUTOMATION_DETAIL,
-    )
-}
-
-fn suggestions_list_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_SUGGESTIONS_LIST,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_SUGGESTIONS_LIST,
-    )
-}
-
 fn suggestions_generate_descriptor() -> IngressRouteDescriptor {
     descriptor(
         WEBUI_V2_ROUTE_SUGGESTIONS_GENERATE,
@@ -1691,53 +1912,6 @@ fn suggestions_generate_descriptor() -> IngressRouteDescriptor {
             body_limit_kib(4),
             // Each accepted request can launch a provider-backed agent run.
             rate_limit_per_caller(10, 60),
-            AuditTraceClass::UserAction,
-            AllowedEffectPath::ProductSurface,
-        ),
-    )
-}
-
-fn suggestion_start_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_SUGGESTION_START,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_SUGGESTION_START,
-    )
-}
-
-fn suggestion_dismiss_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_SUGGESTION_DISMISS,
-        NetworkMethod::Delete,
-        WEBUI_V2_PATTERN_SUGGESTION_DETAIL,
-    )
-}
-
-fn trace_credits_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_TRACE_CREDITS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_TRACE_CREDITS,
-    )
-}
-
-fn trace_account_traces_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_TRACE_ACCOUNT_TRACES,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_TRACE_ACCOUNT_TRACES,
-    )
-}
-
-fn authorize_trace_hold_descriptor() -> IngressRouteDescriptor {
-    descriptor(
-        WEBUI_V2_ROUTE_TRACE_HOLD_AUTHORIZE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_TRACE_HOLD_AUTHORIZE,
-        mutation_policy(
-            // The submission id is in the path; no request body.
-            BodyLimitPolicy::NoBody,
-            mutation_rate_limit(),
             AuditTraceClass::UserAction,
             AllowedEffectPath::ProductSurface,
         ),
@@ -1761,221 +1935,6 @@ fn trace_account_login_link_descriptor() -> IngressRouteDescriptor {
     )
 }
 
-fn list_outbound_delivery_targets_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_LIST_OUTBOUND_DELIVERY_TARGETS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OUTBOUND_DELIVERY_TARGETS,
-    )
-}
-
-fn get_notification_channels_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_GET_NOTIFICATION_CHANNELS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_NOTIFICATION_CHANNELS,
-    )
-}
-
-fn set_notification_channels_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_NOTIFICATION_CHANNELS,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_NOTIFICATION_CHANNELS,
-        8,
-    )
-}
-
-fn orchestrator_thread_tasks_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_TASKS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TASKS,
-    )
-}
-
-fn orchestrator_thread_telemetry_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_TELEMETRY,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TELEMETRY,
-    )
-}
-
-fn orchestrator_thread_context_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_CONTEXT,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_CONTEXT,
-    )
-}
-
-fn orchestrator_thread_queue_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_QUEUE,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_QUEUE,
-    )
-}
-
-fn orchestrator_queue_mutate_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_QUEUE_MUTATE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_QUEUE_MUTATE,
-        64,
-    )
-}
-
-fn orchestrator_thread_lineage_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_LINEAGE,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_LINEAGE,
-    )
-}
-
-fn orchestrator_thread_runs_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_RUNS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_RUNS,
-    )
-}
-
-fn orchestrator_thread_route_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_ROUTE,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ROUTE,
-    )
-}
-
-fn orchestrator_providers_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS,
-    )
-}
-
-fn orchestrator_providers_rescan_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN,
-    )
-}
-
-fn cli_updates_status_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_CLI_UPDATES_STATUS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_CLI_UPDATES_STATUS,
-    )
-}
-
-fn cli_updates_check_descriptor() -> IngressRouteDescriptor {
-    bodyless_mutation_route(
-        WEBUI_V2_ROUTE_CLI_UPDATES_CHECK,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_CLI_UPDATES_CHECK,
-    )
-}
-
-fn cli_update_start_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_CLI_UPDATE_START,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_CLI_UPDATE_START,
-        1,
-    )
-}
-
-fn cli_update_cancel_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_CLI_UPDATE_CANCEL,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_CLI_UPDATE_CANCEL,
-        1,
-    )
-}
-
-fn orchestrator_thread_route_set_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_ROUTE_SET,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ROUTE_SET,
-        16,
-    )
-}
-
-fn orchestrator_thread_fork_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_FORK,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_FORK,
-        64,
-    )
-}
-
-fn orchestrator_thread_merge_back_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_MERGE_BACK,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_MERGE_BACK,
-        64,
-    )
-}
-
-fn orchestrator_thread_worktree_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_WORKTREE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_WORKTREE,
-        16,
-    )
-}
-
-fn thread_move_export_descriptor() -> IngressRouteDescriptor {
-    transfer_route(
-        WEBUI_V2_ROUTE_THREAD_MOVE_EXPORT,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_THREAD_MOVE_EXPORT,
-        16,
-    )
-}
-
-fn thread_move_done_descriptor() -> IngressRouteDescriptor {
-    transfer_route(
-        WEBUI_V2_ROUTE_THREAD_MOVE_DONE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_THREAD_MOVE_DONE,
-        16,
-    )
-}
-
-/// One part: rows bounded at the export's part size, or one attachment
-/// (`THREAD_MOVE_MAX_FILE_BASE64`), under the config-sync snapshot limit.
-fn thread_move_import_descriptor() -> IngressRouteDescriptor {
-    transfer_route(
-        WEBUI_V2_ROUTE_THREAD_MOVE_IMPORT,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_THREAD_MOVE_IMPORT,
-        4096,
-    )
-}
-
-fn orchestrator_thread_offload_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_OFFLOAD,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_OFFLOAD,
-        // Attached files ride in the body (base64).
-        16 * 1024,
-    )
-}
-
 fn thread_git_descriptor() -> IngressRouteDescriptor {
     descriptor(
         WEBUI_V2_ROUTE_THREAD_GIT,
@@ -1987,15 +1946,6 @@ fn thread_git_descriptor() -> IngressRouteDescriptor {
             AllowedEffectPath::ProductSurface,
             StreamingMode::None,
         ),
-    )
-}
-
-fn thread_git_change_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_THREAD_GIT_CHANGE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_THREAD_GIT,
-        256,
     )
 }
 
@@ -2014,41 +1964,6 @@ fn thread_console_descriptor() -> IngressRouteDescriptor {
     )
 }
 
-fn thread_console_control_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_THREAD_CONSOLE_CONTROL,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_THREAD_CONSOLE,
-        16,
-    )
-}
-
-fn orchestrator_thread_action_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_ACTION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ACTION,
-        16,
-    )
-}
-
-fn orchestrator_task_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_TASK,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_TASK,
-    )
-}
-
-fn orchestrator_task_cancel_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_ORCHESTRATOR_TASK_CANCEL,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_ORCHESTRATOR_TASK_CANCEL,
-        64,
-    )
-}
-
 /// Profile and schedule routes: reads on the read policy; writes carry
 /// SOUL.md (at most 24 KiB) or a schedule prompt (at most 32 KiB), escaped as
 /// JSON, so 64 KiB bodies. The three schedule writes that take a script (at
@@ -2059,26 +1974,16 @@ fn profile_route_descriptor(
     method: NetworkMethod,
     pattern: &'static str,
 ) -> IngressRouteDescriptor {
-    let policy = match method {
-        NetworkMethod::Get => read_policy(
-            read_rate_limit(),
-            AuditTraceClass::UserAction,
-            AllowedEffectPath::ProductSurface,
-            StreamingMode::None,
-        ),
-        _ => mutation_policy(
-            body_limit_kib(match route_id {
-                WEBUI_V2_ROUTE_SCHEDULE_CREATE
-                | WEBUI_V2_ROUTE_SCHEDULE_UPDATE
-                | WEBUI_V2_ROUTE_SCHEDULE_PREVIEW => 512,
-                _ => 64,
-            }),
-            mutation_rate_limit(),
-            AuditTraceClass::UserAction,
-            AllowedEffectPath::ProductSurface,
-        ),
+    if method == NetworkMethod::Get {
+        return read_route(route_id, method, pattern);
+    }
+    let max_kib = match route_id {
+        WEBUI_V2_ROUTE_SCHEDULE_CREATE
+        | WEBUI_V2_ROUTE_SCHEDULE_UPDATE
+        | WEBUI_V2_ROUTE_SCHEDULE_PREVIEW => 512,
+        _ => 64,
     };
-    descriptor(route_id, method, pattern, policy)
+    mutation_route(route_id, method, pattern, max_kib)
 }
 
 /// Memory page and hooks routes. Reads use the standard read budget; the
@@ -2090,25 +1995,15 @@ fn memory_route_descriptor(
     method: NetworkMethod,
     pattern: &'static str,
 ) -> IngressRouteDescriptor {
-    let policy = match method {
-        NetworkMethod::Get => read_policy(
-            read_rate_limit(),
-            AuditTraceClass::UserAction,
-            AllowedEffectPath::ProductSurface,
-            StreamingMode::None,
-        ),
-        _ => mutation_policy(
-            body_limit_kib(if route_id == WEBUI_V2_ROUTE_MEMORY_WRITE {
-                1024
-            } else {
-                4
-            }),
-            mutation_rate_limit(),
-            AuditTraceClass::UserAction,
-            AllowedEffectPath::ProductSurface,
-        ),
+    if method == NetworkMethod::Get {
+        return read_route(route_id, method, pattern);
+    }
+    let max_kib = if route_id == WEBUI_V2_ROUTE_MEMORY_WRITE {
+        1024
+    } else {
+        4
     };
-    descriptor(route_id, method, pattern, policy)
+    mutation_route(route_id, method, pattern, max_kib)
 }
 
 /// Render/event carry a small JSON body (an event payload is capped at
@@ -2132,14 +2027,6 @@ fn plugin_ui_render_descriptor(
     )
 }
 
-fn notification_setup_status_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_NOTIFICATION_SETUP_STATUS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_NOTIFICATION_SETUP_STATUS,
-    )
-}
-
 fn notification_setup_enable_descriptor() -> IngressRouteDescriptor {
     descriptor(
         WEBUI_V2_ROUTE_NOTIFICATION_SETUP_ENABLE,
@@ -2154,457 +2041,6 @@ fn notification_setup_enable_descriptor() -> IngressRouteDescriptor {
             AuditTraceClass::UserAction,
             AllowedEffectPath::ProductSurface,
         ),
-    )
-}
-
-fn notification_setup_disable_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_NOTIFICATION_SETUP_DISABLE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_NOTIFICATION_SETUP_DISABLE,
-        8,
-    )
-}
-
-fn list_extensions_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_LIST_EXTENSIONS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_EXTENSIONS,
-    )
-}
-
-fn list_extension_registry_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_LIST_EXTENSION_REGISTRY,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_EXTENSION_REGISTRY,
-    )
-}
-
-fn install_extension_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_INSTALL_EXTENSION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_INSTALL_EXTENSION,
-        16,
-    )
-}
-
-fn ironhub_deliver_install_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_IRONHUB_DELIVER_INSTALL,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_IRONHUB_DELIVER_INSTALL,
-        16,
-    )
-}
-
-fn register_hosted_mcp_extension_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_REGISTER_HOSTED_MCP_EXTENSION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_REGISTER_HOSTED_MCP_EXTENSION,
-        16,
-    )
-}
-
-/// `POST /api/webchat/v2/extensions/import` — admin uploads a standalone tool
-/// bundle (zip). 8 MiB cap covers a WASM module plus manifest/schemas/prompts.
-fn import_extension_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_IMPORT_EXTENSION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_IMPORT_EXTENSION,
-        8192,
-    )
-}
-
-fn remove_extension_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_REMOVE_EXTENSION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_REMOVE_EXTENSION,
-        4,
-    )
-}
-
-fn grant_extension_consent_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_GRANT_EXTENSION_CONSENT,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_GRANT_EXTENSION_CONSENT,
-        4,
-    )
-}
-
-fn get_extension_setup_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_GET_EXTENSION_SETUP,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_SETUP_EXTENSION,
-    )
-}
-
-fn setup_extension_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SETUP_EXTENSION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_SETUP_EXTENSION,
-        16,
-    )
-}
-
-fn list_skills_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_LIST_SKILLS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LIST_SKILLS,
-    )
-}
-
-fn search_skills_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SEARCH_SKILLS,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_SEARCH_SKILLS,
-        4,
-    )
-}
-
-fn install_skill_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_INSTALL_SKILL,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_INSTALL_SKILL,
-        128,
-    )
-}
-
-fn get_skill_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_GET_SKILL,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_SKILL_DETAIL,
-    )
-}
-
-fn update_skill_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_UPDATE_SKILL,
-        NetworkMethod::Put,
-        WEBUI_V2_PATTERN_SKILL_DETAIL,
-        128,
-    )
-}
-
-fn remove_skill_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_REMOVE_SKILL,
-        NetworkMethod::Delete,
-        WEBUI_V2_PATTERN_SKILL_DETAIL,
-        4,
-    )
-}
-
-fn set_skill_auto_activate_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_SKILL_AUTO_ACTIVATE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_SET_SKILL_AUTO_ACTIVATE,
-        4,
-    )
-}
-
-fn set_auto_activate_learned_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_AUTO_ACTIVATE_LEARNED,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_SET_AUTO_ACTIVATE_LEARNED,
-        4,
-    )
-}
-
-fn get_skill_listing_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_GET_SKILL_LISTING,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_SKILL_LISTING,
-    )
-}
-
-fn set_skill_listing_pin_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_SKILL_LISTING_PIN,
-        NetworkMethod::Put,
-        WEBUI_V2_PATTERN_SKILL_LISTING_PIN,
-        4,
-    )
-}
-
-fn list_settings_tools_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_LIST_SETTINGS_TOOLS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_SETTINGS_TOOLS,
-    )
-}
-
-fn set_settings_tools_auto_approve_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_SETTINGS_TOOLS_AUTO_APPROVE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_SETTINGS_TOOLS,
-        4,
-    )
-}
-
-fn set_settings_tool_permission_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_SETTINGS_TOOL_PERMISSION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_SETTINGS_TOOL_PERMISSION,
-        4,
-    )
-}
-
-fn get_llm_config_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_GET_LLM_CONFIG,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_GET_LLM_CONFIG,
-    )
-}
-
-fn upsert_llm_provider_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_UPSERT_LLM_PROVIDER,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_UPSERT_LLM_PROVIDER,
-        16,
-    )
-}
-
-fn delete_llm_provider_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_DELETE_LLM_PROVIDER,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_DELETE_LLM_PROVIDER,
-        4,
-    )
-}
-
-fn set_active_llm_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_ACTIVE_LLM,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_SET_ACTIVE_LLM,
-        4,
-    )
-}
-
-fn get_user_model_catalog_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_GET_USER_MODEL_CATALOG,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_USER_MODEL_CATALOG,
-    )
-}
-
-fn get_user_model_preference_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_GET_USER_MODEL_PREFERENCE,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_USER_MODEL_PREFERENCE,
-    )
-}
-
-fn set_user_model_preference_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_USER_MODEL_PREFERENCE,
-        NetworkMethod::Put,
-        WEBUI_V2_PATTERN_USER_MODEL_PREFERENCE,
-        4,
-    )
-}
-
-fn set_user_model_policy_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_SET_USER_MODEL_POLICY,
-        NetworkMethod::Put,
-        WEBUI_V2_PATTERN_USER_MODEL_POLICY,
-        64,
-    )
-}
-
-fn test_llm_connection_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_TEST_LLM_CONNECTION,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_TEST_LLM_CONNECTION,
-        16,
-    )
-}
-
-fn list_llm_models_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_LIST_LLM_MODELS,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_LIST_LLM_MODELS,
-        16,
-    )
-}
-
-fn start_nearai_login_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_START_NEARAI_LOGIN,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_START_NEARAI_LOGIN,
-        4,
-    )
-}
-
-fn complete_nearai_wallet_login_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_COMPLETE_NEARAI_WALLET_LOGIN,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_COMPLETE_NEARAI_WALLET_LOGIN,
-        4,
-    )
-}
-
-fn start_codex_login_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_START_CODEX_LOGIN,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_START_CODEX_LOGIN,
-        4,
-    )
-}
-
-fn operator_get_setup_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_OPERATOR_GET_SETUP,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OPERATOR_SETUP,
-    )
-}
-
-fn operator_run_setup_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_OPERATOR_RUN_SETUP,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_OPERATOR_SETUP,
-        16,
-    )
-}
-
-fn operator_list_config_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_OPERATOR_LIST_CONFIG,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OPERATOR_CONFIG,
-    )
-}
-
-fn operator_get_config_key_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_OPERATOR_GET_CONFIG_KEY,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OPERATOR_CONFIG_KEY,
-    )
-}
-
-fn operator_set_config_key_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_OPERATOR_SET_CONFIG_KEY,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_OPERATOR_CONFIG_KEY,
-        16,
-    )
-}
-
-fn operator_validate_config_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_OPERATOR_VALIDATE_CONFIG,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_OPERATOR_CONFIG_VALIDATE,
-        16,
-    )
-}
-
-fn operator_config_sync_manifest_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_MANIFEST,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_MANIFEST,
-    )
-}
-
-fn operator_config_sync_export_descriptor() -> IngressRouteDescriptor {
-    transfer_route(
-        WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_EXPORT,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_EXPORT,
-        // A page request names what the other side already holds (item
-        // key to hash), up to a page's worth of items.
-        1024,
-    )
-}
-
-/// A snapshot subset is the whole body: bounded at the contract's
-/// `CONFIG_SYNC_MAX_SNAPSHOT_BYTES` (4 MiB).
-fn operator_config_sync_apply_descriptor() -> IngressRouteDescriptor {
-    transfer_route(
-        WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_APPLY,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_APPLY,
-        4096,
-    )
-}
-
-fn operator_diagnostics_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_OPERATOR_DIAGNOSTICS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OPERATOR_DIAGNOSTICS,
-    )
-}
-
-fn operator_status_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_OPERATOR_STATUS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OPERATOR_STATUS,
-    )
-}
-
-fn operator_logs_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_OPERATOR_LOGS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OPERATOR_LOGS,
-    )
-}
-
-fn inspector_snapshot_descriptor() -> IngressRouteDescriptor {
-    inspector_read_descriptor(
-        WEBUI_V2_ROUTE_INSPECTOR_SNAPSHOT,
-        WEBUI_V2_PATTERN_INSPECTOR_SNAPSHOT,
-    )
-}
-
-fn inspector_prompt_descriptor() -> IngressRouteDescriptor {
-    inspector_read_descriptor(
-        WEBUI_V2_ROUTE_INSPECTOR_PROMPT,
-        WEBUI_V2_PATTERN_INSPECTOR_PROMPT,
-    )
-}
-
-fn inspector_tool_descriptor() -> IngressRouteDescriptor {
-    inspector_read_descriptor(
-        WEBUI_V2_ROUTE_INSPECTOR_TOOL,
-        WEBUI_V2_PATTERN_INSPECTOR_TOOL,
     )
 }
 
@@ -2639,41 +2075,17 @@ fn inspector_updates_descriptor() -> IngressRouteDescriptor {
     )
 }
 
-fn logs_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_LOGS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_LOGS,
-    )
-}
-
-fn operator_service_lifecycle_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_OPERATOR_SERVICE_LIFECYCLE,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_OPERATOR_SERVICE_LIFECYCLE,
-        4,
-    )
-}
-
-fn operator_list_extension_configuration_descriptor() -> IngressRouteDescriptor {
-    projection_read_route(
-        WEBUI_V2_ROUTE_OPERATOR_LIST_EXTENSION_CONFIGURATION,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_OPERATOR_EXTENSION_CONFIGURATION,
-    )
-}
-
-fn operator_replace_extension_configuration_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_OPERATOR_REPLACE_EXTENSION_CONFIGURATION,
-        NetworkMethod::Put,
-        WEBUI_V2_PATTERN_OPERATOR_EXTENSION_CONFIGURATION_GROUP,
-        16,
-    )
-}
-
 /// A read on the standard read budget that may reach the product surface.
+fn sse_route(route_id: &'static str, pattern: &'static str) -> IngressRouteDescriptor {
+    let policy = read_policy(
+        stream_rate_limit(),
+        AuditTraceClass::StreamingSubscription,
+        AllowedEffectPath::ProjectionOnly,
+        StreamingMode::Sse,
+    );
+    descriptor(route_id, NetworkMethod::Get, pattern, policy)
+}
+
 fn read_route(
     route_id: &'static str,
     method: NetworkMethod,
@@ -2887,25 +2299,6 @@ fn rate_limit_per_caller(max: u32, window_secs: u32) -> RateLimitPolicy {
     }
 }
 
-fn computer_use_session_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_COMPUTER_USE_SESSION,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_COMPUTER_USE,
-    )
-}
-
-/// The viewer polls these while an agent drives apps: the state about once a
-/// second and one window's picture at up to 10 frames a second.
-/// Operator read of host facts; the product surface refuses other callers.
-fn computer_use_readiness_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_COMPUTER_USE_READINESS,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_COMPUTER_USE_READINESS,
-    )
-}
-
 fn computer_use_live_descriptor(
     route: &'static str,
     pattern: &'static str,
@@ -2920,30 +2313,5 @@ fn computer_use_live_descriptor(
             AllowedEffectPath::ProductSurface,
             StreamingMode::None,
         ),
-    )
-}
-
-fn computer_use_control_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
-        WEBUI_V2_ROUTE_COMPUTER_USE_CONTROL,
-        NetworkMethod::Post,
-        WEBUI_V2_PATTERN_COMPUTER_USE,
-        4,
-    )
-}
-
-fn usage_history_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_USAGE_HISTORY,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_USAGE_HISTORY,
-    )
-}
-
-fn usage_report_descriptor() -> IngressRouteDescriptor {
-    read_route(
-        WEBUI_V2_ROUTE_USAGE_REPORT,
-        NetworkMethod::Get,
-        WEBUI_V2_PATTERN_USAGE_REPORT,
     )
 }

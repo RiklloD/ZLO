@@ -102,50 +102,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_error_code_allows_well_formed_codes() {
-        assert_eq!(
-            sanitize_error_code("bad_verification_code"),
-            "bad_verification_code"
-        );
-        assert_eq!(
-            sanitize_error_code("redirect_uri_mismatch"),
-            "redirect_uri_mismatch"
-        );
+    fn sanitize_error_code_cases() {
+        for (case, input, expected, input_2, expected_2) in [
+            (
+                "allows well formed codes",
+                "bad_verification_code",
+                "bad_verification_code",
+                "redirect_uri_mismatch",
+                "redirect_uri_mismatch",
+            ),
+            (
+                "redacts uppercase and punctuation",
+                "Bad_Code",
+                "<redacted_invalid_error_code>",
+                "bad-code",
+                "<redacted_invalid_error_code>",
+            ),
+            // The allow-set is lowercase ASCII + `_` only; digits are
+            // excluded. This locks that contract so a future maintainer
+            // broadening it to permit `error_123` does so deliberately, with
+            // a failing test forcing the decision rather than silently
+            // widening the log-injection surface.
+            (
+                "redacts codes with digits",
+                "bad1code",
+                "<redacted_invalid_error_code>",
+                "error_123",
+                "<redacted_invalid_error_code>",
+            ),
+        ] {
+            assert_eq!(sanitize_error_code(input), expected, "{case}");
+            assert_eq!(sanitize_error_code(input_2), expected_2, "{case}");
+        }
     }
 
     #[test]
     fn sanitize_error_code_redacts_newline_injection() {
         assert_eq!(
             sanitize_error_code("code\nX-Injected: hdr"),
-            "<redacted_invalid_error_code>"
-        );
-    }
-
-    #[test]
-    fn sanitize_error_code_redacts_uppercase_and_punctuation() {
-        assert_eq!(
-            sanitize_error_code("Bad_Code"),
-            "<redacted_invalid_error_code>"
-        );
-        assert_eq!(
-            sanitize_error_code("bad-code"),
-            "<redacted_invalid_error_code>"
-        );
-    }
-
-    #[test]
-    fn sanitize_error_code_redacts_codes_with_digits() {
-        // The allow-set is lowercase ASCII + `_` only; digits are
-        // excluded. This locks that contract so a future maintainer
-        // broadening it to permit `error_123` does so deliberately, with
-        // a failing test forcing the decision rather than silently
-        // widening the log-injection surface.
-        assert_eq!(
-            sanitize_error_code("bad1code"),
-            "<redacted_invalid_error_code>"
-        );
-        assert_eq!(
-            sanitize_error_code("error_123"),
             "<redacted_invalid_error_code>"
         );
     }

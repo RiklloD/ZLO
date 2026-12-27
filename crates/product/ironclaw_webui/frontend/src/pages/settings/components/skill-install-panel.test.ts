@@ -3,6 +3,7 @@ import { test } from "vitest";
 
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 import { runVmModuleForTest } from "../../../test-support/vm-module-harness";
+import { collectScalars, visit } from "../../../lib/vm-component-harness";
 
 const COPY = {
   "skills.content": "SKILL.md content",
@@ -19,31 +20,6 @@ const COPY = {
   "skills.namePlaceholder": "skill-name",
   "skills.nameRequired": "Skill name is required.",
 };
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function collectScalars(root) {
-  const scalars = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (const value of node.values) {
-      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-        scalars.push(value);
-      }
-    }
-  });
-  return scalars;
-}
 
 function componentProps(rendered, component, allComponents) {
   const props = [];

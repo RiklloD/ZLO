@@ -34,16 +34,41 @@ fn map_rig_error_auth_invalid_api_key() {
 }
 
 #[test]
-fn map_rig_error_context_length_still_wins_over_auth() {
-    // A context-length error must never be misread as auth.
-    let err = map_rig_error(
-        "openai",
-        "This model's maximum context length is 128000 tokens.",
-    );
-    assert!(
-        matches!(err, LlmError::ContextLengthExceeded { .. }),
-        "context-length error should map to ContextLengthExceeded",
-    );
+fn map_rig_error_cases() {
+    for (case, input, input_2) in [
+        (
+            "map rig error context length still wins over auth",
+            "openai",
+            "This model's maximum context length is 128000 tokens.",
+        ),
+        (
+            "test map rig error detects context length exceeded",
+            "openai",
+            "Error: context_length_exceeded",
+        ),
+        (
+            "test map rig error detects maximum context length",
+            "openai",
+            "This model's maximum context length is 128000 tokens",
+        ),
+        (
+            "test map rig error detects too many tokens",
+            "anthropic",
+            "Request has too many tokens (150000)",
+        ),
+        (
+            "test map rig error detects payload too large",
+            "nearai",
+            "HTTP 413: Payload Too Large",
+        ),
+    ] {
+        // A context-length error must never be misread as auth.
+        let err = map_rig_error(input, input_2);
+        assert!(
+            matches!(err, LlmError::ContextLengthExceeded { .. }),
+            "{case}"
+        );
+    }
 }
 
 /// A number that merely *contains* 401 or 403 is not an auth failure.
@@ -176,45 +201,6 @@ fn is_auth_error_message_conservative() {
     assert!(!is_auth_error_message("could not find the key in the map"));
     assert!(!is_auth_error_message("connection reset by peer"));
     assert!(!is_auth_error_message("rate limit exceeded"));
-}
-
-#[test]
-fn test_map_rig_error_detects_context_length_exceeded() {
-    let err = map_rig_error("openai", "Error: context_length_exceeded");
-    assert!(
-        matches!(err, LlmError::ContextLengthExceeded { .. }),
-        "Should detect context_length_exceeded: {err:?}"
-    );
-}
-
-#[test]
-fn test_map_rig_error_detects_maximum_context_length() {
-    let err = map_rig_error(
-        "openai",
-        "This model's maximum context length is 128000 tokens",
-    );
-    assert!(
-        matches!(err, LlmError::ContextLengthExceeded { .. }),
-        "Should detect maximum context length: {err:?}"
-    );
-}
-
-#[test]
-fn test_map_rig_error_detects_too_many_tokens() {
-    let err = map_rig_error("anthropic", "Request has too many tokens (150000)");
-    assert!(
-        matches!(err, LlmError::ContextLengthExceeded { .. }),
-        "Should detect too many tokens: {err:?}"
-    );
-}
-
-#[test]
-fn test_map_rig_error_detects_payload_too_large() {
-    let err = map_rig_error("nearai", "HTTP 413: Payload Too Large");
-    assert!(
-        matches!(err, LlmError::ContextLengthExceeded { .. }),
-        "Should detect payload too large: {err:?}"
-    );
 }
 
 #[test]

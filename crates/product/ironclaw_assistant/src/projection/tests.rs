@@ -34,10 +34,9 @@ use ironclaw_product_contracts::outbound::{
     ProductProjectionItem,
 };
 use ironclaw_turns::{
-    CancelRunRequest, CancelRunResponse, EventCursor as TurnEventCursor, GetRunStateRequest,
-    ResumeTurnRequest, ResumeTurnResponse, SubmitTurnRequest, SubmitTurnResponse,
-    TurnBlockedGateKind, TurnBlockedGateMetadata, TurnError, TurnEventKind, TurnEventPage,
-    TurnLifecycleEvent, TurnRunState,
+    EventCursor as TurnEventCursor, GetRunStateRequest, TurnBlockedGateKind,
+    TurnBlockedGateMetadata, TurnError, TurnEventKind, TurnEventPage, TurnLifecycleEvent,
+    TurnRunState,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -48,6 +47,23 @@ mod display_preview;
 mod display_preview_runtime;
 mod failure_explanation;
 mod live_progress_stream;
+
+/// Reads the event stream of `scope` as `actor`, from `after_cursor` on.
+async fn drain(
+    services: &RebornProjectionServices,
+    actor: TurnActor,
+    scope: TurnScope,
+    after_cursor: Option<ProductProjectionCursor>,
+) -> Result<Vec<ProductOutboundEnvelope>, ProductAdapterError> {
+    services
+        .product_event_stream()
+        .drain(ProjectionSubscriptionRequest {
+            actor,
+            scope,
+            after_cursor,
+        })
+        .await
+}
 
 struct NoLiveEgress;
 
@@ -434,34 +450,9 @@ struct FakeTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for FakeTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for FakeTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
-    }
-
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        unreachable!("projection tests only read run state")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        unreachable!("projection tests only read run state")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        unreachable!("projection tests only read run state")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        unreachable!("projection tests only read run state")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
