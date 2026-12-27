@@ -490,7 +490,7 @@ impl TriggerSchedule {
             expression: expression.into(),
             timezone: timezone.into(),
         };
-        schedule.validate()?;
+        schedule.validate_new()?;
         Ok(schedule)
     }
 
@@ -530,7 +530,16 @@ impl TriggerSchedule {
         timezone: &str,
     ) -> Result<Self, TriggerError> {
         match kind {
-            "cron" => Self::cron_with_timezone(expression, timezone),
+            // Not `cron_with_timezone`: a stored schedule may have had its last
+            // slot, and must still decode so its trigger can complete.
+            "cron" => {
+                let schedule = Self::Cron {
+                    expression: expression.to_string(),
+                    timezone: timezone.to_string(),
+                };
+                schedule.validate()?;
+                Ok(schedule)
+            }
             "once" => {
                 let at_str = schedule_at.ok_or_else(|| TriggerError::InvalidRecord {
                     kind: TriggerRecordValidationKind::Other,
@@ -590,6 +599,8 @@ impl TriggerSchedule {
         Self::once(at, timezone_str)
     }
 
+    /// Checks the schedule's shape. The answer does not depend on the clock, so
+    /// a schedule that was valid when stored stays valid after its last slot.
     pub fn validate(&self) -> Result<(), TriggerError> {
         match self {
             Self::Cron {
@@ -605,6 +616,20 @@ impl TriggerSchedule {
                 Ok(())
             }
         }
+    }
+
+    /// [`Self::validate`] plus the check that a cron schedule still has a slot
+    /// ahead of it. For schedules being created or changed, never for stored
+    /// ones: those run out as time passes.
+    pub fn validate_new(&self) -> Result<(), TriggerError> {
+        self.validate()?;
+        if self.is_recurring() && self.next_slot_after(Utc::now())?.is_none() {
+            return Err(TriggerError::InvalidSchedule {
+                kind: TriggerScheduleValidationKind::NoUpcomingFireTime,
+                reason: "cron expression has no upcoming fire time".to_string(),
+            });
+        }
+        Ok(())
     }
 
     pub fn next_slot_after(&self, after: Timestamp) -> Result<Option<Timestamp>, TriggerError> {
@@ -1485,13 +1510,9 @@ fn reject_sub_minute_seconds_field(field: &str) -> Result<(), TriggerError> {
 
 fn reject_sub_minute_cadence(schedule: &Schedule) -> Result<(), TriggerError> {
     let mut upcoming = schedule.upcoming(Utc);
-    let Some(first) = upcoming.next() else {
-        return Err(TriggerError::InvalidSchedule {
-            kind: TriggerScheduleValidationKind::NoUpcomingFireTime,
-            reason: "cron expression has no upcoming fire time".to_string(),
-        });
-    };
-    let Some(second) = upcoming.next() else {
+    // Fewer than two slots ahead leaves no cadence to check. Running out is not
+    // an error here: `TriggerSchedule::validate_new` rejects that at creation.
+    let (Some(first), Some(second)) = (upcoming.next(), upcoming.next()) else {
         return Ok(());
     };
     if (second - first).num_seconds() < MIN_FIRE_CADENCE.as_secs() as i64 {

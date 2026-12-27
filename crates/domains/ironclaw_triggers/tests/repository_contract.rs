@@ -4839,6 +4839,153 @@ mod fire_claim_contract {
         .await;
         clear_postgres_triggers(&pool).await;
     }
+
+    /// Contract: a cron schedule whose last slot has passed stays readable,
+    /// fires that slot at most once, completes, and cannot be re-armed.
+    async fn assert_exhausted_cron_reads_and_completes(repo: &impl TriggerRepository) {
+        let tenant_id = tenant("tenant-a");
+        let exhausted_id = TriggerId::parse("01J00000000000000000000010").expect("ulid");
+        let paused_id = TriggerId::parse("01J00000000000000000000011").expect("ulid");
+        let healthy_id = TriggerId::parse("01J00000000000000000000012").expect("ulid");
+        let fire_slot = Utc
+            .with_ymd_and_hms(2020, 1, 1, 8, 0, 0)
+            .single()
+            .expect("valid slot");
+        let run_id = TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5c").expect("valid run");
+        let mut exhausted = sample_record(exhausted_id, tenant_id.clone(), fire_slot);
+        exhausted.schedule = TriggerSchedule::Cron {
+            expression: "0 0 8 1 1 * 2020".to_string(),
+            timezone: "UTC".to_string(),
+        };
+        let mut paused = exhausted.clone();
+        paused.trigger_id = paused_id;
+        paused.state = TriggerState::Paused;
+        let healthy = sample_record(healthy_id, tenant_id.clone(), fire_slot);
+        for record in [&exhausted, &paused, &healthy] {
+            repo.upsert_trigger(record.clone()).await.expect("insert");
+        }
+
+        assert_eq!(
+            repo.get_trigger(tenant_id.clone(), exhausted_id)
+                .await
+                .expect("exhausted row decodes"),
+            Some(exhausted.clone())
+        );
+        assert_eq!(
+            repo.list_triggers(tenant_id.clone())
+                .await
+                .expect("list with an exhausted row")
+                .len(),
+            3
+        );
+        let due = repo
+            .list_due_triggers(fire_slot, 10)
+            .await
+            .expect("due list with an exhausted row");
+        assert_eq!(
+            due.iter()
+                .map(|record| record.trigger_id)
+                .collect::<Vec<_>>(),
+            vec![exhausted_id, healthy_id]
+        );
+
+        let claim = ClaimDueFireRequest {
+            tenant_id: tenant_id.clone(),
+            trigger_id: exhausted_id,
+            fire_slot,
+            now: fire_slot,
+        };
+        assert!(matches!(
+            repo.claim_due_fire(claim.clone())
+                .await
+                .expect("claim last slot"),
+            ClaimDueFireOutcome::Claimed(_)
+        ));
+        let accepted = repo
+            .mark_fire_accepted(FireAcceptedRequest {
+                tenant_id: tenant_id.clone(),
+                trigger_id: exhausted_id,
+                fire_slot,
+                run_id,
+                thread_id: ThreadId::new("01890f0f-test-7000-8000-000000000010")
+                    .expect("valid thread id"),
+                submitted_at: fire_slot,
+            })
+            .await
+            .expect("accept last slot")
+            .expect("accepted record");
+        assert_eq!(accepted.next_run_at, fire_slot);
+        let completed = repo
+            .clear_active_fire(ClearActiveFireRequest {
+                tenant_id: tenant_id.clone(),
+                trigger_id: exhausted_id,
+                fire_slot,
+                run_id,
+                status: TriggerRunHistoryStatus::Ok,
+            })
+            .await
+            .expect("clear last slot")
+            .expect("cleared record");
+        assert_eq!(completed.state, TriggerState::Completed);
+
+        // Neither the poller nor a resume brings a used-up schedule back.
+        assert_eq!(
+            repo.list_due_triggers(Utc::now(), 10)
+                .await
+                .expect("due list after completion")
+                .iter()
+                .map(|record| record.trigger_id)
+                .collect::<Vec<_>>(),
+            vec![healthy_id]
+        );
+        assert!(matches!(
+            repo.claim_due_fire(claim).await.expect("claim again"),
+            ClaimDueFireOutcome::NotDue { .. }
+        ));
+        let resumed = repo
+            .set_scoped_trigger_state(
+                tenant_id.clone(),
+                paused.creator_user_id.clone(),
+                paused.agent_id.clone(),
+                paused.project_id.clone(),
+                paused_id,
+                TriggerState::Scheduled,
+            )
+            .await;
+        assert!(
+            matches!(resumed, Err(TriggerError::InvalidRecord { .. })),
+            "resume must be refused, got {resumed:?}"
+        );
+        assert_eq!(
+            repo.get_trigger(tenant_id, paused_id)
+                .await
+                .expect("read paused trigger"),
+            Some(paused)
+        );
+    }
+
+    #[tokio::test]
+    async fn in_memory_exhausted_cron_reads_and_completes() {
+        let repo = InMemoryTriggerRepository::default();
+        assert_exhausted_cron_reads_and_completes(&repo).await;
+    }
+
+    #[tokio::test]
+    async fn libsql_exhausted_cron_reads_and_completes() {
+        let (_dir, repo) = build_libsql_repo().await;
+        assert_exhausted_cron_reads_and_completes(&repo).await;
+    }
+
+    #[tokio::test]
+    async fn postgres_exhausted_cron_reads_and_completes() {
+        let Some((_container, pool)) = super::postgres_pool_or_skip().await else {
+            return;
+        };
+        let repo = PostgresTriggerRepository::new(pool.clone());
+        repo.run_migrations().await.expect("run migrations");
+        assert_exhausted_cron_reads_and_completes(&repo).await;
+        super::clear_postgres_triggers(&pool).await;
+    }
 }
 
 mod manual_fire_claim_contract {

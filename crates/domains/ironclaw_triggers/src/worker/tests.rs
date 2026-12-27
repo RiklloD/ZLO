@@ -2589,6 +2589,99 @@ async fn tick_permanent_failure_without_next_slot_completes_trigger() {
 }
 
 #[tokio::test]
+async fn exhausted_cron_row_completes_and_does_not_stop_the_poller() {
+    // A SQL store decodes every row it lists, so one cron schedule whose year
+    // has passed used to fail the whole tick for every trigger.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = libsql::Builder::new_local(dir.path().join("triggers.db").display().to_string())
+        .build()
+        .await
+        .expect("build libsql db");
+    let repo = Arc::new(crate::LibSqlTriggerRepository::new(Arc::new(db)).expect("repository"));
+    repo.run_migrations().await.expect("run migrations");
+
+    let exhausted_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
+    let healthy_id = TriggerId::parse("01J00000000000000000000000").expect("ulid");
+    let last_slot = ymd_hms(2020, 1, 1, 8, 0, 0);
+    let healthy_slot = ymd_hms(2020, 1, 2, 8, 0, 0);
+    let mut exhausted = sample_record(exhausted_id, tenant("tenant-a"), last_slot);
+    exhausted.schedule = TriggerSchedule::Cron {
+        expression: "0 0 8 1 1 * 2020".to_string(),
+        timezone: "UTC".to_string(),
+    };
+    repo.upsert_trigger(exhausted).await.expect("exhausted row");
+    repo.upsert_trigger(sample_record(healthy_id, tenant("tenant-b"), healthy_slot))
+        .await
+        .expect("healthy row");
+
+    let accepted = |run_id, submitted_at| {
+        Arc::new(RecordingSubmitter::with_outcomes(vec![Ok(
+            TrustedTriggerFireSubmitOutcome::Accepted {
+                run_id,
+                submitted_at,
+                turn_scope: test_turn_scope(),
+            },
+        )]))
+    };
+    let last_run = TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5a").expect("run id");
+    let healthy_run = TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5b").expect("run id");
+
+    // The last slot fires.
+    let report = worker(
+        repo.clone(),
+        Arc::new(RecordingMaterializer::success("content:last-slot")),
+        accepted(last_run, last_slot),
+        Arc::new(RecordingActiveRunLookup::default()),
+    )
+    .tick_once(last_slot)
+    .await
+    .expect("tick lists the exhausted row");
+    assert!(matches!(
+        report.results.as_slice(),
+        [TriggerPollerFireReport {
+            trigger_id,
+            outcome: TriggerPollerFireOutcome::Submitted { run_id },
+            ..
+        }] if *trigger_id == exhausted_id && *run_id == last_run
+    ));
+
+    // After a restart its finished run completes it, and the other tenant's
+    // trigger is the only one that fires.
+    let submitter = accepted(healthy_run, healthy_slot);
+    let report = worker(
+        repo.clone(),
+        Arc::new(RecordingMaterializer::success("content:healthy")),
+        submitter.clone(),
+        Arc::new(RecordingActiveRunLookup::with_state(
+            TriggerActiveRunState::Terminal {
+                status: TriggerRunHistoryStatus::Ok,
+            },
+        )),
+    )
+    .tick_once(healthy_slot)
+    .await
+    .expect("tick after restart");
+    assert_eq!(report.due_records, 1);
+    assert_eq!(submitter.requests().len(), 1);
+    assert!(report.results.iter().any(|result| {
+        result.trigger_id == healthy_id
+            && matches!(
+                result.outcome,
+                TriggerPollerFireOutcome::Submitted { run_id } if run_id == healthy_run
+            )
+    }));
+
+    let completed = repo
+        .get_trigger(tenant("tenant-a"), exhausted_id)
+        .await
+        .expect("read exhausted trigger")
+        .expect("exhausted trigger kept");
+    assert_eq!(completed.state, TriggerState::Completed);
+    assert_eq!(completed.last_fired_slot, Some(last_slot));
+    assert_eq!(completed.active_run_ref, None);
+}
+
+#[tokio::test]
 async fn tick_fire_once_trigger_submits_without_terminal_error() {
     // A fire-once trigger whose schedule has no future slot (year-pinned one-shot) must
     // still succeed at submission — process_claimed_fire must NOT call next_run_at_after_fire
