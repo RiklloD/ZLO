@@ -343,49 +343,17 @@ pub struct AccountTraceItem {
     pub received_at: Option<String>,
 }
 
-/// Agent-path (host-egress sink) counterpart to the direct `fetch_account_traces`.
-/// Not yet wired to a first-party capability — retained as the sink-based entry
-/// for a future `trace_commons.account_traces` agent capability, mirroring
-/// `mint_account_login_link_via_sink`. Covered by unit tests.
-///
-/// Fetch the list of submitted traces for the given `(tenant_id, user_id)` via
-/// the caller-supplied `sink` (host egress on the agent path).
-///
-/// - Resolves the user's Trace Commons credentials; returns `Ok(vec![])` when
-///   the user is not enrolled (lenient zero-state, not an error).
-/// - Mints the per-user bearer via `DefaultTraceUploadCredentialProvider`
-///   (identical to how submission and profile-attribution flows do it).
-/// - GETs `<origin>/v1/account/traces?limit=N` and parses the JSON array into
-///   `Vec<AccountTraceItem>`. Non-2xx for an unenrolled/empty case also
-///   returns `Ok(vec![])`. Transport failures return `Err`.
-pub async fn fetch_account_traces_via_sink(
-    tenant_id: &str,
-    user_id: &str,
-    limit: Option<usize>,
-    sink: &dyn ContributionHttpSink,
-) -> anyhow::Result<Vec<AccountTraceItem>> {
-    fetch_account_traces_inner(
-        crate::location::base_dir().as_path(),
-        tenant_id,
-        user_id,
-        limit,
-        sink,
-    )
-    .await
-}
-
 /// Fetch the list of submitted traces for the given `(tenant_id, user_id)` using
 /// the crate-local hardened reqwest client (the direct/CLI path, no host-egress
 /// sink required).
 ///
-/// This is the service-safe counterpart to [`fetch_account_traces_via_sink`]: it
-/// uses the [`pinned_trace_commons_http_client`] (private-IP-filtered, pinned
+/// This uses the [`pinned_trace_commons_http_client`] (private-IP-filtered, pinned
 /// DNS resolution — the same hardening as the upload-claim issuer request), so
 /// a rebinding host cannot redirect this bearer-authenticated GET to an
 /// internal address, without coupling the caller to a host-egress
 /// `ContributionHttpSink`. Use this from WebUI services and any non-agent
-/// surface. Use [`fetch_account_traces_via_sink`] from the agent runtime where
-/// all egress must flow through `RuntimeHttpEgress`.
+/// surface, not from the agent runtime, where all egress must flow through
+/// `RuntimeHttpEgress`.
 ///
 /// Returns `Ok(vec![])` when the user is not enrolled, or when the server
 /// returns 404 (an enrolled principal with no account/traces yet). Any other
@@ -458,65 +426,6 @@ pub(crate) async fn fetch_account_traces_direct(
     );
     let body = read_bounded_account_traces_response(response).await?;
     let items: Vec<AccountTraceItem> = serde_json::from_slice(&body)
-        .context("account traces response was not a valid JSON array")?;
-    Ok(items)
-}
-
-/// Dir-parameterised core for [`fetch_account_traces_via_sink`].
-/// Accepts an explicit `base_dir` so tests can supply an isolated tempdir.
-pub(crate) async fn fetch_account_traces_inner(
-    base_dir: &std::path::Path,
-    tenant_id: &str,
-    user_id: &str,
-    limit: Option<usize>,
-    sink: &dyn ContributionHttpSink,
-) -> anyhow::Result<Vec<AccountTraceItem>> {
-    let resolution = match resolve_trace_credentials_at(base_dir, tenant_id, user_id)? {
-        Some(r) => r,
-        None => return Ok(vec![]),
-    };
-
-    let scope_dir = if resolution.subject.is_some() {
-        trace_contribution_dir_for_scope_at(base_dir, None)
-    } else {
-        trace_contribution_dir_for_scope_at(base_dir, Some(resolution.state_scope.as_str()))
-    };
-
-    let context =
-        TraceUploadClaimContext::for_account(resolution.subject.clone()).with_scope_dir(scope_dir);
-    // Mint the bearer THROUGH the sink: on the agent path the upload-claim
-    // issuer request must route via host RuntimeHttpEgress like the traces
-    // GET below, not the direct reqwest path.
-    let bearer =
-        trace_upload_bearer_token_via(&resolution.policy, &context, false, Some(sink)).await?;
-    let url = account_traces_url(&resolution.policy, limit)?;
-    // Honor the operator-tuned issuer timeout rather than a hardcoded value,
-    // and cap the body at the account-traces ceiling (a legitimate trace list
-    // can exceed the smaller claim-response cap the mint paths use).
-    let timeout = trace_upload_claim_issuer_timeout(&resolution.policy)?;
-    let response = sink
-        .execute(ContributionHttpRequest {
-            method: ContributionHttpMethod::Get,
-            url,
-            bearer_token: Some(bearer),
-            json_body: None,
-            response_body_limit: ACCOUNT_TRACES_MAX_RESPONSE_BYTES as u64,
-            timeout_ms: u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX),
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("account traces request failed: {e}"))?;
-    // 404 = no account/traces yet for this enrolled principal (legitimate empty);
-    // any other non-2xx is a real failure and propagates as an error. The host
-    // egress already bounded the body via `response_body_limit` above.
-    if response.status == 404 {
-        return Ok(vec![]);
-    }
-    anyhow::ensure!(
-        (200..300).contains(&response.status),
-        "account traces request returned status {}",
-        response.status
-    );
-    let items: Vec<AccountTraceItem> = serde_json::from_slice(&response.body)
         .context("account traces response was not a valid JSON array")?;
     Ok(items)
 }

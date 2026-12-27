@@ -1213,23 +1213,16 @@ pub trait TriggerRepository: Send + Sync {
         limit: usize,
     ) -> Result<Vec<TriggerRecord>, TriggerError>;
 
-    /// Lists active trigger fires across all tenants for trusted poller cleanup.
+    /// Lists active trigger fires across all tenants for trusted poller cleanup,
+    /// after a previous scan cursor (`None` starts from the beginning).
     ///
     /// # Safety / Authorization
     ///
     /// This is a global repository query and must not be surfaced as a
     /// tenant-scoped or user-facing capability. Host-owned poller code should
     /// keep this call on explicit worker-local trusted poller call sites so the
-    /// trust boundary remains visible.
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError>;
-
-    /// Lists active trigger fires after a previous scan cursor.
-    ///
-    /// # Safety / Authorization
-    ///
-    /// This has the same trusted-poller-only authorization constraints as
-    /// [`TriggerRepository::list_active_triggers`]. The cursor must be derived
-    /// from a previous trusted active scan result, not from user input.
+    /// trust boundary remains visible. The cursor must be derived from a
+    /// previous trusted active scan result, not from user input.
     ///
     /// Cursor pagination is required for every repository implementation so the
     /// poller cannot advance successfully on the first tick and then fail when

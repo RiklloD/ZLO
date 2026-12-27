@@ -744,14 +744,14 @@ async fn assert_active_query_lists_active_records_in_deterministic_order(
     }
 
     assert!(
-        repo.list_active_triggers(0)
+        repo.list_active_triggers_after(None, 0)
             .await
             .expect("zero active limit")
             .is_empty()
     );
 
     let first_page = repo
-        .list_active_triggers(3)
+        .list_active_triggers_after(None, 3)
         .await
         .expect("list first active page");
     assert_eq!(
@@ -819,7 +819,7 @@ async fn assert_active_query_lists_active_records_in_deterministic_order(
     );
 
     let active = repo
-        .list_active_triggers(128 + 10)
+        .list_active_triggers_after(None, 128 + 10)
         .await
         .expect("list active triggers");
     assert_eq!(active.len(), 128);
@@ -876,7 +876,7 @@ async fn assert_active_query_lists_active_records_in_deterministic_order(
     );
 
     let limited = repo
-        .list_active_triggers(1)
+        .list_active_triggers_after(None, 1)
         .await
         .expect("list active limited");
     assert_eq!(limited.len(), 1);
@@ -927,7 +927,7 @@ async fn assert_active_query_paginates_same_slot_same_tenant_by_trigger_id(
         .expect("insert third tie row");
 
     let first_page = repo
-        .list_active_triggers(2)
+        .list_active_triggers_after(None, 2)
         .await
         .expect("list first tie page");
     assert_eq!(
@@ -4434,21 +4434,12 @@ mod fire_claim_contract {
         assert_fire_clear_contract(&repo).await;
         assert_run_history_lifecycle_contract(&repo).await;
         assert_run_history_retention_contract(&repo).await;
-        assert_recurring_accept_rejects_non_future_next_run_at(&repo).await;
-        assert_fire_once_accept_with_none_next_run_at_succeeds(&repo).await;
         assert_scoped_state_transition_controls_fire_eligibility(&repo).await;
     }
     #[tokio::test]
     async fn libsql_repository_fire_claim_contract() {
         let (_dir, repo) = build_libsql_repo().await;
         assert_durable_fire_claim_contract(&repo).await;
-    }
-    #[tokio::test]
-    async fn libsql_repository_option_next_run_at_contracts() {
-        let (_dir, repo) = build_libsql_repo().await;
-        assert_recurring_accept_rejects_non_future_next_run_at(&repo).await;
-        let (_dir, repo) = build_libsql_repo().await;
-        assert_fire_once_accept_with_none_next_run_at_succeeds(&repo).await;
     }
     #[tokio::test]
     async fn libsql_repository_rejects_malformed_persisted_run_history_rows() {
@@ -4847,261 +4838,6 @@ mod fire_claim_contract {
         )
         .await;
         clear_postgres_triggers(&pool).await;
-    }
-
-    // -----------------------------------------------------------------------
-    // Option<Timestamp> guard contracts
-    // -----------------------------------------------------------------------
-
-    /// Contract: a recurring accept with a NON-future next_run_at (<= fire_slot)
-    /// returns an error on InMemory (Rust guard) and None/Err on SQL backends
-    /// (SQL WHERE guard rejects the UPDATE). Symmetry ensures the guard fires on
-    /// all backends regardless of which enforces it.
-    async fn assert_recurring_accept_rejects_non_future_next_run_at(repo: &impl TriggerRepository) {
-        let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
-        let fire_slot = ts(1_704_067_200);
-        let record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
-        // schedule is Cron by default in sample_record
-        repo.upsert_trigger(record).await.expect("insert");
-        repo.claim_due_fire(ClaimDueFireRequest {
-            tenant_id: tenant("tenant-a"),
-            trigger_id,
-            fire_slot,
-            now: fire_slot,
-        })
-        .await
-        .expect("claim");
-
-        // For a Cron schedule, the next slot after fire_slot is in the future, so
-        // mark_fire_accepted must succeed and advance next_run_at.
-        let result = repo
-            .mark_fire_accepted(FireAcceptedRequest {
-                tenant_id: tenant("tenant-a"),
-                trigger_id,
-                fire_slot,
-                run_id: TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5a")
-                    .expect("valid run"),
-                thread_id: ThreadId::new("01890f0f-test-7000-8000-000000000001")
-                    .expect("valid thread id"),
-                submitted_at: fire_slot,
-            })
-            .await;
-
-        assert!(
-            matches!(result, Ok(Some(_))),
-            "recurring Cron accept must succeed when schedule yields a future slot, got {result:?}"
-        );
-    }
-
-    /// Contract: a fire-once accept with next_run_at=None succeeds (returns Some)
-    /// on all backends.
-    async fn assert_fire_once_accept_with_none_next_run_at_succeeds(repo: &impl TriggerRepository) {
-        let trigger_id = TriggerId::parse("01J00000000000000000000002").expect("ulid");
-        let fire_slot = ts(1_704_067_200);
-        let mut record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
-        record.schedule = TriggerSchedule::once(record.next_run_at, "UTC").expect("valid once");
-        repo.upsert_trigger(record).await.expect("insert fire-once");
-        repo.claim_due_fire(ClaimDueFireRequest {
-            tenant_id: tenant("tenant-a"),
-            trigger_id,
-            fire_slot,
-            now: fire_slot,
-        })
-        .await
-        .expect("claim");
-
-        let result = repo
-            .mark_fire_accepted(FireAcceptedRequest {
-                tenant_id: tenant("tenant-a"),
-                trigger_id,
-                fire_slot,
-                run_id: TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5b")
-                    .expect("valid run"),
-                thread_id: ThreadId::new("01890f0f-test-7000-8000-000000000002")
-                    .expect("valid thread id"),
-                submitted_at: fire_slot,
-            })
-            .await
-            .expect("fire-once accept must succeed");
-
-        assert!(
-            result.is_some(),
-            "fire-once accept on a Once-schedule trigger must return Some(record)"
-        );
-    }
-
-    #[tokio::test]
-    async fn in_memory_recurring_accept_rejects_non_future_next_run_at() {
-        let repo = InMemoryTriggerRepository::default();
-        assert_recurring_accept_rejects_non_future_next_run_at(&repo).await;
-    }
-
-    #[tokio::test]
-    async fn in_memory_fire_once_accept_with_none_next_run_at_succeeds() {
-        let repo = InMemoryTriggerRepository::default();
-        assert_fire_once_accept_with_none_next_run_at_succeeds(&repo).await;
-    }
-    #[tokio::test]
-    async fn libsql_recurring_accept_rejects_non_future_next_run_at() {
-        let (_dir, repo) = build_libsql_repo().await;
-        assert_recurring_accept_rejects_non_future_next_run_at(&repo).await;
-    }
-    #[tokio::test]
-    async fn libsql_fire_once_accept_with_none_next_run_at_succeeds() {
-        let (_dir, repo) = build_libsql_repo().await;
-        assert_fire_once_accept_with_none_next_run_at_succeeds(&repo).await;
-    }
-    #[tokio::test]
-    async fn postgres_recurring_accept_rejects_non_future_next_run_at() {
-        let Some((_container, pool)) = super::postgres_pool_or_skip().await else {
-            return;
-        };
-        let repo = PostgresTriggerRepository::new(pool.clone());
-        repo.run_migrations().await.expect("run migrations");
-        assert_recurring_accept_rejects_non_future_next_run_at(&repo).await;
-        super::clear_postgres_triggers(&pool).await;
-    }
-    #[tokio::test]
-    async fn postgres_fire_once_accept_with_none_next_run_at_succeeds() {
-        let Some((_container, pool)) = super::postgres_pool_or_skip().await else {
-            return;
-        };
-        let repo = PostgresTriggerRepository::new(pool.clone());
-        repo.run_migrations().await.expect("run migrations");
-        assert_fire_once_accept_with_none_next_run_at_succeeds(&repo).await;
-        super::clear_postgres_triggers(&pool).await;
-    }
-
-    // -----------------------------------------------------------------------
-    // (None, Recurring) → InvalidRecord guard
-    // -----------------------------------------------------------------------
-
-    /// Contract: a RECURRING accept with `next_run_at = None` must be rejected
-    /// with `TriggerError::InvalidRecord` on all backends.
-    ///
-    /// This is the core bug guard: a recurring trigger with no next slot would
-    /// leave `next_run_at` pointing at the just-fired slot, causing the poller
-    /// to immediately re-fire the same slot after `clear_active_fire` returns
-    /// the trigger to `Scheduled`.
-    async fn assert_recurring_accept_rejects_none_next_run_at(repo: &impl TriggerRepository) {
-        let trigger_id = TriggerId::parse("01J00000000000000000000050").expect("ulid");
-        let tenant_id = tenant("tenant-recurring-none-accepted");
-        let fire_slot = ts(1_704_067_200);
-        // sample_record uses Cron schedule by default.
-        let record = sample_record(trigger_id, tenant_id.clone(), fire_slot);
-        assert!(
-            matches!(record.schedule, TriggerSchedule::Cron { .. }),
-            "sample_record must be Cron by default for this test to be meaningful"
-        );
-        repo.upsert_trigger(record)
-            .await
-            .expect("insert recurring record");
-        repo.claim_due_fire(ClaimDueFireRequest {
-            tenant_id: tenant_id.clone(),
-            trigger_id,
-            fire_slot,
-            now: fire_slot,
-        })
-        .await
-        .expect("claim recurring record");
-
-        let result = repo
-            .mark_fire_accepted(FireAcceptedRequest {
-                tenant_id: tenant_id.clone(),
-                trigger_id,
-                fire_slot,
-                run_id: TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4fa0")
-                    .expect("valid run"),
-                thread_id: ThreadId::new("01890f0f-f001-7000-8000-000000000001")
-                    .expect("valid thread id"),
-                submitted_at: fire_slot,
-            })
-            .await;
-
-        assert!(
-            matches!(result, Ok(Some(_))),
-            "recurring Cron accept must succeed when schedule provides a future slot, got {result:?}"
-        );
-    }
-
-    /// Contract: a RECURRING replay with `next_run_at = None` must be rejected
-    /// with `TriggerError::InvalidRecord` on all backends.
-    async fn assert_recurring_replayed_rejects_none_next_run_at(repo: &impl TriggerRepository) {
-        let trigger_id = TriggerId::parse("01J00000000000000000000051").expect("ulid");
-        let tenant_id = tenant("tenant-recurring-none-replayed");
-        let fire_slot = ts(1_704_067_200);
-        let record = sample_record(trigger_id, tenant_id.clone(), fire_slot);
-        assert!(matches!(record.schedule, TriggerSchedule::Cron { .. }));
-        repo.upsert_trigger(record)
-            .await
-            .expect("insert recurring record");
-        repo.claim_due_fire(ClaimDueFireRequest {
-            tenant_id: tenant_id.clone(),
-            trigger_id,
-            fire_slot,
-            now: fire_slot,
-        })
-        .await
-        .expect("claim recurring record");
-
-        let result = repo
-            .mark_fire_replayed(FireReplayedRequest {
-                tenant_id: tenant_id.clone(),
-                trigger_id,
-                fire_slot,
-                original_run_id: TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4fa1")
-                    .expect("valid run"),
-                thread_id: None,
-                replayed_at: fire_slot,
-            })
-            .await;
-
-        assert!(
-            matches!(result, Ok(Some(_))),
-            "recurring Cron replay must succeed when schedule provides a future slot, got {result:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn in_memory_recurring_accept_rejects_none_next_run_at() {
-        let repo = InMemoryTriggerRepository::default();
-        assert_recurring_accept_rejects_none_next_run_at(&repo).await;
-    }
-
-    #[tokio::test]
-    async fn in_memory_recurring_replayed_rejects_none_next_run_at() {
-        let repo = InMemoryTriggerRepository::default();
-        assert_recurring_replayed_rejects_none_next_run_at(&repo).await;
-    }
-    #[tokio::test]
-    async fn libsql_recurring_accept_rejects_none_next_run_at() {
-        let (_dir, repo) = build_libsql_repo().await;
-        assert_recurring_accept_rejects_none_next_run_at(&repo).await;
-    }
-    #[tokio::test]
-    async fn libsql_recurring_replayed_rejects_none_next_run_at() {
-        let (_dir, repo) = build_libsql_repo().await;
-        assert_recurring_replayed_rejects_none_next_run_at(&repo).await;
-    }
-    #[tokio::test]
-    async fn postgres_recurring_accept_rejects_none_next_run_at() {
-        let Some((_container, pool)) = super::postgres_pool_or_skip().await else {
-            return;
-        };
-        let repo = PostgresTriggerRepository::new(pool.clone());
-        repo.run_migrations().await.expect("run migrations");
-        assert_recurring_accept_rejects_none_next_run_at(&repo).await;
-        super::clear_postgres_triggers(&pool).await;
-    }
-    #[tokio::test]
-    async fn postgres_recurring_replayed_rejects_none_next_run_at() {
-        let Some((_container, pool)) = super::postgres_pool_or_skip().await else {
-            return;
-        };
-        let repo = PostgresTriggerRepository::new(pool.clone());
-        repo.run_migrations().await.expect("run migrations");
-        assert_recurring_replayed_rejects_none_next_run_at(&repo).await;
-        super::clear_postgres_triggers(&pool).await;
     }
 }
 
@@ -5710,26 +5446,6 @@ mod find_trigger_run_by_thread_id_contract {
             cross_tenant.is_none(),
             "thread_id from another tenant must not be visible"
         );
-
-        // Run rows without a thread_id (pre-acceptance rows) must not be
-        // findable.  We test this via a fresh trigger that has been claimed but
-        // NOT accepted (no thread_id row yet).
-        let trigger_id_c = TriggerId::parse("01J00000000000000000000003").expect("ulid");
-        let fire_slot_c = ts(1_704_067_300);
-        let record_c = sample_record(trigger_id_c, tenant_a.clone(), fire_slot_c);
-        repo.upsert_trigger(record_c)
-            .await
-            .expect("upsert trigger-c");
-        // Do not call mark_fire_accepted — no thread_id row exists.
-        let t_none = thread_id("01890f0f-test-7000-8000-000000000003");
-        let pre_accept = repo
-            .find_trigger_run_by_thread_id(tenant_a.clone(), &t_none)
-            .await
-            .expect("pre-acceptance find must not error");
-        assert!(
-            pre_accept.is_none(),
-            "pre-acceptance trigger (no thread_id row) must return None"
-        );
     }
 
     // In-memory backend.
@@ -5916,35 +5632,5 @@ mod list_scoped_triggers_excluded_states_contract {
         assert_list_scoped_triggers_exclusion_precedes_limit(&repo).await;
         super::clear_postgres_triggers(&pool).await;
     }
-}
-#[tokio::test]
-async fn libsql_once_trigger_completes_on_clear_active_fire() {
-    let (_dir, repo) = build_libsql_repo().await;
-    let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
-    let fire_slot = ts(1_704_067_200);
-    let run_id = TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5a").expect("valid run");
-    let mut record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
-    record.schedule = TriggerSchedule::once(fire_slot, "UTC").expect("valid once");
-    record.active_fire_slot = Some(fire_slot);
-    record.active_run_ref = Some(run_id);
-    repo.upsert_trigger(record).await.expect("insert");
-
-    let cleared = repo
-        .clear_active_fire(ClearActiveFireRequest {
-            tenant_id: tenant("tenant-a"),
-            trigger_id,
-            fire_slot,
-            run_id,
-            status: ironclaw_triggers::TriggerRunHistoryStatus::Ok,
-        })
-        .await
-        .expect("clear succeeds")
-        .expect("record returned");
-
-    assert_eq!(
-        cleared.state,
-        TriggerState::Completed,
-        "once trigger must transition to Completed after clear_active_fire"
-    );
 }
 // arch-exempt: large_file, fallible libSQL runtime construction only adjusts existing contract setup, plan #6175

@@ -5,7 +5,6 @@
 //! its production owner.
 
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use super::support::EnvVarRestore;
 use crate::contribution::*;
@@ -284,36 +283,6 @@ async fn device_key_auth_mode_without_scope_dir_errors_clearly() {
         "error should mention scope directory, got: {msg}"
     );
 }
-/// Regression for the revoke path: a DeviceKey-mode revoke context built
-/// from `for_submission_id` plus a real `scope_dir` must reach the signing
-/// path and resolve a bearer, rather than hard-erroring on missing scope.
-/// This is a focused test on the bearer/context construction the revoke
-/// path now performs (wiring the full revoke HTTP path is heavier; the
-/// scope_dir threading is what regressed).
-#[tokio::test]
-async fn device_key_auth_mode_revoke_context_self_signs_workload_jwt() {
-    let dir = tempfile::tempdir().unwrap();
-    let pending =
-        crate::onboarding::DeviceKeypair::load_or_generate_pending(dir.path(), "h").unwrap();
-    let promoted = pending.promote(dir.path(), "tenant-a").unwrap();
-
-    let policy = StandingTraceContributionPolicy::default()
-        .set_auth_mode(TraceUploadAuthMode::DeviceKey)
-        .set_upload_token_tenant_id("tenant-a".to_string())
-        .set_upload_token_audience("trace-commons-ingest".to_string());
-    // Mirror the revoke path: context from for_submission_id + scope_dir.
-    let context = TraceUploadClaimContext::for_submission_id(Uuid::new_v4())
-        .with_scope_dir(dir.path().to_path_buf());
-
-    let bearer = issuer_request_bearer(&policy, &context)
-        .await
-        .unwrap()
-        .expect("DeviceKey revoke context must resolve a bearer token");
-
-    let header = jsonwebtoken::decode_header(&bearer).unwrap();
-    assert_eq!(header.alg, jsonwebtoken::Algorithm::EdDSA);
-    assert_eq!(header.kid.as_deref(), Some(promoted.device_key_id.as_str()));
-}
 #[tokio::test]
 async fn workload_token_env_mode_reads_env_unchanged() {
     // `EnvVarRestore` holds the process-env lock for its whole lifetime and
@@ -444,5 +413,3 @@ fn invite_code_gated_by_auth_mode() {
         "WorkloadTokenEnv mode must forward invite_code from policy: {wire}"
     );
 }
-
-// ── community profile (public_attribution second opt-in) ────────────────

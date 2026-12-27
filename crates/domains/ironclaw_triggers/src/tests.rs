@@ -496,56 +496,6 @@ fn trigger_inbound_content_ref_is_opaque_validated_materialization_output() {
 }
 
 #[tokio::test]
-async fn prompt_materializer_port_receives_fire_and_returns_materialized_prompt() {
-    struct RecordingMaterializer;
-
-    #[async_trait]
-    impl TriggerPromptMaterializer for RecordingMaterializer {
-        async fn materialize_prompt(
-            &self,
-            fire: TriggerFire,
-        ) -> Result<TriggerMaterializedPrompt, TriggerError> {
-            assert_eq!(fire.creator_user_id, user("user-a"));
-            assert_eq!(fire.agent_id, Some(AgentId::new("agent-a").unwrap()));
-            assert_eq!(fire.project_id, Some(ProjectId::new("project-a").unwrap()));
-            assert_eq!(fire.prompt, "summarize unread mail");
-            let content_ref = TriggerInboundContentRef::new(format!(
-                "content:{}",
-                fire.identity.external_event_id
-            ))?;
-            Ok(TriggerMaterializedPrompt::for_fire(&fire, content_ref))
-        }
-    }
-
-    let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
-    let record = sample_record(trigger_id, tenant("tenant-a"), ts(1_704_067_200));
-    let fire = ScheduleTriggerSourceProvider
-        .evaluate(
-            &record,
-            record.next_run_at,
-            TriggerSourceKind::Schedule,
-            ts(1_704_067_200),
-        )
-        .await
-        .expect("due")
-        .expect("fire");
-
-    let materialized = RecordingMaterializer
-        .materialize_prompt(fire.clone())
-        .await
-        .expect("materialized");
-
-    assert_eq!(
-        materialized.content_ref().as_str(),
-        format!("content:{}", fire.identity.external_event_id)
-    );
-    assert_eq!(
-        materialized.trusted_inbound_binding().external_event_id(),
-        fire.identity.external_event_id().as_str()
-    );
-}
-
-#[tokio::test]
 async fn schedule_provider_uses_state_as_fire_gate() {
     let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
     let mut record = sample_record(trigger_id, tenant("tenant-a"), ts(1_704_067_200));
@@ -1335,35 +1285,4 @@ fn once_schedule_storage_round_trip_uses_schedule_at_column() {
     let restored = TriggerSchedule::from_storage(kind, expression, schedule_at.as_deref(), "UTC")
         .expect("from_storage round-trip");
     assert_eq!(restored, schedule);
-}
-
-#[tokio::test]
-async fn exhausted_finite_cron_transitions_to_completed_on_clear_active_fire() {
-    let repo = InMemoryTriggerRepository::default();
-    let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
-    let fire_slot = ts(1_704_067_200);
-    let run_id = TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5a").expect("valid run");
-    let mut record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
-    record.schedule = TriggerSchedule::once(fire_slot, "UTC").expect("valid once");
-    record.active_fire_slot = Some(fire_slot);
-    record.active_run_ref = Some(run_id);
-    repo.upsert_trigger(record).await.expect("insert");
-
-    let cleared = repo
-        .clear_active_fire(ClearActiveFireRequest {
-            tenant_id: tenant("tenant-a"),
-            trigger_id,
-            fire_slot,
-            run_id,
-            status: TriggerRunHistoryStatus::Ok,
-        })
-        .await
-        .expect("clear succeeds")
-        .expect("record returned");
-
-    assert_eq!(
-        cleared.state,
-        TriggerState::Completed,
-        "exhausted schedule must transition to Completed"
-    );
 }

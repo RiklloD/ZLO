@@ -285,23 +285,8 @@ impl Default for OutcomeMetadata {
 }
 
 impl OutcomeMetadata {
-    pub fn set_user_feedback(mut self, user_feedback: UserFeedback) -> Self {
-        self.user_feedback = user_feedback;
-        self
-    }
-
     pub fn set_task_success(mut self, task_success: TaskSuccess) -> Self {
         self.task_success = task_success;
-        self
-    }
-
-    pub fn set_failure_modes(mut self, failure_modes: Vec<TraceFailureMode>) -> Self {
-        self.failure_modes = failure_modes;
-        self
-    }
-
-    pub fn set_human_correction(mut self, human_correction: impl Into<String>) -> Self {
-        self.human_correction = Some(human_correction.into());
         self
     }
 }

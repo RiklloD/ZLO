@@ -243,7 +243,6 @@ fn map_intent_port_error(error: OutboundError) -> FirstPartyCapabilityError {
         OutboundError::Backend
         | OutboundError::Serialization
         | OutboundError::CasConflict
-        | OutboundError::PreferenceTargetMissing { .. }
         | OutboundError::SubscriptionScopeMismatch
         | OutboundError::DeliveryNotFound
         // Reply publication guards never fire on the attachment-intent port.

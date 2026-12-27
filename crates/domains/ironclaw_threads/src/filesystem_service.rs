@@ -85,11 +85,11 @@ use crate::{
     AppendCapabilityDisplayPreviewRequest, AppendFinalizedAssistantMessageRequest,
     AppendToolResultReferenceRequest, BoundedThreadMessageSnapshot, BoundedThreadMessages,
     BoundedThreadMessagesRequest, CapabilityDisplayPreviewEnvelope, ContextMessage,
-    ContextMessages, ContextWindow, CreateSummaryArtifactRequest, DeleteToolResultRecordRequest,
-    EnsureThreadRequest, FramedSubagentText, InboundMessageReplayMetadata,
-    LatestThreadMessageRequest, ListThreadsForScopeRequest, ListThreadsForScopeResponse,
-    LoadContextMessagesRequest, LoadContextWindowRequest, MessageContent, MessageKind,
-    MessageStatus, PublishStructuredFinalizationMessageRequest, PutStructuredFinalizationRequest,
+    ContextMessages, ContextWindow, CreateSummaryArtifactRequest, EnsureThreadRequest,
+    FramedSubagentText, InboundMessageReplayMetadata, LatestThreadMessageRequest,
+    ListThreadsForScopeRequest, ListThreadsForScopeResponse, LoadContextMessagesRequest,
+    LoadContextWindowRequest, MessageContent, MessageKind, MessageStatus,
+    PublishStructuredFinalizationMessageRequest, PutStructuredFinalizationRequest,
     PutToolResultRecordRequest, ReadStructuredFinalizationRequest, ReadToolResultRecordRequest,
     RedactMessageRequest, ReplayAcceptedInboundMessageRequest, SessionThreadError,
     SessionThreadRecord, SessionThreadService, StructuredFinalizationRecord, SummaryArtifact,
@@ -1668,27 +1668,6 @@ where
         )))
     }
 
-    /// Stamp `thread.updated_at = now` at a turn boundary (inbound accept,
-    /// finalized assistant append) so `list_threads_for_scope` orders by
-    /// genuine recency without scanning transcripts. The index row is the
-    /// recency authority for listing; avoiding a full `thread.json` CAS here
-    /// keeps activity writes row-shaped.
-    ///
-    /// The message itself is already durably written before most callers reach
-    /// this path, so best-effort wrappers log and continue on failure.
-    async fn touch_thread_updated_at(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ThreadId,
-        updated_at: DateTime<Utc>,
-    ) -> Result<(), SessionThreadError>
-    where
-        F: 'static,
-    {
-        self.touch_thread_index_updated_at(scope, thread_id, updated_at)
-            .await
-    }
-
     /// Best-effort recency stamp for after-commit call sites. The message is
     /// already durably written when these run, so a touch failure must not
     /// fail the enclosing operation: `accept_inbound_message` permits requests
@@ -1705,7 +1684,7 @@ where
         F: 'static,
     {
         if let Err(error) = self
-            .touch_thread_updated_at(scope, thread_id, updated_at)
+            .touch_thread_index_updated_at(scope, thread_id, updated_at)
             .await
         {
             // silent-ok: recency stamp is advisory after the message is durable.
@@ -3595,28 +3574,6 @@ where
         )
         .await
         .map_err(map_cas_error)
-    }
-
-    async fn delete_tool_result_record(
-        &self,
-        request: DeleteToolResultRecordRequest,
-    ) -> Result<(), SessionThreadError> {
-        validate_tool_result_record_ref(&request.result_ref)?;
-        self.read_thread(ThreadHistoryRequest {
-            scope: request.scope.clone(),
-            thread_id: request.thread_id.clone(),
-        })
-        .await?;
-        let path =
-            tool_result_record_path(&request.scope, &request.thread_id, &request.result_ref)?;
-        match self
-            .filesystem
-            .delete(&request.scope.to_resource_scope(), &path)
-            .await
-        {
-            Ok(()) | Err(FilesystemError::NotFound { .. }) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
     }
 
     async fn update_assistant_draft(

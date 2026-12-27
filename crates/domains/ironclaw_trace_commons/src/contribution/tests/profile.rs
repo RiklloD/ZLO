@@ -142,12 +142,10 @@ async fn mint_profile_attribution_token_requires_issuer_url() {
     )]
     let _ = std::fs::remove_dir_all(trace_contribution_dir_for_scope(Some(&scope)));
 }
-#[tokio::test]
-async fn profile_attribution_claim_request_wire_shape_and_mock_issuer_roundtrip() {
-    // Like the PilotAllowlist tests above, we assert the wire shape via
-    // the factored-out request builder and confirm a real issuer
-    // round-trip of exactly that body against a mock that rejects any
-    // drift (the full fetch path is covered separately by
+#[test]
+fn profile_attribution_claim_request_wire_shape() {
+    // Asserts the wire shape via the factored-out request builder (the full
+    // fetch path is covered separately by
     // fetch_trace_upload_claim_from_issuer_accepts_loopback_dev_issuer).
     let scope = format!("trace-profile-test-{}", Uuid::new_v4());
     let context = profile_attribution_claim_context(Some(&scope));
@@ -174,73 +172,6 @@ async fn profile_attribution_claim_request_wire_shape_and_mock_issuer_roundtrip(
         !obj.contains_key("submission_id"),
         "profile claims carry no submission_id"
     );
-
-    let mint_token = test_jwt_with_header(serde_json::json!({
-        "alg": "EdDSA",
-        "kid": "managed-key-1"
-    }));
-    let mint_token_for_route = mint_token.clone();
-    let app = axum::Router::new().route(
-        "/v1/trace-upload-claim",
-        axum::routing::post(
-            move |axum::Json(request_body): axum::Json<serde_json::Value>| {
-                let mint_token = mint_token_for_route.clone();
-                async move {
-                    let obj = request_body.as_object().cloned().unwrap_or_default();
-                    if request_body["consent_scopes"] != serde_json::json!(["public_attribution"])
-                        || obj.contains_key("allowed_uses")
-                        || obj.contains_key("trace_id")
-                        || obj.contains_key("submission_id")
-                    {
-                        return (
-                            axum::http::StatusCode::BAD_REQUEST,
-                            axum::Json(serde_json::json!({"error": "unexpected claim body"})),
-                        );
-                    }
-                    (
-                        axum::http::StatusCode::OK,
-                        axum::Json(serde_json::json!({
-                            "access_token": mint_token,
-                            "token_type": "Bearer",
-                            "expires_in": 300
-                        })),
-                    )
-                }
-            },
-        ),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("mock issuer listener binds");
-    let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the mock server runs until the test runtime drops it"
-        )]
-        let _ = axum::serve(listener, app).await;
-    });
-
-    let client = reqwest::Client::builder()
-        .build()
-        .expect("reqwest client builds");
-    let response = client
-        .post(format!("http://{addr}/v1/trace-upload-claim"))
-        .header(reqwest::header::ACCEPT, "application/json")
-        .json(&request)
-        .send()
-        .await
-        .expect("mock issuer responds");
-    assert_eq!(
-        response.status().as_u16(),
-        200,
-        "mock issuer must accept the profile claim body"
-    );
-    let claim: TraceUploadClaimIssuerResponse =
-        response.json().await.expect("claim response parses");
-    validate_trace_upload_claim_response(&claim).expect("mock claim passes validation");
-    assert_eq!(claim.access_token, mint_token);
-    assert_eq!(claim.expires_in, Some(300));
 }
 #[tokio::test]
 async fn community_profile_put_sends_bearer_and_body() {

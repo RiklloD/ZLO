@@ -642,13 +642,6 @@ pub fn write_trace_policy_for_scope(
     write_trace_policy_for_scope_at(&crate::location::base_dir(), scope, policy)
 }
 
-// ── Trace credential resolution (instance enrollment) ────────────────────────
-//
-// Why credential resolution lives beside the policy/scope-dir helpers: every
-// resolver below calls read_trace_policy_for_scope_at /
-// trace_contribution_dir_* / DefaultTraceUploadCredentialProvider, so moving
-// it out would mean exporting a wide private surface for no gain.
-
 /// Resolved Trace Commons credentials for a (tenant, user): which local-state
 /// scope to use and the per-user subject (if any) to send to the server.
 #[derive(Debug, Clone, PartialEq)]

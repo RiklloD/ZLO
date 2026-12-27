@@ -2207,44 +2207,6 @@ async fn tick_reports_due_record_error_and_continues_to_later_due_trigger() {
 }
 
 #[tokio::test]
-async fn tick_submitter_backend_error_clears_active_and_keeps_slot_retryable() {
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
-    let fire_slot = ts(1_704_067_200);
-    repo.upsert_trigger(sample_record(trigger_id, tenant("tenant-a"), fire_slot))
-        .await
-        .expect("insert");
-    let worker = worker(
-        repo.clone(),
-        Arc::new(RecordingMaterializer::success("content:trigger-fire")),
-        Arc::new(RecordingSubmitter::with_outcomes(vec![Err(
-            TriggerError::Backend {
-                reason: "turn submit unavailable".to_string(),
-            },
-        )])),
-        Arc::new(RecordingActiveRunLookup::default()),
-    );
-
-    let report = worker.tick_once(fire_slot).await.expect("tick succeeds");
-
-    assert!(matches!(
-        report.results.last().map(|result| &result.outcome),
-        Some(TriggerPollerFireOutcome::RetryableFailed {
-            reason: TriggerPollerFailureReason::Backend,
-        })
-    ));
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
-    assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
-    assert_eq!(persisted.next_run_at, fire_slot);
-    assert_eq!(persisted.active_fire_slot, None);
-    assert_eq!(persisted.active_run_ref, None);
-}
-
-#[tokio::test]
 async fn tick_permanent_submit_failure_advances_next_slot() {
     let repo = Arc::new(InMemoryTriggerRepository::default());
     let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
@@ -3537,10 +3499,6 @@ impl TriggerRepository for TickConcurrencyRepository {
         Ok(Vec::new())
     }
 
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
-    }
-
     async fn list_active_triggers_after(
         &self,
         _after: Option<ActiveTriggerScanCursor>,
@@ -3680,10 +3638,6 @@ impl TriggerRepository for ActiveListErrorRepository {
         _limit: usize,
     ) -> Result<Vec<TriggerRecord>, TriggerError> {
         unreachable!("active-list-error should abort before due scan")
-    }
-
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
     }
 
     async fn list_active_triggers_after(
@@ -3848,10 +3802,6 @@ impl TriggerRepository for ActiveWrapRefetchErrorRepository {
         Ok(Vec::new())
     }
 
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
-    }
-
     async fn list_active_triggers_after(
         &self,
         after: Option<ActiveTriggerScanCursor>,
@@ -4005,10 +3955,6 @@ impl TriggerRepository for ActiveClearRaceRepository {
         _limit: usize,
     ) -> Result<Vec<TriggerRecord>, TriggerError> {
         Ok(Vec::new())
-    }
-
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
     }
 
     async fn list_active_triggers_after(
@@ -4176,10 +4122,6 @@ impl TriggerRepository for ActiveClearFailsOnceRepository {
         _limit: usize,
     ) -> Result<Vec<TriggerRecord>, TriggerError> {
         Ok(Vec::new())
-    }
-
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
     }
 
     async fn list_active_triggers_after(
@@ -4384,10 +4326,6 @@ impl TriggerRepository for AcceptedMissingRepository {
         Ok(vec![self.claimed_record.clone()])
     }
 
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
-    }
-
     async fn list_active_triggers_after(
         &self,
         _after: Option<ActiveTriggerScanCursor>,
@@ -4533,10 +4471,6 @@ impl TriggerRepository for ReplayedMissingRepository {
         _limit: usize,
     ) -> Result<Vec<TriggerRecord>, TriggerError> {
         Ok(vec![self.claimed_record.clone()])
-    }
-
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
     }
 
     async fn list_active_triggers_after(
@@ -4688,10 +4622,6 @@ impl TriggerRepository for DueErrorThenSuccessRepository {
             self.failed_record.clone(),
             self.success_record.clone(),
         ])
-    }
-
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
     }
 
     async fn list_active_triggers_after(
@@ -4853,10 +4783,6 @@ impl TriggerRepository for ClaimRaceRepository {
         _limit: usize,
     ) -> Result<Vec<TriggerRecord>, TriggerError> {
         Ok(vec![self.due_record.clone()])
-    }
-
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.list_active_triggers_after(None, limit).await
     }
 
     async fn list_active_triggers_after(

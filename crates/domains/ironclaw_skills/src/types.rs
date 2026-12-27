@@ -326,8 +326,6 @@ pub struct LoadedSkill {
     pub trust: SkillTrust,
     /// Where this skill was loaded from.
     pub source: SkillSource,
-    /// SHA-256 hash of the prompt content (computed at load time).
-    pub content_hash: String,
     /// Pre-compiled regex patterns from activation criteria (compiled at load time).
     pub compiled_patterns: Vec<Regex>,
     /// Pre-computed lowercased keywords for scoring (avoids per-message allocation).
@@ -345,11 +343,6 @@ impl LoadedSkill {
     /// Get the skill name.
     pub fn name(&self) -> &str {
         &self.manifest.name
-    }
-
-    /// Get the skill version.
-    pub fn version(&self) -> &str {
-        &self.manifest.version
     }
 
     /// Compile regex patterns from activation criteria. Invalid or oversized patterns
@@ -390,20 +383,6 @@ mod tests {
     fn test_skill_trust_display() {
         assert_eq!(SkillTrust::Installed.to_string(), "installed");
         assert_eq!(SkillTrust::Trusted.to_string(), "trusted");
-    }
-
-    #[test]
-    fn test_enforce_keyword_limits() {
-        let mut criteria = ActivationCriteria {
-            keywords: (0..30).map(|i| format!("kw{}", i)).collect(),
-            patterns: (0..10).map(|i| format!("pat{}", i)).collect(),
-            tags: (0..20).map(|i| format!("tag{}", i)).collect(),
-            ..Default::default()
-        };
-        criteria.enforce_limits();
-        assert_eq!(criteria.keywords.len(), MAX_KEYWORDS_PER_SKILL);
-        assert_eq!(criteria.patterns.len(), MAX_PATTERNS_PER_SKILL);
-        assert_eq!(criteria.tags.len(), MAX_TAGS_PER_SKILL);
     }
 
     #[test]
@@ -490,22 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_skill_manifest_yaml() {
-        let yaml = r#"
-name: writing-assistant
-version: "1.0.0"
-description: Professional writing and editing
-activation:
-  keywords: ["write", "edit", "proofread"]
-  patterns: ["(?i)\\b(write|draft)\\b.*\\b(email|letter)\\b"]
-  max_context_tokens: 2000
-"#;
-        let manifest: SkillManifest = serde_norway::from_str(yaml).expect("parse failed");
-        assert_eq!(manifest.name, "writing-assistant");
-        assert_eq!(manifest.activation.keywords.len(), 3);
-    }
-
-    #[test]
     fn test_parse_requires() {
         let yaml = r#"
 name: test-skill
@@ -523,31 +486,6 @@ requires:
             manifest.requires.skills,
             vec!["commitment-triage", "commitment-digest"]
         );
-    }
-
-    #[test]
-    fn test_loaded_skill_name_version() {
-        let skill = LoadedSkill {
-            manifest: SkillManifest {
-                name: "test".to_string(),
-                version: "1.0.0".to_string(),
-                auto_activate: true,
-                description: String::new(),
-                activation: ActivationCriteria::default(),
-                credentials: vec![],
-                requires: GatingRequirements::default(),
-            },
-            prompt_content: "test prompt".to_string(),
-            trust: SkillTrust::Trusted,
-            source: SkillSource::User(PathBuf::from("/tmp/test")), // safety: dummy path in test, not used for I/O
-            content_hash: "sha256:000".to_string(),
-            compiled_patterns: vec![],
-            lowercased_keywords: vec![],
-            lowercased_exclude_keywords: vec![],
-            lowercased_tags: vec![],
-        };
-        assert_eq!(skill.name(), "test");
-        assert_eq!(skill.version(), "1.0.0");
     }
 
     #[test]

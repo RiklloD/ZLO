@@ -53,12 +53,6 @@ pub enum TriggerPollerFireOutcome {
     ClearedTerminalActive {
         run_id: TurnRunId,
     },
-    /// Reserved for a future cleanup path that can atomically terminate a gated
-    /// run and clear its active fire in one operation. Current active cleanup
-    /// keeps blocked approval/auth runs locked until they become terminal.
-    ClearedBlockedActive {
-        run_id: TurnRunId,
-    },
     ActiveRunLookupFailed {
         run_id: TurnRunId,
         reason: TriggerPollerFailureReason,

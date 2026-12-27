@@ -1,5 +1,3 @@
-// The compile-time ceiling is no longer referenced here: validation now bounds against
-// `contract::effective_tool_result_read_max_bytes()`, which applies the env override.
 use serde_json::{Map, Value};
 use thiserror::Error;
 

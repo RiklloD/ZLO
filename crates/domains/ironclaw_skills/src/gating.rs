@@ -21,39 +21,8 @@ pub struct GatingResult {
     pub failures: Vec<String>,
 }
 
-/// Async wrapper around [`check_requirements_sync`], offloading the blocking `which`/`where` calls
-/// via `spawn_blocking`. Returns immediately when there is nothing to check, which is the common
-/// case and avoids a subprocess per skill load.
-pub async fn check_requirements(requirements: &GatingRequirements) -> GatingResult {
-    if requirements.bins.is_empty() && requirements.env.is_empty() && requirements.config.is_empty()
-    {
-        return GatingResult {
-            passed: true,
-            failures: Vec::new(),
-        };
-    }
-
-    let requirements = requirements.clone();
-    tokio::task::spawn_blocking(move || check_requirements_sync(&requirements))
-        .await
-        .unwrap_or_else(|e| {
-            let message = if e.is_panic() {
-                format!("gating check panicked: {}", e)
-            } else if e.is_cancelled() {
-                format!("gating check task was cancelled: {}", e)
-            } else {
-                format!("gating check failed to join: {}", e)
-            };
-            tracing::error!("{}", message);
-            GatingResult {
-                passed: false,
-                failures: vec![message],
-            }
-        })
-}
-
 /// Whether gating requirements are satisfied: `bins` findable via `which`, `env` set, `config`
-/// paths present. Prefer the async [`check_requirements`] from an async context.
+/// paths present.
 pub fn check_requirements_sync(requirements: &GatingRequirements) -> GatingResult {
     let mut failures = Vec::new();
 
