@@ -411,7 +411,7 @@ fn paths_overlap(path: &Path, candidate: &Path) -> bool {
 fn existing_canonical_pair(path: &Path, candidate: &Path) -> Option<(PathBuf, PathBuf)> {
     match (
         ironclaw_host_os::file::real_path(path),
-        ironclaw_host_os::file::real_path(&candidate),
+        ironclaw_host_os::file::real_path(candidate),
     ) {
         (Ok(path), Ok(candidate)) => Some((path, candidate)),
         (Err(error), _) | (_, Err(error)) if missing_path_error(&error) => None,
@@ -421,7 +421,7 @@ fn existing_canonical_pair(path: &Path, candidate: &Path) -> Option<(PathBuf, Pa
 
 fn normalize_existing_prefix(path: &Path) -> Option<PathBuf> {
     for ancestor in path.ancestors() {
-        if let Ok(canonical_ancestor) = ironclaw_host_os::file::real_path(&ancestor) {
+        if let Ok(canonical_ancestor) = ironclaw_host_os::file::real_path(ancestor) {
             let suffix = path.strip_prefix(ancestor).ok()?;
             return Some(canonical_ancestor.join(suffix));
         }

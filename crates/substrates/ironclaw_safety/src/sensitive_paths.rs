@@ -71,7 +71,7 @@ const SENSITIVE_FILENAMES: &[&str] = &[
 /// (NFS, CIFS) it could block the tokio runtime. If this becomes a problem,
 /// make this function async and use `tokio::fs::canonicalize`.
 pub fn is_sensitive_path(path: &Path) -> bool {
-    let resolved = ironclaw_host_os::file::real_path(&path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = ironclaw_host_os::file::real_path(path).unwrap_or_else(|_| path.to_path_buf());
     is_sensitive_path_str(&resolved.to_string_lossy())
 }
 

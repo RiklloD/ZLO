@@ -196,6 +196,8 @@ wasmtime-wasi = { version = "51.0.0", default-features = false, features = ["p2"
 # the lockfile carries one copy of each; `wat` is capped with `~` because a
 # bare "1.x" floats to the newest wasm-tools release and re-adds the duplicates.
 # Move all three together with wasmtime.
+# Windows system calls; each crate names the features it uses.
+windows-sys = "0.101"
 wat = "~1.264.0"
 wit-component = "0.264.0"
 wit-parser = "0.264.0"

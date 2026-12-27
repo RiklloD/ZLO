@@ -26,7 +26,7 @@ libc = { workspace = true }
 # Job objects end a whole process tree; the file calls read a file's identity.
 # Folder links that need no special right.
 junction = "1.3"
-windows-sys = { version = "0.101", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_NetManagement",
     "Win32_Security",

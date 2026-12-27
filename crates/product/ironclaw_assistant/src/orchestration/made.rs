@@ -220,7 +220,7 @@ impl Places {
             || [&self.folder, &self.workspace]
                 .into_iter()
                 .flatten()
-                .filter_map(|root| ironclaw_host_os::file::real_path(&root).ok()) // silent-ok: a folder that is gone holds nothing
+                .filter_map(|root| ironclaw_host_os::file::real_path(root).ok()) // silent-ok: a folder that is gone holds nothing
                 .any(|root| path.starts_with(root))
     }
 
@@ -323,7 +323,7 @@ pub(super) async fn read(
 /// in its place, up to what an attachment may be.
 fn take(path: &Path) -> std::io::Result<Vec<u8>> {
     let other = |what: &str| std::io::Error::other(what.to_string());
-    if ironclaw_host_os::file::real_path(&path)? != path {
+    if ironclaw_host_os::file::real_path(path)? != path {
         return Err(other("it leads elsewhere now"));
     }
     let file = std::fs::File::open(path)?;

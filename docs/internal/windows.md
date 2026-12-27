@@ -41,6 +41,9 @@ it is `.github/workflows/windows.yml`; the desktop app's own notes are in
 - There is a build for x86_64 only. Windows on Arm runs it through emulation.
 - Reading Antigravity's conversations (import, picking a turn up after an error)
   needs `sqlite3.exe` on `PATH`; Windows has none of its own.
+- Antigravity's own rules files are copied, not linked, each time ZLO starts it:
+  a file link needs a right most accounts lack. An edit made meanwhile shows at
+  the next start.
 - Settings sync leaves out the coding agents' own rules and skills files
   (`config_sync/cli_home.rs`), whose guard against links is written for Unix.
 - `zlo triage` does not offer to install a missing coding agent.

@@ -31,7 +31,7 @@
 //! Term-collision carve-outs (`TERM_COLLISIONS`, `PATH_TERM_COLLISIONS`):
 //! some inventory-derived identifiers are *also* vocabulary of a different
 //! product domain that legitimately and permanently lives in generic crates.
-//! Exactly four such domains exist: LLM providers (`nearai`/`api.near.ai` is
+//! Exactly five such domains exist: LLM providers (`nearai`/`api.near.ai` is
 //! the assistant's LLM+embeddings backend; Google is Gemini; GitHub is
 //! Copilot), WebUI browser-login SSO providers (Google/GitHub OIDC), GitHub
 //! as a skill/code host (skill installation from repositories), and
@@ -40,7 +40,10 @@
 //! classifier must know which tool-name keywords carry messaging/email/
 //! issue-tracker payloads (a safety denylist that is a *superset* of the
 //! inventory, so it cannot be sourced from the inventory without weakening
-//! redaction). Bare `nearai` terms are carved out globally with the
+//! redaction), and the operating system's own names, which contain its
+//! vendor's (Windows keeps the machine id under `SOFTWARE\Microsoft\...` and
+//! programs under `%LOCALAPPDATA%\Microsoft\...`; only `ironclaw_host_os` may
+//! spell them). Bare `nearai` terms are carved out globally with the
 //! compound extension forms (`nearai_mcp`, `private.near.ai`, …) still
 //! scanned; the rest are path-scoped. Each carve-out names its collision and
 //! fails when stale; adding one for any other reason is a violation of this
@@ -184,13 +187,20 @@ const TERM_COLLISIONS: &[(&str, &str)] = &[
 
 /// Path-scoped permanent carve-outs for identifiers that belong to a
 /// **different product domain** which legitimately owns the vocabulary.
-/// Four classes only — LLM providers, WebUI browser-login SSO providers,
+/// Five classes only — LLM providers, WebUI browser-login SSO providers,
 /// GitHub as a skill/code host, and vendor-specific safety detection
 /// (credential-format leak/secret scanners plus the trace payload-redaction
-/// classifier).
+/// classifier), and Windows' own registry and folder names in the crate that
+/// knows the operating systems.
 /// Every entry must keep matching (staleness fails) and the exact list is
 /// pinned by a self-test; broadening it is a gate regression, not a fix.
 const PATH_TERM_COLLISIONS: &[(&str, &str, &str)] = &[
+    (
+        "crates/ironclaw_host_os/src/",
+        "microsoft",
+        "Windows' own registry key (SOFTWARE\\Microsoft\\Cryptography) and WinGet's folder; the \
+         vendor of the operating system, not the Microsoft 365 extension",
+    ),
     (
         "crates/ironclaw_host_api/src/credential_redaction.rs",
         "github",
@@ -2014,10 +2024,12 @@ fn term_collision_carve_outs_stay_documented_and_narrow() {
             "accounts.google.com",
             "oauth2.googleapis.com",
             "www.googleapis.com",
+            "microsoft",
         ]),
-        "path-scoped carve-outs are reserved for the four documented collision domains \
+        "path-scoped carve-outs are reserved for the five documented collision domains \
          (LLM providers, SSO login, GitHub-as-skill/code-host, vendor-safety detection — \
-         credential-format scanners plus the trace payload-redaction classifier); \
+         credential-format scanners plus the trace payload-redaction classifier, and \
+         Windows' own names in ironclaw_host_os); \
          new terms here are a gate regression"
     );
     let carved_paths: BTreeSet<&str> = PATH_TERM_COLLISIONS
@@ -2031,6 +2043,15 @@ fn term_collision_carve_outs_stay_documented_and_narrow() {
              debt, not collisions: {fragment}"
         );
     }
+    assert_eq!(
+        PATH_TERM_COLLISIONS
+            .iter()
+            .filter(|(_, term, _)| *term == "microsoft")
+            .map(|(fragment, _, _)| *fragment)
+            .collect::<Vec<_>>(),
+        ["crates/ironclaw_host_os/src/"],
+        "only the crate that knows the operating systems may spell Windows' own names"
+    );
     let root = workspace_root();
     let terms = derive_forbidden_terms(&inventory_dirs(&root));
     for compound in ["nearai-mcp", "nearai_mcp", "nearaimcp", "private.near.ai"] {

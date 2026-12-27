@@ -194,7 +194,7 @@ const SEATBELT_PROFILE: &str = r#"(version 1)
 
 fn seatbelt_command(program: &Path) -> io::Result<Command> {
     // Seatbelt compares real paths, and `/var` is a link to `/private/var`.
-    let program = ironclaw_host_os::file::real_path(&program)?;
+    let program = ironclaw_host_os::file::real_path(program)?;
     let mut definition = std::ffi::OsString::from("PROGRAM=");
     definition.push(&program);
     let mut command = Command::new(SANDBOX_EXEC);
