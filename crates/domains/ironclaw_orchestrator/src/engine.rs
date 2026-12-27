@@ -145,6 +145,8 @@ pub struct Engine {
     pub(crate) consoles: crate::console::Consoles,
     /// Programs agents and automations run (`crate::scripts`).
     pub(crate) scripts: crate::scripts::Scripts,
+    /// Games under development on this computer (`crate::games`).
+    pub(crate) games: std::sync::OnceLock<Arc<dyn ironclaw_product_contracts::games::GameBridge>>,
     /// Linked environments (`crate::peer`), plugged in by the host.
     pub(crate) peer_links: OnceLock<Arc<dyn ironclaw_product_contracts::peer::PeerLinkService>>,
     /// Mission Control (`crate::mission_desk`), plugged in by the host.
@@ -262,6 +264,7 @@ impl Engine {
             code_watch: Default::default(),
             consoles: Default::default(),
             scripts: Default::default(),
+            games: Default::default(),
             peer_links: OnceLock::new(),
             peer_liveness: Default::default(),
             secret_vault: OnceLock::new(),

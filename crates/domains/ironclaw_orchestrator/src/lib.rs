@@ -38,6 +38,7 @@ pub mod decisions;
 pub mod delegation;
 pub mod engine;
 pub mod error;
+mod games;
 pub mod goal_checks;
 pub mod goals;
 pub mod handoff;

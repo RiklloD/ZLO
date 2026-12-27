@@ -1,6 +1,6 @@
 //! Model-facing tools: `t3_capabilities`, `t3_delegate`, `t3_task`,
 //! `t3_thread`, `t3_queue`, `t3_schedule` — the T3 orchestrator surface, same semantics as
-//! the t3code plugin — and `zlo_script` (`crate::scripts`). Hosts register each [`ToolSpec`] with their tool
+//! the t3code plugin — `zlo_script` (`crate::scripts`) and `zlo_game` (`crate::games`). Hosts register each [`ToolSpec`] with their tool
 //! system and route calls to [`Engine::call_tool`]. Every call returns a
 //! JSON document; correctable failures come back as `{ok: false, error,
 //! message}` so the model can adapt instead of the run ending.
@@ -54,7 +54,7 @@ fn with_environment(mut schema: Value) -> Value {
     schema
 }
 
-pub const TOOLS: [ToolSpec; 10] = [
+pub const TOOLS: [ToolSpec; 11] = [
     ToolSpec {
         name: "t3_capabilities",
         description: "T3 orchestrator: list the providers and models this thread can delegate to, the inherited provider/model, and orchestration features and limits. Call before choosing a target for t3_delegate.",
@@ -256,6 +256,11 @@ Read action=guide once before your first script (topics: api, json, language, ex
                 }
             })
         },
+    },
+    ToolSpec {
+        name: ironclaw_product_contracts::games::GAME_TOOL,
+        description: crate::games::DESCRIPTION,
+        schema: crate::games::schema,
     },
 ];
 
@@ -550,6 +555,7 @@ impl Engine {
             "t3_request_secret" => self.request_secret_tool(ctx, input).await,
             "t3_environment_link" => self.environment_link_tool(ctx, input).await,
             "zlo_script" => self.script_tool(ctx, args(input)?).await,
+            ironclaw_product_contracts::games::GAME_TOOL => self.game_tool(ctx, input).await,
             other => Err(OrchestratorError::invalid(format!("unknown tool {other}"))),
         }
     }

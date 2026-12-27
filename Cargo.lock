@@ -3809,6 +3809,7 @@ dependencies = [
  "ironclaw_extension_registry",
  "ironclaw_extension_support",
  "ironclaw_filesystem",
+ "ironclaw_game",
  "ironclaw_hooks",
  "ironclaw_host_api",
  "ironclaw_host_ingress",
@@ -4246,6 +4247,25 @@ dependencies = [
  "tracing-test",
  "uuid",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "ironclaw_game"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "hex",
+ "image",
+ "ironclaw_host_api",
+ "ironclaw_host_os",
+ "ironclaw_product_contracts",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

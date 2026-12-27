@@ -1,0 +1,13 @@
+{
+  "palettes": [
+    { "name": "lantern", "colors": ["#14100d", "#1c1612", "#2a211b", "#312720", "#ffd9a0", "#fff4df", "#ff7a4d", "#efe6d8"] },
+    { "name": "horde", "colors": ["#c4694c", "#7f9a62", "#8b5a86"] }
+  ],
+  "references": [],
+  "proportions": "Plain shapes a player tells apart at a glance: round is quick, pointed keeps its distance, square is heavy.",
+  "lighting": "One warm light that the player carries. Everything else stands in brown dusk.",
+  "typography": "Inter, medium and semibold. Words are few and never over the fight.",
+  "animation": "A blow has three beats: a wind-up that is seen, a strike in two frames, a recovery that can be punished.",
+  "sound": "Dry and short. Wood, leather, iron; no music under a fight that is still being read.",
+  "avoid": "Outlines, gradients on bodies, anything that glows without meaning danger or the player."
+}

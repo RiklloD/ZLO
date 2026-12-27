@@ -104,6 +104,11 @@ impl RebornRuntime {
         .map(Some)
     }
 
+    /// The games of this computer, once a product surface was built.
+    pub fn game_bridge(&self) -> Option<Arc<dyn ironclaw_product_contracts::games::GameBridge>> {
+        self.orchestrator.as_ref()?.game_bridge()
+    }
+
     pub fn product_auth_services(&self) -> Arc<RebornProductAuthServices> {
         Arc::clone(&self.product_auth)
     }

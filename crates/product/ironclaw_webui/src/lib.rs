@@ -24,6 +24,7 @@ mod channel_pairing;
 mod cli_token_login;
 mod device_scopes;
 mod environment_access;
+mod games;
 mod oidc;
 mod operator_observability;
 mod outside_mcp;
@@ -64,6 +65,7 @@ pub use environment_access::{
     RemoteAccessPolicy, TAILSCALE_USER_LOGIN_HEADER, environment_access_route_mount,
     identity_listener_router, main_listener_router,
 };
+pub use games::game_route_mount;
 pub use ironclaw_host_ingress::{
     ProtectedRouteMount, PublicRouteDrain, PublicRouteDrains, PublicRouteMount, SplitRouteMount,
 };

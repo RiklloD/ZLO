@@ -29,6 +29,7 @@ use ironclaw_loop_host::{
 use ironclaw_orchestrator::engine::{CallContext, Engine};
 use ironclaw_orchestrator::model::ThreadScope;
 use ironclaw_orchestrator::tools::TOOLS;
+use ironclaw_product_contracts::games::{GAME_TOOL, GameAction};
 
 fn orchestrator_capability_id(tool_name: &str) -> String {
     format!("builtin.{tool_name}")
@@ -70,6 +71,7 @@ pub fn orchestrator_capabilities(
 /// Fixed, interpolation-free approval gate text.
 const APPROVAL_SUMMARY: &str = "this orchestrator action requires approval";
 const SCRIPT_APPROVAL_SUMMARY: &str = "running this program requires approval";
+const GAME_APPROVAL_SUMMARY: &str = "acting on this game requires approval";
 
 /// How a call of `tool` asks. The program of a script stands whole in the
 /// request (`ironclaw_capabilities::add_capability_input_display_hint`): the
@@ -86,6 +88,14 @@ fn approval(tool: &str) -> SyntheticApproval {
                 Some("guide" | "tools" | "check")
             )
         });
+    }
+    if tool == GAME_TOOL {
+        // Looking at a game changes nothing; starting it runs its command.
+        return SyntheticApproval::new(
+            GAME_APPROVAL_SUMMARY,
+            "Start, steer or change the game in this thread's folder",
+        )
+        .except_reading(|input| GameAction::named(input).is_some_and(GameAction::reads_only));
     }
     let name = tool.to_string();
     SyntheticApproval::with_input_reason(APPROVAL_SUMMARY, move |input| {

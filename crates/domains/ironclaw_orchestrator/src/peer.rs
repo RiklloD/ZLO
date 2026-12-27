@@ -585,7 +585,7 @@ impl Engine {
         raw: &str,
     ) -> Result<Value> {
         match name {
-            "t3_request_secret" | "t3_environment_link" | "zlo_script" => {
+            "t3_request_secret" | "t3_environment_link" | "zlo_script" | "zlo_game" => {
                 return Err(OrchestratorError::invalid(format!(
                     "{name} acts as this thread and cannot run on another environment; omit environment."
                 )));
@@ -1437,7 +1437,7 @@ impl PeerToolHandler for PeerReceiver {
             .filter(|t| {
                 !matches!(
                     t.name,
-                    "t3_request_secret" | "t3_environment_link" | "zlo_script"
+                    "t3_request_secret" | "t3_environment_link" | "zlo_script" | "zlo_game"
                 )
             })
             .map(|t| {

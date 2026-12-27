@@ -261,6 +261,7 @@ fn production_ships_the_migrated_vertical_modules_in_boot_order() {
         vec![
             "history_and_plugins",
             "scripts",
+            "games",
             "host_management",
             "config_sync",
             "computer_use",

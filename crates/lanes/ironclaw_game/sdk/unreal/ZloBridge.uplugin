@@ -1,0 +1,14 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "1.0",
+    "FriendlyName": "ZLO Bridge",
+    "Description": "Links the running game to ZLO while it is being made. Not part of a shipping build.",
+    "Category": "Development",
+    "CreatedBy": "ZLO",
+    "CanContainContent": false,
+    "Installed": false,
+    "Modules": [
+        { "Name": "ZloBridge", "Type": "DeveloperTool", "LoadingPhase": "Default" }
+    ]
+}

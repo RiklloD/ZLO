@@ -1,0 +1,20 @@
+{
+  "name": "Arena",
+  "engine": "web",
+  "launch": [
+    {
+      "name": "dev",
+      "command": "node zlo/serve.mjs {port}",
+      "url": "http://127.0.0.1:{port}/",
+      "hot_reload": true
+    }
+  ],
+  "simulate": "node zlo/zlo-sim.mjs",
+  "budgets": {
+    "frame_ms_p95": 8,
+    "frame_ms_worst": 34,
+    "entities": 200
+  },
+  "record_seconds": 60,
+  "scenes": ["wave 1", "wave 2", "wave 3", "wave 4", "wave 5"]
+}

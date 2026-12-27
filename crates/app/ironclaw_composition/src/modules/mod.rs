@@ -23,6 +23,7 @@ mod config_sync;
 )]
 mod context;
 mod extensions_ui;
+mod games;
 mod history_and_plugins;
 mod hooks;
 mod host_management;
@@ -47,6 +48,7 @@ pub(crate) fn runtime_modules() -> Vec<Box<dyn RuntimeModule>> {
     vec![
         Box::new(history_and_plugins::HistoryAndPluginsModule),
         Box::new(scripts::ScriptsModule::default()),
+        Box::new(games::GamesModule::default()),
         Box::new(host_management::HostManagementModule),
         Box::new(config_sync::ConfigSyncModule),
         Box::new(computer_use::ComputerUseModule),

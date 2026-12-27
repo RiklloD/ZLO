@@ -51,6 +51,10 @@ const HOST_TOOLS: &[(&str, &str)] = &[
         "Run a short program that uses its tools and gives back only the answer.",
     ),
     (
+        "builtin.zlo_game",
+        "Start, play, measure and change a game you are making on this computer.",
+    ),
+    (
         "builtin.t3_files",
         "Copy files between this computer and your others.",
     ),

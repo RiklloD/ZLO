@@ -194,6 +194,12 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   its script's `zlo.again`), `{type:'event', on:'turn_completed'|'turn_stopped',
   thread?}` (never for a turn nobody started by hand) and a script's intervals
   from 5 000 to 60 000 ms; a prompt's start at 60 000.
+- `games` — the tool `zlo_game`: a game under development on this computer
+  (`ironclaw_product_contracts::games`; the lane `ironclaw_game` is the
+  bridge). The host plugs it in with `Engine::set_game_bridge` (first call
+  wins); without it the tool answers `games_unavailable`. The engine adds the
+  caller's thread and folder and knows nothing else of games. Never over a
+  link. Contract: `docs/internal/reborn/contracts/game-bridge.md`.
 - `scripts` — programs in Blood that work without a model
   (`ironclaw_host_api::script`; the lane `ironclaw_script` compiles and runs
   them). The host plugs in `Engine::set_script_runner` (first call wins) and
