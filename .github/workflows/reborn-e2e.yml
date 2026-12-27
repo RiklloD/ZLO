@@ -262,13 +262,13 @@ jobs:
               target_dir="${CARGO_TARGET_DIR:-target}"
               default_binary="${RUNNER_TEMP}/ironclaw-default"
               cargo build -p ironclaw --bin zlo
-              cp "${target_dir}/debug/ironclaw" "${default_binary}"
+              cp "${target_dir}/debug/zlo" "${default_binary}"
               cargo build -p ironclaw --bin zlo \
                 --features test-support
               mkdir -p "${target_dir}/e2e-sso/debug"
-              cp "${target_dir}/debug/ironclaw" \
-                "${target_dir}/e2e-sso/debug/ironclaw"
-              mv "${default_binary}" "${target_dir}/debug/ironclaw"
+              cp "${target_dir}/debug/zlo" \
+                "${target_dir}/e2e-sso/debug/zlo"
+              mv "${default_binary}" "${target_dir}/debug/zlo"
             } 2>&1 | sed -u 's/^/[product-build] /'
           ) &
           product_build_pid=$!
@@ -330,12 +330,12 @@ jobs:
           mkdir -p "${live_dir}" "${sso_dir}"
 
           # Temporary compatibility member for downstream QA consumers; remove
-          # after every consumer invokes the canonical ironclaw binary.
+          # after every consumer invokes the canonical zlo binary.
           cp target/debug/zlo target/debug/ironclaw-reborn
-          tar -C target/debug -cf - ironclaw ironclaw-reborn \
+          tar -C target/debug -cf - zlo ironclaw-reborn \
             | gzip -1 > "${live_dir}/ironclaw-reborn.tar.gz" &
           live_package_pid=$!
-          tar -C "${CARGO_TARGET_DIR:-target}/e2e-sso/debug" -cf - ironclaw \
+          tar -C "${CARGO_TARGET_DIR:-target}/e2e-sso/debug" -cf - zlo \
             | gzip -1 > "${sso_dir}/ironclaw-sso.tar.gz" &
           sso_package_pid=$!
           status=0
@@ -442,7 +442,7 @@ jobs:
             sha256sum -c ironclaw-reborn.tar.gz.sha256
           )
           tar -C target/debug -xzf \
-            artifacts/reborn-webui-v2-binary/ironclaw-reborn.tar.gz ironclaw
+            artifacts/reborn-webui-v2-binary/ironclaw-reborn.tar.gz zlo
           chmod +x target/debug/zlo
           # The archive preserves build time, while checkout uses current time.
           # Mark this same-commit binary fresh so E2E fixtures do not rebuild it.
@@ -450,9 +450,9 @@ jobs:
           if [[ "${{ matrix.kind }}" == "browser" ]]; then
             mkdir -p target/e2e-sso/debug
             tar -C target/e2e-sso/debug -xzf \
-              artifacts/reborn-webui-v2-sso-binary/ironclaw-sso.tar.gz ironclaw
-            chmod +x target/e2e-sso/debug/ironclaw
-            touch target/e2e-sso/debug/ironclaw
+              artifacts/reborn-webui-v2-sso-binary/ironclaw-sso.tar.gz zlo
+            chmod +x target/e2e-sso/debug/zlo
+            touch target/e2e-sso/debug/zlo
           fi
 
       - name: Install Python

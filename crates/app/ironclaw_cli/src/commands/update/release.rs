@@ -374,6 +374,12 @@ fn verify_staged_layout(install: &InstallKind, staging: &Path) -> anyhow::Result
     Ok(())
 }
 
+// Outside `src/`: the CLI's sources may not bind listeners, not even in tests
+// (`reborn_product_api_crates_do_not_bind_http_ingress`).
+#[cfg(test)]
+#[path = "../../../tests/support/release_server.rs"]
+mod release_server;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,28 +462,10 @@ mod tests {
             .enable_all()
             .build()
             .expect("rt");
-        let (addr, server_handle) = rt.block_on(async {
-            let bytes = archive_bytes.clone();
-            let app = axum::Router::new().route(
-                "/artifact.tar.gz",
-                axum::routing::get(move || {
-                    let bytes = bytes.clone();
-                    async move { bytes }
-                }),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind");
-            let addr = listener.local_addr().expect("addr");
-            let handle = tokio::spawn(async move {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "test server is aborted on teardown"
-                )]
-                let _ = axum::serve(listener, app).await;
-            });
-            (addr, handle)
-        });
+        let (addr, server_handle) = rt.block_on(super::release_server::serve(
+            "/artifact.tar.gz",
+            archive_bytes,
+        ));
 
         let install = InstallKind::Binary {
             target: tmp.path().join("installed-zlo"),

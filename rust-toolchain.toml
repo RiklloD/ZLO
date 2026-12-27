@@ -14,11 +14,14 @@
 #   .github/dist-build-setup.yml, which cargo-dist re-includes on every
 #   regeneration, so no lane installs Rust outside the composite.
 # - Bumping: change `channel` here AND the `toolchain` input default in
-#   .github/actions/setup-rust/action.yml in the same PR (the ws12 gate
-#   fails on any mismatch). Expect Swatinem/rust-cache keys to rotate with
-#   the compiler version.
-# - Docker builds are unaffected: the Dockerfile COPYs an explicit path list
-#   that excludes this file and stays on its base-image toolchain.
+#   .github/actions/setup-rust/action.yml AND the `FROM rust:X.Y.Z-...` tag
+#   and digest in Dockerfile in the same PR (the ws12 gate fails on any
+#   version mismatch; it cannot check the digest against the registry).
+#   Expect Swatinem/rust-cache keys to rotate with the compiler version.
+# - Docker builds do not read this file: the Dockerfile COPYs an explicit path
+#   list that excludes it and compiles with its base image's toolchain. That
+#   image must therefore name the same version, or the workspace's
+#   `rust-version` rejects the build.
 [toolchain]
 channel = "1.100.0"
 components = ["clippy", "rustfmt"]

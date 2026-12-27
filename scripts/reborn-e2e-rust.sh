@@ -24,6 +24,23 @@ run_test() {
   echo "::endgroup::"
 }
 
+# One module of a consolidated test binary (`mod <module>;` in tests/<target>.rs).
+run_test_module() {
+  local package="$1"
+  local test_target="$2"
+  local module="$3"
+  local listed
+  listed=$(cargo test -p "${package}" --test "${test_target}" "${module}::" -- --list)
+  if ! grep -Eq "^${module}::.*: test$" <<<"${listed}"; then
+    echo "error: test module selector matched zero tests: ${package}/${test_target} ${module}" >&2
+    return 1
+  fi
+  echo "::group::cargo test -p ${package} --test ${test_target} ${module}::"
+  # shellcheck disable=SC2086 # extra_args intentionally expands into cargo's trailing args.
+  cargo test -p "${package}" --test "${test_target}" "${module}::" ${extra_args}
+  echo "::endgroup::"
+}
+
 run_test_exact() {
   local package="$1"
   local test_target="$2"
@@ -97,34 +114,34 @@ run_architecture_boundaries() {
 }
 
 run_architecture_runtime() {
-  run_test ironclaw_host_runtime host_runtime_contract
-  run_test ironclaw_host_runtime host_runtime_services_contract
+  run_test_module ironclaw_host_runtime integration_suite host_runtime_contract
+  run_test_module ironclaw_host_runtime integration_suite host_runtime_services_contract
   # Pins docs/internal/reborn/contracts/host-runtime.md: scoped JSON files expose
   # bounded collection selection and numeric aggregation through the real turn.
   run_test_exact ironclaw_integration_tests reborn_integration_suite_tools \
     tool_call::json_runs_bounded_collection_operations
-  run_test ironclaw_host_runtime reborn_e2e_gate
-  run_test ironclaw_host_runtime reborn_invoke_vertical_slice
-  run_test ironclaw_host_runtime runtime_http_egress_contract
+  run_test_module ironclaw_host_runtime integration_suite reborn_e2e_gate
+  run_test_module ironclaw_host_runtime integration_suite reborn_invoke_vertical_slice
+  run_test_module ironclaw_host_runtime integration_suite runtime_http_egress_contract
   # Pins docs/internal/reborn/contracts/host-runtime.md: an HTTP 4xx/5xx response is a
   # model-visible failed capability outcome, not transport-level success.
-  run_test_exact ironclaw_host_runtime first_party_builtin_tools_http_response \
-    builtin_http_surfaces_http_error_status_as_failed_outcome
-  run_test_exact ironclaw_host_runtime first_party_builtin_tools_http_response \
-    builtin_http_keeps_redirect_responses_model_visible
-  run_test_exact ironclaw_host_runtime first_party_builtin_tools_http_response \
-    builtin_http_surfaces_server_error_status_as_failed_outcome
-  run_test_exact ironclaw_host_runtime first_party_builtin_tools_http_response \
-    builtin_http_save_surfaces_http_error_status_as_failed_outcome
-  run_test_exact ironclaw_host_runtime first_party_builtin_tools_http_response \
-    builtin_http_classifies_status_range_boundaries
+  run_test_exact ironclaw_host_runtime integration_suite \
+    first_party_builtin_tools_http_response::builtin_http_surfaces_http_error_status_as_failed_outcome
+  run_test_exact ironclaw_host_runtime integration_suite \
+    first_party_builtin_tools_http_response::builtin_http_keeps_redirect_responses_model_visible
+  run_test_exact ironclaw_host_runtime integration_suite \
+    first_party_builtin_tools_http_response::builtin_http_surfaces_server_error_status_as_failed_outcome
+  run_test_exact ironclaw_host_runtime integration_suite \
+    first_party_builtin_tools_http_response::builtin_http_save_surfaces_http_error_status_as_failed_outcome
+  run_test_exact ironclaw_host_runtime integration_suite \
+    first_party_builtin_tools_http_response::builtin_http_classifies_status_range_boundaries
   # Pins docs/internal/reborn/contracts/host-runtime.md: the failure diagnostic is
   # trimmed to the model-visible diagnostic budget and stays valid JSON.
-  run_test_exact ironclaw_host_runtime first_party_builtin_tools_http_response \
-    builtin_http_error_diagnostic_respects_model_diagnostic_budget
-  run_test ironclaw_host_runtime builtin_obligation_handler_contract
-  run_test ironclaw_host_runtime obligation_services_composition_contract
-  run_test ironclaw_host_runtime production_trust_contract
+  run_test_exact ironclaw_host_runtime integration_suite \
+    first_party_builtin_tools_http_response::builtin_http_error_diagnostic_respects_model_diagnostic_budget
+  run_test_module ironclaw_host_runtime integration_suite builtin_obligation_handler_contract
+  run_test_module ironclaw_host_runtime integration_suite obligation_services_composition_contract
+  run_test_module ironclaw_host_runtime integration_suite production_trust_contract
   run_test ironclaw_capabilities capability_host_contract
   run_test ironclaw_capabilities capability_host_dispatcher_integration
   run_test ironclaw_capabilities capability_host_process_integration

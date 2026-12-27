@@ -2041,6 +2041,7 @@ fn provider_latency_failure(error: LlmError) -> OperationFailure {
         LlmError::AuthFailed { .. }
         | LlmError::SessionExpired { .. }
         | LlmError::SessionRenewalFailed { .. } => "model_provider_auth",
+        LlmError::ProviderNotConfigured { .. } => "model_provider_not_configured",
         LlmError::ContextLengthExceeded { .. } => "model_provider_context_length",
         LlmError::InvalidRequest { .. } => "model_provider_invalid_request",
         LlmError::ModelNotAvailable { .. } => "model_provider_model_unavailable",

@@ -3058,7 +3058,7 @@ class RebornPrTestPlanTests(unittest.TestCase):
                 self.assertIn(f'wait "${{{process}}}" || status=1', workflow)
 
         self.assertIn('default_binary="${RUNNER_TEMP}/ironclaw-default"', workflow)
-        self.assertIn('mv "${default_binary}" "${target_dir}/debug/ironclaw"', workflow)
+        self.assertIn('mv "${default_binary}" "${target_dir}/debug/zlo"', workflow)
         self.assertNotIn('--target-dir "${CARGO_TARGET_DIR:-target}/e2e-sso"', workflow)
 
         self.assertIn('shard: "0/4 1/4"', workflow)
@@ -3079,7 +3079,7 @@ class RebornPrTestPlanTests(unittest.TestCase):
         self.assertIn("reborn-webui-v2-sso-binary-${{", workflow)
         self.assertIn("reborn-webui-v2-binary-${{", workflow)
         self.assertIn("touch target/debug/zlo", workflow)
-        self.assertIn("touch target/e2e-sso/debug/ironclaw", workflow)
+        self.assertIn("touch target/e2e-sso/debug/zlo", workflow)
         self.assertIn(
             'job_result_ok "webui-v2-test-lanes"',
             workflow,

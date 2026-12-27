@@ -9111,7 +9111,7 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
         self.assertIn("--argjson features '[]'", prepare_body)
         self.assertIn("cp target/debug/zlo target/debug/ironclaw-reborn", prepare_body)
         self.assertIn(
-            "ironclaw-reborn.tar.gz ironclaw ironclaw-reborn",
+            "ironclaw-reborn.tar.gz zlo ironclaw-reborn",
             prepare_body,
         )
         self.assertIn("using the canary fallback build", prepare_body)
@@ -9130,10 +9130,10 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
         self.assertIn("cp target/debug/zlo target/debug/ironclaw-reborn", reborn_e2e)
         # The packaging step pipes tar into gzip, so the archive name is the
         # redirect target rather than a tar argument. What must hold is that the
-        # archive carries BOTH members: the canonical `ironclaw` and the
+        # archive carries BOTH members: the canonical `zlo` and the
         # `ironclaw-reborn` compatibility copy the QA consumers still invoke.
         self.assertIn(
-            "tar -C target/debug -cf - ironclaw ironclaw-reborn",
+            "tar -C target/debug -cf - zlo ironclaw-reborn",
             reborn_e2e,
         )
         self.assertIn('> "${live_dir}/ironclaw-reborn.tar.gz"', reborn_e2e)

@@ -934,10 +934,21 @@ class ReleaseWorkflowInstallsRustTests(unittest.TestCase):
 
 
 class ToolchainPinSyncTests(unittest.TestCase):
-    """rust-toolchain.toml and the composite's default must name one version."""
+    """rust-toolchain.toml, the composite's default and the Dockerfile's Rust
+    base image must name one version."""
 
-    def _root(self, toolchain_text: str | None, action_text: str | None) -> Path:
+    DIGEST = "sha256:" + "a" * 64
+    DOCKERFILE_OK = f"FROM debian AS x\nFROM rust:1.98.0-bookworm@{DIGEST} AS chef\n"
+
+    def _root(
+        self,
+        toolchain_text: str | None,
+        action_text: str | None,
+        dockerfile_text: str | None = DOCKERFILE_OK,
+    ) -> Path:
         tmp = Path(tempfile.mkdtemp())
+        if dockerfile_text is not None:
+            (tmp / "Dockerfile").write_text(dockerfile_text)
         if toolchain_text is not None:
             (tmp / "rust-toolchain.toml").write_text(toolchain_text)
         action_dir = tmp / ".github" / "actions" / "setup-rust"
@@ -965,6 +976,31 @@ class ToolchainPinSyncTests(unittest.TestCase):
     def test_matching_default_passes(self):
         errors = validate_toolchain_pin_sync(self._root(self.FILE_OK, self.ACTION_OK))
         self.assertEqual([], errors)
+
+    def test_dockerfile_drift_fails(self):
+        """The image build never reads rust-toolchain.toml, so a bump that
+        forgets the Dockerfile leaves an image that cannot compile."""
+        cases = {
+            "older": f"FROM rust:1.96-bookworm@{self.DIGEST} AS chef\n",
+            "floating minor": f"FROM rust:1.98-bookworm@{self.DIGEST} AS chef\n",
+            "longer patch": f"FROM rust:1.98.01-bookworm@{self.DIGEST}\n",
+            "untagged": f"FROM rust@{self.DIGEST}\n",
+            "platform flag": (
+                "FROM --platform=linux/amd64 docker.io/library/rust:1.96"
+                f"@{self.DIGEST}\n"
+            ),
+            "second stage": self.DOCKERFILE_OK + f"FROM rust:1.96@{self.DIGEST}\n",
+            "no digest": "FROM rust:1.98.0-bookworm AS chef\n",
+            "no rust image": "FROM debian\n",
+            "missing file": None,
+        }
+        for name, dockerfile in cases.items():
+            with self.subTest(name):
+                errors = validate_toolchain_pin_sync(
+                    self._root(self.FILE_OK, self.ACTION_OK, dockerfile)
+                )
+                self.assertEqual(1, len(errors), errors)
+                self.assertIn("Dockerfile", errors[0])
 
     def test_a_reordered_earlier_input_with_a_non_empty_default_cannot_hide_drift(
         self,
@@ -1498,13 +1534,14 @@ class CrateScopeFilterSabotageTests(unittest.TestCase):
 
     def test_has_code_covers_the_toolchain_pin_and_its_own_guard(self) -> None:
         """validate_toolchain_pin_sync() only runs inside fast-checks, gated
-        on has_code || has_guidance. A PR touching only rust-toolchain.toml or
-        the setup-rust composite — exactly the two files the sync guard
-        exists to police — must still set has_code=true, or the guard never
-        fires for its own governed diff."""
+        on has_code || has_guidance. A PR touching only rust-toolchain.toml,
+        the setup-rust composite or the Dockerfile (exactly the files the
+        sync guard exists to police) must still set has_code=true, or the
+        guard never fires for its own governed diff."""
         has_code = next(f for f in CRATE_SCOPE_FILTERS if f.name == "has_code")
         self.assertIn("rust-toolchain.toml", has_code.in_scope)
         self.assertIn(".github/actions/setup-rust/action.yml", has_code.in_scope)
+        self.assertIn("Dockerfile", has_code.in_scope)
 
     def test_narrowing_the_has_docs_trigger_fails_loudly(self) -> None:
         sabotaged = self.sabotage(CODE_STYLE_WORKFLOW, "'^(docs/|", "'^(")

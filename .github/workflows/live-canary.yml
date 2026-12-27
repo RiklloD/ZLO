@@ -530,9 +530,9 @@ jobs:
           rm -rf artifacts/prepared-reborn-webui-v2-binary
           mkdir -p artifacts/prepared-reborn-webui-v2-binary
           # Temporary compatibility member for downstream QA consumers; remove
-          # after every consumer invokes the canonical ironclaw binary.
+          # after every consumer invokes the canonical zlo binary.
           cp target/debug/zlo target/debug/ironclaw-reborn
-          tar -C target/debug -czf artifacts/prepared-reborn-webui-v2-binary/ironclaw-reborn.tar.gz ironclaw ironclaw-reborn
+          tar -C target/debug -czf artifacts/prepared-reborn-webui-v2-binary/ironclaw-reborn.tar.gz zlo ironclaw-reborn
           (
             cd artifacts/prepared-reborn-webui-v2-binary
             sha256sum ironclaw-reborn.tar.gz > ironclaw-reborn.tar.gz.sha256
