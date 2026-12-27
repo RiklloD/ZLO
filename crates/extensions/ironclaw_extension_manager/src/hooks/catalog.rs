@@ -107,7 +107,7 @@ pub fn hook_catalog(
                         .to_string()
                 })
             } else {
-                None
+                entry.as_ref().and_then(unenforceable_note)
             };
             hooks.push(HookCatalogEntry {
                 name: entry
@@ -187,7 +187,7 @@ impl ironclaw_product_contracts::hooks_catalog::HookCatalogSource for CallerHook
                             .to_string(),
                     )
                 } else {
-                    None
+                    entry.as_ref().and_then(unenforceable_note)
                 };
                 catalog.hooks.push(HookCatalogEntry {
                     name: entry
@@ -207,6 +207,16 @@ impl ironclaw_product_contracts::hooks_catalog::HookCatalogSource for CallerHook
         }
         catalog
     }
+}
+
+/// Note for an installed hook whose cap window is above the ceiling, so it
+/// blocks or pauses every matching call.
+fn unenforceable_note(entry: &HookManifestEntry) -> Option<String> {
+    entry.unenforceable_limit().map(|error| {
+        short(&format!(
+            "Stops every call it covers, because its limit cannot be enforced: {error}"
+        ))
+    })
 }
 
 /// Bounded, single-line reason text for the page.

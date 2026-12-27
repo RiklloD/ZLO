@@ -16,7 +16,13 @@
 
 - `RuntimeEvent::HookFailed { hook_id, category, .. }` events for a
   specific `hook_id` followed by silence: the hook isn't invoked
-  again, but capability invocations still flow.
+  again. What happens to later capability invocations depends on the
+  hook's kind:
+  - a `before_capability` gate keeps denying every capability its scope
+    covers, with the reason `hook is unavailable after an earlier
+    failure in this run`. A `Global` or `SameTenant` gate therefore
+    blocks all capabilities until the run ends.
+  - for every other hook kind, capability invocations still flow.
 - The durable runtime event stream shows `HookDispatched` for the hook stops appearing after
   the first failure event, even though the hook is still registered.
 
@@ -25,8 +31,9 @@
 The dispatcher implements **sticky poison**: when a hook panics or
 trips its failure-policy category (timeout, malformed decision,
 attenuation violation), the hook's registry slot is marked poisoned
-and the dispatcher *skips* it for the remainder of the dispatcher's
-lifetime (one run). This is a deliberate divergence from K8s admission
+and the dispatcher does not run its body for the remainder of the
+dispatcher's lifetime (one run). A poisoned gate stays closed: it can no
+longer say whether a call is allowed, so the dispatcher denies. This is a deliberate divergence from K8s admission
 webhooks (which retry per-request). The reasoning is in `prior-art.md` (Axis
 5): in an agent loop, a repeatedly-panicking hook is more likely
 buggy than transiently faulty, and retrying it makes the loop
@@ -162,8 +169,14 @@ These are by-design rejections. The extension author has either:
    `MAX_HOOKS_PER_EXTENSION_PER_KIND = 8`) — same advice.
 3. Declared `SameTenant` scope without the required grant — surface
    the grant in the install UX.
-4. Used an unparseable window string — see the error message for
-   the bad value.
+4. Used an unparseable or zero window string; see the error message
+   for the bad value.
+
+A cap window longer than 3650 days (`MAX_PREDICATE_WINDOW`) also fails
+manifest validation, but the hook is still installed and applies its
+`on_exceeded` action to every matching call. Dropping it would leave an
+already installed extension running without its cap. The hooks catalog
+shows the reason; the author has to ship a shorter window.
 
 ### What you should NOT do
 

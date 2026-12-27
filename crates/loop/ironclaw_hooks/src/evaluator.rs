@@ -32,7 +32,8 @@ use crate::predicate::{
     CapabilityPredicate, HookPredicateSpec, OnExceededAction, ValueOrRateBound,
 };
 use crate::predicate_state::{
-    InMemoryPredicateStateBackend, InvocationKey, PredicateEventId, PredicateStateBackend, ValueKey,
+    InMemoryPredicateStateBackend, InvocationKey, MAX_PREDICATE_WINDOW, PredicateEventId,
+    PredicateStateBackend, ValueKey,
 };
 
 /// Decision returned by the predicate evaluator. The
@@ -172,12 +173,15 @@ impl PredicateEvaluator {
                 }
                 match bound {
                     ValueOrRateBound::InvocationCount { max, window } => {
-                        let Some(window_dur) = parse_window(window) else {
-                            tracing::warn!(
-                                window,
-                                "predicate evaluator could not parse window; failing closed"
-                            );
-                            return restrictive_action(on_exceeded);
+                        let window_dur = match enforceable_window(window) {
+                            Ok(window) => window,
+                            Err(reason) => {
+                                tracing::debug!(
+                                    %reason,
+                                    "predicate evaluator cannot enforce window; failing closed"
+                                );
+                                return restrictive_action(on_exceeded);
+                            }
                         };
                         let key = InvocationKey {
                             hook_id,
@@ -225,12 +229,15 @@ impl PredicateEvaluator {
                                 return restrictive_action(on_exceeded);
                             }
                         };
-                        let Some(window_dur) = parse_window(window) else {
-                            tracing::debug!(
-                                window,
-                                "predicate evaluator could not parse window; failing closed"
-                            );
-                            return restrictive_action(on_exceeded);
+                        let window_dur = match enforceable_window(window) {
+                            Ok(window) => window,
+                            Err(reason) => {
+                                tracing::debug!(
+                                    %reason,
+                                    "predicate evaluator cannot enforce window; failing closed"
+                                );
+                                return restrictive_action(on_exceeded);
+                            }
                         };
                         if !ctx.arguments.is_resolved() {
                             tracing::debug!(
@@ -381,12 +388,33 @@ fn parse_window(input: &str) -> Option<Duration> {
 }
 
 /// Public window-validation helper used by manifest validation. Returns `Ok`
-/// if the window parses to a non-zero duration, `Err` with a human-readable
-/// reason otherwise. Used to surface bad windows at manifest install time
-/// rather than at evaluation time.
+/// if the window parses to a non-zero duration of at most
+/// [`MAX_PREDICATE_WINDOW`], `Err` with a human-readable reason otherwise. Used
+/// to surface bad windows at manifest install time rather than at evaluation
+/// time.
 pub fn validate_window(window: &str) -> Result<(), String> {
+    enforceable_window(window).map(|_| ())
+}
+
+/// Parse a window the backend can enforce. Manifest validation and evaluation
+/// share this rule, so a spec that skipped validation denies at evaluation
+/// time instead of running with a window that keeps no history.
+fn enforceable_window(window: &str) -> Result<Duration, String> {
+    let duration = parse_positive_window(window)?;
+    if duration > MAX_PREDICATE_WINDOW {
+        return Err(format!(
+            "window `{window}` exceeds the maximum of {} days",
+            MAX_PREDICATE_WINDOW.as_secs() / 86_400
+        ));
+    }
+    Ok(duration)
+}
+
+/// Parse a well-formed, non-zero window without applying
+/// [`MAX_PREDICATE_WINDOW`].
+pub(crate) fn parse_positive_window(window: &str) -> Result<Duration, String> {
     match parse_window(window) {
-        Some(d) if !d.is_zero() => Ok(()),
+        Some(d) if !d.is_zero() => Ok(d),
         Some(_) => Err(format!(
             "window `{window}` parses to zero duration; use a positive value"
         )),
@@ -1023,6 +1051,45 @@ mod tests {
             evaluator.evaluate(hook_id(), &spec, &ctx("cap.x")).await,
             EvaluatorDecision::Deny { .. }
         ));
+    }
+
+    /// A stored spec whose window is outside the enforceable range denies for
+    /// both bounds, from the first call on. The longest allowed window works.
+    #[tokio::test]
+    async fn unenforceable_window_fails_closed() {
+        let evaluator = PredicateEvaluator::new();
+        let count_spec = |window: &str| HookPredicateSpec::RateOrValueCap {
+            when: CapabilityPredicate::Always,
+            bound: ValueOrRateBound::InvocationCount {
+                max: 10,
+                window: window.to_string(),
+            },
+            on_exceeded: OnExceededAction::Deny {
+                reason: "bad window".to_string(),
+            },
+        };
+        let ctx = ctx_with_args("wallet.spend", serde_json::json!({"amount": 1}));
+        for window in ["0s", "3651d", "18446744073709551615s"] {
+            for spec in [
+                count_spec(window),
+                numeric_sum_spec("100", "amount", window),
+            ] {
+                let decision = evaluator.evaluate_at(hook_id(), &spec, &ctx, base()).await;
+                assert!(
+                    matches!(decision, EvaluatorDecision::Deny { .. }),
+                    "window {window} must fail closed, got {decision:?}"
+                );
+            }
+        }
+        for spec in [
+            count_spec("3650d"),
+            numeric_sum_spec("100", "amount", "3650d"),
+        ] {
+            assert_eq!(
+                evaluator.evaluate_at(hook_id(), &spec, &ctx, base()).await,
+                EvaluatorDecision::Allow
+            );
+        }
     }
 
     /// codex review (PR #3635 followup) — fail-closed overflow surfaces as

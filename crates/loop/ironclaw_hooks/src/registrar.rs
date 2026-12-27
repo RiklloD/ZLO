@@ -6,7 +6,8 @@
 //! goes through. For each manifest entry it:
 //!
 //! 1. Validates the entry's well-formedness via
-//!    [`crate::manifest::HookManifestEntry::validate`].
+//!    [`crate::manifest::HookManifestEntry::validate`], except that a cap window
+//!    above the ceiling is installed and denies (see `validate_for_install`).
 //! 2. Derives a content-addressed [`HookId`] from the extension identity +
 //!    entry id + versions.
 //! 3. Builds a [`HookBinding`] tagged `HookTrustClass::Installed` and
@@ -237,7 +238,7 @@ impl HookRegistrar {
         settings: Option<&Arc<serde_json::Map<String, serde_json::Value>>>,
         builder: &mut HookDispatcherBuilder,
     ) -> Result<HookId, HookError> {
-        entry.validate().map_err(|e| {
+        entry.validate_for_install().map_err(|e| {
             HookError::RegistryConstruction(format!(
                 "manifest entry `{}` failed validation: {}",
                 entry.id, e
@@ -683,6 +684,52 @@ mod tests {
                 );
             }
             other => panic!("expected Deny, got {other:?}"),
+        }
+    }
+
+    /// A stored manifest whose cap window is above the ceiling fails
+    /// validation, but still installs and denies every matching call. Leaving
+    /// it out would run the extension's capabilities without the cap.
+    #[tokio::test]
+    async fn stored_cap_with_window_above_the_ceiling_installs_and_denies() {
+        use crate::predicate::{OnExceededAction, ValueOrRateBound};
+
+        let mut entry = predicate_entry("long-window");
+        entry.body = HookManifestBody::Predicate {
+            spec: HookPredicateSpec::RateOrValueCap {
+                when: CapabilityPredicate::Always,
+                bound: ValueOrRateBound::InvocationCount {
+                    max: 10,
+                    window: "3651d".to_string(),
+                },
+                on_exceeded: OnExceededAction::Deny {
+                    reason: "rate cap".to_string(),
+                },
+            },
+        };
+        assert!(entry.validate().is_err(), "validation refuses the window");
+
+        let registrar = HookRegistrar::new(Arc::new(PredicateEvaluator::new()));
+        let (builder, _ids) = registrar
+            .install(
+                extension(),
+                "0.4.2",
+                &[entry],
+                HookDispatcherBuilder::new(HookRegistry::new()),
+            )
+            .expect("a stored cap must not be dropped");
+        let dispatcher = builder.build_arc();
+        let ctx = BeforeCapabilityHookContext::new(
+            ironclaw_host_api::ids::TenantId::new("alpha").expect("tenant"),
+            "polymarket.place_order".to_string(),
+            [0u8; 32],
+            crate::points::SanitizedArguments::unresolved(),
+            Some(extension()),
+        );
+        for _ in 0..2 {
+            let outcome = dispatcher.dispatch_before_capability(&ctx).await;
+            assert!(!outcome.decision.permits());
+            assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
         }
     }
 

@@ -125,7 +125,7 @@ trusting the v1 framework end-to-end.
 
 **Divergence:** ICLAW's "Gate failures FailClosed, Observer failures FailIsolated" is the right call: a crashed gate is unsafe (you can't tell whether it would have allowed), but a crashed observer just loses telemetry for one event. LSM gets this wrong (panic on bug = no syscall mediation at all). K8S gets this right but only on operator say-so. ✓
 
-**Divergence:** Poison sticks for the dispatcher's lifetime. That scope is one host build (`with_run_scoped_hook_dispatcher_builder_factory`): the next run starts with a fresh dispatcher and the poison is gone. K8S retries failed webhooks per request; ICLAW does neither. Why ICLAW diverges: in an agent loop, a hook that's panicking repeatedly is more likely buggy than transiently faulty, and retrying it makes the loop unobservable. The cost is that the hook stays off until the next run. Worth documenting as a known property. ✓
+**Divergence:** Poison sticks for the dispatcher's lifetime. That scope is one host build (`with_run_scoped_hook_dispatcher_builder_factory`): the next run starts with a fresh dispatcher and the poison is gone. K8S retries failed webhooks per request; ICLAW does neither. Why ICLAW diverges: in an agent loop, a hook that's panicking repeatedly is more likely buggy than transiently faulty, and retrying it makes the loop unobservable. The cost is that the hook stays off until the next run, and that a poisoned gate denies the capabilities in its scope for just as long. Worth documenting as a known property. ✓
 
 ---
 

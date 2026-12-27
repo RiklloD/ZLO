@@ -112,7 +112,7 @@ struct Bucket {
     key: Digest,
     kind: RecordKind,
     /// Human-readable label for the bucket, used only in the
-    /// `WindowOverflow` error. Mirrors the in-memory backend's format:
+    /// `WindowOverflow` and `ValueSumOverflow` errors. Mirrors the in-memory backend's format:
     /// `{tenant}/{capability}` for invocations and
     /// `{tenant}/{capability}#{field}` for values.
     label: String,
@@ -183,7 +183,8 @@ impl PostgresPredicateStateBackend {
             "value presence must match the value table"
         );
         let table = kind.table();
-        let cutoff = window_cutoff(now, window);
+        // Refuse an unenforceable window before opening a transaction.
+        let cutoff = window_cutoff(now, window)?;
         let mut client = self.client().await?;
         // READ COMMITTED + a transaction-scoped advisory lock keyed on the
         // bucket. The advisory lock serializes ALL writers to the same
@@ -262,7 +263,7 @@ impl PostgresPredicateStateBackend {
             // the cap check so a replay at the cap dedups rather than
             // overflowing — matching the in-memory contract. Aggregate and
             // return the unchanged state.
-            let agg = self.aggregate(&tx, kind, key_ref, &cutoff).await?;
+            let agg = self.aggregate(&tx, kind, key_ref, &cutoff, &label).await?;
             tx.commit().await.map_err(map_pg)?;
             return Ok(agg);
         }
@@ -355,7 +356,7 @@ impl PostgresPredicateStateBackend {
         };
 
         // Final returned aggregate (COUNT for invocations, SUM for values).
-        let agg = self.aggregate(&tx, kind, key_ref, &cutoff).await?;
+        let agg = self.aggregate(&tx, kind, key_ref, &cutoff, &label).await?;
 
         tx.commit().await.map_err(map_pg)?;
 
@@ -378,6 +379,7 @@ impl PostgresPredicateStateBackend {
         kind: RecordKind,
         key_ref: &[u8],
         cutoff: &DateTime<Utc>,
+        label: &str,
     ) -> Result<Decimal, PredicateBackendError> {
         let table = kind.table();
         match kind {
@@ -396,7 +398,7 @@ impl PostgresPredicateStateBackend {
                 Ok(Decimal::from(count.max(0) as u64))
             }
             RecordKind::Value => {
-                let total: Decimal = tx
+                let row = tx
                     .query_one(
                         &format!(
                             "SELECT COALESCE(SUM(value), 0)::NUMERIC FROM {table}
@@ -405,9 +407,15 @@ impl PostgresPredicateStateBackend {
                         &[&key_ref, &cutoff],
                     )
                     .await
-                    .map_err(map_pg)?
-                    .get(0);
-                Ok(total)
+                    .map_err(map_pg)?;
+                // NUMERIC holds larger numbers than `Decimal`, so the decode
+                // can fail; `get` would panic there. The error rolls the
+                // transaction back, so the new sample is not recorded.
+                row.try_get(0)
+                    .map_err(|error| PredicateBackendError::ValueSumOverflow {
+                        key: label.to_string(),
+                        reason: error.to_string(),
+                    })
             }
         }
     }

@@ -217,7 +217,8 @@ all three backends share one clock basis.
 
 All three backends trim the sliding window against the **caller-supplied
 `now`**, NOT a server clock or the earliest stored entry. The window
-cutoff for a call is `now - window` (saturating `chrono` arithmetic), and
+cutoff for a call is `now - window` (checked `chrono` arithmetic; see
+"Fail-closed cap semantics" for windows that are refused), and
 the trim is strict `<` so an entry whose timestamp equals the cutoff is
 **retained**. A host whose clock is skewed ahead therefore trims earlier
 entries via *its own* `now`. This is verified in the parity matrix's
@@ -253,6 +254,17 @@ restrictive `on_exceeded` action (DENY / PauseApproval), never a silent
 Allow. This is the uniform contract across all three backends
 (`record_invocation_overflow_is_fail_closed`, #3929) and is cross-asserted
 identical in the parity matrix.
+
+Two more conditions fail closed the same way on every backend, without
+recording the sample:
+
+- `ValueSumOverflow`: the in-window sum of a `NumericSum` key is outside the
+  `rust_decimal::Decimal` range. In-process sums use checked arithmetic; the
+  Postgres backend maps the failed `NUMERIC` decode
+  (`value_sum_overflow_is_fail_closed`).
+- `WindowTooLong`: the window exceeds `MAX_PREDICATE_WINDOW` (3 650 days).
+  Manifest validation rejects such a window, and `window_cutoff` refuses it
+  before any state changes (`oversized_window_is_fail_closed`).
 
 ### LRU eviction — intended divergence
 
