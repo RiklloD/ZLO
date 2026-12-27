@@ -3559,7 +3559,11 @@ secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
             services.profile(),
             RebornCompositionProfile::HostedSingleTenant
         );
-        assert_eq!(policy.requested_profile.as_str(), "local_dev");
+        assert_eq!(policy.deployment.as_str(), "hosted_multi_tenant");
+        assert_eq!(policy.requested_profile.as_str(), "secure_default");
+        assert_eq!(policy.resolved_profile.as_str(), "secure_default");
+        assert_eq!(policy.process_backend.as_str(), "none");
+        assert_eq!(policy.approval_policy.as_str(), "ask_always");
         assert!(!services.grants_trusted_laptop_access());
     }
 
