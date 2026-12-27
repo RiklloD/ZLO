@@ -100,7 +100,6 @@ pub struct TranscriptSource {
     /// never switched engines); stitched timelines key message ids by it.
     pub segment: u32,
     pub runtime_id: RuntimeId,
-    pub session_id: Option<String>,
     pub messages: Vec<HistoryMessage>,
 }
 
@@ -184,7 +183,6 @@ impl Engine {
             out.push(TranscriptSource {
                 segment: plan.segment,
                 runtime_id: plan.runtime_id,
-                session_id: plan.session_id,
                 messages,
             });
         }

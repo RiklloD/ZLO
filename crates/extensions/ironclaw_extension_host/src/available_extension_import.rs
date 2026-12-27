@@ -626,46 +626,6 @@ output_schema_ref = "schemas/search.output.json"
     }
 
     #[tokio::test]
-    async fn filesystem_catalog_skips_extension_dirs_without_manifest() {
-        let fs = InMemoryBackend::default();
-        fs.write_file(
-            &VirtualPath::new("/system/extensions/incomplete/cache/leftover").unwrap(),
-            b"stale",
-        )
-        .await
-        .unwrap();
-        let catalog = AvailableExtensionCatalog::from_filesystem_root(
-            &fs,
-            &VirtualPath::new("/system/extensions").unwrap(),
-            &[],
-        )
-        .await
-        .unwrap();
-        assert_eq!(catalog.search("").count(), 0);
-    }
-
-    #[tokio::test]
-    async fn filesystem_catalog_skips_reserved_host_bundled_extension_ids() {
-        let fs = InMemoryBackend::default();
-        for id in ["gmail"] {
-            fs.write_file(
-                &VirtualPath::new(format!("/system/extensions/{id}/manifest.toml")).unwrap(),
-                b"not parsed because the id is host-bundled",
-            )
-            .await
-            .unwrap();
-        }
-        let catalog = AvailableExtensionCatalog::from_filesystem_root(
-            &fs,
-            &VirtualPath::new("/system/extensions").unwrap(),
-            &[],
-        )
-        .await
-        .unwrap();
-        assert_eq!(catalog.search("").count(), 0);
-    }
-
-    #[tokio::test]
     async fn filesystem_catalog_skips_manifest_with_forbidden_trust_instead_of_aborting() {
         // #5966: pre-#5499 installs materialized bundled first-party manifests
         // (trust = "first_party_requested") verbatim onto the persistent

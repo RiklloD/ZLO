@@ -42,12 +42,4 @@ impl SupermemoryError {
             Self::Secret { .. } => "secret_unavailable",
         }
     }
-
-    /// Whether the model can correct the failure by changing its arguments.
-    pub fn is_input_error(&self) -> bool {
-        matches!(
-            self,
-            Self::InvalidContainer { .. } | Self::InvalidInput { .. }
-        )
-    }
 }

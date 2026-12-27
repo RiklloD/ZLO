@@ -80,12 +80,6 @@ pub fn decode_web_app_target_ref(reference: &str) -> Option<(TenantId, UserId)> 
     Some((tenant_id, user_id))
 }
 
-/// Whether a binding ref belongs to the web-app grammar at all (either
-/// prefix era).
-pub fn is_web_app_target_ref(reference: &str) -> bool {
-    reference.starts_with(REF_PREFIX) || reference.starts_with(LEGACY_REF_PREFIX)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,7 +94,6 @@ mod tests {
             decode_web_app_target_ref(reference.as_str()).expect("decode");
         assert_eq!(decoded_tenant, tenant);
         assert_eq!(decoded_user, user);
-        assert!(is_web_app_target_ref(reference.as_str()));
     }
 
     /// Refs persisted before the 2026-08-10 rename keep decoding: a legacy
@@ -112,7 +105,6 @@ mod tests {
             decode_web_app_target_ref("web-push/v1/tenant1/user-42").expect("legacy decode");
         assert_eq!(tenant, TenantId::new("tenant1").expect("tenant"));
         assert_eq!(user, UserId::new("user-42").expect("user"));
-        assert!(is_web_app_target_ref("web-push/v1/tenant1/user-42"));
         // Minting stays on the new prefix only.
         let fresh = encode_web_app_target_ref(&tenant, &user).expect("encode");
         assert!(fresh.as_str().starts_with("web-app/v1/"));
@@ -132,6 +124,5 @@ mod tests {
                 "{foreign:?} must not decode"
             );
         }
-        assert!(!is_web_app_target_ref("slack/v1/team/channel"));
     }
 }

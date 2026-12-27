@@ -71,12 +71,6 @@ impl EventStreamKey {
             agent_id: scope.agent_id.clone(),
         }
     }
-
-    pub fn matches(&self, scope: &ResourceScope) -> bool {
-        self.tenant_id == scope.tenant_id
-            && self.user_id == scope.user_id
-            && self.agent_id == scope.agent_id
-    }
 }
 
 /// Authorized read filter applied to durable replay.
@@ -118,21 +112,6 @@ impl ReadScope {
 
     pub fn set_project_id(mut self, project_id: impl Into<Option<ProjectId>>) -> Self {
         self.project_id = project_id.into();
-        self
-    }
-
-    pub fn set_mission_id(mut self, mission_id: impl Into<Option<MissionId>>) -> Self {
-        self.mission_id = mission_id.into();
-        self
-    }
-
-    pub fn set_thread_id(mut self, thread_id: impl Into<Option<ThreadId>>) -> Self {
-        self.thread_id = thread_id.into();
-        self
-    }
-
-    pub fn set_process_id(mut self, process_id: impl Into<Option<ProcessId>>) -> Self {
-        self.process_id = process_id.into();
         self
     }
 

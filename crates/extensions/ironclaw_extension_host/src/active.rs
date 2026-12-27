@@ -133,7 +133,6 @@ pub struct ActiveSnapshot {
 pub struct ResolvedToolBinding {
     pub adapter: Arc<dyn ToolAdapter>,
     pub declaration: Arc<ResolvedExtensionManifest>,
-    pub generation: Generation,
 }
 
 /// One prebound device-link binding the host's device-link driver returns.
@@ -142,7 +141,6 @@ pub struct ResolvedDeviceLinkBinding {
     pub declaration: Arc<ResolvedExtensionManifest>,
     pub installation_id: String,
     pub config: Arc<BTreeMap<String, String>>,
-    pub generation: Generation,
 }
 
 impl ActiveSnapshot {
@@ -217,7 +215,6 @@ impl ActiveSnapshot {
         Some(ResolvedToolBinding {
             adapter,
             declaration: Arc::clone(&extension.resolved),
-            generation: self.generation,
         })
     }
 
@@ -237,7 +234,6 @@ impl ActiveSnapshot {
             declaration: Arc::clone(&extension.resolved),
             installation_id: extension.installation_id.clone(),
             config: Arc::clone(&extension.config),
-            generation: self.generation,
         })
     }
 

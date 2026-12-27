@@ -33,7 +33,6 @@ const FILESYSTEM_CAS_RETRIES: usize = 5;
 pub struct OpenAiCompatRefStore {
     filesystem: Arc<dyn RootFilesystem>,
     root: VirtualPath,
-    cas_retries: usize,
 }
 
 impl OpenAiCompatRefStore {
@@ -42,16 +41,7 @@ impl OpenAiCompatRefStore {
     }
 
     pub fn with_root(filesystem: Arc<dyn RootFilesystem>, root: VirtualPath) -> Self {
-        Self {
-            filesystem,
-            root,
-            cas_retries: FILESYSTEM_CAS_RETRIES,
-        }
-    }
-
-    pub fn with_cas_retries(mut self, cas_retries: usize) -> Self {
-        self.cas_retries = cas_retries;
-        self
+        Self { filesystem, root }
     }
 
     fn mapping_path(
@@ -178,7 +168,7 @@ impl OpenAiCompatRefStore {
         &self,
         request: OpenAiCompatRefReservation,
     ) -> Result<OpenAiCompatRefReservationOutcome, OpenAiCompatRefError> {
-        for _ in 0..=self.cas_retries {
+        for _ in 0..=FILESYSTEM_CAS_RETRIES {
             if let Some(key) = request.idempotency_key.as_ref() {
                 let index_path =
                     self.idempotency_index_path(&request.owner, request.surface, key)?;
@@ -236,7 +226,7 @@ impl OpenAiCompatRefStore {
         &self,
         request: OpenAiCompatBindInternalRefs,
     ) -> Result<Option<OpenAiCompatResourceMapping>, OpenAiCompatRefError> {
-        for _ in 0..=self.cas_retries {
+        for _ in 0..=FILESYSTEM_CAS_RETRIES {
             let Some((mut mapping, version)) = self.load_mapping_entry(&request.public_id).await?
             else {
                 return Ok(None);
@@ -263,7 +253,7 @@ impl OpenAiCompatRefStore {
         &self,
         request: OpenAiCompatRecordAcceptedAck,
     ) -> Result<Option<OpenAiCompatResourceMapping>, OpenAiCompatRefError> {
-        for _ in 0..=self.cas_retries {
+        for _ in 0..=FILESYSTEM_CAS_RETRIES {
             let Some((mut mapping, version)) = self.load_mapping_entry(&request.public_id).await?
             else {
                 return Ok(None);
@@ -288,7 +278,7 @@ impl OpenAiCompatRefStore {
         &self,
         request: OpenAiCompatMarkExternalToolResumeCompleted,
     ) -> Result<Option<OpenAiCompatResourceMapping>, OpenAiCompatRefError> {
-        for _ in 0..=self.cas_retries {
+        for _ in 0..=FILESYSTEM_CAS_RETRIES {
             let Some((mut mapping, version)) = self.load_mapping_entry(&request.public_id).await?
             else {
                 return Ok(None);

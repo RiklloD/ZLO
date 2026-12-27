@@ -32,7 +32,7 @@ boundary. The current rule is codified in
   higher-level stores accept in their constructor. Performs the permission
   check against `MountView` before any backend dispatch.
 - Backends: `DiskFilesystem`, `PostgresRootFilesystem`,
-  `LibSqlRootFilesystem`, `InMemoryBackend`, `HsmBackend`. All implement
+  `LibSqlRootFilesystem`, `InMemoryBackend`. All implement
   `RootFilesystem` (re-derive with
   `rg -n "impl RootFilesystem for" src/`).
 - `PostgresConnectionPool` (`src/postgres.rs`) — the workspace's own carrier for
@@ -200,8 +200,7 @@ boundary. The current rule is codified in
    keeping with "LLM data is never deleted". Values stay opaque: compare
    them only for equality; a never-deleted path still starts at the first
    version. Backends without record versions (`DiskFilesystem`, always 0,
-   no `Version` CAS) are outside this invariant; `HsmBackend` inherits its
-   inner backend's. Gate: `versions_never_repeat_across_delete_and_recreate_contract`
+   no `Version` CAS) are outside this invariant. Gate: `versions_never_repeat_across_delete_and_recreate_contract`
    in `tests/db_root_filesystem_contract.rs`, on all three backends.
 
    *PostgreSQL concurrency:* writers there run concurrently under READ
@@ -294,7 +293,7 @@ a path. A caller that keeps something computed from a whole folder (a digest
 of every skill, say) compares marks instead of reading the folder again; read
 the mark *before* the folder, so a write that lands in between is noticed the
 next time. It answers `None` where that cannot be told cheaply (the local
-disk, the HSM surface, a folder with another mount below it), and the caller
+disk, a folder with another mount below it), and the caller
 then reads. Event logs and sequences do not move it. Pinned by
 `subtree_mark_contract` in `tests/db_root_filesystem_contract.rs`.
 

@@ -9,10 +9,6 @@ pub enum WebAppError {
     /// A subscription payload from the browser failed validation.
     #[error("push subscription is invalid: {reason}")]
     InvalidSubscription { reason: String },
-    /// The subscription endpoint's push service is not on the supported
-    /// allowlist. Carries only the host, never the full capability URL.
-    #[error("push service host is not supported: {host}")]
-    UnsupportedPushService { host: String },
     /// The payload does not fit the single-record aes128gcm budget.
     #[error("push payload of {bytes} bytes exceeds the {limit}-byte limit")]
     PayloadTooLarge { bytes: usize, limit: usize },

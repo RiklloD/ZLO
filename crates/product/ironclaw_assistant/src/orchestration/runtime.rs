@@ -308,7 +308,6 @@ impl TurnRuntime for AgentLoopRuntime {
             native_fork: false,
             // A submit to a busy thread is folded into the running turn.
             steer_in_turn: true,
-            reports_usage: false,
             // An expired turn lease surfaces as `RecoveryRequired` in the journal.
             reports_restart_cuts: true,
             host_files: false,

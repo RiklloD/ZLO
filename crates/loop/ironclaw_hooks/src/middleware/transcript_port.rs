@@ -9,9 +9,8 @@
 //! `after_capability` observation point fired by the capability-port
 //! middleware.
 //!
-//! Observers fire `HookPointSpec::AfterModel` here (the same point fired by
-//! `HookedLoopModelPort`). They learn only that a finalization happened, never
-//! the message content. Errors from the inner port are forwarded unchanged
+//! Observers fire `HookPointSpec::AfterModel` here. They learn only that a
+//! finalization happened, never the message content. Errors from the inner port are forwarded unchanged
 //! and short-circuit observation.
 
 use std::sync::Arc;

@@ -69,17 +69,6 @@ impl TenantUserMountViewCache {
         }
         Ok(view)
     }
-
-    /// The cached view for `scope`'s tenant and user, or `build(tenant, user)`
-    /// (cached on success).
-    pub fn get_or_build(
-        &self,
-        scope: &ResourceScope,
-        build: impl FnOnce(&str, &str) -> Result<MountView, HostApiError>,
-    ) -> Result<MountView, HostApiError> {
-        self.get_or_build_shared(scope, build)
-            .map(|view| MountView::clone(&view))
-    }
 }
 
 #[cfg(test)]
@@ -122,12 +111,12 @@ mod tests {
             .take(9)
         {
             let view = cache
-                .get_or_build(&scope(tenant, user), |tenant, user| {
+                .get_or_build_shared(&scope(tenant, user), |tenant, user| {
                     builds.push((tenant.to_string(), user.to_string()));
                     view_for(tenant, user)
                 })
                 .unwrap();
-            assert_eq!(view, view_for(tenant, user).unwrap());
+            assert_eq!(*view, view_for(tenant, user).unwrap());
         }
         assert_eq!(builds.len(), 3, "each (tenant, user) builds exactly once");
     }
@@ -135,11 +124,13 @@ mod tests {
     #[test]
     fn build_errors_are_not_cached() {
         let cache = TenantUserMountViewCache::new();
-        let failing = cache.get_or_build(&scope("t1", "alice"), |_, _| {
+        let failing = cache.get_or_build_shared(&scope("t1", "alice"), |_, _| {
             MountAlias::new("not-absolute").map(|_| MountView::default())
         });
         assert!(failing.is_err());
-        let view = cache.get_or_build(&scope("t1", "alice"), view_for).unwrap();
-        assert_eq!(view, view_for("t1", "alice").unwrap());
+        let view = cache
+            .get_or_build_shared(&scope("t1", "alice"), view_for)
+            .unwrap();
+        assert_eq!(*view, view_for("t1", "alice").unwrap());
     }
 }

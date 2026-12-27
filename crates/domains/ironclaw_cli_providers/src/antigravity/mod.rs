@@ -24,7 +24,7 @@
 //!
 //! Tools fail closed: the client offers no file system or terminal, the
 //! session runs in the agent's `default` (ask first) mode, and every
-//! `session/request_permission` goes through [`crate::permissions::decide`]:
+//! `session/request_permission` goes through [`crate::permissions::decide_receipted`]:
 //! an IronClaw approval in the thread when the host has a bridge, a denial
 //! otherwise.
 //!
@@ -105,9 +105,6 @@ use live::LiveFold;
 use steer::{SteerRequest, SteerTx, Taken, offer_steer};
 use store::{INIT_TIMEOUT, SESSION_TIMEOUT};
 use superseded::{Superseded, is_usage_limit};
-
-/// The legacy ACP runtime release the driver was checked against.
-pub const EXPECTED_RUNTIME_VERSION: &str = "1.3.0";
 
 /// Model alias that keeps the agent's own choice.
 const DEFAULT_MODEL: &str = "default";
@@ -1694,7 +1691,7 @@ impl Turn {
             }
             Inbound::Request { id, method, params } => {
                 if method == "session/request_permission" {
-                    self.spawn_permission(client, session_id, agent, id, params);
+                    self.spawn_permission(client, agent, id, params);
                     return false;
                 }
                 // No file system, no terminal: the client offered neither.
@@ -1711,21 +1708,13 @@ impl Turn {
     /// Answer a permission request in the background: it waits for a
     /// person while updates keep flowing. A rejection's feedback is steered
     /// into the turn after the reject goes out, else queued for the next.
-    fn spawn_permission(
-        &self,
-        client: &RpcClient,
-        session_id: &str,
-        agent: AgentTraits,
-        id: Value,
-        params: Value,
-    ) {
+    fn spawn_permission(&self, client: &RpcClient, agent: AgentTraits, id: Value, params: Value) {
         let client = client.clone();
         let scope = PermissionScope {
             bridge: self.bridge.clone(),
             thread: self.thread_id.clone(),
             run: self.run_id.clone(),
             runtime: self.config.runtime_id.clone(),
-            session: session_id.to_string(),
             own_server: self.mcp.as_ref().map(|m| m.name().to_string()),
         };
         let steer = agent.steers.then(|| self.steer_tx.clone());
@@ -1876,7 +1865,6 @@ impl TurnRuntime for AntigravityRuntime {
             native_fork: false,
             // `agy acp` takes a message mid-turn; the legacy runtime queues.
             steer_in_turn: self.config.launch.may_steer(),
-            reports_usage: true,
             reports_restart_cuts: false,
             host_files: true,
         }

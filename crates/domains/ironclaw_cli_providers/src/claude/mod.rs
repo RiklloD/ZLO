@@ -1158,7 +1158,6 @@ impl TurnRuntime for ClaudeCliRuntime {
             // next step (checked against 2.1.328, see `steer.rs`). Without
             // the bridge stdin closes at once.
             steer_in_turn: self.bridge.is_some(),
-            reports_usage: true,
             // The CLI child dies with the backend; live-work rows cover it.
             reports_restart_cuts: false,
             host_files: true,

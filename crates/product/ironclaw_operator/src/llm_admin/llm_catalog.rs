@@ -15,14 +15,6 @@
 //!    chain.
 //!
 //! This module is the home of step 3.
-//!
-//! When epic
-//! [#3036](https://github.com/nearai/ironclaw/issues/3036)'s blueprint
-//! apply service lands, it writes the selection into the eventual
-//! `ProviderRepo` instead of into a TOML file; the runtime then reads
-//! from the repo. The resolution logic in this module survives that
-//! transition unchanged — the only thing that changes is whether the
-//! `LlmSlotSelection` input came from a TOML reader or a repo read.
 
 use std::path::Path;
 

@@ -9,8 +9,8 @@ use ironclaw_processes::{
 use serde::{Deserialize, Serialize, de};
 
 use ironclaw_loop_contracts::{
-    LoopBlocked, LoopCancelled, LoopCheckpointKind, LoopCompleted, LoopCompletionKind, LoopExit,
-    LoopFailed, LoopModelUsage,
+    LoopBlocked, LoopCancelled, LoopCompleted, LoopCompletionKind, LoopExit, LoopFailed,
+    LoopModelUsage,
 };
 
 use crate::{
@@ -93,13 +93,6 @@ pub trait LoopExitEvidencePort: Send + Sync {
         turn_id: TurnId,
         run_id: TurnRunId,
     ) -> Result<bool, TurnError>;
-
-    async fn latest_checkpoint_kind(
-        &self,
-        scope: &TurnScope,
-        turn_id: TurnId,
-        run_id: TurnRunId,
-    ) -> Result<Option<LoopCheckpointKind>, TurnError>;
 }
 
 /// Trusted loop-exit applier used by `RebornTurnRunExecutor`.

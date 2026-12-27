@@ -28,12 +28,6 @@ impl ChannelConnectionScope {
             || self.expected_enterprise_id.is_some()
             || self.expected_app_id.is_some()
     }
-
-    /// The installation-scoped provider-user-id prefix every binding under
-    /// this scope shares.
-    pub fn provider_user_id_prefix(&self) -> String {
-        format!("{}:", self.installation_id.as_str())
-    }
 }
 
 /// Resolves one extension's current [`ChannelConnectionScope`].

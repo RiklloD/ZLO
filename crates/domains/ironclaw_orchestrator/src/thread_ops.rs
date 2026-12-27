@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::admission::{Admitted, SendIntent};
 use crate::delegation::Target;
-use crate::engine::{CallContext, Engine, Result, continue_prompt, json_ok};
+use crate::engine::{CallContext, Engine, Result, json_ok};
 use crate::error::OrchestratorError;
 use crate::handoff;
 use crate::model::*;
@@ -347,8 +347,13 @@ impl Engine {
             self.store.clear_send_next(thread).await?;
         }
         if !held && was_interrupted {
-            self.deliver(thread, continue_prompt(), TurnOrigin::AutoContinue, true)
-                .await?;
+            self.deliver(
+                thread,
+                crate::restart::CONTINUE_PROMPT.to_string(),
+                TurnOrigin::AutoContinue,
+                true,
+            )
+            .await?;
         }
         self.queue_list(thread).await.map(json_ok)
     }
@@ -464,9 +469,6 @@ impl Engine {
         self.fork_with(ctx, source, spec, created_by).await
     }
 
-    /// A fresh thread seeded with a bounded digest of `source` instead of a
-    /// branch of its session: the "new thread from summary" a full context
-    /// window offers.
     /// What the person knows `thread` by: the name it was given (by them, the
     /// title model or its first words), else the one it was made with.
     pub(crate) async fn name_of(&self, thread: &ThreadRecord) -> Option<String> {
@@ -481,6 +483,9 @@ impl Engine {
         }
     }
 
+    /// A fresh thread seeded with a bounded digest of `source` instead of a
+    /// branch of its session: the "new thread from summary" a full context
+    /// window offers.
     pub async fn fork_from_summary(
         &self,
         ctx: &CallContext,

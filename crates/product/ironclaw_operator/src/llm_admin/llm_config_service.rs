@@ -2000,31 +2000,11 @@ mod tests {
     }
 
     /// A working store that counts the port calls made against it.
-    ///
-    /// ✎ WS3: this used to be the real `SecretStore` over a recording
-    /// [`FaultInjecting`] backend, and the batching assertion counted
-    /// *filesystem* ops (`Query` for the batched listing, `ReadFile` for a
-    /// per-handle probe) to infer which port call the service made. With
-    /// `LlmKeyStore` on the `OperatorSecretValueStore` port, that inference is
-    /// unnecessary: the distinction the test exists for — one batched listing
-    /// versus N per-provider probes — is now directly observable *at the port*,
-    /// so the assertion moved one layer up and stopped depending on how the
-    /// substrate happens to implement a metadata read.
     fn recording_secret_store() -> Arc<FakeOperatorSecretValueStore> {
         Arc::new(FakeOperatorSecretValueStore::new())
     }
 
     /// A store whose handle enumeration fails.
-    ///
-    /// ✎ WS3: this used to be the real `SecretStore` over a [`FaultInjecting`]
-    /// backend. `ironclaw_operator` no longer names a secret substrate
-    /// (PROPOSAL §8.2, §12.1b), so the substrate-error-mapping half — that a
-    /// backend fault becomes `SecretStoreError::StoreUnavailable` and then an
-    /// `OperatorSecretValueStoreError` carrying `"BackendUnavailable"` — is
-    /// pinned where it now lives, at the port's implementor
-    /// (`ironclaw_composition::operator_secret_store`). What this helper
-    /// drives is the half that is still this crate's: the service fails loud
-    /// rather than reporting a snapshot it could not verify.
     fn metadata_unavailable_secret_store() -> Arc<FakeOperatorSecretValueStore> {
         Arc::new(FakeOperatorSecretValueStore::failing_on(
             [
@@ -2040,9 +2020,7 @@ mod tests {
     /// Proves provider deletion fails closed when the stored key cannot be
     /// removed. Per-operation on purpose: the test has to `put` the key and
     /// `contains`-check it afterwards, so an all-failing store could not
-    /// express the case. ✎ WS3: same note as `metadata_unavailable_secret_store`
-    /// — the substrate's own `FilesystemError::Backend` mapping is pinned at the
-    /// port implementor now.
+    /// express the case.
     fn delete_unavailable_secret_store() -> Arc<FakeOperatorSecretValueStore> {
         Arc::new(FakeOperatorSecretValueStore::failing_on(
             [OperatorSecretValueOp::Delete],
@@ -2880,24 +2858,6 @@ mod tests {
         NearAiSnapshotEnvGuard { snapshots }
     }
 
-    /// nearai has exactly one default now — cloud — regardless of whether an
-    /// API key is present at resolve time. This is what fixes the runtime
-    /// twin of the `candidate_probe_base_url` bug: a key stored through the
-    /// secret store (applied *after* resolution) no longer needs to win a
-    /// race with base-URL selection, because there is nothing left to race.
-    #[test]
-    fn nearai_default_base_url_always_selects_cloud() {
-        assert_eq!(default_nearai_base_url(None), NEARAI_CLOUD_DEFAULT_BASE_URL);
-    }
-
-    #[test]
-    fn nearai_default_base_url_prefers_explicit_base_url() {
-        assert_eq!(
-            default_nearai_base_url(Some("https://nearai.example.test/v1".to_string())),
-            "https://nearai.example.test/v1"
-        );
-    }
-
     #[test]
     fn env_var_present_honors_runtime_env_overlay() {
         let _env_lock = ironclaw_common::env_helpers::lock_env();
@@ -3711,15 +3671,6 @@ mod tests {
             "expected unavailable error, got {error:?}"
         );
     }
-
-    // ✎ WS3: `upsert_builtin_nearai_with_production_secret_store_succeeds` (the
-    // #4673 system-scope write/read regression) moved to
-    // `crates/app/ironclaw_composition/tests/operator_llm_key_store_wiring.rs`.
-    // Its whole value is wiring the secret store *exactly as production serve
-    // does*, and after this crate lost its `ironclaw_secrets` edge (PROPOSAL
-    // §8.2, §12.1b) "exactly as production" means the real store behind the
-    // `OperatorSecretValueStore` adapter — a combination only the assembly layer
-    // can build. It travelled whole; nothing about it was weakened.
 
     #[tokio::test]
     async fn reborn_runtime_llm_honors_explicit_config_selection() {

@@ -379,26 +379,6 @@ mod tests {
     }
 
     #[test]
-    fn web_access_get_content_gets_exa_mcp_network_target_from_manifest() {
-        let capability = ActiveExtensionCapability {
-            id: CapabilityId::new("web-access.get_content").unwrap(),
-            provider: ExtensionId::new("web-access").unwrap(),
-            effects: vec![EffectKind::DispatchCapability, EffectKind::Network],
-            default_permission: PermissionMode::Allow,
-            runtime_credentials: Vec::new(),
-            network_targets: vec![https(EXA_MCP_HOST)],
-            max_egress_bytes: Some(WEB_ACCESS_EGRESS_LIMIT),
-            owner: ironclaw_extension_registry::InstallationOwner::Tenant,
-        };
-
-        let policy = extension_network_policy(&capability);
-
-        assert_eq!(policy.allowed_targets, vec![https(EXA_MCP_HOST)]);
-        assert!(policy.deny_private_ip_ranges);
-        assert_eq!(policy.max_egress_bytes, Some(WEB_ACCESS_EGRESS_LIMIT));
-    }
-
-    #[test]
     fn keyless_no_network_capability_yields_unconstrained_empty_policy() {
         // #5459: a pure-compute tool (no `network` effect, no `network_targets`,
         // no credential) must NOT be "constrained". `network_policy_is_constrained`
@@ -509,41 +489,6 @@ mod tests {
                 source: ironclaw_host_api::capability::RuntimeCredentialRequirementSource::SecretHandle,
                 provider_scopes: Vec::new(),
                 audience: https("gmail.googleapis.com"),
-                target: ironclaw_host_api::http::RuntimeCredentialTarget::Header {
-                    name: "authorization".to_string(),
-                    prefix: Some("Bearer ".to_string()),
-                },
-                placeholder_env: None,
-                required: true,
-            }],
-            network_targets: google_api_network_targets(),
-            max_egress_bytes: Some(GSUITE_EGRESS_LIMIT),
-            owner: ironclaw_extension_registry::InstallationOwner::Tenant,
-        };
-
-        let policy = extension_network_policy(&capability);
-
-        assert_eq!(policy, google_api_network_policy());
-    }
-
-    #[test]
-    fn calendar_capability_gets_google_api_network_policy() {
-        // Calendar's credential audience (`www.googleapis.com`) is the first of
-        // the five declared hosts, so the union is exactly the five-host policy.
-        let capability = ActiveExtensionCapability {
-            id: CapabilityId::new("google-calendar.list_events").unwrap(),
-            provider: ExtensionId::new("google-calendar").unwrap(),
-            effects: vec![
-                EffectKind::DispatchCapability,
-                EffectKind::Network,
-                EffectKind::UseSecret,
-            ],
-            default_permission: PermissionMode::Allow,
-            runtime_credentials: vec![ironclaw_host_api::capability::RuntimeCredentialRequirement {
-                handle: ironclaw_host_api::ids::SecretHandle::new("google_calendar_account").unwrap(),
-                source: ironclaw_host_api::capability::RuntimeCredentialRequirementSource::SecretHandle,
-                provider_scopes: Vec::new(),
-                audience: https("www.googleapis.com"),
                 target: ironclaw_host_api::http::RuntimeCredentialTarget::Header {
                     name: "authorization".to_string(),
                     prefix: Some("Bearer ".to_string()),

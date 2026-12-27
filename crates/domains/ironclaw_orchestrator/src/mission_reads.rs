@@ -66,7 +66,6 @@ pub struct OpenAgentRequestRow {
     pub thread_id: ThreadId,
     pub kind: AgentRequestKind,
     pub created_at: Millis,
-    pub expires_at: Millis,
 }
 
 /// Latest turn metadata for outcome generation and broken-turn diagnostics.
@@ -361,7 +360,7 @@ impl Store {
         now: Millis,
     ) -> Result<Vec<OpenAgentRequestRow>> {
         self.rows(
-            "SELECT r.id, r.thread_id, r.kind, r.created_at, r.expires_at \
+            "SELECT r.id, r.thread_id, r.kind, r.created_at \
              FROM orch_agent_requests r \
              JOIN orch_threads t ON t.thread_id = r.thread_id \
              WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
@@ -379,13 +378,11 @@ impl Store {
                 let thread_id = ThreadId::new(c.text()?)?;
                 let kind: AgentRequestKind = serde_json::from_str(&c.text()?)?;
                 let created_at = c.int()?;
-                let expires_at = c.int()?;
                 Ok(OpenAgentRequestRow {
                     id,
                     thread_id,
                     kind,
                     created_at,
-                    expires_at,
                 })
             },
         )

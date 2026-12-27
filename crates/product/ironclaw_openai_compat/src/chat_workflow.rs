@@ -54,7 +54,6 @@ use uuid::Uuid;
 const DEFAULT_CHAT_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_BIND_INTERNAL_REFS_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_CHAT_COMPLETION_MESSAGES: usize = 1_000;
-pub const OPENAI_COMPAT_CONVERSATION_PREFIX: &str = "chat_completion";
 
 fn openai_product_activity_id(surface: &str, operation_id: &str, public_id: &str) -> ActivityId {
     let mut seed = Vec::new();
@@ -368,11 +367,6 @@ impl OpenAiChatCompletionsWorkflow {
             .projection_streamer
             .clone()
             .ok_or_else(OpenAiCompatHttpError::not_wired)?;
-        if !request.stream.unwrap_or(false) {
-            return Err(OpenAiCompatHttpError::invalid_request(Some(
-                "stream".to_string(),
-            )));
-        }
         // The lane guard also polices streaming: a declared json output
         // contract is rejected loudly here (`prepared_lane_output` errors on
         // stream + json output) instead of being silently dropped by the

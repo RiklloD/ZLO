@@ -17,7 +17,7 @@ local `ironclaw_memory` works as before.
 
 ## Public surface
 
-- `Supermemory` — `from_env(keys)`, `is_active`, `recall`, `capture`,
+- `Supermemory` — `from_env_with_bindings(keys, bindings)`, `is_active`, `recall`, `capture`,
   `search`, `write` (primary container only, read back by id as evidence).
 - `SupermemoryBindingSource` — the seam profiles plug into: which primary and
   read containers a caller uses. `StaticSupermemoryBindingSource` is the
@@ -28,7 +28,7 @@ local `ironclaw_memory` works as before.
   pass-throughs to local memory when Supermemory is off for the caller.
 - `run_search` / `run_write`, schemas and ids for the tools.
 - Memory-page operations (`admin.rs`): `admin_status`, `list_documents`
-  (`POST /v3/documents/list`), `search_memories`, `delete_document`
+  (`POST /v3/documents/list`), `search_with` (`service.rs`), `delete_document`
   (`DELETE /v3/documents/{id}`, container-checked first, read back as a 404)
   and `forget_memory` (`DELETE /v4/memories`, Supermemory's soft forget).
   Each takes an explicit profile binding or resolves the caller's; deletes

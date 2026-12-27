@@ -35,7 +35,7 @@ here is what lets the rest of the workspace stay backend-agnostic.
 - `IndexSpec`/`IndexKey`/`Filter`/`Page` — declarative index/query primitives;
   no SQL strings cross this boundary.
 - Backends: `DiskFilesystem`, `LibSqlRootFilesystem`, `PostgresRootFilesystem`,
-  `InMemoryBackend`, and the `HsmBackend` demo backend (plus containment:
+  `InMemoryBackend` (plus containment:
   symlink traversal, mount escape, and raw-host-path prevention).
 
 ## Depends on / consumed by

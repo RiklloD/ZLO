@@ -27,12 +27,12 @@ use crate::{
     OpenAiCompatIdempotencyKey, OpenAiCompatInternalRefs,
     OpenAiCompatMarkExternalToolResumeCompleted, OpenAiCompatProjectionRef,
     OpenAiCompatProjectionStreamer, OpenAiCompatPublicId, OpenAiCompatRecordAcceptedAck,
-    OpenAiCompatRefLookup, OpenAiCompatRefOperation, OpenAiCompatRefReservation,
-    OpenAiCompatRefReservationOutcome, OpenAiCompatRefStorePort, OpenAiCompatRequestFingerprint,
-    OpenAiCompatResourceBinding, OpenAiCompatResourceMapping, OpenAiCompatRouteSurface,
-    OpenAiCompatTurnRunRef, OpenAiResponseId, OpenAiResponseObject,
-    OpenAiResponseProjectionStreamRequest, OpenAiResponsesCreateRequest, OpenAiResponsesInput,
-    OpenAiResponsesInputItem, OpenAiResponsesMessageRole,
+    OpenAiCompatRefLookup, OpenAiCompatRefReservation, OpenAiCompatRefReservationOutcome,
+    OpenAiCompatRefStorePort, OpenAiCompatRequestFingerprint, OpenAiCompatResourceBinding,
+    OpenAiCompatResourceMapping, OpenAiCompatRouteSurface, OpenAiCompatTurnRunRef,
+    OpenAiResponseId, OpenAiResponseObject, OpenAiResponseProjectionStreamRequest,
+    OpenAiResponsesCreateRequest, OpenAiResponsesInput, OpenAiResponsesInputItem,
+    OpenAiResponsesMessageRole,
 };
 use async_trait::async_trait;
 use axum::Json;
@@ -178,12 +178,8 @@ impl OpenAiResponsesWorkflow {
 
         let previous_mapping = if let Some(previous_response_id) = &request.previous_response_id {
             Some(
-                self.lookup_response_mapping(
-                    caller.scope(),
-                    previous_response_id.clone(),
-                    OpenAiCompatRefOperation::Retrieve,
-                )
-                .await?,
+                self.lookup_response_mapping(caller.scope(), previous_response_id.clone())
+                    .await?,
             )
         } else {
             None
@@ -373,12 +369,8 @@ impl OpenAiResponsesWorkflow {
 
         let previous_mapping = if let Some(previous_response_id) = &request.previous_response_id {
             Some(
-                self.lookup_response_mapping(
-                    caller.scope(),
-                    previous_response_id.clone(),
-                    OpenAiCompatRefOperation::Retrieve,
-                )
-                .await?,
+                self.lookup_response_mapping(caller.scope(), previous_response_id.clone())
+                    .await?,
             )
         } else {
             None
@@ -491,11 +483,7 @@ impl OpenAiResponsesWorkflow {
         response_id: OpenAiResponseId,
     ) -> Result<OpenAiResponseObject, OpenAiCompatHttpError> {
         let mapping = self
-            .lookup_response_mapping(
-                caller.scope(),
-                response_id.clone(),
-                OpenAiCompatRefOperation::Retrieve,
-            )
+            .lookup_response_mapping(caller.scope(), response_id.clone())
             .await?;
         self.projection_reader
             .read_response(OpenAiResponseReadRequest {
@@ -516,11 +504,7 @@ impl OpenAiResponsesWorkflow {
         response_id: OpenAiResponseId,
     ) -> Result<OpenAiResponseObject, OpenAiCompatHttpError> {
         let mapping = self
-            .lookup_response_mapping(
-                caller.scope(),
-                response_id.clone(),
-                OpenAiCompatRefOperation::Cancel,
-            )
+            .lookup_response_mapping(caller.scope(), response_id.clone())
             .await?;
         let projection_read = self
             .response_projection_read_request(&caller, &mapping, None)
@@ -566,13 +550,11 @@ impl OpenAiResponsesWorkflow {
         &self,
         scope: &OpenAiCompatActorScope,
         response_id: OpenAiResponseId,
-        operation: OpenAiCompatRefOperation,
     ) -> Result<OpenAiCompatResourceMapping, OpenAiCompatHttpError> {
         self.ref_store
             .lookup_authorized(OpenAiCompatRefLookup::new(
                 scope.clone(),
                 OpenAiCompatPublicId::Response(response_id),
-                operation,
             ))
             .await?
             .ok_or_else(|| OpenAiCompatHttpError::not_found(Some("response_id".to_string())))

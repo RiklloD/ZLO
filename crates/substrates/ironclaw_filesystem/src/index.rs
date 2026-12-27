@@ -29,13 +29,6 @@ pub struct IndexName(String);
 pub struct IndexKey(String);
 
 pub(crate) fn validate_simple_identifier(kind: &'static str, s: &str) -> Result<(), HostApiError> {
-    if s.is_empty() {
-        return Err(HostApiError::InvalidId {
-            kind,
-            value: s.to_string(),
-            reason: "must not be empty".to_string(),
-        });
-    }
     if s.chars().count() > 128 {
         return Err(HostApiError::InvalidId {
             kind,
@@ -51,11 +44,6 @@ pub(crate) fn validate_simple_identifier(kind: &'static str, s: &str) -> Result<
     //   Restrict to `[A-Za-z_][A-Za-z0-9_]*` so the same value is safe as a
     //   JSON path component, a SQL identifier, and a row key.
     let bytes = s.as_bytes();
-    // Audit finding F8: `bytes[0]` is safe here because the
-    // `s.is_empty()` check above rules out a zero-length slice, but
-    // indexing-by-position is fragile to refactors that reorder the
-    // emptiness guard. `bytes.first()` makes the dependency explicit
-    // and removes the panic path entirely.
     let Some(&first) = bytes.first() else {
         return Err(HostApiError::InvalidId {
             kind,
@@ -78,19 +66,6 @@ pub(crate) fn validate_simple_identifier(kind: &'static str, s: &str) -> Result<
             kind,
             value: s.to_string(),
             reason: "must contain only ASCII letters, digits, and underscores".to_string(),
-        });
-    }
-    // Legacy traversal/whitespace checks retained as belt-and-suspenders;
-    // the ASCII alphanumeric rule above already rejects them.
-    if s.contains('/')
-        || s.contains('\\')
-        || s.contains('\0')
-        || s.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(HostApiError::InvalidId {
-            kind,
-            value: s.to_string(),
-            reason: "must be a simple identifier with no path separators or whitespace".to_string(),
         });
     }
     Ok(())

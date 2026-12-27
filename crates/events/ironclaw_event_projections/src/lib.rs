@@ -344,44 +344,10 @@ pub enum CapabilityActivityStatus {
     Killed,
 }
 
-/// Replay-tolerable projection metadata field absent from a legacy
-/// `TurnLifecycleEvent`.
-///
-/// Variants are matched structurally by replay-tolerance logic; do not add a
-/// `String` payload — match-on-string-literals is what this enum exists to
-/// replace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MissingMetadataField {
-    /// Legacy blocked events may predate gate metadata; replay skips the
-    /// derived pending-gate row rather than inventing a resolver reference.
-    BlockedGate,
-    /// Legacy blocked events may predate durable event timestamps; replay
-    /// skips rows that cannot provide a stable blocked-at value.
-    OccurredAt,
-    /// Legacy turn events may predate owner metadata; replay skips rows whose
-    /// pending-gate key cannot be scoped to the owning user.
-    OwnerUserId,
-}
-
-impl MissingMetadataField {
-    pub fn as_static_str(self) -> &'static str {
-        match self {
-            Self::BlockedGate => "blocked turn event missing gate metadata",
-            Self::OccurredAt => "blocked turn event missing timestamp",
-            Self::OwnerUserId => "turn event missing owner metadata",
-        }
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum ProjectionError {
     #[error("projection request rejected: {reason}")]
     InvalidRequest { reason: &'static str },
-    /// A `TurnLifecycleEvent` arrived without metadata the projection requires
-    /// to materialize or key its row. Replay tolerates this for legacy events
-    /// retained from before the metadata existed; live delivery surfaces it.
-    #[error("projection metadata missing: {}", .field.as_static_str())]
-    MissingProjectionMetadata { field: MissingMetadataField },
     #[error(
         "projection rebase required: requested runtime cursor {requested:?} cannot replay from earliest retained runtime cursor {earliest:?}"
     )]

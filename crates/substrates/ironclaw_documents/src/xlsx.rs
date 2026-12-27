@@ -54,33 +54,6 @@ pub enum XlsxEdit {
     },
 }
 
-impl Sheet {
-    /// Resolve "the cell in `column_header`'s column, on `row`".
-    ///
-    /// This is the navigation a caller actually performs — "put a total under
-    /// the Amount column" — and doing it here means the caller never has to
-    /// compute a spreadsheet reference by hand and get it subtly wrong.
-    pub fn cell_under_header(&self, column_header: &str, row: u32) -> Option<String> {
-        let header = self
-            .cells
-            .iter()
-            .find(|cell| cell.value.as_deref() == Some(column_header))?;
-        let column = column_of(&header.reference)?;
-        Some(format!("{column}{row}"))
-    }
-
-    /// The 1-based index of the first row after the last non-empty one — where
-    /// a totals row naturally goes.
-    pub fn first_empty_row(&self) -> u32 {
-        self.cells
-            .iter()
-            .filter_map(|cell| row_of(&cell.reference))
-            .max()
-            .unwrap_or(0)
-            + 1
-    }
-}
-
 /// Read every worksheet, resolving shared strings so text reads as text.
 pub fn read_xlsx(data: &[u8]) -> Result<Vec<Sheet>, DocumentError> {
     let package = OoxmlPackage::read(data)?;
@@ -746,23 +719,6 @@ mod tests {
             .expect("fixture has a formula");
         assert_eq!(formula_cell.reference, "C5");
         assert_eq!(formula_cell.formula.as_deref(), Some("SUM(C2:C4)"));
-    }
-
-    #[test]
-    fn first_empty_row_lands_just_past_the_last_populated_row() {
-        // Where a totals row goes, without the caller counting rows by hand.
-        let sheets = read_xlsx(&expenses_xlsx()).unwrap();
-        assert_eq!(sheets[0].first_empty_row(), 6);
-    }
-
-    #[test]
-    fn cell_under_header_resolves_the_column_by_its_heading() {
-        let sheets = read_xlsx(&expenses_xlsx()).unwrap();
-        assert_eq!(
-            sheets[0].cell_under_header("Amount", 5).as_deref(),
-            Some("C5")
-        );
-        assert_eq!(sheets[0].cell_under_header("Nope", 5), None);
     }
 
     #[test]

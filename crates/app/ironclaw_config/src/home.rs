@@ -210,10 +210,6 @@ impl RebornHome {
         &self.path
     }
 
-    pub fn into_path(self) -> PathBuf {
-        self.path
-    }
-
     pub fn source(&self) -> RebornHomeSource {
         self.source
     }

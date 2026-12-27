@@ -4,9 +4,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum DocumentError {
-    #[error("not a readable OOXML package: {0}")]
-    NotAnOoxmlPackage(String),
-
     #[error("OOXML archive operation {operation} failed")]
     OoxmlArchive {
         operation: &'static str,
@@ -53,9 +50,6 @@ pub enum DocumentError {
 
     #[error("failed to write the edited document: {0}")]
     Write(String),
-
-    #[error("unsupported document format: {0}")]
-    UnsupportedFormat(String),
 
     #[error("HTML could not be rendered: {0}")]
     Html(String),

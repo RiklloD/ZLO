@@ -202,20 +202,3 @@ fn assert_descriptor(descriptor: &IngressRouteDescriptor, expected: &Expected) {
         }
     }
 }
-
-#[test]
-fn descriptors_reject_unknown_fields_through_host_api_contract() {
-    let descriptor = openai_compat_routes()
-        .into_iter()
-        .next()
-        .expect("descriptor");
-    let mut value = serde_json::to_value(descriptor).expect("serialize descriptor");
-    value
-        .as_object_mut()
-        .expect("descriptor object")
-        .insert("surprise".to_string(), serde_json::json!(true));
-
-    let err = serde_json::from_value::<IngressRouteDescriptor>(value)
-        .expect_err("unknown descriptor fields must reject");
-    assert!(err.to_string().contains("unknown field"));
-}

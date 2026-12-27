@@ -35,33 +35,6 @@ fn workflow_rejection_maps_to_stable_openai_error_envelope() {
 }
 
 #[test]
-fn busy_and_transient_failures_keep_retryable_status_mapping() {
-    let busy = OpenAiCompatHttpError::from_workflow_rejection(
-        ProductSurfaceRejectionKind::ThreadBusy,
-        429,
-        true,
-        None,
-    );
-    assert_eq!(busy.status_code(), 429);
-    assert!(busy.retryable());
-    assert_eq!(
-        busy.body().error.code(),
-        Some(OpenAiCompatErrorCode::RateLimited)
-    );
-
-    let transient =
-        OpenAiCompatHttpError::from_product_adapter_error(ProductAdapterError::SurfaceTransient {
-            reason: RedactedString::new("store down /host/path secret-token"),
-        });
-    assert_eq!(transient.status_code(), 503);
-    assert!(transient.retryable());
-    assert_eq!(
-        transient.body().error.code(),
-        Some(OpenAiCompatErrorCode::ServiceUnavailable)
-    );
-}
-
-#[test]
 fn server_status_codes_preserve_stable_server_contracts() {
     for status in [500, 501, 503] {
         let error =

@@ -83,7 +83,8 @@ async fn native_context_reports_use_the_recorded_prompt_sample() {
     sample.add(ContextCategory::UserMessages, 1_000);
     sample.add_tool("builtin.shell", 8_000);
     h.engine
-        .record_context_sample(&a, &sample, 10)
+        .store()
+        .put_context_sample(&a, &sample, 10)
         .await
         .unwrap();
     h.engine

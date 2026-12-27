@@ -13,7 +13,6 @@ use ironclaw_composition::{
     RebornRuntimeInput, RebornSkillActivationSource, RebornTurnDriveOutcome, TurnRunnerSettings,
     build_reborn_runtime,
 };
-use ironclaw_composition::{RebornCompositionProfile, local_runtime_build_input_with_options};
 use ironclaw_host_api::runtime_policy::{
     ApprovalPolicy, AuditMode, DeploymentMode, EffectiveRuntimePolicy, FilesystemBackendKind,
     NetworkMode, ProcessBackendKind, RuntimeProfile, SecretMode,
@@ -135,40 +134,6 @@ async fn local_filesystem_build_input_carries_resolved_runtime_policy() {
         .await
         .expect("standalone build input carries a resolved runtime policy");
     runtime.shutdown().await.expect("runtime shutdown");
-}
-
-#[tokio::test]
-async fn hosted_single_tenant_volume_builds_live_runtime() {
-    // Regression for #5346: the runtime profile match was hardcoded after
-    // #5259 added this live local-substrate profile, so startup reached the
-    // "unsupported runtime profile checked above" unreachable arm.
-    let _guard = runtime_composition_test_guard().await;
-    let root = tempfile::tempdir().unwrap();
-    let input = RebornRuntimeInput::from_build_input(
-        local_runtime_build_input_with_options(
-            RebornCompositionProfile::HostedSingleTenantVolume,
-            "runtime-hosted-volume-owner",
-            root.path().join("hosted-volume"),
-            Default::default(),
-        )
-        .unwrap(),
-    )
-    .with_identity(RebornRuntimeIdentity {
-        tenant_id: "runtime-hosted-volume-tenant".to_string(),
-        agent_id: "runtime-hosted-volume-agent".to_string(),
-        source_binding_id: "runtime-hosted-volume-source".to_string(),
-        reply_target_binding_id: "runtime-hosted-volume-reply".to_string(),
-    })
-    .with_runner_settings(
-        TurnRunnerSettings::default()
-            .set_heartbeat_interval(Duration::from_secs(60))
-            .set_poll_interval(Duration::from_secs(60)),
-    );
-
-    let runtime = build_reborn_runtime(input).await.unwrap();
-    assert_eq!(runtime.default_run_profile_id(), "reborn-planned-default");
-
-    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -724,13 +689,6 @@ async fn skill_execution_adapter_prepares_filesystem_bundles_end_to_end() {
     runtime.shutdown().await.unwrap();
 }
 
-// The `build_reborn_runtime` third-party hook wiring is pinned end to end by
-// `tests/plugin_package_surfaces.rs`: hooks follow the active extension set
-// (activation registers them, deactivation removes them), so a package that
-// is merely present on disk — what this file's former
-// `build_reborn_runtime_wires_third_party_hooks_when_enabled` relied on —
-// contributes no hooks.
-
 fn skill_md(name: &str, keyword: &str, prompt: &str) -> String {
     format!(
         "---\nname: {name}\ndescription: {name} description\nactivation:\n  keywords: [\"{keyword}\"]\n---\n\n{prompt}"
@@ -819,66 +777,6 @@ async fn build_reborn_runtime_wires_per_user_cap_from_turn_runner_settings() {
     assert!(
         !matches!(reply_b, Err(RebornRuntimeError::WorkerStopped)),
         "second turn must not be rejected by a misconfigured zero-cap store; got: {reply_b:?}"
-    );
-
-    runtime.shutdown().await.unwrap();
-}
-
-/// Verifies the `all()`-not-`any()` worker-stopped guard semantics.
-///
-/// `RebornRuntime` starts N workers and returns `WorkerStopped` only when
-/// *every* worker has exited. This test exercises the guard with `worker_count
-/// = 2` to confirm that submissions succeed while all workers are alive.
-///
-/// Partial-crash testing (killing exactly one of N workers and asserting the
-/// other N-1 still accept work) requires internal access to `worker_cancel` /
-/// `worker_handles`, which are private fields. That path is covered by the
-/// unit-level tests inside `runtime.rs` (module-internal `#[cfg(test)]`). What
-/// this test contributes is the composition-level proof that `build_reborn_runtime`
-/// with `worker_count > 1` does NOT spuriously raise `WorkerStopped` while all
-/// workers are healthy — the bug the `all()` fix addresses.
-#[tokio::test]
-async fn multi_worker_runtime_does_not_raise_worker_stopped_while_workers_are_alive() {
-    let _guard = runtime_composition_test_guard().await;
-    use std::num::NonZeroUsize;
-
-    let root = tempfile::tempdir().unwrap();
-    let input = RebornRuntimeInput::from_build_input(
-        ironclaw_composition::local_filesystem_build_input(
-            "multi-worker-guard-owner",
-            root.path().join("standalone"),
-        )
-        .with_runtime_policy(standalone_runtime_policy()),
-    )
-    .with_identity(RebornRuntimeIdentity {
-        tenant_id: "multi-worker-guard-tenant".to_string(),
-        agent_id: "multi-worker-guard-agent".to_string(),
-        source_binding_id: "multi-worker-guard-source".to_string(),
-        reply_target_binding_id: "multi-worker-guard-reply".to_string(),
-    })
-    .with_runner_settings(
-        TurnRunnerSettings::default()
-            // Explicitly set 2 workers — ensures the guard uses .all() semantics
-            // and does not fire when only a subset of workers have finished.
-            .set_worker_count(NonZeroUsize::new(2).expect("nonzero worker count"))
-            .set_heartbeat_interval(Duration::from_millis(25))
-            .set_poll_interval(Duration::from_secs(60)),
-    );
-
-    let runtime = build_reborn_runtime(input).await.unwrap();
-    let conversation = runtime.new_conversation().await.unwrap();
-
-    // Submit a turn: with 2 healthy workers the guard must NOT return WorkerStopped.
-    let reply = tokio::time::timeout(
-        SEND_USER_MESSAGE_TIMEOUT,
-        runtime.send_user_message(&conversation, "hello from multi-worker test"),
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        !matches!(reply, Err(RebornRuntimeError::WorkerStopped)),
-        "WorkerStopped must not be raised while all workers are running; got: {reply:?}"
     );
 
     runtime.shutdown().await.unwrap();

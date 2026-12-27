@@ -5,14 +5,6 @@
 //! own queue actions, and an attended agent's, are unchanged.
 
 use super::*;
-use serde_json::Value;
-
-fn unattended(thread: &str) -> CallContext {
-    CallContext {
-        unattended: true,
-        ..ctx(thread)
-    }
-}
 
 async fn queue(h: &Harness, caller: &CallContext, args: Value) -> Value {
     h.engine.call_tool("t3_queue", caller, &args).await

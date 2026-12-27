@@ -2,9 +2,8 @@
 //!
 //! The payload JSON is the contract between the server and the web app's
 //! service worker (`frontend/public/sw.js` parses exactly these fields).
-//! The request plan is pure data — host, origin-form path, headers, and the
-//! encrypted body. Transport and the `Authorization: vapid` header stay
-//! host-side (the adapter tags the egress request with the VAPID credential
+//! The request plan is pure data: the headers and the encrypted body.
+//! Transport and the `Authorization: vapid` header stay host-side (the adapter tags the egress request with the VAPID credential
 //! handle; the host computes and injects the header).
 
 use serde::{Deserialize, Serialize};
@@ -171,10 +170,6 @@ fn truncate_chars(raw: &str, max_chars: usize) -> String {
 /// A fully planned push request, minus the host-injected VAPID header.
 #[derive(Debug, Clone)]
 pub struct WebAppRequestPlan {
-    /// Push service host (already allowlist-validated at enrollment).
-    pub host: String,
-    /// Origin-form path + query of the subscription endpoint.
-    pub path_and_query: String,
     /// Protocol headers: TTL, Urgency, Content-Encoding, Content-Type.
     pub headers: Vec<(&'static str, String)>,
     /// The complete `aes128gcm` encrypted body.
@@ -193,8 +188,6 @@ pub fn build_push_request(
     let auth = subscription.keys.auth_bytes()?;
     let body = crypto::encrypt_payload(&ua_public, &auth, &plaintext)?;
     Ok(WebAppRequestPlan {
-        host: subscription.endpoint.host()?,
-        path_and_query: subscription.endpoint.path_and_query()?,
         headers: vec![
             ("ttl", ttl_seconds.to_string()),
             ("urgency", urgency.header_value().to_string()),
@@ -281,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_carries_protocol_headers_and_origin_form_path() {
+    fn plan_carries_protocol_headers_and_encrypted_body() {
         let subscription = sample_subscription();
         let payload =
             WebAppNotificationPayload::new("IronClaw", "Automation finished", "/automations", None);
@@ -292,8 +285,6 @@ mod tests {
             PushUrgency::Normal,
         )
         .expect("plan builds");
-        assert_eq!(plan.host, "push.beta.example");
-        assert_eq!(plan.path_and_query, "/wpush/v2/token?x=1");
         let header = |name: &str| {
             plan.headers
                 .iter()

@@ -430,32 +430,17 @@ pub struct OpenAiCompatIdempotencyConflict {
     pub surface: OpenAiCompatRouteSurface,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenAiCompatRefOperation {
-    Retrieve,
-    StreamResume,
-    Cancel,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenAiCompatRefLookup {
     pub requester: OpenAiCompatActorScope,
     pub public_id: OpenAiCompatPublicId,
-    /// Caller intent for future operation-specific policy/audit. Current lookup
-    /// authorization is owner-scoped and intentionally identical for all values.
-    pub operation: OpenAiCompatRefOperation,
 }
 
 impl OpenAiCompatRefLookup {
-    pub fn new(
-        requester: OpenAiCompatActorScope,
-        public_id: OpenAiCompatPublicId,
-        operation: OpenAiCompatRefOperation,
-    ) -> Self {
+    pub fn new(requester: OpenAiCompatActorScope, public_id: OpenAiCompatPublicId) -> Self {
         Self {
             requester,
             public_id,
-            operation,
         }
     }
 }

@@ -12,12 +12,11 @@ use ironclaw_product_contracts::error::ProductOperationFailure;
 use ironclaw_product_contracts::package_lifecycle::{LifecyclePackageKind, LifecyclePackageRef};
 use tokio::sync::Mutex;
 
+use crate::product_lifecycle::map_extension_error;
 use crate::{
     ActiveExtensionPublisher, AvailableExtensionCatalog, AvailableExtensionPackage,
     materialize_available_extension, product_extension_host_api_contract_registry,
 };
-// One classifier for `ExtensionError` — see the note in `active_publication.rs`.
-use crate::product_lifecycle::map_extension_error;
 
 pub async fn restore_extension_lifecycle_state(
     catalog: &mut AvailableExtensionCatalog,

@@ -18,8 +18,6 @@ use crate::bridge::{CallClaim, CliBridge, Receipt, ToolDecision};
 pub struct PermissionRequest {
     /// Runtime id (`antigravity`, `muse-code`).
     pub runtime: String,
-    /// Native session the request belongs to.
-    pub session_id: String,
     /// Tool or action name, as the agent labels it.
     pub tool: String,
     /// Short human-readable subject (command, path, host), if any.
@@ -49,20 +47,6 @@ impl PermissionDecision {
 /// the wait (see [`CliBridge::claim_call`]).
 pub fn claim(bridge: Option<&CliBridge>, thread: &ThreadId, run_id: &str) -> CallClaim {
     bridge.map_or_else(CallClaim::default, |b| b.claim_call(thread, run_id))
-}
-
-/// Decide one permission request of `thread`'s running turn `run_id`,
-/// claimed with [`claim`].
-pub async fn decide(
-    bridge: Option<&CliBridge>,
-    thread: &ThreadId,
-    run_id: &str,
-    request: &PermissionRequest,
-    claim: CallClaim,
-) -> PermissionDecision {
-    decide_receipted(bridge, thread, run_id, request, claim)
-        .await
-        .0
 }
 
 /// The bridge's own decision, its deny reason kept (an approval timeout, no
@@ -98,8 +82,9 @@ pub(crate) async fn decide_tool_receipted(
         .await
 }
 
-/// [`decide`], plus the [`Receipt`] the driver reports on once its reply
-/// reached the agent (a steer that declined the call waits on it).
+/// Decide one permission request of `thread`'s running turn `run_id`,
+/// claimed with [`claim`], plus the [`Receipt`] the driver reports on once
+/// its reply reached the agent (a steer that declined the call waits on it).
 pub async fn decide_receipted(
     bridge: Option<&CliBridge>,
     thread: &ThreadId,

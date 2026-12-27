@@ -652,7 +652,7 @@ impl Turn {
             }
             Inbound::Request { id, method, params } => {
                 if method == "session/request_permission" {
-                    self.answer_permission(client, session_id, id, params);
+                    self.answer_permission(client, id, params);
                 } else if let Err(error) =
                     client.respond_error(&id, -32601, "method not supported by this client")
                 {
@@ -663,7 +663,7 @@ impl Turn {
     }
 
     /// Answer in the background: it waits for a person while updates flow.
-    fn answer_permission(&self, client: &RpcClient, session_id: &str, id: Value, params: Value) {
+    fn answer_permission(&self, client: &RpcClient, id: Value, params: Value) {
         let client = client.clone();
         let own_server = self.mcp.as_ref().map(|m| m.name().to_string());
         let params = route_call(params, own_server.as_deref());
@@ -672,7 +672,6 @@ impl Turn {
             thread: self.thread_id.clone(),
             run: self.run_id.clone(),
             runtime: self.config.agent.id.to_string(),
-            session: session_id.to_string(),
             own_server,
         };
         let call_id = params["toolCall"]["toolCallId"]
@@ -749,7 +748,6 @@ impl TurnRuntime for AcpRuntime {
         RuntimeCapabilities {
             native_fork: false,
             steer_in_turn: false,
-            reports_usage: true,
             reports_restart_cuts: false,
             host_files: true,
         }

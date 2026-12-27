@@ -24,7 +24,6 @@ ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contract
 # `agy usage --json` runs in its own process group, killed whole afterwards.
 nix = { workspace = true, features = ["signal"] }
 secrecy = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
