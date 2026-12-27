@@ -81,8 +81,11 @@ impl HostComputerUseReadiness {
             Box::new(move || {
                 let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
                 let engine = desktop_host.attached();
+                let screen_path = desktop_host.config().virtual_screen.as_ref();
+                let virtual_screen =
+                    screen_path.is_some_and(|path| crate::screen::available(path.as_ref()));
                 crate::desktop::linux_desktop(
-                    crate::desktop::Session::current(),
+                    crate::desktop::Session::current().or_virtual_screen(virtual_screen),
                     home.as_deref(),
                     engine.as_ref().map(|engine| engine.root.as_path()),
                     &crate::desktop::run_bounded,

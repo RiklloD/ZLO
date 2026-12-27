@@ -73,6 +73,19 @@ impl Session {
         Self::from_env(|name| std::env::var(name).ok())
     }
 
+    /// What an engine sees when each thread gets a virtual screen for want
+    /// of a session: that screen, an X11 one.
+    pub(crate) fn or_virtual_screen(self, available: bool) -> Self {
+        let display_server = match self.display_server {
+            ComputerUseDisplayServer::None if available => ComputerUseDisplayServer::X11,
+            shown => shown,
+        };
+        Self {
+            display_server,
+            ..self
+        }
+    }
+
     pub(crate) fn gnome_wayland(self) -> bool {
         self.gnome && self.display_server == ComputerUseDisplayServer::Wayland
     }
@@ -453,6 +466,23 @@ mod tests {
             ("XDG_SESSION_TYPE", "wayland"),
             ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME"),
         ])
+    }
+
+    #[test]
+    fn a_virtual_screen_stands_in_only_for_no_session() {
+        let none = env(&[("XDG_SESSION_TYPE", "tty")]);
+        let shown = |session: Session, available| {
+            linux_desktop(session.or_virtual_screen(available), None, None, &|_, _| {
+                None
+            })
+            .display_server
+        };
+        assert_eq!(shown(none, true), ComputerUseDisplayServer::X11);
+        assert_eq!(shown(none, false), ComputerUseDisplayServer::None);
+        assert_eq!(
+            shown(gnome_wayland(), true),
+            ComputerUseDisplayServer::Wayland
+        );
     }
 
     #[test]

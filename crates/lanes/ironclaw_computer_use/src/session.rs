@@ -29,6 +29,7 @@ use crate::live::{Desk, Live, QUIET, WindowTarget, describe, desk, now_ms};
 use crate::outcome::{ComputerUseOutcome, RefusalCode, StopSource};
 use crate::private_dir::{CURSOR_DIR, PrivateDir, PrivateDirRemover, current_uid};
 use crate::read_only::ReadOnlyThreads;
+use crate::screen::VirtualScreen;
 use crate::stdio::StdioServer;
 use crate::stops::StopKey;
 use crate::target::TargetState;
@@ -104,6 +105,8 @@ struct Flags {
     /// The last `get_app_state` text, to tell the model a re-read changed
     /// nothing instead of handing it the same tree again.
     last_state: Option<String>,
+    /// The session runs on its own virtual screen.
+    own_screen: bool,
     /// The engine's guide went out with an earlier result of this session.
     guided: bool,
     /// What the newest screenshot of a generic-dialect engine shows (screen
@@ -137,6 +140,10 @@ struct Session {
     id: u64,
     /// Held for the whole call: calls on one thread run one at a time.
     server: tokio::sync::Mutex<Option<StdioServer>>,
+    /// This session's own screen, on a machine with no desktop. Locked only
+    /// by the call that holds `server`. Declared after it: the engine ends
+    /// before its screen.
+    screen: tokio::sync::Mutex<Option<VirtualScreen>>,
     flags: Mutex<Flags>,
     /// Bumped by Stop; a call in flight watches it.
     stop: watch::Sender<u64>,
@@ -160,6 +167,7 @@ impl Session {
             id: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             retired: std::sync::atomic::AtomicBool::new(false),
             server: tokio::sync::Mutex::new(None),
+            screen: tokio::sync::Mutex::new(None),
             flags: Mutex::new(Flags::default()),
             stop: watch::Sender::new(0),
             cursor_file,
@@ -230,8 +238,12 @@ impl Session {
             return text;
         }
         flags.guided = true;
+        let screen = match flags.own_screen {
+            true => format!("{}\n\n", crate::screen::guide_note(&self.engine)),
+            false => String::new(),
+        };
         format!(
-            "[Computer use guide for {} — read once, it applies to every computer_use tool]\n{}\n[End of guide]\n\n{text}",
+            "[Computer use guide for {} — read once, it applies to every computer_use tool]\n{}\n[End of guide]\n\n{screen}{text}",
             self.engine.name(),
             self.engine.guidance()
         )
@@ -945,7 +957,7 @@ impl ComputerUse {
         let result = tokio::select! {
             biased;
             _ = stop.changed() => Err(ComputerUseError::Exited),
-            result = self.run(&engine, reused, params, &env) => result,
+            result = self.run(&session, reused, params, env) => result,
         };
         let stopped = self.stopped(key);
         let retired = session.retired();
@@ -1140,17 +1152,27 @@ impl ComputerUse {
     /// error leaves the process usable; anything else drops (kills) it.
     async fn run(
         &self,
-        engine: &Engine,
-        reused: Option<StdioServer>,
+        session: &Session,
+        mut reused: Option<StdioServer>,
         params: Value,
-        env: &[(String, String)],
+        mut env: Vec<(String, String)>,
     ) -> Result<(StdioServer, Result<Value, ComputerUseError>), ComputerUseError> {
+        let mut screen = session.screen.lock().await;
+        if let Some(path) = &self.config.virtual_screen
+            && !screen.as_mut().is_some_and(VirtualScreen::alive)
+        {
+            // An engine on a screen that died would answer from nothing.
+            reused = None;
+            *screen = None;
+            *screen = VirtualScreen::start(path.as_ref()).await?;
+        }
+        let own_screen = screen.is_some();
+        session.flags().own_screen = own_screen;
+        env.extend(screen.iter().flat_map(|screen| screen.env()).cloned());
+        let alive = reused.as_mut().is_some_and(StdioServer::alive);
         let mut server = match reused {
-            Some(mut server) => match server.alive() {
-                true => server,
-                false => StdioServer::start(engine, &self.config, env).await?,
-            },
-            None => StdioServer::start(engine, &self.config, env).await?,
+            Some(server) if alive => server,
+            _ => StdioServer::start(&session.engine, &self.config, &env, own_screen).await?,
         };
         match server
             .request("tools/call", params, self.config.call_timeout)

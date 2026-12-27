@@ -34,11 +34,14 @@ pub(crate) struct StdioServer {
 impl StdioServer {
     /// Spawn `engine` and run the MCP handshake. It starts in its package
     /// folder with a scrubbed environment plus the package's own variables
-    /// and `session_env` (this session's cursor file and screenshot switch).
+    /// and `session_env` (this session's cursor file, screenshot switch and
+    /// virtual screen). `apps_stay`: only the engine itself is ended, not
+    /// its process group, which the apps it opened are in.
     pub(crate) async fn start(
         engine: &Engine,
         config: &ComputerUseConfig,
         session_env: &[(String, String)],
+        apps_stay: bool,
     ) -> Result<Self, ComputerUseError> {
         #[cfg(target_os = "linux")]
         if engine.speaks_open_computer_use() {
@@ -81,7 +84,7 @@ impl StdioServer {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(ComputerUseError::Exited);
         };
-        let group = process::group_of(&child);
+        let group = process::group_of(&child).filter(|_| !apps_stay);
         let mut server = Self {
             group,
             child,

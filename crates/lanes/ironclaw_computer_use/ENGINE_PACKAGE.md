@@ -146,6 +146,7 @@ ZLO starts one engine process per thread when the thread first uses computer
 use, kills it on Stop, after 15 minutes idle, or when the person switches or
 removes the engine. On macOS and Linux the engine starts as the leader of its
 own process group, and ZLO kills the whole group, so a helper the engine left
-behind goes with it. The process runs as a child of ZLO's backend, so on macOS
+behind goes with it (except on a virtual screen, `src/screen.rs`, where only the
+engine is killed so the apps it opened stay). The process runs as a child of ZLO's backend, so on macOS
 the Accessibility and Screen Recording grants belong to ZLO. An engine that
 needs a daemon must still answer on stdio and must not ask for its own grants.

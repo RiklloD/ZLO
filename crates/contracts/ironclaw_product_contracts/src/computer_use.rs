@@ -318,7 +318,7 @@ impl ComputerUseReadiness {
         let linux = self.linux.as_ref()?;
         if linux.display_server == ComputerUseDisplayServer::None {
             return Some(
-                "no desktop session: start ZLO from a logged-in desktop (Wayland or X11) so the engine can see windows",
+                "no desktop session: start ZLO from a logged-in desktop, or install Xvfb, openbox and dbus-daemon on this computer so each thread gets a virtual screen",
             );
         }
         match linux.wayland_helper {
@@ -361,8 +361,11 @@ impl ComputerUseLinuxDesktop {
 #[serde(rename_all = "snake_case")]
 pub enum ComputerUseDisplayServer {
     Wayland,
+    /// The person's X11 session, or, with none, the private virtual screen
+    /// ZLO starts for each thread.
     X11,
-    /// No display in the backend's environment: a headless or SSH session.
+    /// No display in the backend's environment (a headless or SSH session),
+    /// and the programs for a virtual screen are not installed.
     None,
 }
 

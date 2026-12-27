@@ -34,6 +34,7 @@
 //! | `leftovers` | Screenshot and cursor files: bounded delete retries, then a sweep on the next capture/session and at startup |
 //! | `readiness` | Engine present, on macOS Accessibility / Screen Recording preflight for this host (never prompts), on Linux the desktop session and Wayland helper |
 //! | `desktop` | The Linux desktop session (Wayland/X11, GNOME), the Wayland switch added to Cua Driver's launch, and the GNOME Shell helper an engine ships, installed with it |
+//! | `screen` | A private virtual screen per session on a Linux machine with no desktop: X server, window manager, session bus, accessibility service |
 //! | `trace` | One JSON line per call (tool, ok, code, seconds) |
 //! | `args` | Arguments repaired against the tool's schema (numeric and boolean strings, "null" optionals) |
 //! | `client` | The `ironclaw_mcp::McpClient` and `ComputerUseSessions` port implementations |
@@ -58,6 +59,7 @@ mod plugin;
 mod private_dir;
 mod read_only;
 mod readiness;
+mod screen;
 mod session;
 mod stdio;
 mod stops;
@@ -66,6 +68,8 @@ mod trace;
 mod updates;
 mod windows;
 
+#[cfg(all(test, target_os = "linux"))]
+mod screen_tests;
 #[cfg(test)]
 mod test_package;
 #[cfg(test)]
