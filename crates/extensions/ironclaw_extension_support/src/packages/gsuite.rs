@@ -9,7 +9,7 @@ use std::borrow::Cow;
 
 use ironclaw_host_api::capability::EffectKind;
 
-use super::{PackageAsset, PackageBundle, PackageOnboarding, bytes_asset};
+use super::{PackageBundle, PackageOnboarding, bytes_asset};
 
 pub(super) const CALENDAR_ID: &str = "google-calendar";
 pub(super) const DOCS_ID: &str = "google-docs";
@@ -85,172 +85,30 @@ macro_rules! google_wasm_assets {
     }};
 }
 
-fn google_calendar_assets() -> Vec<PackageAsset> {
-    vec![
-        bytes_asset("manifest.toml", CALENDAR_MANIFEST.as_bytes()),
+/// Calendar has no WASM module, and every operation has its own output schema.
+macro_rules! google_calendar_assets {
+    ($($operation:literal),+ $(,)?) => {
+        vec![
+            bytes_asset("manifest.toml", CALENDAR_MANIFEST.as_bytes()),
+            $(
+                google_calendar_assets!(@file "schemas", $operation, ".input.v1.json"),
+                google_calendar_assets!(@file "schemas", $operation, ".output.v1.json"),
+            )+
+            $(google_calendar_assets!(@file "prompts", $operation, ".md"),)+
+        ]
+    };
+    (@file $dir:literal, $operation:literal, $suffix:literal) => {
         bytes_asset(
-            "schemas/google-calendar/list_calendars.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/list_calendars.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/list_calendars.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/list_calendars.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/list_events.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/list_events.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/list_events.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/list_events.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/get_event.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/get_event.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/get_event.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/get_event.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/find_free_slots.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/find_free_slots.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/find_free_slots.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/find_free_slots.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/create_event.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/create_event.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/create_event.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/create_event.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/update_event.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/update_event.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/update_event.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/update_event.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/delete_event.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/delete_event.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/delete_event.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/delete_event.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/add_attendees.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/add_attendees.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/add_attendees.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/add_attendees.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/set_reminder.input.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/set_reminder.input.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "schemas/google-calendar/set_reminder.output.v1.json",
-            include_bytes!(
-                "../../../packages/google-calendar/schemas/google-calendar/set_reminder.output.v1.json"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/list_calendars.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/list_calendars.md"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/list_events.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/list_events.md"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/get_event.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/get_event.md"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/find_free_slots.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/find_free_slots.md"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/create_event.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/create_event.md"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/update_event.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/update_event.md"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/delete_event.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/delete_event.md"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/add_attendees.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/add_attendees.md"
-            ),
-        ),
-        bytes_asset(
-            "prompts/google-calendar/set_reminder.md",
-            include_bytes!(
-                "../../../packages/google-calendar/prompts/google-calendar/set_reminder.md"
-            ),
-        ),
-    ]
+            concat!($dir, "/google-calendar/", $operation, $suffix),
+            include_bytes!(concat!(
+                "../../../packages/google-calendar/",
+                $dir,
+                "/google-calendar/",
+                $operation,
+                $suffix
+            )),
+        )
+    };
 }
 
 pub(super) fn google_calendar_bundle() -> PackageBundle {
@@ -258,7 +116,17 @@ pub(super) fn google_calendar_bundle() -> PackageBundle {
         id: CALENDAR_ID,
         display_name: "Google Calendar",
         manifest_toml: Cow::Borrowed(CALENDAR_MANIFEST),
-        assets: google_calendar_assets(),
+        assets: google_calendar_assets![
+            "list_calendars",
+            "list_events",
+            "get_event",
+            "find_free_slots",
+            "create_event",
+            "update_event",
+            "delete_event",
+            "add_attendees",
+            "set_reminder",
+        ],
         onboarding: Some(PackageOnboarding {
             instructions: "Google Calendar needs Google OAuth authorization before calendar tools \
                 can run."

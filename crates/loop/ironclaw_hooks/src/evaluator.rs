@@ -823,32 +823,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn numeric_sum_fails_closed_with_unresolved_args() {
-        let evaluator = PredicateEvaluator::new();
-        let spec = numeric_sum_spec("100", "amount", "1h");
-        // Unresolved args -> Deny, even though the cap is enormous relative to nothing.
-        assert!(matches!(
-            evaluator
-                .evaluate(hook_id(), &spec, &ctx("wallet.spend"))
-                .await,
-            EvaluatorDecision::Deny { .. }
-        ));
-    }
-
-    #[tokio::test]
-    async fn numeric_sum_fails_closed_with_missing_field() {
-        let evaluator = PredicateEvaluator::new();
-        let spec = numeric_sum_spec("100", "amount", "1h");
-        assert!(matches!(
-            evaluator
-                .evaluate(
-                    hook_id(),
-                    &spec,
-                    &ctx_with_args("wallet.spend", serde_json::json!({"other": "5"})),
-                )
-                .await,
-            EvaluatorDecision::Deny { .. }
-        ));
+    async fn numeric_sum_fails_closed() {
+        for (case, input, input_2) in [
+            ("unresolved args", "100", &ctx("wallet.spend")),
+            (
+                "missing field",
+                "100",
+                &ctx_with_args("wallet.spend", serde_json::json!({"other": "5"})),
+            ),
+            (
+                "unparseable max",
+                "not-a-number",
+                &ctx_with_args("wallet.spend", serde_json::json!({"amount": 1})),
+            ),
+        ] {
+            let evaluator = PredicateEvaluator::new();
+            let spec = numeric_sum_spec(input, "amount", "1h");
+            // Unresolved args -> Deny, even though the cap is enormous relative to nothing.
+            assert!(
+                matches!(
+                    evaluator.evaluate(hook_id(), &spec, input_2).await,
+                    EvaluatorDecision::Deny { .. }
+                ),
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -948,22 +947,6 @@ mod tests {
                 .await,
             EvaluatorDecision::Allow,
         );
-    }
-
-    #[tokio::test]
-    async fn numeric_sum_fails_closed_with_unparseable_max() {
-        let evaluator = PredicateEvaluator::new();
-        let spec = numeric_sum_spec("not-a-number", "amount", "1h");
-        assert!(matches!(
-            evaluator
-                .evaluate(
-                    hook_id(),
-                    &spec,
-                    &ctx_with_args("wallet.spend", serde_json::json!({"amount": 1})),
-                )
-                .await,
-            EvaluatorDecision::Deny { .. }
-        ));
     }
 
     #[test]

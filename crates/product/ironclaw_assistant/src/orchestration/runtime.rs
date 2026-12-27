@@ -584,17 +584,7 @@ mod tests {
     struct NoPolicy;
 
     #[async_trait]
-    impl ProductSurface for NoPolicy {
-        async fn invoke(
-            &self,
-            _: ProductSurfaceCaller,
-            _: ironclaw_product_contracts::surface::ProductSurfaceInvokeRequest,
-        ) -> Result<
-            ironclaw_product_contracts::surface::ProductSurfaceInvokeResponse,
-            ProductSurfaceError,
-        > {
-            Err(ProductSurfaceError::not_found())
-        }
+    impl ironclaw_product_contracts::surface::ProductSurfaceDouble for NoPolicy {
         async fn query(
             &self,
             _: ProductSurfaceCaller,
@@ -602,16 +592,6 @@ mod tests {
         ) -> Result<ironclaw_product_contracts::surface::ProductSurfaceQueryPage, ProductSurfaceError>
         {
             Ok(serde_json::from_value(serde_json::json!({"items": []})).unwrap())
-        }
-        async fn stream_events(
-            &self,
-            _: ProductSurfaceCaller,
-            _: ironclaw_product_contracts::surface::ProductSurfaceStreamRequest,
-        ) -> Result<
-            ironclaw_product_contracts::surface::ProductSurfaceStreamResponse,
-            ProductSurfaceError,
-        > {
-            Err(ProductSurfaceError::not_found())
         }
     }
 

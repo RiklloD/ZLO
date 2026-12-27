@@ -531,11 +531,7 @@ mod tests {
 
     fn request() -> OAuthRecipeAdmissionRequest {
         let location = "https://mcp.example.test/metadata";
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![McpAuthMetadataLocation::new(location).unwrap()],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![McpAuthMetadataLocation::new(location).unwrap()]);
         let resource_fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
             &challenge,
@@ -575,6 +571,16 @@ mod tests {
             .admit(request)
             .await
     }
+    fn mcp_auth_challenge(
+        www_authenticate_metadata: Vec<McpAuthMetadataLocation>,
+    ) -> McpAuthChallenge {
+        McpAuthChallenge {
+            www_authenticate_metadata,
+            status: 401,
+            protected_resource_metadata: vec![],
+        }
+    }
+
     #[tokio::test]
     async fn valid_dcr_and_www_advertisement_admit() {
         let resolved = admit(request()).await.expect("valid request admits");
@@ -616,11 +622,7 @@ mod tests {
     }
     #[tokio::test]
     async fn missing_advertisement_rejects() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![]);
         assert!(
             OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
                 "https://mcp.example.test/mcp",
@@ -631,11 +633,7 @@ mod tests {
     }
     #[test]
     fn missing_advertisement_derives_path_then_root_candidates() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![]);
         let candidates = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource_candidates(
             "https://mcp.example.test/team/mcp?tenant=one",
             &challenge,
@@ -655,11 +653,7 @@ mod tests {
 
     #[test]
     fn root_resource_deduplicates_derived_candidates() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![]);
         let candidates = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource_candidates(
             "https://mcp.example.test",
             &challenge,
@@ -674,13 +668,9 @@ mod tests {
 
     #[test]
     fn advertised_metadata_stays_authoritative() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new("https://auth.example.test/resource").unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new("https://auth.example.test/resource").unwrap(),
+        ]);
         let candidates = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource_candidates(
             "https://mcp.example.test/mcp",
             &challenge,
@@ -694,13 +684,9 @@ mod tests {
     }
     #[tokio::test]
     async fn http_metadata_location_rejects_before_fetch() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new("http://mcp.example.test/metadata").unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new("http://mcp.example.test/metadata").unwrap(),
+        ]);
         assert!(
             OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
                 "https://mcp.example.test/mcp",
@@ -765,13 +751,9 @@ mod tests {
     }
     #[tokio::test]
     async fn wrong_resource_rejects() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
+        ]);
         let fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
             &challenge,
@@ -863,16 +845,12 @@ mod tests {
 
     #[tokio::test]
     async fn origin_scoped_mcp_resource_is_preserved_as_the_token_resource() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new(
-                    "https://mcp.example.test/.well-known/oauth-protected-resource",
-                )
-                .unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new(
+                "https://mcp.example.test/.well-known/oauth-protected-resource",
+            )
+            .unwrap(),
+        ]);
         let fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
             &challenge,
@@ -899,13 +877,9 @@ mod tests {
     }
     #[tokio::test]
     async fn wrong_issuer_rejects() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
+        ]);
         let fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
             &challenge,
@@ -925,13 +899,9 @@ mod tests {
     }
     #[tokio::test]
     async fn the_first_of_several_issuers_is_used() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
+        ]);
         let fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
             &challenge,
@@ -952,13 +922,9 @@ mod tests {
     }
     #[tokio::test]
     async fn cross_origin_advertised_issuer_is_valid() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
+        ]);
         let fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
             &challenge,
@@ -998,13 +964,9 @@ mod tests {
     #[test]
     fn malformed_metadata_location_parse_is_sanitized() {
         let rejected_input = "https://[::1/token=admission-secret";
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new(rejected_input).expect("bounded HTTP(S) location"),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new(rejected_input).expect("bounded HTTP(S) location"),
+        ]);
 
         let error = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
@@ -1068,16 +1030,12 @@ mod tests {
             Some("https://mcp.notion.com/register")
         );
 
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new(
-                    "https://mcp.notion.com/.well-known/oauth-protected-resource/mcp",
-                )
-                .expect("metadata location"),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new(
+                "https://mcp.notion.com/.well-known/oauth-protected-resource/mcp",
+            )
+            .expect("metadata location"),
+        ]);
         let resource_fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.notion.com/mcp",
             &challenge,
@@ -1113,13 +1071,9 @@ mod tests {
             }))
             .is_err()
         );
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new("https://mcp.example.test/metadata").unwrap(),
+        ]);
         let fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
             &challenge,
@@ -1198,16 +1152,12 @@ mod tests {
 
     #[tokio::test]
     async fn origin_scoped_resource_with_matching_client_profile_admits_handles() {
-        let challenge = McpAuthChallenge {
-            status: 401,
-            www_authenticate_metadata: vec![
-                McpAuthMetadataLocation::new(
-                    "https://mcp.example.test/.well-known/oauth-protected-resource",
-                )
-                .unwrap(),
-            ],
-            protected_resource_metadata: vec![],
-        };
+        let challenge = mcp_auth_challenge(vec![
+            McpAuthMetadataLocation::new(
+                "https://mcp.example.test/.well-known/oauth-protected-resource",
+            )
+            .unwrap(),
+        ]);
         let fetch = OAuthRecipeAdmission::<Profiles>::preflight_protected_resource(
             "https://mcp.example.test/mcp",
             &challenge,

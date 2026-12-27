@@ -1,25 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 import "../../../test/vm-tsx-setup";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
 
 function authGenericCardSourceForTest() {
-  const source = readFileSync(new URL("./auth-generic-card.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace("export function AuthGenericCard", "function AuthGenericCard"));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { AuthGenericCard };`;
+  return `${moduleSourceForVm(new URL("./auth-generic-card.tsx", import.meta.url))}\nglobalThis.__testExports = { AuthGenericCard };`;
 }
 
 function walk(node, visit, seen = new Set()) {

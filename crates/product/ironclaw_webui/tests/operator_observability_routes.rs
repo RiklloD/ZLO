@@ -12,51 +12,27 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use chrono::Utc;
-use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
+use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId};
 use ironclaw_product_contracts::operator_service::OperatorMetricsService;
 use ironclaw_product_contracts::product_wire::{
     RebornOperatorStatusCheck, RebornOperatorStatusResponse, RebornOperatorStatusSeverity,
     RebornOperatorStatusState,
 };
 use ironclaw_webui::{
-    OPERATOR_METRICS_PATH, READINESS_PATH, WebuiAuthentication, WebuiAuthenticator,
-    WebuiServeConfig, operator_metrics_route_mount, webui_v2_app,
+    OPERATOR_METRICS_PATH, READINESS_PATH, WebuiServeConfig, operator_metrics_route_mount,
+    webui_v2_app,
 };
 use serde_json::Value;
 use tower::ServiceExt;
 
 use crate::harness;
+use crate::support::shared::{MEMBER, OPERATOR, TwoBearers};
 use harness::{AGENT, PROJECT, StubServices, TENANT};
-
-const OPERATOR: &str = "operator-token-0123456789";
-const MEMBER: &str = "member-token-0123456789";
-
-struct TwoBearers;
-
-#[async_trait]
-impl WebuiAuthenticator for TwoBearers {
-    async fn authenticate(&self, token: &str) -> Option<WebuiAuthentication> {
-        match token {
-            OPERATOR => Some(WebuiAuthentication::operator(
-                UserId::new("operator").expect("user"),
-            )),
-            MEMBER => Some(WebuiAuthentication::user(
-                UserId::new("member").expect("user"),
-            )),
-            _ => None,
-        }
-    }
-
-    fn mounts_operator_webui_config_routes(&self) -> bool {
-        true
-    }
-}
 
 #[derive(Default)]
 struct CountingMetrics {

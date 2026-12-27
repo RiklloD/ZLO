@@ -21,15 +21,14 @@ async fn product_event_stream_rejects_malformed_projection_cursor() {
         ReplyTargetBindingRef::new("webui-events-reply").unwrap(),
     );
 
-    let error = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: Some(ProductProjectionCursor::new("not-json").unwrap()),
-        })
-        .await
-        .unwrap_err();
+    let error = drain(
+        &services,
+        actor,
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        Some(ProductProjectionCursor::new("not-json").unwrap()),
+    )
+    .await
+    .unwrap_err();
 
     assert!(matches!(
         error,
@@ -65,13 +64,7 @@ async fn product_event_stream_rejects_runtime_delivery_offset_above_payload_limi
         ReplyTargetBindingRef::new("webui-events-reply").unwrap(),
     );
 
-    let error = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(cursor),
-        })
+    let error = drain(&services, actor, scope, Some(cursor))
         .await
         .unwrap_err();
 
@@ -119,13 +112,7 @@ async fn product_event_stream_rejects_runtime_delivery_offset_above_item_payload
         ReplyTargetBindingRef::new("webui-events-reply").unwrap(),
     );
 
-    let error = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(cursor),
-        })
+    let error = drain(&services, actor, scope, Some(cursor))
         .await
         .unwrap_err();
 
@@ -171,13 +158,7 @@ async fn product_event_stream_rejects_legacy_partial_snapshot_offset_above_item_
         ReplyTargetBindingRef::new("webui-events-reply").unwrap(),
     );
 
-    let error = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(cursor),
-        })
+    let error = drain(&services, actor, scope, Some(cursor))
         .await
         .unwrap_err();
 

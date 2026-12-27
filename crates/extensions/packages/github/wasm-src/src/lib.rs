@@ -105,8 +105,8 @@ export!(GitHubTool);
 
 #[cfg(test)]
 mod tests {
-    use super::guest_error_kind;
     use super::GitHubTool;
+    use super::guest_error_kind;
     use crate::dispatch::{action_from_context, execute_inner};
     use crate::exports::near::agent::tool::Guest;
     use crate::request::test_support;
@@ -196,9 +196,11 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&schema).expect("schema should be valid JSON");
         assert_eq!(parsed["type"], "object");
-        assert!(parsed["oneOf"]
-            .as_array()
-            .is_some_and(|schemas| schemas.len() >= 30));
+        assert!(
+            parsed["oneOf"]
+                .as_array()
+                .is_some_and(|schemas| schemas.len() >= 30)
+        );
     }
 
     #[test]
@@ -345,9 +347,11 @@ mod tests {
 
         let requests = test_support::requests();
         assert_eq!(requests.len(), 3);
-        assert!(requests
-            .iter()
-            .all(|request| request.method == "GET" && request.body.is_none()));
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.method == "GET" && request.body.is_none())
+        );
         assert_eq!(
             requests[0].path,
             "/repos/nearai/ironclaw/issues?state=open&per_page=2&page=1&labels=bug%2Capi&assignee=henry&milestone=12"
@@ -379,20 +383,52 @@ mod tests {
     }
 
     #[test]
-    fn list_issues_all_state_uses_native_state_param() {
-        test_support::set_response(Ok(json!([]).to_string()));
+    fn list_issues_all_state_uses_native_state_param_cases() {
+        for (case, input, input_2, expected) in [
+            (
+                "list issues all state uses native state param",
+                r#"{"owner":"nearai","repo":"ironclaw","state":"all","limit":1}"#,
+                r#"{"capability_id":"github.list_issues"}"#,
+                "/repos/nearai/ironclaw/issues?state=all&per_page=1&page=1",
+            ),
+            (
+                "get pull request files uses page and limit",
+                r#"{"owner":"nearai","repo":"ironclaw","pr_number":42,"page":3,"limit":50}"#,
+                r#"{"capability_id":"github.get_pull_request_files"}"#,
+                "/repos/nearai/ironclaw/pulls/42/files?per_page=50&page=3",
+            ),
+            (
+                "list pull requests uses filters sort and direction",
+                r#"{"owner":"nearai","repo":"ironclaw","state":"all","head":"henry:fix","base":"main","sort":"updated","direction":"asc","page":101,"limit":12}"#,
+                r#"{"capability_id":"github.list_pull_requests"}"#,
+                "/repos/nearai/ironclaw/pulls?state=all&per_page=12&head=henry%3Afix&base=main&sort=updated&direction=asc&page=101",
+            ),
+            (
+                "list issues omits empty labels filter",
+                r#"{"owner":"nearai","repo":"ironclaw","labels":[],"limit":2}"#,
+                r#"{"capability_id":"github.list_issues"}"#,
+                "/repos/nearai/ironclaw/issues?state=open&per_page=2&page=1",
+            ),
+            (
+                "list repos appends type for authenticated user",
+                r#"{"type":"member","limit":2}"#,
+                r#"{"capability_id":"github.list_repos"}"#,
+                "/user/repos?per_page=2&type=member",
+            ),
+            (
+                "list repos appends page when provided",
+                r#"{"page":2,"limit":7}"#,
+                r#"{"capability_id":"github.list_repos"}"#,
+                "/user/repos?per_page=7&page=2",
+            ),
+        ] {
+            test_support::set_response(Ok(json!([]).to_string()));
 
-        execute_inner(
-            r#"{"owner":"nearai","repo":"ironclaw","state":"all","limit":1}"#,
-            Some(r#"{"capability_id":"github.list_issues"}"#),
-        )
-        .expect("github.list_issues should accept state=all");
+            execute_inner(input, Some(input_2)).expect(case);
 
-        let requests = test_support::requests();
-        assert_eq!(
-            requests[0].path,
-            "/repos/nearai/ironclaw/issues?state=all&per_page=1&page=1"
-        );
+            let requests = test_support::requests();
+            assert_eq!(requests[0].path, expected, "{case}");
+        }
     }
 
     #[test]
@@ -502,40 +538,6 @@ mod tests {
                 "validation error {expected_error} should happen before egress"
             );
         }
-    }
-
-    #[test]
-    fn get_pull_request_files_uses_page_and_limit() {
-        test_support::set_response(Ok(json!([]).to_string()));
-
-        execute_inner(
-            r#"{"owner":"nearai","repo":"ironclaw","pr_number":42,"page":3,"limit":50}"#,
-            Some(r#"{"capability_id":"github.get_pull_request_files"}"#),
-        )
-        .expect("github.get_pull_request_files should accept pagination");
-
-        let requests = test_support::requests();
-        assert_eq!(
-            requests[0].path,
-            "/repos/nearai/ironclaw/pulls/42/files?per_page=50&page=3"
-        );
-    }
-
-    #[test]
-    fn list_pull_requests_uses_filters_sort_and_direction() {
-        test_support::set_response(Ok(json!([]).to_string()));
-
-        execute_inner(
-            r#"{"owner":"nearai","repo":"ironclaw","state":"all","head":"henry:fix","base":"main","sort":"updated","direction":"asc","page":101,"limit":12}"#,
-            Some(r#"{"capability_id":"github.list_pull_requests"}"#),
-        )
-        .expect("github.list_pull_requests should accept filters");
-
-        let requests = test_support::requests();
-        assert_eq!(
-            requests[0].path,
-            "/repos/nearai/ironclaw/pulls?state=all&per_page=12&head=henry%3Afix&base=main&sort=updated&direction=asc&page=101"
-        );
     }
 
     #[test]
@@ -726,23 +728,6 @@ mod tests {
         assert_eq!(body["milestone"], 7);
         assert_eq!(body["assignees"], json!(["henry"]));
         assert_eq!(body["labels"], json!(["api"]));
-    }
-
-    #[test]
-    fn list_issues_omits_empty_labels_filter() {
-        test_support::set_response(Ok(json!([]).to_string()));
-
-        execute_inner(
-            r#"{"owner":"nearai","repo":"ironclaw","labels":[],"limit":2}"#,
-            Some(r#"{"capability_id":"github.list_issues"}"#),
-        )
-        .expect("github.list_issues should accept empty label filters");
-
-        let requests = test_support::requests();
-        assert_eq!(
-            requests[0].path,
-            "/repos/nearai/ironclaw/issues?state=open&per_page=2&page=1"
-        );
     }
 
     #[test]
@@ -1039,10 +1024,12 @@ mod tests {
         let requests = test_support::requests();
         let body: serde_json::Value =
             serde_json::from_str(requests[0].body.as_deref().unwrap()).unwrap();
-        assert!(body["query"]
-            .as_str()
-            .unwrap()
-            .contains("resolveReviewThread"));
+        assert!(
+            body["query"]
+                .as_str()
+                .unwrap()
+                .contains("resolveReviewThread")
+        );
         assert_eq!(body["variables"]["threadId"], "PRRT_kwDOExample");
     }
 
@@ -1667,34 +1654,6 @@ mod tests {
     }
 
     #[test]
-    fn list_repos_appends_type_for_authenticated_user() {
-        test_support::set_response(Ok(json!([]).to_string()));
-
-        execute_inner(
-            r#"{"type":"member","limit":2}"#,
-            Some(r#"{"capability_id":"github.list_repos"}"#),
-        )
-        .expect("github.list_repos should accept type");
-
-        let requests = test_support::requests();
-        assert_eq!(requests[0].path, "/user/repos?per_page=2&type=member");
-    }
-
-    #[test]
-    fn list_repos_appends_page_when_provided() {
-        test_support::set_response(Ok(json!([]).to_string()));
-
-        execute_inner(
-            r#"{"page":2,"limit":7}"#,
-            Some(r#"{"capability_id":"github.list_repos"}"#),
-        )
-        .expect("github.list_repos should accept page");
-
-        let requests = test_support::requests();
-        assert_eq!(requests[0].path, "/user/repos?per_page=7&page=2");
-    }
-
-    #[test]
     fn list_repos_appends_supported_types_for_authenticated_user() {
         for (repo_type, expected_path) in [
             ("all", "/user/repos?per_page=3&type=all"),
@@ -1853,10 +1812,12 @@ mod tests {
         let output: serde_json::Value =
             serde_json::from_str(&output).expect("mock output should be JSON");
         assert_eq!(output["encoding"], "binary_unsupported");
-        assert!(!output
-            .as_object()
-            .expect("file response should remain an object")
-            .contains_key("content"));
+        assert!(
+            !output
+                .as_object()
+                .expect("file response should remain an object")
+                .contains_key("content")
+        );
     }
 
     #[test]

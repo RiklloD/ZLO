@@ -145,6 +145,21 @@ fn installation_with_manifest_hash(hash: Option<&str>) -> ExtensionInstallation 
     .unwrap()
 }
 
+async fn open_store(
+    filesystem: &Arc<dyn RootFilesystem>,
+    root: &VirtualPath,
+) -> ExtensionInstallationStore {
+    let filesystem = Arc::clone(filesystem);
+    ExtensionInstallationStore::load_at(
+        filesystem,
+        root.clone(),
+        HostPortCatalog::empty(),
+        contracts(),
+    )
+    .await
+    .unwrap()
+}
+
 #[test]
 fn top_level_capabilities_are_rejected_for_every_source() {
     // The legacy manifest form is gone: capabilities are declared under an
@@ -545,14 +560,7 @@ async fn installation_store_persists_manifest_and_installation_as_rows() {
 async fn normalized_v2_layout_separates_mutable_extension_state_and_reopens_the_aggregate() {
     let filesystem: Arc<dyn RootFilesystem> = Arc::new(InMemoryBackend::new());
     let root = VirtualPath::new("/system/extensions/.installations/normalized-v2").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let expected = normalized_installation("sha256:abc");
 
     store
@@ -704,14 +712,7 @@ async fn normalized_v2_layout_separates_mutable_extension_state_and_reopens_the_
 async fn normalized_v2_soft_removal_preserves_records_and_allows_reactivation() {
     let filesystem: Arc<dyn RootFilesystem> = Arc::new(InMemoryBackend::new());
     let root = VirtualPath::new("/system/extensions/.installations/normalized-v2-remove").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), installed.clone())
@@ -924,14 +925,7 @@ async fn interrupted_v2_install_stays_invisible_and_retry_repairs_it() {
     );
     let filesystem: Arc<dyn RootFilesystem> = backend;
     let root = VirtualPath::new("/system/extensions/.installations/interrupted-v2").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let expected = normalized_installation("sha256:abc");
 
     store
@@ -995,14 +989,7 @@ async fn interrupted_active_aggregate_update_rolls_back_before_readers_resume() 
     );
     let filesystem: Arc<dyn RootFilesystem> = backend;
     let root = VirtualPath::new("/system/extensions/.installations/interrupted-update").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), installed.clone())
@@ -1061,14 +1048,7 @@ async fn interrupted_soft_removal_is_idempotently_completed_by_same_store_retry(
     );
     let filesystem: Arc<dyn RootFilesystem> = backend;
     let root = VirtualPath::new("/system/extensions/.installations/interrupted-remove").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), installed.clone())
@@ -1130,14 +1110,7 @@ async fn interrupted_soft_removal_rolls_back_from_compatibility_snapshot_on_reop
     let filesystem: Arc<dyn RootFilesystem> = backend;
     let root =
         VirtualPath::new("/system/extensions/.installations/interrupted-remove-reopen").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), installed.clone())
@@ -1185,14 +1158,7 @@ async fn assert_normalized_backend_contract(
     filesystem: Arc<dyn RootFilesystem>,
     root: VirtualPath,
 ) {
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let current_shape = normalized_installation("sha256:abc");
     let legacy_installation =
         ExtensionInstallation::from_persisted_parts(ExtensionInstallationPersistedParts {
@@ -1339,14 +1305,7 @@ async fn assert_normalized_backend_contract(
     );
     drop(store);
 
-    let reopened = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let reopened = open_store(&filesystem, &root).await;
     let installation = reopened
         .get_installation(expected.installation_id())
         .await
@@ -1462,14 +1421,7 @@ async fn normalized_v2_contract_runs_on_postgres_when_configured() {
 async fn membership_v2_activation_and_deactivation_mutate_only_the_target_user_row() {
     let filesystem: Arc<dyn RootFilesystem> = Arc::new(InMemoryBackend::new());
     let root = VirtualPath::new("/system/extensions/.installations/membership-v2").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), installed.clone())
@@ -1648,14 +1600,7 @@ async fn membership_v2_concurrent_distinct_activations_lose_no_members() {
 async fn final_member_reservation_blocks_a_join_from_a_second_store() {
     let filesystem: Arc<dyn RootFilesystem> = Arc::new(InMemoryBackend::new());
     let root = VirtualPath::new("/system/extensions/.installations/final-member-race").unwrap();
-    let first = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let first = open_store(&filesystem, &root).await;
     let second = ExtensionInstallationStore::load_at(
         Arc::clone(&filesystem),
         root,
@@ -1714,14 +1659,7 @@ async fn aggregate_projection_write_failure_does_not_fail_a_committed_v2_install
     );
     let filesystem: Arc<dyn RootFilesystem> = backend;
     let root = VirtualPath::new("/system/extensions/.installations/projection-loss").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let expected = normalized_installation("sha256:abc");
 
     store
@@ -1749,14 +1687,7 @@ async fn aggregate_projection_write_failure_does_not_fail_a_committed_v2_install
     );
 
     drop(store);
-    let reopened = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let reopened = open_store(&filesystem, &root).await;
     assert_eq!(
         reopened
             .get_installation(expected.installation_id())
@@ -1869,14 +1800,7 @@ async fn removal_tombstone_keeps_manifest_authoritative_until_convergence() {
 async fn bootstrap_imports_orphan_legacy_manifest_as_cleanup_pending_tombstone() {
     let filesystem: Arc<dyn RootFilesystem> = Arc::new(InMemoryBackend::new());
     let root = VirtualPath::new("/system/extensions/.installations/orphan-manifest").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), installed.clone())
@@ -1914,14 +1838,7 @@ async fn bootstrap_imports_orphan_legacy_manifest_as_cleanup_pending_tombstone()
         "the orphan legacy manifest row is the migration input"
     );
 
-    let migrated = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let migrated = open_store(&filesystem, &root).await;
     assert!(
         migrated
             .get_manifest(installed.extension_id())
@@ -1982,14 +1899,7 @@ async fn interrupted_update_without_compatibility_snapshot_stays_live_on_reopen(
     );
     let filesystem: Arc<dyn RootFilesystem> = backend;
     let root = VirtualPath::new("/system/extensions/.installations/no-snapshot").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), installed.clone())
@@ -2060,14 +1970,7 @@ async fn failed_install_debris_is_not_granted_to_a_later_installer() {
     );
     let filesystem: Arc<dyn RootFilesystem> = backend;
     let root = VirtualPath::new("/system/extensions/.installations/install-debris").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let alice_install = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), alice_install.clone())
@@ -2195,33 +2098,9 @@ impl QueryCountingBackend {
 }
 
 #[async_trait::async_trait]
-impl RootFilesystem for QueryCountingBackend {
-    fn capabilities(&self) -> ironclaw_filesystem::BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: ironclaw_filesystem::Entry,
-        cas: CasExpectation,
-    ) -> Result<ironclaw_filesystem::RecordVersion, ironclaw_filesystem::FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Option<ironclaw_filesystem::VersionedEntry>, ironclaw_filesystem::FilesystemError>
-    {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Vec<ironclaw_filesystem::DirEntry>, ironclaw_filesystem::FilesystemError> {
-        self.inner.list_dir(path).await
+impl ironclaw_filesystem::RootFilesystemDouble for QueryCountingBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn query(
@@ -2234,48 +2113,6 @@ impl RootFilesystem for QueryCountingBackend {
         self.queries
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.query(path, filter, page).await
-    }
-
-    async fn list_dir_bounded(
-        &self,
-        path: &VirtualPath,
-        max_entries: usize,
-    ) -> Result<Vec<ironclaw_filesystem::DirEntry>, ironclaw_filesystem::FilesystemError> {
-        self.inner.list_dir_bounded(path, max_entries).await
-    }
-
-    async fn ensure_index(
-        &self,
-        prefix: &VirtualPath,
-        spec: &ironclaw_filesystem::IndexSpec,
-    ) -> Result<(), ironclaw_filesystem::FilesystemError> {
-        self.inner.ensure_index(prefix, spec).await
-    }
-
-    async fn stat(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<ironclaw_filesystem::FileStat, ironclaw_filesystem::FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), ironclaw_filesystem::FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn begin(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Box<dyn ironclaw_filesystem::StorageTxn>, ironclaw_filesystem::FilesystemError>
-    {
-        self.inner.begin(path).await
-    }
-
-    async fn reserve_sequence(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<ironclaw_filesystem::SeqNo, ironclaw_filesystem::FilesystemError> {
-        self.inner.reserve_sequence(path).await
     }
 }
 
@@ -2296,14 +2133,7 @@ async fn v2_rows_carrying_activation_state_load_and_preserve_it() {
     let filesystem: Arc<dyn RootFilesystem> = Arc::new(InMemoryBackend::new());
     let root =
         VirtualPath::new("/system/extensions/.installations/activation-state-compat").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = normalized_installation("sha256:abc");
     store
         .upsert_manifest_and_installation(manifest("sha256:abc"), installed.clone())
@@ -2383,14 +2213,7 @@ async fn removal_tombstone_carries_the_1_2_activation_state_forward() {
     let filesystem: Arc<dyn RootFilesystem> = Arc::new(InMemoryBackend::new());
     let root =
         VirtualPath::new("/system/extensions/.installations/activation-state-tombstone").unwrap();
-    let store = ExtensionInstallationStore::load_at(
-        Arc::clone(&filesystem),
-        root.clone(),
-        HostPortCatalog::empty(),
-        contracts(),
-    )
-    .await
-    .unwrap();
+    let store = open_store(&filesystem, &root).await;
     let installed = ExtensionInstallation::new(
         installation_id("acme-tools"),
         extension_id("acme-tools"),

@@ -53,6 +53,8 @@ pub use self::installation::{
 };
 pub use self::manifest_record::ExtensionManifestRecord;
 pub use self::port::{ExtensionInstallationStorePort, MembershipDeactivation};
+#[cfg(any(test, feature = "test-support"))]
+pub use self::port::ExtensionInstallationStoreDouble;
 pub use self::store::ExtensionInstallationStore;
 
 use self::records::*;

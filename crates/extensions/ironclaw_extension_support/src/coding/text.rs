@@ -564,17 +564,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replace_content_ignores_unlocatable_trailing_whitespace_normalization() {
-        let result = replace_content(
-            "\na",
-            &[TextEdit {
-                old_string: "\n ",
-                new_string: "\nx",
-            }],
-            false,
-        );
+    fn replace_content_ignores_unlocatable_trailing_whitespace_normalization_cases() {
+        for (case, input, old_string_2, new_string, input_2) in [
+            (
+                "replace content ignores unlocatable trailing whitespace normalization",
+                "\na",
+                "\n ",
+                "\nx",
+                ReplaceContentError::NotFound { edit_index: 0 },
+            ),
+            (
+                "fuzzy replacement rejects partial source character match",
+                "caf\u{00E9}\n",
+                "cafe",
+                "coffee",
+                ReplaceContentError::NotFound { edit_index: 0 },
+            ),
+            (
+                "mixed exact and fuzzy matches are duplicate without replace all",
+                "hello world\nhello\u{00A0}world\n",
+                "hello world",
+                "hello universe",
+                ReplaceContentError::Duplicate {
+                    edit_index: 0,
+                    occurrences: 2,
+                    lines: vec![1, 2],
+                },
+            ),
+        ] {
+            let result = replace_content(
+                input,
+                &[TextEdit {
+                    old_string: old_string_2,
+                    new_string,
+                }],
+                false,
+            );
 
-        assert_eq!(result, Err(ReplaceContentError::NotFound { edit_index: 0 }));
+            assert_eq!(result, Err(input_2), "{case}");
+        }
     }
 
     #[test]
@@ -592,20 +620,6 @@ mod tests {
 
         assert_eq!(result.content, "changed text\nuntouched\u{00A0}text   \n");
         assert_eq!(result.match_method, MatchMethod::FuzzyNormalization);
-    }
-
-    #[test]
-    fn fuzzy_replacement_rejects_partial_source_character_match() {
-        let result = replace_content(
-            "caf\u{00E9}\n",
-            &[TextEdit {
-                old_string: "cafe",
-                new_string: "coffee",
-            }],
-            false,
-        );
-
-        assert_eq!(result, Err(ReplaceContentError::NotFound { edit_index: 0 }));
     }
 
     #[test]
@@ -642,27 +656,6 @@ mod tests {
         assert_eq!(result.content, "hello universe\nhello universe\n");
         assert_eq!(result.replacements, 2);
         assert_eq!(result.match_method, MatchMethod::FuzzyNormalization);
-    }
-
-    #[test]
-    fn mixed_exact_and_fuzzy_matches_are_duplicate_without_replace_all() {
-        let result = replace_content(
-            "hello world\nhello\u{00A0}world\n",
-            &[TextEdit {
-                old_string: "hello world",
-                new_string: "hello universe",
-            }],
-            false,
-        );
-
-        assert_eq!(
-            result,
-            Err(ReplaceContentError::Duplicate {
-                edit_index: 0,
-                occurrences: 2,
-                lines: vec![1, 2]
-            })
-        );
     }
 
     #[test]

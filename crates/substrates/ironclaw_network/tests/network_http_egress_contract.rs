@@ -15,22 +15,29 @@ use ironclaw_network::{
     NetworkUsage, PolicyNetworkHttpEgress, ReqwestNetworkTransport,
 };
 
+fn network_http_response(body: Vec<u8>, usage: NetworkUsage) -> NetworkHttpResponse {
+    NetworkHttpResponse {
+        body,
+        usage,
+        status: 200,
+        headers: vec![],
+    }
+}
+
 #[tokio::test]
 async fn http_egress_authorizes_default_https_port_and_pins_resolved_ip() {
     let resolved_ips = vec![
         IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
         IpAddr::V4(Ipv4Addr::new(93, 184, 216, 35)),
     ];
-    let transport = RecordingTransport::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        usage: NetworkUsage {
+    let transport = RecordingTransport::ok(network_http_response(
+        b"ok".to_vec(),
+        NetworkUsage {
             request_bytes: 0,
             response_bytes: 2,
             resolved_ip: None,
         },
-    });
+    ));
     let requests = transport.requests.clone();
     let egress = PolicyNetworkHttpEgress::new_with_resolver(
         transport,
@@ -60,16 +67,14 @@ async fn http_egress_authorizes_default_https_port_and_pins_resolved_ip() {
 
 #[tokio::test]
 async fn http_egress_forwards_timeout_to_transport() {
-    let transport = RecordingTransport::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        usage: NetworkUsage {
+    let transport = RecordingTransport::ok(network_http_response(
+        b"ok".to_vec(),
+        NetworkUsage {
             request_bytes: 0,
             response_bytes: 2,
             resolved_ip: None,
         },
-    });
+    ));
     let requests = transport.requests.clone();
     let egress = PolicyNetworkHttpEgress::new_with_resolver(
         transport,
@@ -97,16 +102,14 @@ async fn http_egress_forwards_timeout_to_transport() {
 
 #[tokio::test]
 async fn http_egress_forwards_sensitive_headers_in_zeroizing_transport_carrier() {
-    let transport = RecordingTransport::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        usage: NetworkUsage {
+    let transport = RecordingTransport::ok(network_http_response(
+        b"ok".to_vec(),
+        NetworkUsage {
             request_bytes: 0,
             response_bytes: 2,
             resolved_ip: None,
         },
-    });
+    ));
     let requests = transport.requests.clone();
     let egress = PolicyNetworkHttpEgress::new_with_resolver(
         transport,
@@ -151,12 +154,7 @@ async fn http_egress_forwards_sensitive_headers_in_zeroizing_transport_carrier()
 
 #[tokio::test]
 async fn http_egress_denies_private_resolved_host_before_transport() {
-    let transport = RecordingTransport::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: vec![],
-        usage: NetworkUsage::default(),
-    });
+    let transport = RecordingTransport::ok(network_http_response(vec![], NetworkUsage::default()));
     let requests = transport.requests.clone();
     let egress = PolicyNetworkHttpEgress::new_with_resolver(
         transport,
@@ -184,12 +182,7 @@ async fn http_egress_denies_private_resolved_host_before_transport() {
 
 #[tokio::test]
 async fn http_egress_counts_url_and_headers_in_policy_egress_estimate_before_transport() {
-    let transport = RecordingTransport::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: vec![],
-        usage: NetworkUsage::default(),
-    });
+    let transport = RecordingTransport::ok(network_http_response(vec![], NetworkUsage::default()));
     let requests = transport.requests.clone();
     let egress = PolicyNetworkHttpEgress::new_with_resolver(
         transport,
@@ -217,12 +210,10 @@ async fn http_egress_counts_url_and_headers_in_policy_egress_estimate_before_tra
 
 #[tokio::test]
 async fn http_egress_maps_panicking_resolver_to_transport_error() {
-    let transport = RecordingTransport::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        usage: NetworkUsage::default(),
-    });
+    let transport = RecordingTransport::ok(network_http_response(
+        b"ok".to_vec(),
+        NetworkUsage::default(),
+    ));
     let requests = transport.requests.clone();
     let egress = PolicyNetworkHttpEgress::new_with_resolver(transport, PanickingResolver);
 
@@ -238,12 +229,7 @@ async fn http_egress_maps_panicking_resolver_to_transport_error() {
 
 #[tokio::test]
 async fn http_egress_rejects_caller_provided_host_header_before_transport() {
-    let transport = RecordingTransport::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: vec![],
-        usage: NetworkUsage::default(),
-    });
+    let transport = RecordingTransport::ok(network_http_response(vec![], NetworkUsage::default()));
     let requests = transport.requests.clone();
     let egress = PolicyNetworkHttpEgress::new_with_resolver(
         transport,
@@ -272,12 +258,7 @@ async fn http_egress_rejects_caller_provided_host_header_before_transport() {
 
 #[tokio::test]
 async fn http_egress_rejects_userinfo_url_before_transport() {
-    let transport = RecordingTransport::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: vec![],
-        usage: NetworkUsage::default(),
-    });
+    let transport = RecordingTransport::ok(network_http_response(vec![], NetworkUsage::default()));
     let requests = transport.requests.clone();
     let egress = PolicyNetworkHttpEgress::new_with_resolver(
         transport,
@@ -536,79 +517,57 @@ async fn reqwest_transport_enforces_streaming_response_limit_separately_from_req
 }
 
 #[tokio::test]
-async fn reqwest_transport_clamps_oversized_explicit_response_limit_to_safe_default() {
-    let body_len = DEFAULT_RESPONSE_BODY_LIMIT + 1;
-    let (url, server) = sized_response_server(body_len);
-    let transport = ReqwestNetworkTransport::new(Duration::from_secs(2));
+async fn reqwest_transport_clamps_response_limit_to_safe_default() {
+    for (case, response_body_limit) in [
+        (
+            "oversized explicit",
+            Some(DEFAULT_RESPONSE_BODY_LIMIT + 1024),
+        ),
+        ("unspecified", None),
+    ] {
+        let body_len = DEFAULT_RESPONSE_BODY_LIMIT + 1;
+        let (url, server) = sized_response_server(body_len);
+        let transport = ReqwestNetworkTransport::new(Duration::from_secs(2));
 
-    let error = transport
-        .execute(NetworkTransportRequest {
-            method: NetworkMethod::Get,
-            url,
-            headers: vec![],
-            body: vec![],
-            resolved_ips: vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
-            response_body_limit: Some(DEFAULT_RESPONSE_BODY_LIMIT + 1024),
-            timeout_ms: None,
-        })
-        .await
-        .expect_err("oversized explicit response limits should still be clamped");
-    server.join().unwrap();
+        let error = transport
+            .execute(NetworkTransportRequest {
+                method: NetworkMethod::Get,
+                url,
+                headers: vec![],
+                body: vec![],
+                resolved_ips: vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
+                response_body_limit,
+                timeout_ms: None,
+            })
+            .await
+            .expect_err(case);
+        server.join().unwrap();
 
-    assert!(matches!(
-        error,
-        NetworkHttpError::ResponseBodyLimit {
-            limit: DEFAULT_RESPONSE_BODY_LIMIT,
-            partial_response: Some(_),
-            ..
-        }
-    ));
-    assert_eq!(error.response_bytes(), DEFAULT_RESPONSE_BODY_LIMIT + 1);
-    let partial_response = error
-        .into_partial_response()
-        .expect("transport should retain a capped partial response");
-    assert_eq!(
-        partial_response.body.len() as u64,
-        DEFAULT_RESPONSE_BODY_LIMIT
-    );
-}
-
-#[tokio::test]
-async fn reqwest_transport_clamps_unspecified_response_limit_to_safe_default() {
-    let body_len = DEFAULT_RESPONSE_BODY_LIMIT + 1;
-    let (url, server) = sized_response_server(body_len);
-    let transport = ReqwestNetworkTransport::new(Duration::from_secs(2));
-
-    let error = transport
-        .execute(NetworkTransportRequest {
-            method: NetworkMethod::Get,
-            url,
-            headers: vec![],
-            body: vec![],
-            resolved_ips: vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
-            response_body_limit: None,
-            timeout_ms: None,
-        })
-        .await
-        .expect_err("unspecified response limits should still be bounded");
-    server.join().unwrap();
-
-    assert!(matches!(
-        error,
-        NetworkHttpError::ResponseBodyLimit {
-            limit: DEFAULT_RESPONSE_BODY_LIMIT,
-            partial_response: Some(_),
-            ..
-        }
-    ));
-    assert_eq!(error.response_bytes(), DEFAULT_RESPONSE_BODY_LIMIT + 1);
-    let partial_response = error
-        .into_partial_response()
-        .expect("transport should retain a capped partial response");
-    assert_eq!(
-        partial_response.body.len() as u64,
-        DEFAULT_RESPONSE_BODY_LIMIT
-    );
+        assert!(
+            matches!(
+                error,
+                NetworkHttpError::ResponseBodyLimit {
+                    limit: DEFAULT_RESPONSE_BODY_LIMIT,
+                    partial_response: Some(_),
+                    ..
+                }
+            ),
+            "{case}"
+        );
+        assert_eq!(
+            error.response_bytes(),
+            DEFAULT_RESPONSE_BODY_LIMIT + 1,
+            "{case}"
+        );
+        let partial_response = error
+            .into_partial_response()
+            .expect("transport should retain a capped partial response");
+        assert_eq!(
+            partial_response.body.len() as u64,
+            DEFAULT_RESPONSE_BODY_LIMIT,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -686,11 +645,8 @@ impl NetworkHttpTransport for ScriptedTransport {
     ) -> Result<NetworkHttpResponse, NetworkHttpError> {
         self.requests.lock().unwrap().push(request);
         let next = self.responses.lock().unwrap().pop_front();
-        Ok(next.unwrap_or_else(|| NetworkHttpResponse {
-            status: 200,
-            headers: vec![],
-            body: b"scripted-exhausted".to_vec(),
-            usage: NetworkUsage::default(),
+        Ok(next.unwrap_or_else(|| {
+            network_http_response(b"scripted-exhausted".to_vec(), NetworkUsage::default())
         }))
     }
 }
@@ -705,16 +661,14 @@ fn redirect_response(location: &str) -> NetworkHttpResponse {
 }
 
 fn ok_response(body: &str) -> NetworkHttpResponse {
-    NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: body.as_bytes().to_vec(),
-        usage: NetworkUsage {
+    network_http_response(
+        body.as_bytes().to_vec(),
+        NetworkUsage {
             request_bytes: 0,
             response_bytes: body.len() as u64,
             resolved_ip: None,
         },
-    }
+    )
 }
 
 #[derive(Clone)]
@@ -735,16 +689,14 @@ impl NetworkHttpTransport for DelayedTransport {
         _request: NetworkTransportRequest,
     ) -> Result<NetworkHttpResponse, NetworkHttpError> {
         tokio::time::sleep(self.delay).await;
-        Ok(NetworkHttpResponse {
-            status: 200,
-            headers: vec![],
-            body: b"ok".to_vec(),
-            usage: NetworkUsage {
+        Ok(network_http_response(
+            b"ok".to_vec(),
+            NetworkUsage {
                 request_bytes: 0,
                 response_bytes: 2,
                 resolved_ip: None,
             },
-        })
+        ))
     }
 }
 

@@ -317,63 +317,47 @@ async fn builtin_coding_list_dir_failure_reports_missing_path() {
 }
 
 #[tokio::test]
-async fn builtin_coding_grep_failure_reports_file_disappeared_before_read() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("gone.rs"), "needle\n").unwrap();
-
-    let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_only());
-    let runtime = runtime_with_filesystem(
-        FaultInjecting::new(filesystem).with_fault(
+async fn builtin_coding_grep_file_read() {
+    for (case, input, fault, path, expected, input_2) in [
+        (
+            "failure reports file disappeared before read",
+            "gone.rs",
             Fault::on(FilesystemOperation::ReadFile)
                 .path("/gone.rs")
                 .returning(FaultKind::NotFound),
+            "/workspace/gone.rs",
+            FailureKind::OperationFailed,
+            "grep failed for path workspace gone.rs: file not found",
         ),
-    );
-    let context = execution_context_with_mounts(coding_capability_ids(), mounts);
-
-    let failure = invoke_failure_with_context(
-        &runtime,
-        GREP_CAPABILITY_ID,
-        json!({"path": "/workspace/gone.rs", "pattern": "needle"}),
-        context,
-    )
-    .await;
-
-    assert_eq!(failure.kind, FailureKind::OperationFailed);
-    assert_eq!(
-        failure.message.as_deref(),
-        Some("grep failed for path workspace gone.rs: file not found")
-    );
-}
-
-#[tokio::test]
-async fn builtin_coding_grep_fails_on_explicit_file_read_error() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("fail.rs"), "needle\n").unwrap();
-
-    let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_only());
-    let runtime = runtime_with_filesystem(
-        FaultInjecting::new(filesystem).with_fault(
+        (
+            "fails on explicit file read error",
+            "fail.rs",
             Fault::on(FilesystemOperation::ReadFile)
                 .path("/fail.rs")
                 .backend("injected read failure"),
+            "/workspace/fail.rs",
+            FailureKind::Backend,
+            "grep failed for path workspace fail.rs: filesystem backend error",
         ),
-    );
-    let context = execution_context_with_mounts(coding_capability_ids(), mounts);
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join(input), "needle\n").unwrap();
 
-    let failure = invoke_failure_with_context(
-        &runtime,
-        GREP_CAPABILITY_ID,
-        json!({"path": "/workspace/fail.rs", "pattern": "needle"}),
-        context,
-    )
-    .await;
+        let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_only());
+        let runtime = runtime_with_filesystem(FaultInjecting::new(filesystem).with_fault(fault));
+        let context = execution_context_with_mounts(coding_capability_ids(), mounts);
 
-    assert_eq!(failure.kind, FailureKind::Backend);
-    assert_eq!(
-        failure.message.as_deref(),
-        Some("grep failed for path workspace fail.rs: filesystem backend error")
-    );
+        let failure = invoke_failure_with_context(
+            &runtime,
+            GREP_CAPABILITY_ID,
+            json!({"path": path, "pattern": "needle"}),
+            context,
+        )
+        .await;
+
+        assert_eq!(failure.kind, expected, "{case}");
+        assert_eq!(failure.message.as_deref(), Some(input_2), "{case}");
+    }
 }
 
 #[tokio::test]
@@ -533,32 +517,41 @@ async fn builtin_write_file_new_file_returns_additions_only_diff_preview() {
 }
 
 #[tokio::test]
-async fn builtin_write_file_maps_filesystem_provider_write_failure_to_backend() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("main.rs"), "old\n").unwrap();
+async fn builtin_maps_filesystem_provider_write_failure_to_backend() {
+    for (case, input, input_2) in [
+        (
+            "write file",
+            WRITE_FILE_CAPABILITY_ID,
+            json!({"path": "/workspace/main.rs", "content": "new\n"}),
+        ),
+        (
+            "apply patch",
+            APPLY_PATCH_CAPABILITY_ID,
+            json!({"path": "/workspace/main.rs", "old_string": "old", "new_string": "new"}),
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("main.rs"), "old\n").unwrap();
 
-    let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
-    let runtime = runtime_with_filesystem(WriteFailureFilesystem {
-        inner: filesystem,
-        fail_suffix: "/main.rs",
-    });
-    let context = execution_context_with_mounts(coding_capability_ids(), mounts);
-    seed_read_state(&runtime, "/workspace/main.rs", context.clone()).await;
+        let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
+        let runtime = runtime_with_filesystem(WriteFailureFilesystem {
+            inner: filesystem,
+            fail_suffix: "/main.rs",
+        });
+        let context = execution_context_with_mounts(coding_capability_ids(), mounts);
+        seed_read_state(&runtime, "/workspace/main.rs", context.clone()).await;
 
-    let error = invoke_with_context(
-        &runtime,
-        WRITE_FILE_CAPABILITY_ID,
-        json!({"path": "/workspace/main.rs", "content": "new\n"}),
-        context,
-    )
-    .await
-    .unwrap_err();
+        let error = invoke_with_context(&runtime, input, input_2, context)
+            .await
+            .unwrap_err();
 
-    assert_eq!(error, FailureKind::Backend);
-    assert_eq!(
-        std::fs::read_to_string(temp.path().join("main.rs")).unwrap(),
-        "old\n"
-    );
+        assert_eq!(error, FailureKind::Backend, "{case}");
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("main.rs")).unwrap(),
+            "old\n",
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -604,35 +597,6 @@ async fn builtin_apply_patch_returns_unified_diff_display_preview() {
 }
 
 #[tokio::test]
-async fn builtin_apply_patch_maps_filesystem_provider_write_failure_to_backend() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("main.rs"), "old\n").unwrap();
-
-    let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
-    let runtime = runtime_with_filesystem(WriteFailureFilesystem {
-        inner: filesystem,
-        fail_suffix: "/main.rs",
-    });
-    let context = execution_context_with_mounts(coding_capability_ids(), mounts);
-    seed_read_state(&runtime, "/workspace/main.rs", context.clone()).await;
-
-    let error = invoke_with_context(
-        &runtime,
-        APPLY_PATCH_CAPABILITY_ID,
-        json!({"path": "/workspace/main.rs", "old_string": "old", "new_string": "new"}),
-        context,
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::Backend);
-    assert_eq!(
-        std::fs::read_to_string(temp.path().join("main.rs")).unwrap(),
-        "old\n"
-    );
-}
-
-#[tokio::test]
 async fn builtin_apply_patch_failure_reports_path_and_match_count() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("main.rs"), "fn main() {\n    old();\n}\n").unwrap();
@@ -672,41 +636,68 @@ async fn builtin_apply_patch_failure_reports_path_and_match_count() {
 }
 
 #[tokio::test]
-async fn builtin_apply_patch_accepts_multi_edit_with_fuzzy_unicode_matching() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        temp.path().join("main.txt"),
-        "hello\u{00A0}world\nrange: 1\u{2013}5\n\u{FF21}\u{FF22}\u{FF23}123\n",
-    )
-    .unwrap();
+async fn builtin_apply_patch_fuzzy() {
+    for (case, input, input_2, expected) in [
+        (
+            "accepts multi edit with fuzzy unicode matching",
+            "hello\u{00A0}world\nrange: 1\u{2013}5\n\u{FF21}\u{FF22}\u{FF23}123\n",
+            json!({
+                "path": "/workspace/main.txt",
+                "edits": [
+                    { "old_string": "hello world\n", "new_string": "hello universe\n" },
+                    { "old_string": "range: 1-5\nABC123\n", "new_string": "range: 10-50\nASCII\n" }
+                ]
+            }),
+            "hello universe\nrange: 10-50\nASCII\n",
+        ),
+        (
+            "replace all replaces fuzzy matches when exact text is absent",
+            "hello\u{00A0}world\nhello\u{2003}world\n",
+            json!({
+                "path": "/workspace/main.txt",
+                "old_string": "hello world",
+                "new_string": "hello universe",
+                "replace_all": true
+            }),
+            "hello universe\nhello universe\n",
+        ),
+        (
+            "replace all replaces mixed exact and fuzzy matches",
+            "hello world\nhello\u{00A0}world\n",
+            json!({
+                "path": "/workspace/main.txt",
+                "old_string": "hello world",
+                "new_string": "hello universe",
+                "replace_all": true
+            }),
+            "hello universe\nhello universe\n",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("main.txt"), input).unwrap();
 
-    let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
-    let runtime = runtime_with_filesystem(filesystem);
-    let context = execution_context_with_mounts(coding_capability_ids(), mounts);
-    seed_read_state(&runtime, "/workspace/main.txt", context.clone()).await;
+        let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
+        let runtime = runtime_with_filesystem(filesystem);
+        let context = execution_context_with_mounts(coding_capability_ids(), mounts);
+        seed_read_state(&runtime, "/workspace/main.txt", context.clone()).await;
 
-    let patched = invoke_with_context(
-        &runtime,
-        APPLY_PATCH_CAPABILITY_ID,
-        json!({
-            "path": "/workspace/main.txt",
-            "edits": [
-                { "old_string": "hello world\n", "new_string": "hello universe\n" },
-                { "old_string": "range: 1-5\nABC123\n", "new_string": "range: 10-50\nASCII\n" }
-            ]
-        }),
-        context,
-    )
-    .await
-    .unwrap();
+        let patched = invoke_with_context(&runtime, APPLY_PATCH_CAPABILITY_ID, input_2, context)
+            .await
+            .unwrap();
 
-    assert_eq!(patched["success"], json!(true));
-    assert_eq!(patched["replacements"], json!(2));
-    assert_eq!(patched["match_method"], json!("FuzzyNormalization"));
-    assert_eq!(
-        std::fs::read_to_string(temp.path().join("main.txt")).unwrap(),
-        "hello universe\nrange: 10-50\nASCII\n"
-    );
+        assert_eq!(patched["success"], json!(true), "{case}");
+        assert_eq!(patched["replacements"], json!(2), "{case}");
+        assert_eq!(
+            patched["match_method"],
+            json!("FuzzyNormalization"),
+            "{case}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("main.txt")).unwrap(),
+            expected,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -851,80 +842,6 @@ async fn builtin_apply_patch_rejects_active_null_string_placeholders() {
             expected_content
         );
     }
-}
-
-#[tokio::test]
-async fn builtin_apply_patch_replace_all_replaces_fuzzy_matches_when_exact_text_is_absent() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        temp.path().join("main.txt"),
-        "hello\u{00A0}world\nhello\u{2003}world\n",
-    )
-    .unwrap();
-
-    let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
-    let runtime = runtime_with_filesystem(filesystem);
-    let context = execution_context_with_mounts(coding_capability_ids(), mounts);
-    seed_read_state(&runtime, "/workspace/main.txt", context.clone()).await;
-
-    let patched = invoke_with_context(
-        &runtime,
-        APPLY_PATCH_CAPABILITY_ID,
-        json!({
-            "path": "/workspace/main.txt",
-            "old_string": "hello world",
-            "new_string": "hello universe",
-            "replace_all": true
-        }),
-        context,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(patched["success"], json!(true));
-    assert_eq!(patched["replacements"], json!(2));
-    assert_eq!(patched["match_method"], json!("FuzzyNormalization"));
-    assert_eq!(
-        std::fs::read_to_string(temp.path().join("main.txt")).unwrap(),
-        "hello universe\nhello universe\n"
-    );
-}
-
-#[tokio::test]
-async fn builtin_apply_patch_replace_all_replaces_mixed_exact_and_fuzzy_matches() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        temp.path().join("main.txt"),
-        "hello world\nhello\u{00A0}world\n",
-    )
-    .unwrap();
-
-    let (filesystem, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
-    let runtime = runtime_with_filesystem(filesystem);
-    let context = execution_context_with_mounts(coding_capability_ids(), mounts);
-    seed_read_state(&runtime, "/workspace/main.txt", context.clone()).await;
-
-    let patched = invoke_with_context(
-        &runtime,
-        APPLY_PATCH_CAPABILITY_ID,
-        json!({
-            "path": "/workspace/main.txt",
-            "old_string": "hello world",
-            "new_string": "hello universe",
-            "replace_all": true
-        }),
-        context,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(patched["success"], json!(true));
-    assert_eq!(patched["replacements"], json!(2));
-    assert_eq!(patched["match_method"], json!("FuzzyNormalization"));
-    assert_eq!(
-        std::fs::read_to_string(temp.path().join("main.txt")).unwrap(),
-        "hello universe\nhello universe\n"
-    );
 }
 
 #[tokio::test]
@@ -2019,17 +1936,9 @@ struct WriteFailureFilesystem {
 }
 
 #[async_trait]
-impl RootFilesystem for WriteFailureFilesystem {
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn read_file(&self, path: &VirtualPath) -> Result<Vec<u8>, FilesystemError> {
-        self.inner.read_file(path).await
+impl ironclaw_filesystem::RootFilesystemDouble for WriteFailureFilesystem {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn write_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
@@ -2041,10 +1950,6 @@ impl RootFilesystem for WriteFailureFilesystem {
             });
         }
         self.inner.write_file(path, bytes).await
-    }
-
-    async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.create_dir_all(path).await
     }
 }
 

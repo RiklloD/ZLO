@@ -79,6 +79,36 @@ pub trait AgentTurnRuntimePort: Send + Sync {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`AgentTurnRuntimePort`]; see [`ironclaw_host_api::test_double`].
+    AgentTurnRuntimeDouble for AgentTurnRuntimePort {
+        async fn submit_turn(
+            &self,
+            request: SubmitTurnRequest,
+            admission_policy: &dyn TurnAdmissionPolicy,
+            run_profile_resolver: &dyn RunProfileResolver
+        ) -> Result<SubmitTurnResponse, TurnError>;
+        async fn resume_turn(
+            &self,
+            request: ResumeTurnRequest
+        ) -> Result<ResumeTurnResponse, TurnError>;
+        async fn retry_turn(&self, request: RetryTurnRequest) -> Result<RetryTurnResponse, TurnError>;
+        async fn request_cancel(
+            &self,
+            request: CancelRunRequest
+        ) -> Result<CancelRunResponse, TurnError>;
+        async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError>;
+        defaults {
+            async fn recent_runs_for_thread(
+                &self,
+                scope: &TurnScope,
+                limit: u32
+            ) -> Result<Vec<TurnRunRecord>, TurnError>;
+        }
+    }
+}
+
 struct SnapshotRunProfileResolver(ResolvedRunProfile);
 
 #[async_trait]

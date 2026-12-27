@@ -698,61 +698,49 @@ async fn setup_extension_rejects_auto_as_a_recovery_selection() {
 }
 
 #[tokio::test]
-async fn setup_extension_rejects_blank_required_manual_secret() {
-    let credentials = Arc::new(RecordingExtensionCredentialSetupService::default());
-    let services =
-        setup_services_with_requirements(vec![manual_credential_requirement("api_token", true)])
-            .with_extension_credentials(credentials.clone());
+async fn setup_extension_rejects_secret() {
+    for (case, secrets, input, expected) in [
+        (
+            "blank required manual secret",
+            json!({
+                "api_token": "   "
+            }),
+            ProductSurfaceValidationCode::Blank,
+            1,
+        ),
+        (
+            "unknown secret name",
+            json!({
+                "unknown_name": "value"
+            }),
+            ProductSurfaceValidationCode::InvalidValue,
+            0,
+        ),
+    ] {
+        let credentials = Arc::new(RecordingExtensionCredentialSetupService::default());
+        let services = setup_services_with_requirements(vec![manual_credential_requirement(
+            "api_token",
+            true,
+        )])
+        .with_extension_credentials(credentials.clone());
 
-    let err = invoke_extension_setup_submit(
-        &services,
-        caller(),
-        "github",
-        ProductSetupExtensionRequest {
-            client_action_id: None,
-            action: Some("submit".to_string()),
-            payload: Some(json!({
-                "secrets": {
-                    "api_token": "   "
-                }
-            })),
-        },
-    )
-    .await
-    .expect_err("blank required token is rejected");
+        let err = invoke_extension_setup_submit(
+            &services,
+            caller(),
+            "github",
+            ProductSetupExtensionRequest {
+                client_action_id: None,
+                action: Some("submit".to_string()),
+                payload: Some(json!({"secrets": secrets})),
+            },
+        )
+        .await
+        .expect_err(case);
 
-    assert_setup_validation(err, "secrets", ProductSurfaceValidationCode::Blank);
-    assert_eq!(credentials.status_count(), 1);
-    assert_eq!(credentials.submit_count(), 0);
-}
-
-#[tokio::test]
-async fn setup_extension_rejects_unknown_secret_name() {
-    let credentials = Arc::new(RecordingExtensionCredentialSetupService::default());
-    let services =
-        setup_services_with_requirements(vec![manual_credential_requirement("api_token", true)])
-            .with_extension_credentials(credentials.clone());
-
-    let err = invoke_extension_setup_submit(
-        &services,
-        caller(),
-        "github",
-        ProductSetupExtensionRequest {
-            client_action_id: None,
-            action: Some("submit".to_string()),
-            payload: Some(json!({
-                "secrets": {
-                    "unknown_name": "value"
-                }
-            })),
-        },
-    )
-    .await
-    .expect_err("unknown secret name is rejected");
-
-    assert_setup_validation(err, "secrets", ProductSurfaceValidationCode::InvalidValue);
-    assert_eq!(credentials.status_count(), 0);
-    assert_eq!(credentials.submit_count(), 0);
+        assert_setup_validation(err, "secrets", input);
+        assert_eq!(credentials.status_count(), expected, "{case}");
+        assert_eq!(credentials.submit_count(), 0, "{case}");
+    }
 }
 
 #[tokio::test]

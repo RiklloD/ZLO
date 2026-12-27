@@ -75,51 +75,19 @@ const STATUS_PROFILE_FATES: &[FaultProfileFate] = &[
     // (`ironclaw_llm::retry::is_retryable`). The asymmetry is intentional --
     // a provider 429 usually needs a changed plan, not a faster loop -- but it
     // is asserted here so it stays a decision.
-    FaultProfileFate {
-        profile: "http_403",
-        expected_failure_kind: FailureKind::Client,
-        expected_fate: FailureFate::ModelVisible,
-    },
-    FaultProfileFate {
-        profile: "wrong_scope",
-        expected_failure_kind: FailureKind::Client,
-        expected_fate: FailureFate::ModelVisible,
-    },
-    FaultProfileFate {
-        profile: "http_429",
-        expected_failure_kind: FailureKind::Client,
-        expected_fate: FailureFate::ModelVisible,
-    },
-    FaultProfileFate {
-        profile: "http_400",
-        expected_failure_kind: FailureKind::OperationFailed,
-        expected_fate: FailureFate::ModelVisible,
-    },
-    FaultProfileFate {
-        profile: "http_404",
-        expected_failure_kind: FailureKind::OperationFailed,
-        expected_fate: FailureFate::ModelVisible,
-    },
-    FaultProfileFate {
-        profile: "http_409",
-        expected_failure_kind: FailureKind::OperationFailed,
-        expected_fate: FailureFate::ModelVisible,
-    },
+    fault_profile_fate("http_403", FailureKind::Client),
+    fault_profile_fate("wrong_scope", FailureKind::Client),
+    fault_profile_fate("http_429", FailureKind::Client),
+    fault_profile_fate("http_400", FailureKind::OperationFailed),
+    fault_profile_fate("http_404", FailureKind::OperationFailed),
+    fault_profile_fate("http_409", FailureKind::OperationFailed),
     // 5xx reaching the model rather than being retried is the surprising row.
     // The guest collapses every non-special status to `operation_failed`, so a
     // 500 is indistinguishable from a 404 by the time the runtime sees it, and
     // the loop's `Retry` fate is never reached. Retrying a provider 5xx would
     // need the guest to emit a distinct kind first.
-    FaultProfileFate {
-        profile: "http_500",
-        expected_failure_kind: FailureKind::OperationFailed,
-        expected_fate: FailureFate::ModelVisible,
-    },
-    FaultProfileFate {
-        profile: "http_503",
-        expected_failure_kind: FailureKind::OperationFailed,
-        expected_fate: FailureFate::ModelVisible,
-    },
+    fault_profile_fate("http_500", FailureKind::OperationFailed),
+    fault_profile_fate("http_503", FailureKind::OperationFailed),
 ];
 
 /// Profiles that break the transport instead of returning a usable status.
@@ -221,6 +189,17 @@ fn catalogue_status(profile: &str) -> u16 {
             "fault profile `{profile}` is classified by status but declares none in the catalogue"
         )
     })
+}
+
+const fn fault_profile_fate(
+    profile: &'static str,
+    expected_failure_kind: FailureKind,
+) -> FaultProfileFate {
+    FaultProfileFate {
+        profile,
+        expected_failure_kind,
+        expected_fate: FailureFate::ModelVisible,
+    }
 }
 
 #[test]

@@ -9,21 +9,10 @@ use ironclaw_loop_contracts::{
     ObservationTrust, RegisterProviderToolCallRequest, RunProfileResolutionRequest,
     RunProfileResolver, ToolObservationDetail, ToolObservationStatus, resolution,
 };
-use ironclaw_threads::{
-    AcceptInboundMessageRequest, AcceptedInboundMessage, AcceptedInboundMessageReplay,
-    AppendAssistantDraftRequest, AppendCapabilityDisplayPreviewRequest,
-    AppendToolResultReferenceRequest, ContextMessages, ContextWindow, CreateSummaryArtifactRequest,
-    EnsureThreadRequest, InMemorySessionThreadService, LatestThreadMessageRequest,
-    ListThreadsForScopeRequest, ListThreadsForScopeResponse, LoadContextMessagesRequest,
-    LoadContextWindowRequest, MessageContent, RedactMessageRequest,
-    ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord, SummaryArtifact,
-    ThreadHistory, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRecord,
-    UpdateAssistantDraftRequest, UpdateToolResultReferenceRequest,
-};
+use ironclaw_threads::{InMemorySessionThreadService, SessionThreadError, ThreadHistoryRequest};
 use ironclaw_turns::{
-    AcceptedMessageRef, AgentTurnRuntimePort, CancelRunResponse, CapabilityActivityId, EventCursor,
-    GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse, RunProfileId, RunProfileVersion,
-    SubmitTurnRequest, TurnId, TurnRunProfile, TurnRunRecord, TurnRunState, TurnStatus,
+    AcceptedMessageRef, CancelRunResponse, CapabilityActivityId, EventCursor, RunProfileId,
+    RunProfileVersion, TurnId, TurnRunProfile, TurnRunRecord, TurnStatus,
 };
 use serde_json::json;
 
@@ -665,38 +654,9 @@ impl LoopCapabilityPort for FailingBatchPort {
 }
 
 #[async_trait]
-impl TurnCoordinator for StaticCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for StaticCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
-    }
-
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        unreachable!("spawn early-return tests do not submit child turns")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        unreachable!("spawn tests do not resume turns")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        unreachable!("spawn tests do not retry turns")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        unreachable!("spawn tests do not cancel turns")
-    }
-
-    async fn get_run_state(&self, _request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
-        unreachable!("spawn tests do not read run state through coordinator")
     }
 }
 
@@ -738,49 +698,9 @@ impl TurnSpawnTreePort for RecordingChildRuns {
 }
 
 #[async_trait]
-impl SessionThreadService for FailingAcceptThreadService {
-    async fn read_structured_finalization(
-        &self,
-        request: ironclaw_threads::ReadStructuredFinalizationRequest,
-    ) -> Result<Option<ironclaw_threads::StructuredFinalizationRecord>, SessionThreadError> {
-        self.inner.read_structured_finalization(request).await
-    }
-
-    async fn put_structured_finalization(
-        &self,
-        request: ironclaw_threads::PutStructuredFinalizationRequest,
-    ) -> Result<ironclaw_threads::StructuredFinalizationRecord, SessionThreadError> {
-        self.inner.put_structured_finalization(request).await
-    }
-
-    async fn publish_structured_finalization_message(
-        &self,
-        request: ironclaw_threads::PublishStructuredFinalizationMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .publish_structured_finalization_message(request)
-            .await
-    }
-
-    async fn ensure_thread(
-        &self,
-        request: EnsureThreadRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        self.inner.ensure_thread(request).await
-    }
-
-    async fn accept_inbound_message(
-        &self,
-        request: AcceptInboundMessageRequest,
-    ) -> Result<AcceptedInboundMessage, SessionThreadError> {
-        self.inner.accept_inbound_message(request).await
-    }
-
-    async fn replay_accepted_inbound_message(
-        &self,
-        request: ReplayAcceptedInboundMessageRequest,
-    ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError> {
-        self.inner.replay_accepted_inbound_message(request).await
+impl ironclaw_threads::SessionThreadServiceDouble for FailingAcceptThreadService {
+    fn inner(&self) -> Option<&dyn SessionThreadService> {
+        Some(&self.inner)
     }
 
     async fn accept_prepared_context(
@@ -791,161 +711,10 @@ impl SessionThreadService for FailingAcceptThreadService {
             "forced accept_prepared_context failure".to_string(),
         ))
     }
-
-    async fn mark_message_submitted(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ThreadId,
-        message_id: ThreadMessageId,
-        turn_id: String,
-        turn_run_id: String,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .mark_message_submitted(scope, thread_id, message_id, turn_id, turn_run_id)
-            .await
-    }
-
-    async fn mark_message_rejected_busy(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ThreadId,
-        message_id: ThreadMessageId,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .mark_message_rejected_busy(scope, thread_id, message_id)
-            .await
-    }
-
-    async fn append_assistant_draft(
-        &self,
-        request: AppendAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_assistant_draft(request).await
-    }
-
-    async fn append_tool_result_reference(
-        &self,
-        request: AppendToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_tool_result_reference(request).await
-    }
-
-    async fn append_capability_display_preview(
-        &self,
-        request: AppendCapabilityDisplayPreviewRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_capability_display_preview(request).await
-    }
-
-    async fn update_tool_result_reference(
-        &self,
-        request: UpdateToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.update_tool_result_reference(request).await
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.update_assistant_draft(request).await
-    }
-
-    async fn finalize_assistant_message(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ThreadId,
-        message_id: ThreadMessageId,
-        content: MessageContent,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .finalize_assistant_message(scope, thread_id, message_id, content)
-            .await
-    }
-
-    async fn redact_message(
-        &self,
-        request: RedactMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.redact_message(request).await
-    }
-
-    async fn load_context_window(
-        &self,
-        request: LoadContextWindowRequest,
-    ) -> Result<ContextWindow, SessionThreadError> {
-        self.inner.load_context_window(request).await
-    }
-
-    async fn load_context_messages(
-        &self,
-        request: LoadContextMessagesRequest,
-    ) -> Result<ContextMessages, SessionThreadError> {
-        self.inner.load_context_messages(request).await
-    }
-
-    async fn list_thread_history(
-        &self,
-        request: ThreadHistoryRequest,
-    ) -> Result<ThreadHistory, SessionThreadError> {
-        self.inner.list_thread_history(request).await
-    }
-
-    async fn latest_thread_message(
-        &self,
-        request: LatestThreadMessageRequest,
-    ) -> Result<Option<ThreadMessageRecord>, SessionThreadError> {
-        self.inner.latest_thread_message(request).await
-    }
-
-    async fn read_thread(
-        &self,
-        request: ThreadHistoryRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        self.inner.read_thread(request).await
-    }
-
-    async fn delete_thread(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ThreadId,
-    ) -> Result<(), SessionThreadError> {
-        self.inner.delete_thread(scope, thread_id).await
-    }
-
-    async fn create_summary_artifact(
-        &self,
-        request: CreateSummaryArtifactRequest,
-    ) -> Result<SummaryArtifact, SessionThreadError> {
-        self.inner.create_summary_artifact(request).await
-    }
-
-    async fn list_threads_for_scope(
-        &self,
-        request: ListThreadsForScopeRequest,
-    ) -> Result<ListThreadsForScopeResponse, SessionThreadError> {
-        self.inner.list_threads_for_scope(request).await
-    }
 }
 
 #[async_trait]
-impl AgentTurnRuntimePort for StaticAgentTurnRuntime {
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-        _admission_policy: &dyn ironclaw_turns::TurnAdmissionPolicy,
-        _run_profile_resolver: &dyn RunProfileResolver,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        unreachable!("spawn tests do not submit through state store")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        unreachable!("spawn tests do not resume through state store")
-    }
-
+impl ironclaw_turns::AgentTurnRuntimeDouble for StaticAgentTurnRuntime {
     async fn retry_turn(
         &self,
         request: ironclaw_turns::RetryTurnRequest,
@@ -968,10 +737,6 @@ impl AgentTurnRuntimePort for StaticAgentTurnRuntime {
             already_terminal: false,
             actor: None,
         })
-    }
-
-    async fn get_run_state(&self, _request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
-        unreachable!("spawn tests do not get run state")
     }
 }
 
@@ -1223,22 +988,15 @@ fn spawn_test_port_with_inner(
     inner: Arc<dyn LoopCapabilityPort>,
     codec: Arc<dyn SpawnSubagentInputCodec>,
 ) -> SubagentSpawnCapabilityPort {
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: Arc::new(StaticCoordinator),
-        agent_turn_runtime: Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(
+    let deps = Arc::new(subagent_spawn_deps(
+        Arc::new(StaticCoordinator),
+        Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(
             &run_context,
             0,
         )))),
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: Arc::new(InMemoryAwaitEdgeWriter),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: codec,
-        result_writer: Arc::new(NoopResultWriter),
-    });
+        Arc::new(InMemoryAwaitEdgeWriter),
+        codec,
+    ));
     SubagentSpawnCapabilityPort::new(
         inner,
         run_context,
@@ -1260,22 +1018,15 @@ fn spawn_test_port_with_codec_and_recorders(
 ) -> SpawnPortWithRecorders {
     let child_runs = Arc::new(RecordingChildRuns::default());
     let gate_store = Arc::new(InMemoryAwaitEdgeWriter);
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: child_runs.clone(),
-        agent_turn_runtime: Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(
+    let deps = Arc::new(subagent_spawn_deps(
+        child_runs.clone(),
+        Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(
             &run_context,
             0,
         )))),
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: codec,
-        result_writer: Arc::new(NoopResultWriter),
-    });
+        gate_store.clone(),
+        codec,
+    ));
     let port = SubagentSpawnCapabilityPort::new(
         Arc::new(AuthPassPort),
         run_context,
@@ -1312,16 +1063,9 @@ async fn invoke_spawn_for_activity(
     port: &SubagentSpawnCapabilityPort,
     activity_id: CapabilityActivityId,
 ) -> Resolution {
-    port.invoke_capability(LoopRequest {
-        activity_id,
-        surface_version: CapabilitySurfaceVersion::new("surface:test").unwrap(),
-        capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
-        input_ref: input_ref(),
-        approval_resume: None,
-        auth_resume: None,
-    })
-    .await
-    .unwrap()
+    port.invoke_capability(loop_request(activity_id, input_ref()))
+        .await
+        .unwrap()
 }
 
 fn completed_outcome(label: &str) -> Resolution {
@@ -1355,6 +1099,47 @@ fn denied_reason(resolution: Resolution) -> String {
         .strip_prefix("subagent spawn rejected: ")
         .unwrap_or(summary)
         .to_string()
+}
+
+fn static_definition_resolver(
+    parent: Option<crate::subagent_spawn_port::tests::SubagentDefinition>,
+) -> StaticDefinitionResolver {
+    StaticDefinitionResolver {
+        parent,
+        resolved: Some(subagent_definition(false)),
+    }
+}
+
+fn subagent_spawn_deps(
+    child_runs: Arc<dyn ironclaw_turns::TurnSpawnTreePort>,
+    agent_turn_runtime: Arc<dyn ironclaw_turns::AgentTurnSpawnTreeRuntimePort>,
+    await_edge_writer: Arc<dyn crate::AwaitEdgeWriter>,
+    spawn_input_codec: Arc<dyn crate::subagent_spawn_port::SpawnSubagentInputCodec>,
+) -> SubagentSpawnDeps {
+    SubagentSpawnDeps {
+        child_runs,
+        agent_turn_runtime,
+        await_edge_writer,
+        spawn_input_codec,
+        coordinator: Arc::new(StaticCoordinator),
+        thread_service: Arc::new(InMemorySessionThreadService::default()),
+        definition_resolver: Arc::new(static_definition_resolver(None)),
+        result_writer: Arc::new(NoopResultWriter),
+    }
+}
+
+fn loop_request(
+    activity_id: CapabilityActivityId,
+    input_ref: ironclaw_loop_contracts::CapabilityInputRef,
+) -> LoopRequest {
+    LoopRequest {
+        activity_id,
+        input_ref,
+        surface_version: CapabilitySurfaceVersion::new("surface:test").unwrap(),
+        capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
+        approval_resume: None,
+        auth_resume: None,
+    }
 }
 
 #[tokio::test]
@@ -1800,21 +1585,12 @@ async fn spawn_provider_tool_call_invoke_rejects_changed_activity_id_before_chil
         context.clone(),
         CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
         SubagentSpawnLimits::default(),
-        Arc::new(SubagentSpawnDeps {
-            coordinator: Arc::new(StaticCoordinator),
-            child_runs: child_runs.clone(),
-            agent_turn_runtime: Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(
-                &context, 0,
-            )))),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            await_edge_writer: Arc::new(InMemoryAwaitEdgeWriter),
-            definition_resolver: Arc::new(StaticDefinitionResolver {
-                resolved: Some(subagent_definition(false)),
-                parent: None,
-            }),
-            spawn_input_codec: Arc::new(RegisteringSpawnInputCodec),
-            result_writer: Arc::new(NoopResultWriter),
-        }),
+        Arc::new(subagent_spawn_deps(
+            child_runs.clone(),
+            Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0)))),
+            Arc::new(InMemoryAwaitEdgeWriter),
+            Arc::new(RegisteringSpawnInputCodec),
+        )),
         Vec::new(),
     );
 
@@ -1885,21 +1661,12 @@ async fn spawn_provider_tool_call_registration_does_not_require_inner_spawn_name
         context.clone(),
         CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
         SubagentSpawnLimits::default(),
-        Arc::new(SubagentSpawnDeps {
-            coordinator: Arc::new(StaticCoordinator),
-            child_runs: child_runs.clone(),
-            agent_turn_runtime: Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(
-                &context, 0,
-            )))),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            await_edge_writer: Arc::new(InMemoryAwaitEdgeWriter),
-            definition_resolver: Arc::new(StaticDefinitionResolver {
-                resolved: Some(subagent_definition(false)),
-                parent: None,
-            }),
-            spawn_input_codec: Arc::new(RegisteringSpawnInputCodec),
-            result_writer: Arc::new(NoopResultWriter),
-        }),
+        Arc::new(subagent_spawn_deps(
+            child_runs.clone(),
+            Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0)))),
+            Arc::new(InMemoryAwaitEdgeWriter),
+            Arc::new(RegisteringSpawnInputCodec),
+        )),
         Vec::new(),
     );
 
@@ -1957,10 +1724,7 @@ async fn invoke_spawn_rejects_when_fanout_cap_is_exceeded() {
             ..SubagentSpawnLimits::default()
         },
         Some(0),
-        StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        },
+        static_definition_resolver(None),
     )
     .await;
 
@@ -1978,10 +1742,7 @@ async fn invoke_spawn_rejects_missing_agent_scope() {
         context,
         SubagentSpawnLimits::default(),
         None,
-        StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        },
+        static_definition_resolver(None),
     )
     .await;
 
@@ -1999,10 +1760,7 @@ async fn invoke_spawn_rejects_missing_actor() {
         context,
         SubagentSpawnLimits::default(),
         None,
-        StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        },
+        static_definition_resolver(None),
     )
     .await;
 
@@ -2019,10 +1777,7 @@ async fn invoke_spawn_fails_when_parent_record_is_missing() {
         context,
         SubagentSpawnLimits::default(),
         None,
-        StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        },
+        static_definition_resolver(None),
     )
     .await;
 
@@ -2030,14 +1785,7 @@ async fn invoke_spawn_fails_when_parent_record_is_missing() {
         .test_spawn_authorization(&input_ref())
         .expect("spawn authorization");
     let error = port
-        .invoke_capability(LoopRequest {
-            activity_id,
-            surface_version: CapabilitySurfaceVersion::new("surface:test").unwrap(),
-            capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
-            input_ref: input_ref(),
-            approval_resume: None,
-            auth_resume: None,
-        })
+        .invoke_capability(loop_request(activity_id, input_ref()))
         .await
         .unwrap_err();
 
@@ -2053,23 +1801,14 @@ async fn invoke_spawn_rejects_when_authorization_input_ref_is_missing() {
         context.clone(),
         CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
         SubagentSpawnLimits::default(),
-        Arc::new(SubagentSpawnDeps {
-            coordinator: Arc::new(StaticCoordinator),
-            child_runs: Arc::new(StaticCoordinator),
-            agent_turn_runtime: Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(
-                &context, 0,
-            )))),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            await_edge_writer: Arc::new(InMemoryAwaitEdgeWriter),
-            definition_resolver: Arc::new(StaticDefinitionResolver {
-                resolved: Some(subagent_definition(false)),
-                parent: None,
-            }),
-            spawn_input_codec: Arc::new(StaticSpawnInputCodec {
+        Arc::new(subagent_spawn_deps(
+            Arc::new(StaticCoordinator),
+            Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0)))),
+            Arc::new(InMemoryAwaitEdgeWriter),
+            Arc::new(StaticSpawnInputCodec {
                 args: default_spawn_args(),
             }),
-            result_writer: Arc::new(NoopResultWriter),
-        }),
+        )),
         Vec::new(),
     );
 
@@ -2085,17 +1824,11 @@ async fn invoke_spawn_submits_child_run_through_spawn_tree_port() {
     let turn_store = Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0))));
     let child_runs = Arc::new(RecordingChildRuns::default());
     let gate_store = Arc::new(InMemoryAwaitEdgeWriter);
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: child_runs.clone(),
-        agent_turn_runtime: turn_store,
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: Arc::new(StaticSpawnInputCodec {
+    let deps = Arc::new(subagent_spawn_deps(
+        child_runs.clone(),
+        turn_store,
+        gate_store.clone(),
+        Arc::new(StaticSpawnInputCodec {
             args: SpawnSubagentArgs {
                 subagent_kind: SubagentKindId::new("general").unwrap(),
                 task: "inspect the logs".to_string(),
@@ -2103,8 +1836,7 @@ async fn invoke_spawn_submits_child_run_through_spawn_tree_port() {
                 mode: SpawnSubagentMode::Blocking,
             },
         }),
-        result_writer: Arc::new(NoopResultWriter),
-    });
+    ));
     let port = SubagentSpawnCapabilityPort::new(
         Arc::new(AuthPassPort),
         context.clone(),
@@ -2196,10 +1928,7 @@ async fn invoke_spawn_background_returns_immediate_receipt_without_gate() {
         agent_turn_runtime: turn_store,
         thread_service: Arc::new(InMemorySessionThreadService::default()),
         await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
+        definition_resolver: Arc::new(static_definition_resolver(None)),
         spawn_input_codec: Arc::new(StaticSpawnInputCodec {
             args: SpawnSubagentArgs {
                 subagent_kind: SubagentKindId::new("general").unwrap(),
@@ -2276,21 +2005,14 @@ async fn invoke_spawn_preserves_parents_explicit_owner_on_child_await_edge_scope
     let turn_store = Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0))));
     let child_runs = Arc::new(RecordingChildRuns::default());
     let gate_store = Arc::new(InMemoryAwaitEdgeWriter);
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: child_runs.clone(),
-        agent_turn_runtime: turn_store,
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: Arc::new(StaticSpawnInputCodec {
+    let deps = Arc::new(subagent_spawn_deps(
+        child_runs.clone(),
+        turn_store,
+        gate_store.clone(),
+        Arc::new(StaticSpawnInputCodec {
             args: default_spawn_args(),
         }),
-        result_writer: Arc::new(NoopResultWriter),
-    });
+    ));
     let port = SubagentSpawnCapabilityPort::new(
         Arc::new(AuthPassPort),
         context.clone(),
@@ -2338,21 +2060,14 @@ async fn invoke_spawn_preserves_parents_explicit_owner_on_child_await_edge_scope
 async fn invoke_spawn_surfaces_scope_recovery_in_progress_as_retryable_capability_failure() {
     let context = test_run_context_with_agent_actor("spawn-recovery-in-progress").await;
     let turn_store = Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0))));
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: Arc::new(RecordingChildRuns::default()),
-        agent_turn_runtime: turn_store,
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: Arc::new(AlwaysRecoveringAwaitEdgeWriter::default()),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: Arc::new(StaticSpawnInputCodec {
+    let deps = Arc::new(subagent_spawn_deps(
+        Arc::new(RecordingChildRuns::default()),
+        turn_store,
+        Arc::new(AlwaysRecoveringAwaitEdgeWriter::default()),
+        Arc::new(StaticSpawnInputCodec {
             args: default_spawn_args(),
         }),
-        result_writer: Arc::new(NoopResultWriter),
-    });
+    ));
     let port = SubagentSpawnCapabilityPort::new(
         Arc::new(AuthPassPort),
         context,
@@ -2414,21 +2129,14 @@ async fn invoke_capability_batch_handles_mixed_spawn_and_non_spawn_invocations()
     let context = test_run_context_with_agent_actor("spawn-batch-mixed").await;
     let turn_store = Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0))));
     let inner = Arc::new(RecordingBatchPort::default());
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: Arc::new(RecordingChildRuns::default()),
-        agent_turn_runtime: turn_store,
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: Arc::new(InMemoryAwaitEdgeWriter),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: Arc::new(StaticSpawnInputCodec {
+    let deps = Arc::new(subagent_spawn_deps(
+        Arc::new(RecordingChildRuns::default()),
+        turn_store,
+        Arc::new(InMemoryAwaitEdgeWriter),
+        Arc::new(StaticSpawnInputCodec {
             args: default_spawn_args(),
         }),
-        result_writer: Arc::new(NoopResultWriter),
-    });
+    ));
     let port = SubagentSpawnCapabilityPort::new(
         inner.clone(),
         context,
@@ -2484,10 +2192,7 @@ async fn invoke_capability_batch_rolls_back_preceding_spawn_on_inner_batch_failu
         agent_turn_runtime: turn_store.clone(),
         thread_service: thread_service.clone(),
         await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
+        definition_resolver: Arc::new(static_definition_resolver(None)),
         spawn_input_codec: Arc::new(StaticSpawnInputCodec {
             args: default_spawn_args(),
         }),
@@ -2577,10 +2282,7 @@ async fn invoke_capability_batch_stops_on_first_spawn_suspension_when_requested(
         agent_turn_runtime: turn_store.clone(),
         thread_service: thread_service.clone(),
         await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
+        definition_resolver: Arc::new(static_definition_resolver(None)),
         spawn_input_codec: Arc::new(StaticSpawnInputCodec {
             args: default_spawn_args(),
         }),
@@ -2651,10 +2353,7 @@ async fn invoke_capability_batch_preserves_spawns_on_inner_batch_suspension() {
         agent_turn_runtime: turn_store.clone(),
         thread_service,
         await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
+        definition_resolver: Arc::new(static_definition_resolver(None)),
         spawn_input_codec: Arc::new(StaticSpawnInputCodec {
             args: default_spawn_args(),
         }),
@@ -2732,10 +2431,7 @@ async fn invoke_spawn_fails_closed_when_prepared_context_accept_fails() {
         agent_turn_runtime: turn_store.clone(),
         thread_service: thread_service.clone(),
         await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
+        definition_resolver: Arc::new(static_definition_resolver(None)),
         spawn_input_codec: Arc::new(StaticSpawnInputCodec {
             args: default_spawn_args(),
         }),
@@ -2752,14 +2448,7 @@ async fn invoke_spawn_fails_closed_when_prepared_context_accept_fails() {
     let activity_id = authorize_spawn_input(&port);
 
     let error = port
-        .invoke_capability(LoopRequest {
-            activity_id,
-            surface_version: CapabilitySurfaceVersion::new("surface:test").unwrap(),
-            capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
-            input_ref: input_ref(),
-            approval_resume: None,
-            auth_resume: None,
-        })
+        .invoke_capability(loop_request(activity_id, input_ref()))
         .await
         .unwrap_err();
 
@@ -2786,10 +2475,7 @@ async fn invoke_spawn_rejects_depth_cap() {
             ..SubagentSpawnLimits::default()
         },
         Some(1),
-        StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: Some(subagent_definition(true)),
-        },
+        static_definition_resolver(Some(subagent_definition(true))),
     )
     .await;
 
@@ -2809,10 +2495,7 @@ async fn invoke_spawn_rejects_subagent_parent_without_resolved_parent_flavor() {
             ..SubagentSpawnLimits::default()
         },
         Some(1),
-        StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        },
+        static_definition_resolver(None),
     )
     .await;
 
@@ -2983,14 +2666,7 @@ async fn invoke_spawn_denies_malformed_model_input_without_side_effects() {
             .expect("spawn authorization");
         let resolution = harness
             .port
-            .invoke_capability(LoopRequest {
-                activity_id,
-                surface_version: CapabilitySurfaceVersion::new("surface:test").unwrap(),
-                capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
-                input_ref: input_ref(),
-                approval_resume: None,
-                auth_resume: None,
-            })
+            .invoke_capability(loop_request(activity_id, input_ref()))
             .await
             .expect("malformed model-supplied spawn input must not end the run");
 
@@ -3034,14 +2710,7 @@ async fn invoke_spawn_batch_denies_malformed_model_input_without_side_effects() 
     let batch = harness
         .port
         .invoke_capability_batch(LoopRequestBatch {
-            invocations: vec![LoopRequest {
-                activity_id,
-                surface_version: CapabilitySurfaceVersion::new("surface:test").unwrap(),
-                capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
-                input_ref: input_ref(),
-                approval_resume: None,
-                auth_resume: None,
-            }],
+            invocations: vec![loop_request(activity_id, input_ref())],
             stop_on_first_suspension: true,
         })
         .await
@@ -3215,17 +2884,11 @@ async fn invoke_batch_coalesces_blocking_spawns_under_single_gate() {
     let turn_store = Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0))));
     let child_runs = Arc::new(RecordingChildRuns::default());
     let gate_store = Arc::new(InMemoryAwaitEdgeWriter);
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: child_runs.clone(),
-        agent_turn_runtime: turn_store,
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: Arc::new(StaticSpawnInputCodec {
+    let deps = Arc::new(subagent_spawn_deps(
+        child_runs.clone(),
+        turn_store,
+        gate_store.clone(),
+        Arc::new(StaticSpawnInputCodec {
             args: SpawnSubagentArgs {
                 subagent_kind: SubagentKindId::new("general").unwrap(),
                 task: "shared task".to_string(),
@@ -3233,8 +2896,7 @@ async fn invoke_batch_coalesces_blocking_spawns_under_single_gate() {
                 mode: SpawnSubagentMode::Blocking,
             },
         }),
-        result_writer: Arc::new(NoopResultWriter),
-    });
+    ));
     let port = SubagentSpawnCapabilityPort::new(
         Arc::new(AuthPassPort),
         context.clone(),
@@ -3248,14 +2910,8 @@ async fn invoke_batch_coalesces_blocking_spawns_under_single_gate() {
     let activity_id_a = authorize_spawn_input_ref(&port, input_ref_a.clone());
     let activity_id_b = authorize_spawn_input_ref(&port, input_ref_b.clone());
 
-    let make_invocation = |input_ref: CapabilityInputRef, activity_id| LoopRequest {
-        activity_id,
-        surface_version: CapabilitySurfaceVersion::new("surface:test").unwrap(),
-        capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
-        input_ref,
-        approval_resume: None,
-        auth_resume: None,
-    };
+    let make_invocation =
+        |input_ref: CapabilityInputRef, activity_id| loop_request(activity_id, input_ref);
     let batch_outcome = port
         .invoke_capability_batch(LoopRequestBatch {
             invocations: vec![
@@ -3307,17 +2963,11 @@ async fn invoke_batch_mixed_spawn_and_non_spawn_capabilities() {
     let turn_store = Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0))));
     let child_runs = Arc::new(RecordingChildRuns::default());
     let gate_store = Arc::new(InMemoryAwaitEdgeWriter);
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: child_runs.clone(),
-        agent_turn_runtime: turn_store,
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: Arc::new(StaticSpawnInputCodec {
+    let deps = Arc::new(subagent_spawn_deps(
+        child_runs.clone(),
+        turn_store,
+        gate_store.clone(),
+        Arc::new(StaticSpawnInputCodec {
             args: SpawnSubagentArgs {
                 subagent_kind: SubagentKindId::new("general").unwrap(),
                 task: "shared task".to_string(),
@@ -3325,8 +2975,7 @@ async fn invoke_batch_mixed_spawn_and_non_spawn_capabilities() {
                 mode: SpawnSubagentMode::Blocking,
             },
         }),
-        result_writer: Arc::new(NoopResultWriter),
-    });
+    ));
     let port = SubagentSpawnCapabilityPort::new(
         Arc::new(AuthPassPort),
         context,
@@ -3432,17 +3081,11 @@ async fn invoke_batch_skips_shared_gate_for_single_blocking_spawn() {
     let turn_store = Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0))));
     let child_runs = Arc::new(RecordingChildRuns::default());
     let gate_store = Arc::new(InMemoryAwaitEdgeWriter);
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: child_runs.clone(),
-        agent_turn_runtime: turn_store,
-        thread_service: Arc::new(InMemorySessionThreadService::default()),
-        await_edge_writer: gate_store.clone(),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: Arc::new(StaticSpawnInputCodec {
+    let deps = Arc::new(subagent_spawn_deps(
+        child_runs.clone(),
+        turn_store,
+        gate_store.clone(),
+        Arc::new(StaticSpawnInputCodec {
             args: SpawnSubagentArgs {
                 subagent_kind: SubagentKindId::new("general").unwrap(),
                 task: "task".to_string(),
@@ -3450,8 +3093,7 @@ async fn invoke_batch_skips_shared_gate_for_single_blocking_spawn() {
                 mode: SpawnSubagentMode::Blocking,
             },
         }),
-        result_writer: Arc::new(NoopResultWriter),
-    });
+    ));
     let port = SubagentSpawnCapabilityPort::new(
         Arc::new(AuthPassPort),
         context.clone(),
@@ -3464,14 +3106,7 @@ async fn invoke_batch_skips_shared_gate_for_single_blocking_spawn() {
 
     let batch_outcome = port
         .invoke_capability_batch(LoopRequestBatch {
-            invocations: vec![LoopRequest {
-                activity_id,
-                surface_version: CapabilitySurfaceVersion::new("surface:test").unwrap(),
-                capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
-                input_ref: input_ref(),
-                approval_resume: None,
-                auth_resume: None,
-            }],
+            invocations: vec![loop_request(activity_id, input_ref())],
             stop_on_first_suspension: true,
         })
         .await
@@ -3557,10 +3192,7 @@ async fn spawn_subagent_propagates_result_metadata_from_result_writer() {
         agent_turn_runtime: Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0)))),
         thread_service: Arc::new(InMemorySessionThreadService::default()),
         await_edge_writer: Arc::new(InMemoryAwaitEdgeWriter),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
+        definition_resolver: Arc::new(static_definition_resolver(None)),
         spawn_input_codec: Arc::new(StaticSpawnInputCodec {
             args: default_spawn_args(),
         }),
@@ -3745,21 +3377,12 @@ async fn spawn_provider_tool_call_registration_accepts_subagent_type_wire_key() 
         context.clone(),
         CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).unwrap(),
         SubagentSpawnLimits::default(),
-        Arc::new(SubagentSpawnDeps {
-            coordinator: Arc::new(StaticCoordinator),
-            child_runs: child_runs.clone(),
-            agent_turn_runtime: Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(
-                &context, 0,
-            )))),
-            thread_service: Arc::new(InMemorySessionThreadService::default()),
-            await_edge_writer: Arc::new(InMemoryAwaitEdgeWriter),
-            definition_resolver: Arc::new(StaticDefinitionResolver {
-                resolved: Some(subagent_definition(false)),
-                parent: None,
-            }),
-            spawn_input_codec: Arc::new(RegisteringSpawnInputCodec),
-            result_writer: Arc::new(NoopResultWriter),
-        }),
+        Arc::new(subagent_spawn_deps(
+            child_runs.clone(),
+            Arc::new(StaticAgentTurnRuntime::new(Some(turn_record(&context, 0)))),
+            Arc::new(InMemoryAwaitEdgeWriter),
+            Arc::new(RegisteringSpawnInputCodec),
+        )),
         Vec::new(),
     );
 
@@ -3853,19 +3476,12 @@ async fn new_with_schema_propagates_schema_to_spawn_tool_definition() {
         "description": "MARKER_SCHEMA_FOR_TEST",
         "properties": {}
     }));
-    let deps = Arc::new(SubagentSpawnDeps {
-        coordinator: Arc::new(StaticCoordinator),
-        child_runs: Arc::new(StaticCoordinator),
-        agent_turn_runtime: Arc::new(StaticAgentTurnRuntime::new(None)),
-        thread_service: Arc::new(ironclaw_threads::InMemorySessionThreadService::default()),
-        await_edge_writer: Arc::new(InMemoryAwaitEdgeWriter),
-        definition_resolver: Arc::new(StaticDefinitionResolver {
-            resolved: Some(subagent_definition(false)),
-            parent: None,
-        }),
-        spawn_input_codec: Arc::new(RegisteringSpawnInputCodec),
-        result_writer: Arc::new(NoopResultWriter),
-    });
+    let deps = Arc::new(subagent_spawn_deps(
+        Arc::new(StaticCoordinator),
+        Arc::new(StaticAgentTurnRuntime::new(None)),
+        Arc::new(InMemoryAwaitEdgeWriter),
+        Arc::new(RegisteringSpawnInputCodec),
+    ));
     let port = SubagentSpawnCapabilityPort::new_with_schema(
         Arc::new(AuthPassPort),
         context,

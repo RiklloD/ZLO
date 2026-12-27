@@ -10,17 +10,15 @@
 //! port (it takes none, and a body is refused before the handler).
 
 #![deny(clippy::let_underscore_must_use)]
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::ConnectInfo;
-use axum::http::{HeaderValue, Method, Request, StatusCode, header};
+use axum::http::{HeaderValue, Method, Request, StatusCode};
 use chrono::{TimeZone, Utc};
-use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
+use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId};
 use ironclaw_product_contracts::self_update::{
     BuildInfo, INSTALL_EXPECT_PARAM, OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH,
     OPERATOR_UPDATE_DOWNLOAD_PATH, OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH,
@@ -28,42 +26,17 @@ use ironclaw_product_contracts::self_update::{
     UpdateRunState, UpdateStatus,
 };
 use ironclaw_webui::{
-    SelfUpdateError, SelfUpdateService, WebuiAuthentication, WebuiAuthenticator, WebuiServeConfig,
-    self_update_route_mount, webui_v2_app,
+    SelfUpdateError, SelfUpdateService, WebuiServeConfig, self_update_route_mount, webui_v2_app,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::harness;
+use crate::support::shared::{MEMBER, OPERATOR, TwoBearers, request};
 use harness::{AGENT, PROJECT, StubServices, TENANT};
 
 /// The fake's staged commit.
 const STAGED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const OPERATOR: &str = "operator-token-0123456789";
-const MEMBER: &str = "member-token-0123456789";
-
-/// `OPERATOR` is the operator, `MEMBER` an ordinary user.
-struct TwoBearers;
-
-#[async_trait]
-impl WebuiAuthenticator for TwoBearers {
-    async fn authenticate(&self, token: &str) -> Option<WebuiAuthentication> {
-        match token {
-            OPERATOR => Some(WebuiAuthentication::operator(
-                UserId::new("operator").expect("user"),
-            )),
-            MEMBER => Some(WebuiAuthentication::user(
-                UserId::new("member").expect("user"),
-            )),
-            _ => None,
-        }
-    }
-
-    fn mounts_operator_webui_config_routes(&self) -> bool {
-        true
-    }
-}
-
 /// Records every call; behaves like the real lock (one job at a time) and
 /// like a job that finished while the backend restarted.
 #[derive(Default)]
@@ -224,25 +197,6 @@ fn app(service: Arc<FakeUpdates>) -> Router {
     .with_default_project_id(ProjectId::new(PROJECT).expect("project"))
     .with_protected_route_mount(self_update_route_mount(service));
     webui_v2_app(Arc::new(StubServices::default()), config).expect("app composes")
-}
-
-fn request(method: Method, uri: &str, bearer: Option<&str>, body: Option<Value>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(token) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    let body = match body {
-        Some(value) => {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
-            Body::from(value.to_string())
-        }
-        None => Body::empty(),
-    };
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
-    request
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {

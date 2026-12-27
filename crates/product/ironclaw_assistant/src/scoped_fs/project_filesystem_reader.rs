@@ -371,25 +371,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_path_outside_workspace() {
-        let reader =
-            ProjectScopedFilesystemReader::new(workspace_fs(MountPermissions::read_only()));
-        let err = reader
-            .read_file(&thread_scope(), "/secrets/master.key")
-            .await
-            .expect_err("a path outside /workspace must be denied");
-        assert_eq!(err, ProjectFsError::Denied);
-    }
-
-    #[tokio::test]
-    async fn missing_file_is_not_found() {
-        let reader =
-            ProjectScopedFilesystemReader::new(workspace_fs(MountPermissions::read_only()));
-        let err = reader
-            .read_file(&thread_scope(), "/workspace/nope.txt")
-            .await
-            .expect_err("a missing file surfaces NotFound");
-        assert_eq!(err, ProjectFsError::NotFound);
+    async fn rejects_path_outside_workspace_cases() {
+        for (case, input, expected) in [
+            (
+                "rejects path outside workspace",
+                "/secrets/master.key",
+                ProjectFsError::Denied,
+            ),
+            (
+                "missing file is not found",
+                "/workspace/nope.txt",
+                ProjectFsError::NotFound,
+            ),
+            // `/workspace-other/...` shares the textual prefix `/workspace` but is a
+            // different directory; component-wise confinement must deny it.
+            (
+                "confine denies workspace prefix sibling",
+                "/workspace-other/x.txt",
+                ProjectFsError::Denied,
+            ),
+        ] {
+            let reader =
+                ProjectScopedFilesystemReader::new(workspace_fs(MountPermissions::read_only()));
+            let err = reader
+                .read_file(&thread_scope(), input)
+                .await
+                .expect_err(case);
+            assert_eq!(err, expected, "{case}");
+        }
     }
 
     fn stat_with(file_type: FileType, len: u64, sensitive: bool) -> FileStat {
@@ -447,19 +456,6 @@ mod tests {
         assert!(names.contains(&"report.csv".to_string()));
         assert!(!names.contains(&".env".to_string()), "{names:?}");
         assert!(!names.contains(&"id_rsa".to_string()), "{names:?}");
-    }
-
-    #[tokio::test]
-    async fn confine_denies_workspace_prefix_sibling() {
-        // `/workspace-other/...` shares the textual prefix `/workspace` but is a
-        // different directory; component-wise confinement must deny it.
-        let reader =
-            ProjectScopedFilesystemReader::new(workspace_fs(MountPermissions::read_only()));
-        let err = reader
-            .read_file(&thread_scope(), "/workspace-other/x.txt")
-            .await
-            .expect_err("a sibling of the workspace alias must be denied");
-        assert_eq!(err, ProjectFsError::Denied);
     }
 
     #[tokio::test]

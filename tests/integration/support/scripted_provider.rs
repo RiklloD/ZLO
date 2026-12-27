@@ -348,17 +348,13 @@ impl LlmProvider for UnavailablePrimaryLlm {
 }
 
 #[async_trait]
-impl LlmProvider for SuccessfulFallbackLlm {
-    fn provider_id(&self) -> String {
-        self.inner.provider_id()
+impl ironclaw_llm::LlmProviderDouble for SuccessfulFallbackLlm {
+    fn inner(&self) -> Option<&dyn LlmProvider> {
+        Some(self.inner.as_ref())
     }
 
     fn model_name(&self) -> &str {
         SCRIPTED_FALLBACK_MODEL_NAME
-    }
-
-    fn cost_per_token(&self) -> (Decimal, Decimal) {
-        self.inner.cost_per_token()
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
@@ -394,10 +390,6 @@ impl LlmProvider for SuccessfulFallbackLlm {
             .await
     }
 
-    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        self.inner.list_models().await
-    }
-
     async fn model_metadata(&self) -> Result<ModelMetadata, LlmError> {
         self.calls.record_fallback_metadata();
         Ok(ModelMetadata {
@@ -409,7 +401,7 @@ impl LlmProvider for SuccessfulFallbackLlm {
     fn effective_model_name(&self, requested_model: Option<&str>) -> String {
         match requested_model.filter(|model| !model.trim().is_empty()) {
             Some(model) => self.inner.effective_model_name(Some(model)),
-            None => self.active_model_name(),
+            None => LlmProvider::active_model_name(self),
         }
     }
 
@@ -421,26 +413,14 @@ impl LlmProvider for SuccessfulFallbackLlm {
         if fallback_index == 0 {
             return Ok(ModelFallbackRoute {
                 fallback_index,
-                model: self.effective_model_name(requested_model),
+                model: LlmProvider::effective_model_name(self, requested_model),
             });
         }
         self.inner.fallback_route(fallback_index, requested_model)
     }
 
     fn active_model_name(&self) -> String {
-        self.model_name().to_string()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
-
-    fn cache_write_multiplier(&self) -> Decimal {
-        self.inner.cache_write_multiplier()
-    }
-
-    fn cache_read_discount(&self) -> Decimal {
-        self.inner.cache_read_discount()
+        LlmProvider::model_name(self).to_string()
     }
 }
 
@@ -459,17 +439,9 @@ pub fn parking_trace_llm(gate: ParkingModelGate, inner: Arc<TraceLlm>) -> Parkin
 }
 
 #[async_trait]
-impl LlmProvider for ParkingLlm {
-    fn provider_id(&self) -> String {
-        self.inner.provider_id()
-    }
-
-    fn model_name(&self) -> &str {
-        self.inner.model_name()
-    }
-
-    fn cost_per_token(&self) -> (Decimal, Decimal) {
-        self.inner.cost_per_token()
+impl ironclaw_llm::LlmProviderDouble for ParkingLlm {
+    fn inner(&self) -> Option<&dyn LlmProvider> {
+        Some(self.inner.as_ref())
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
@@ -503,42 +475,6 @@ impl LlmProvider for ParkingLlm {
         self.inner
             .complete_with_tools_streaming(request, sink)
             .await
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        self.inner.list_models().await
-    }
-
-    async fn model_metadata(&self) -> Result<ModelMetadata, LlmError> {
-        self.inner.model_metadata().await
-    }
-
-    fn effective_model_name(&self, requested_model: Option<&str>) -> String {
-        self.inner.effective_model_name(requested_model)
-    }
-
-    fn fallback_route(
-        &self,
-        fallback_index: u32,
-        requested_model: Option<&str>,
-    ) -> Result<ModelFallbackRoute, LlmError> {
-        self.inner.fallback_route(fallback_index, requested_model)
-    }
-
-    fn active_model_name(&self) -> String {
-        self.inner.active_model_name()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
-
-    fn cache_write_multiplier(&self) -> Decimal {
-        self.inner.cache_write_multiplier()
-    }
-
-    fn cache_read_discount(&self) -> Decimal {
-        self.inner.cache_read_discount()
     }
 }
 
@@ -568,28 +504,9 @@ pub fn streaming_tool_calls_trace_llm(
 }
 
 #[async_trait]
-impl LlmProvider for StreamingToolCallsLlm {
-    fn provider_id(&self) -> String {
-        self.inner.provider_id()
-    }
-
-    fn model_name(&self) -> &str {
-        self.inner.model_name()
-    }
-
-    fn cost_per_token(&self) -> (Decimal, Decimal) {
-        self.inner.cost_per_token()
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
-        self.inner.complete(request).await
-    }
-
-    async fn complete_with_tools(
-        &self,
-        request: ToolCompletionRequest,
-    ) -> Result<ToolCompletionResponse, LlmError> {
-        self.inner.complete_with_tools(request).await
+impl ironclaw_llm::LlmProviderDouble for StreamingToolCallsLlm {
+    fn inner(&self) -> Option<&dyn LlmProvider> {
+        Some(self.inner.as_ref())
     }
 
     async fn complete_with_tools_streaming(
@@ -611,42 +528,6 @@ impl LlmProvider for StreamingToolCallsLlm {
         }
         Ok(response)
     }
-
-    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        self.inner.list_models().await
-    }
-
-    async fn model_metadata(&self) -> Result<ModelMetadata, LlmError> {
-        self.inner.model_metadata().await
-    }
-
-    fn effective_model_name(&self, requested_model: Option<&str>) -> String {
-        self.inner.effective_model_name(requested_model)
-    }
-
-    fn fallback_route(
-        &self,
-        fallback_index: u32,
-        requested_model: Option<&str>,
-    ) -> Result<ModelFallbackRoute, LlmError> {
-        self.inner.fallback_route(fallback_index, requested_model)
-    }
-
-    fn active_model_name(&self) -> String {
-        self.inner.active_model_name()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
-
-    fn cache_write_multiplier(&self) -> Decimal {
-        self.inner.cache_write_multiplier()
-    }
-
-    fn cache_read_discount(&self) -> Decimal {
-        self.inner.cache_read_discount()
-    }
 }
 
 /// Deterministic raw-provider latency used by heartbeat-sensitive integration
@@ -661,17 +542,9 @@ pub fn delayed_trace_llm(delay: Duration, inner: Arc<TraceLlm>) -> DelayedLlm {
 }
 
 #[async_trait]
-impl LlmProvider for DelayedLlm {
-    fn provider_id(&self) -> String {
-        self.inner.provider_id()
-    }
-
-    fn model_name(&self) -> &str {
-        self.inner.model_name()
-    }
-
-    fn cost_per_token(&self) -> (Decimal, Decimal) {
-        self.inner.cost_per_token()
+impl ironclaw_llm::LlmProviderDouble for DelayedLlm {
+    fn inner(&self) -> Option<&dyn LlmProvider> {
+        Some(self.inner.as_ref())
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
@@ -705,42 +578,6 @@ impl LlmProvider for DelayedLlm {
         self.inner
             .complete_with_tools_streaming(request, sink)
             .await
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        self.inner.list_models().await
-    }
-
-    async fn model_metadata(&self) -> Result<ModelMetadata, LlmError> {
-        self.inner.model_metadata().await
-    }
-
-    fn effective_model_name(&self, requested_model: Option<&str>) -> String {
-        self.inner.effective_model_name(requested_model)
-    }
-
-    fn fallback_route(
-        &self,
-        fallback_index: u32,
-        requested_model: Option<&str>,
-    ) -> Result<ModelFallbackRoute, LlmError> {
-        self.inner.fallback_route(fallback_index, requested_model)
-    }
-
-    fn active_model_name(&self) -> String {
-        self.inner.active_model_name()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
-
-    fn cache_write_multiplier(&self) -> Decimal {
-        self.inner.cache_write_multiplier()
-    }
-
-    fn cache_read_discount(&self) -> Decimal {
-        self.inner.cache_read_discount()
     }
 }
 
@@ -945,17 +782,9 @@ pub fn recording_llm(inner: Arc<dyn LlmProvider>) -> (RecordingLlm, ModelProvide
 }
 
 #[async_trait]
-impl LlmProvider for RecordingLlm {
-    fn provider_id(&self) -> String {
-        self.inner.provider_id()
-    }
-
-    fn model_name(&self) -> &str {
-        self.inner.model_name()
-    }
-
-    fn cost_per_token(&self) -> (Decimal, Decimal) {
-        self.inner.cost_per_token()
+impl ironclaw_llm::LlmProviderDouble for RecordingLlm {
+    fn inner(&self) -> Option<&dyn LlmProvider> {
+        Some(self.inner.as_ref())
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
@@ -989,42 +818,6 @@ impl LlmProvider for RecordingLlm {
         self.inner
             .complete_with_tools_streaming(request, sink)
             .await
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        self.inner.list_models().await
-    }
-
-    async fn model_metadata(&self) -> Result<ModelMetadata, LlmError> {
-        self.inner.model_metadata().await
-    }
-
-    fn effective_model_name(&self, requested_model: Option<&str>) -> String {
-        self.inner.effective_model_name(requested_model)
-    }
-
-    fn fallback_route(
-        &self,
-        fallback_index: u32,
-        requested_model: Option<&str>,
-    ) -> Result<ModelFallbackRoute, LlmError> {
-        self.inner.fallback_route(fallback_index, requested_model)
-    }
-
-    fn active_model_name(&self) -> String {
-        self.inner.active_model_name()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
-
-    fn cache_write_multiplier(&self) -> Decimal {
-        self.inner.cache_write_multiplier()
-    }
-
-    fn cache_read_discount(&self) -> Decimal {
-        self.inner.cache_read_discount()
     }
 }
 
@@ -1153,17 +946,9 @@ impl RecoverableFailureLlm {
 }
 
 #[async_trait]
-impl LlmProvider for RecoverableFailureLlm {
-    fn provider_id(&self) -> String {
-        self.inner.provider_id()
-    }
-
-    fn model_name(&self) -> &str {
-        self.inner.model_name()
-    }
-
-    fn cost_per_token(&self) -> (Decimal, Decimal) {
-        self.inner.cost_per_token()
+impl ironclaw_llm::LlmProviderDouble for RecoverableFailureLlm {
+    fn inner(&self) -> Option<&dyn LlmProvider> {
+        Some(self.inner.as_ref())
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
@@ -1203,42 +988,6 @@ impl LlmProvider for RecoverableFailureLlm {
         self.inner
             .complete_with_tools_streaming(request, sink)
             .await
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        self.inner.list_models().await
-    }
-
-    async fn model_metadata(&self) -> Result<ModelMetadata, LlmError> {
-        self.inner.model_metadata().await
-    }
-
-    fn effective_model_name(&self, requested_model: Option<&str>) -> String {
-        self.inner.effective_model_name(requested_model)
-    }
-
-    fn fallback_route(
-        &self,
-        fallback_index: u32,
-        requested_model: Option<&str>,
-    ) -> Result<ModelFallbackRoute, LlmError> {
-        self.inner.fallback_route(fallback_index, requested_model)
-    }
-
-    fn active_model_name(&self) -> String {
-        self.inner.active_model_name()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
-
-    fn cache_write_multiplier(&self) -> Decimal {
-        self.inner.cache_write_multiplier()
-    }
-
-    fn cache_read_discount(&self) -> Decimal {
-        self.inner.cache_read_discount()
     }
 }
 

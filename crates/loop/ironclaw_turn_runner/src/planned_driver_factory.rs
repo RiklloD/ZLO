@@ -742,54 +742,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_authority_downgrades_allowed_to_excluded() {
-        let mut registry = InMemoryRunProfileRegistry::with_builtin_profiles();
-        let allowed_profile = planned_default_profile_definition()
-            .expect("profile should build")
-            .with_personal_context_policy(PersonalContextPolicy::Allowed);
-        registry
-            .register(allowed_profile)
-            .expect("profile should register");
-        let resolver = InMemoryRunProfileResolver::new(registry);
-        let snapshot = resolver
-            .resolve_run_profile(
-                RunProfileResolutionRequest::interactive_default()
-                    .with_requested_run_profile(
-                        RunProfileRequest::new(PLANNED_DEFAULT_PROFILE_ID).unwrap(),
-                    )
-                    .with_personal_context_authority(PersonalContextAuthority::Shared),
-            )
-            .await
-            .expect("profile should resolve");
-        assert_eq!(
-            snapshot.personal_context_policy,
-            PersonalContextPolicy::Excluded
-        );
-    }
-
-    #[tokio::test]
-    async fn direct_authority_preserves_allowed() {
-        let mut registry = InMemoryRunProfileRegistry::with_builtin_profiles();
-        let allowed_profile = planned_default_profile_definition()
-            .expect("profile should build")
-            .with_personal_context_policy(PersonalContextPolicy::Allowed);
-        registry
-            .register(allowed_profile)
-            .expect("profile should register");
-        let resolver = InMemoryRunProfileResolver::new(registry);
-        let snapshot = resolver
-            .resolve_run_profile(
-                RunProfileResolutionRequest::interactive_default()
-                    .with_requested_run_profile(
-                        RunProfileRequest::new(PLANNED_DEFAULT_PROFILE_ID).unwrap(),
-                    )
-                    .with_personal_context_authority(PersonalContextAuthority::Direct),
-            )
-            .await
-            .expect("profile should resolve");
-        assert_eq!(
-            snapshot.personal_context_policy,
-            PersonalContextPolicy::Allowed
-        );
+    async fn authority_allowed_cases() {
+        for (case, personal_context_authority, expected) in [
+            (
+                "shared authority downgrades allowed to excluded",
+                PersonalContextAuthority::Shared,
+                PersonalContextPolicy::Excluded,
+            ),
+            (
+                "direct authority preserves allowed",
+                PersonalContextAuthority::Direct,
+                PersonalContextPolicy::Allowed,
+            ),
+        ] {
+            let mut registry = InMemoryRunProfileRegistry::with_builtin_profiles();
+            let allowed_profile = planned_default_profile_definition()
+                .expect("profile should build")
+                .with_personal_context_policy(PersonalContextPolicy::Allowed);
+            registry
+                .register(allowed_profile)
+                .expect("profile should register");
+            let resolver = InMemoryRunProfileResolver::new(registry);
+            let snapshot = resolver
+                .resolve_run_profile(
+                    RunProfileResolutionRequest::interactive_default()
+                        .with_requested_run_profile(
+                            RunProfileRequest::new(PLANNED_DEFAULT_PROFILE_ID).unwrap(),
+                        )
+                        .with_personal_context_authority(personal_context_authority),
+                )
+                .await
+                .expect("profile should resolve");
+            assert_eq!(snapshot.personal_context_policy, expected, "{case}");
+        }
     }
 }

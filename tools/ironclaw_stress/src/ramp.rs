@@ -7,7 +7,7 @@ use std::{
 use serde::Serialize;
 use serde_json::json;
 
-use crate::report_text::ReportText;
+use crate::report_text::{ReportText, format_latency_us, format_optional_kb, format_optional_ms};
 use crate::{Args, CliError, compare, run_once, sweep};
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -339,42 +339,4 @@ fn failure_rate(metrics: sweep::RunMetrics) -> f64 {
     } else {
         metrics.failed as f64 / metrics.attempted as f64
     }
-}
-
-fn format_latency_us(us: u128) -> String {
-    if us >= 1_000_000 {
-        format!("{:.2}s", us as f64 / 1_000_000.0)
-    } else if us >= 1_000 {
-        format!("{:.1}ms", us as f64 / 1_000.0)
-    } else {
-        format!("{us}us")
-    }
-}
-
-fn format_duration_ms(ms: u128) -> String {
-    if ms >= 1_000 {
-        format!("{:.2}s", ms as f64 / 1_000.0)
-    } else {
-        format!("{ms}ms")
-    }
-}
-
-fn format_kb(kb: u64) -> String {
-    if kb >= 1024 * 1024 {
-        format!("{:.2}GB", kb as f64 / 1024.0 / 1024.0)
-    } else if kb >= 1024 {
-        format!("{:.1}MB", kb as f64 / 1024.0)
-    } else {
-        format!("{kb}KB")
-    }
-}
-
-fn format_optional_ms(value: Option<u128>) -> String {
-    value
-        .map(format_duration_ms)
-        .unwrap_or_else(|| "-".to_string())
-}
-
-fn format_optional_kb(value: Option<u64>) -> String {
-    value.map(format_kb).unwrap_or_else(|| "-".to_string())
 }

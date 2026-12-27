@@ -17,9 +17,8 @@ use ironclaw_orchestrator::worktree::{
 };
 use ironclaw_product_contracts::orchestration::ORCHESTRATOR_WORKTREE_COMMAND_ID;
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
-    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceInvokeResponse, ProductSurfaceQueryRequest,
 };
 use ironclaw_product_contracts::task_models::{
     BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest,
@@ -28,11 +27,12 @@ use ironclaw_product_contracts::thread_repo::*;
 use serde_json::{Value, json};
 
 use super::surface::{OrchestratedProductSurface, scope_of};
+use ironclaw_product_contracts::surface::ProductSurface;
 
 struct Inner;
 
 #[async_trait]
-impl ProductSurface for Inner {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
     async fn invoke(
         &self,
         _: ProductSurfaceCaller,
@@ -52,20 +52,6 @@ impl ProductSurface for Inner {
         Ok(ProductSurfaceInvokeResponse {
             output: json!({"text": "`fix/login-redirect-loop`"}),
         })
-    }
-    async fn query(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

@@ -13,18 +13,13 @@
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;
-use std::time::Duration;
 
-use async_trait::async_trait;
 use ironclaw_assistant::{
     PROJECT_CREATE_COMMAND, PROJECTS_VIEW, RebornCreateProjectRequest, RebornListProjectsRequest,
 };
 use ironclaw_composition::{
     RebornCompositionProfile, RebornRuntimeIdentity, RebornRuntimeInput,
     RebornRuntimeProcessBinding, build_reborn_runtime,
-};
-use ironclaw_host_api::process::{
-    CommandExecutionOutput, CommandExecutionRequest, RuntimeProcessError, SandboxCommandTransport,
 };
 use ironclaw_host_api::{
     ids::{AgentId, TenantId, UserId},
@@ -37,31 +32,13 @@ use ironclaw_host_runtime::UserSandboxProcessPort;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 
 use crate::first_party_support;
+use crate::support::shared::RecordingSandboxTransport;
 
 const RUNTIME_TENANT: &str = "prod-projects-tenant";
 const RUNTIME_AGENT: &str = "prod-projects-agent";
 const OWNER: &str = "prod-projects-owner";
 
 // ─── minimal sandbox transport stub (production requires a process binding) ───
-
-#[derive(Debug)]
-struct RecordingSandboxTransport;
-
-#[async_trait]
-impl SandboxCommandTransport for RecordingSandboxTransport {
-    async fn run_command(
-        &self,
-        _request: CommandExecutionRequest,
-    ) -> Result<CommandExecutionOutput, RuntimeProcessError> {
-        Ok(CommandExecutionOutput {
-            output: String::new(),
-            saved_output: None,
-            exit_code: 0,
-            sandboxed: true,
-            duration: Duration::ZERO,
-        })
-    }
-}
 
 fn create_request(name: &str) -> RebornCreateProjectRequest {
     RebornCreateProjectRequest {

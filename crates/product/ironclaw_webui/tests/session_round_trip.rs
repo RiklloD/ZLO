@@ -24,11 +24,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use std::net::SocketAddr;
-
+use crate::support::shared::{alice_profile, ticket_from_landing, with_peer};
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use chrono::Duration as ChronoDuration;
 use http_body_util::BodyExt;
@@ -169,16 +167,6 @@ impl OAuthProvider for StubProvider {
 
 // ─── harness ──────────────────────────────────────────────────────────
 
-fn alice_profile() -> OAuthUserProfile {
-    OAuthUserProfile {
-        provider_user_id: "google-sub-123".to_string(),
-        email: Some("alice@example.com".to_string()),
-        email_verified: true,
-        verified_emails: vec!["alice@example.com".to_string()],
-        display_name: Some("Alice".to_string()),
-    }
-}
-
 fn state_from_location(location: &str) -> String {
     let query = location.split_once('?').expect("query").1;
     for pair in query.split('&') {
@@ -225,17 +213,6 @@ fn build_app() -> (
     .with_public_route_mount(oauth_mount);
     let app = webui_v2_app(services.clone(), config).expect("webui v2 app");
     (app, services, session_store)
-}
-
-/// Helper: tag a request with `ConnectInfo` so the descriptor-
-/// driven PerIp rate-limit middleware can resolve a peer address.
-/// In production, host composition injects this through
-/// `into_make_service_with_connect_info`; the `oneshot` harness
-/// has to do it explicitly.
-fn with_peer(mut req: Request<Body>) -> Request<Body> {
-    req.extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
-    req
 }
 
 // ─── test ─────────────────────────────────────────────────────────────
@@ -396,17 +373,6 @@ async fn session_minted_via_oauth_callback_authenticates_protected_v2_route() {
 #[derive(Deserialize)]
 struct SessionExchangeResponse {
     token: String,
-}
-
-fn ticket_from_landing(landing: &str) -> String {
-    let query = landing.split_once('?').expect("query").1;
-    let query = query.split_once('#').map(|(q, _)| q).unwrap_or(query);
-    for pair in query.split('&') {
-        if let Some(value) = pair.strip_prefix("login_ticket=") {
-            return urlencoding::decode(value).expect("decode").into_owned();
-        }
-    }
-    panic!("no login_ticket in {landing}");
 }
 
 async fn redeem_ticket(app: axum::Router, ticket: &str) -> String {

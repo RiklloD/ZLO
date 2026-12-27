@@ -37,16 +37,17 @@ mod ratchet_support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
 
 use serde_json::Value;
 
 use ratchet_support::{
     TypeDefOccurrence, cfg_test_only_files, collect_type_defs, implemented_trait_names,
     is_rust_identifier, names_crate, production_rust_files, strip_cfg_test_blocks,
-    strip_comments_and_strings, workspace_root,
+    strip_comments_and_strings,
 };
+#[path = "support/shared.rs"]
+mod shared;
+use shared::workspace_metadata;
 
 const PRODUCT: &str = "ironclaw_assistant";
 const PRODUCT_CONTRACTS: &str = "ironclaw_product_contracts";
@@ -66,39 +67,6 @@ const EXTENSION_MANAGER: &str = "ironclaw_extension_manager";
 /// `ironclaw_conversations` cannot be declared there until that type is
 /// narrowed out of the signature.
 ///
-/// **WS2.2 rewrote three of these reasons and deleted a fourth.** The row that
-/// froze this list named `ProductSurfaceFailure` as the blocker on three ports;
-/// that is no longer true of any of them. The boundary error moved to
-/// `ironclaw_product_contracts::error::ProductOperationFailure`, so what
-/// actually blocks the survivors is their *request/response* vocabulary, which
-/// is what each reason now states. `ProductConversationSubjectRouteResolver`
-/// had no other blocker and was inverted.
-///
-/// **WS2.5 then cleared every vocabulary-blocked row, 4 -> 1, and the reasons
-/// above were the map that made it mechanical.** Two of the three did not need
-/// their vocabulary narrowed at all: `AuthChallengeProvider` and
-/// `ChannelConnectionService` were declared where their vocabulary already
-/// lives (`ironclaw_auth`), which is what `.claude/rules/type-placement.md`
-/// §2/§3 and `families/contracts.md:46` ask for and costs zero type
-/// weakening — the residue clears when a trait stops being *product*-declared,
-/// whichever legal home it lands in. The third,
-/// `ProductActorUserResolver`, did move to `ironclaw_product_contracts`,
-/// because the one type that blocked it (`ExternalActorBindingEpoch`) belonged
-/// beside `ExternalActorRef` in `ironclaw_extension_contracts::external` all
-/// along.
-///
-/// **The D-A factory port (§12.11) took the last one, 1 -> 0.**
-/// `ProductBindingResolver` moved to `ironclaw_product_contracts::binding`
-/// with `ResolveBindingRequest`, `ResolvedBinding`, and the route-kind grammar
-/// that derives them — every one of those names nothing but `host_api` and
-/// `extension_contracts` vocabulary, so the DTOs were never the real blocker,
-/// only the fact that nobody had moved them. The error became
-/// `ProductOperationFailure`, which grew the three discriminants the binding
-/// path actually constructs (`BindingRequired`, `UnknownInstallation`,
-/// `TurnSubmissionRejected`) rather than collapsing them — `BindingRequired`
-/// in particular is what an unpaired external actor is told, and folding it
-/// into `BindingResolutionFailed` would have changed that message.
-///
 /// **An empty list is the end state for this half, not a disabled gate.** The
 /// exact two-way diff below still fails on a new inverted edge, and the
 /// manifest biconditional now keys on this list *and* the reference ledger, so
@@ -108,18 +76,6 @@ const PRODUCT_DEFINED_TRAITS_EXTENSION_HOST_STILL_IMPLEMENTS: &[(&str, &str)] = 
 /// The ports this row inverted: defined in `ironclaw_product_contracts` and
 /// implemented **below** product, paired with the crate that implements each.
 /// Enumerated so a rename or a relocation has to come through this file.
-///
-/// **WS2.4 made the implementor explicit.** The list used to assert only that
-/// `ironclaw_extension_host` implements every inverted port, which was true
-/// while the extension host was one crate. The `ironclaw_extension_manager`
-/// split moved four implementations (the lifecycle product service, the admin
-/// configuration view provider, the channel-config product service, and — via
-/// the residue list above — the credential setup service) into the manager.
-/// Asserting "implemented in extension_host" would then have failed for a
-/// *correct* change, and the fix-it message the gate already carried says the
-/// right thing: "if the implementor moved, move this row with it rather than
-/// deleting the pin". That is what this pairing does. Both crates sit below
-/// the contract, which is the property the pin exists to protect.
 const INVERTED_PORT_IMPLEMENTORS: &[(&str, &str)] = &[
     ("AccountConnectionStatusSource", EXTENSION_HOST),
     ("ApprovalPromptContextSource", EXTENSION_HOST),
@@ -150,14 +106,7 @@ const INVERTED_PORT_IMPLEMENTORS: &[(&str, &str)] = &[
     ("RebornViewProvider", EXTENSION_MANAGER),
 ];
 
-/// Ceiling on the residue. Only ever moves down. (WS2.1 froze it at 6; WS2.2
-/// inverted `ProductConversationSubjectRouteResolver`; WS2.4 moved
-/// `ExtensionCredentialSetupService`'s implementation out of the crate; WS2.5
-/// took the three vocabulary-blocked ports 4 -> 1 — `AuthChallengeProvider` and
-/// `ChannelConnectionService` to `ironclaw_auth` beside the vocabulary that
-/// blocked them, `ProductActorUserResolver` to `ironclaw_product_contracts`
-/// once `ExternalActorBindingEpoch` moved to `ironclaw_extension_contracts`;
-/// the §12.11 D-A factory port took `ProductBindingResolver` 1 -> 0.)
+/// Ceiling on the residue. Only ever moves down.
 const WS2_PRODUCT_DEFINED_TRAIT_RESIDUE_BASELINE: usize = 0;
 
 /// The manager twin of the host list above. WS2.4 moved
@@ -209,74 +158,7 @@ const EXTENSION_HOST_PRODUCTION_FILES_STILL_NAMING_PRODUCT: &[(&str, &str)] = &[
 /// Ceiling on the reference ledger. Only ever moves down — growing the frozen
 /// list past it needs this constant raised in the same PR, which is the
 /// deliberate two-edit speed bump against re-widening the edge.
-///
-/// **This batch took it 9 -> 2, in two moves.**
-///
-/// *WS2.5 took 9 -> 5.* Four rows fell together, all by the same move: the
-/// port-facing vocabulary went to the crate that owns it, and product maps at
-/// its boundary. `channel_connection.rs` and `product_lifecycle.rs` speak
-/// `ironclaw_auth::{ChannelConnectionService, ChannelAuthAccountState}` and the
-/// `ExtensionAccountSetupReader` port; `provider_identity.rs` speaks
-/// `ironclaw_product_contracts::actor_identity`; `run_delivery_ports.rs` speaks
-/// `ironclaw_auth::product_prompt` for the challenge family and
-/// `ironclaw_product_contracts::approval_prompt` for the approval projection.
-///
-/// *WS5 then took 5 -> 2.* The whole `adapter-registry` class went with the
-/// `[product_adapter.*]` manifest surface: `product_adapter_section` moved out
-/// of `ironclaw_assistant::adapter_registry` into
-/// `ironclaw_extension_contracts`, so `available_extensions.rs`,
-/// `channel_lifecycle.rs`, and `host_api_contracts.rs` now name the contracts
-/// crate rather than product.
-///
-/// **The §12.11 D-A factory port took the last two, 2 -> 0 (2026-08-05).** Both
-/// `assembly` rows fell together and by the same move: the per-extension
-/// product cone is now built by `ChannelWorkflowFactory` (declared in
-/// `ironclaw_product_contracts`, implemented by
-/// `ironclaw_assistant::RebornChannelWorkflowFactory`, injected through
-/// `GenericChannelHostDeps`), and the proactive half by
-/// `ironclaw_outbound::TriggeredRunDelivery` — declared beside the
-/// triggered-delivery vocabulary it already carries, the same placement rule
-/// WS2.5 applied to the auth ports. `channel_host.rs` states the shape and
-/// consumes the result; `channel_triggered_delivery.rs` routes a fire to a
-/// driver composition built. Neither constructs a product type. (The two
-/// halves landed on different branches — the D-A port on the #7202 line, the
-/// adapter-registry move via #7181 — and their union emptied the ledger, which
-/// is what released the manifest edge and the layer flip.)
 const EXTENSION_HOST_PRODUCT_REFERENCE_FILE_BASELINE: usize = 0;
-
-/// Workspace package metadata, resolved once per test binary.
-///
-/// The move-order proof (CHECKLIST WS2's last row) turns on this: every path
-/// this gate reads is derived from `cargo metadata`'s `manifest_path`, never
-/// assembled as `crates/<name>`. WS7 moves these crates into family
-/// directories, and a literal path would then resolve to nothing — which for
-/// a scan means walking an empty tree, and for a manifest guard means an
-/// `exists()` check that quietly stops guarding. Resolved through cargo, a
-/// crate that is not a workspace member is a **panic**, and one that moved is
-/// simply followed.
-fn workspace_metadata() -> &'static Value {
-    static METADATA: OnceLock<Value> = OnceLock::new();
-    METADATA.get_or_init(|| {
-        let manifest_path = workspace_root().join("Cargo.toml");
-        let output = Command::new("cargo")
-            .args([
-                "metadata",
-                "--format-version",
-                "1",
-                "--no-deps",
-                "--manifest-path",
-            ])
-            .arg(&manifest_path)
-            .output()
-            .unwrap_or_else(|error| panic!("failed to run cargo metadata: {error}"));
-        assert!(
-            output.status.success(),
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).expect("cargo metadata output must be JSON")
-    })
-}
 
 /// The `cargo metadata` package entry for a workspace crate. Absence is fatal
 /// on purpose — see [`workspace_metadata`].
@@ -739,20 +621,8 @@ fn extension_host_production_files_naming_product_are_exactly_the_frozen_ledger(
 /// The dependency is asserted to exist **exactly while** a residue needs it, so
 /// the last residue row and the manifest edge have to go in the same change —
 /// in either direction.
-///
-/// ✎ **"a residue" is the trait residue OR the reference ledger (2026-08-04,
-/// §12.11 D-A).** This assertion used to key on the trait list alone, which was
-/// a faithful proxy only while a trait was the last thing holding the edge. It
-/// stopped being one the moment #7145 itemized the *full* reference ledger:
-/// `adapter-registry` rows are constants and free functions, invisible to any
-/// trait-shaped rule, and they hold the manifest edge just as hard. Keying on
-/// the trait list alone would now demand the edge be **deleted** while three
-/// files still name the crate — i.e. it would fail a correct tree and pass an
-/// impossible one. Both directions stay enforced against the union: the edge
-/// must exist while either list is occupied, and must be gone when both are.
-/// (`extension_host_production_files_naming_product_are_exactly_the_frozen_ledger`
-/// carries the ledger half of the same biconditional, so the two agree by
-/// construction.)
+/// "A residue" is a row in the trait list or in the reference ledger: the edge
+/// must exist while either is occupied, and must be gone when both are empty.
 #[test]
 fn the_extension_host_manifest_names_product_only_while_a_residue_needs_it() {
     let host = package(EXTENSION_HOST);

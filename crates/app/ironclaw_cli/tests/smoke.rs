@@ -160,23 +160,18 @@ fn write_reborn_config(reborn_home: &Path, profile: &str) {
         }
         _ => "",
     };
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        reborn_home,
         format!(
             "api_version = \"ironclaw.runtime/v1\"\n\n[boot]\nprofile = \"{profile}\"\n{production_sections}"
         ),
-    )
-    .expect("config");
+    );
 }
 
 #[cfg(unix)]
 fn write_sparse_reborn_config(reborn_home: &Path) {
     std::fs::create_dir_all(reborn_home).expect("reborn home");
-    std::fs::write(
-        reborn_home.join("config.toml"),
-        "api_version = \"ironclaw.runtime/v1\"\n",
-    )
-    .expect("config");
+    write_config(reborn_home, "api_version = \"ironclaw.runtime/v1\"\n");
 }
 
 fn shell_words(text: &str) -> Vec<String> {
@@ -284,6 +279,19 @@ fn package_metadata_dist_features(manifest: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn write_config(reborn_home: &std::path::Path, toml: impl AsRef<[u8]>) {
+    std::fs::write(reborn_home.join("config.toml"), toml).expect("write config.toml");
+}
+
+#[track_caller]
+fn assert_success(output: &std::process::Output) {
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -779,11 +787,7 @@ fn docker_reborn_entrypoint_uses_railway_volume_mount_for_home() {
         .output()
         .expect("entrypoint should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(&format!("home={}", reborn_home.display())),
@@ -905,11 +909,7 @@ fn docker_reborn_entrypoint_allows_railway_production_without_volume() {
         .output()
         .expect("entrypoint should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(&format!("home={}", reborn_home.display())),
@@ -991,11 +991,7 @@ fn docker_reborn_entrypoint_migrates_a_stale_baked_llm_default_stub() {
         .output()
         .expect("entrypoint should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("Migrated a stale baked-in [llm.default] stub"),
@@ -1077,11 +1073,7 @@ fn docker_reborn_entrypoint_does_not_migrate_an_operator_modified_llm_default() 
         .output()
         .expect("entrypoint should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !stderr.contains("Migrated a stale baked-in [llm.default] stub"),
@@ -1105,11 +1097,7 @@ fn help_mentions_reborn_commands() {
         .output()
         .expect("ironclaw-reborn --help should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("ZLO agent runtime"), "stdout: {stdout}");
     assert!(stdout.contains("Usage: zlo"), "stdout: {stdout}");
@@ -1151,11 +1139,7 @@ fn ironhub_help_lists_catalog_and_install_verbs() {
         .output()
         .expect("ironclaw-reborn ironhub --help should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     for verb in ["search", "list", "info", "install"] {
         assert!(stdout.contains(verb), "missing `{verb}` verb: {stdout}");
@@ -1171,11 +1155,7 @@ fn ironhub_hub_alias_resolves() {
         .output()
         .expect("zlo hub --help should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     for verb in ["search", "list", "info", "install"] {
         assert!(stdout.contains(verb), "missing `{verb}` verb: {stdout}");
@@ -1189,11 +1169,7 @@ fn ironhub_install_help_lists_safety_and_replacement_flags() {
         .output()
         .expect("ironclaw-reborn ironhub install --help should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     for flag in [
         "--kind",
@@ -1252,11 +1228,7 @@ fn service_help_lists_all_verbs() {
         .output()
         .expect("ironclaw-reborn service --help should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     for verb in ["install", "start", "stop", "status", "restart", "uninstall"] {
         assert!(stdout.contains(verb), "missing `{verb}` verb: {stdout}");
@@ -1337,11 +1309,7 @@ fn extension_search_does_not_seed_reborn_config() {
         .output()
         .expect("ironclaw-reborn extension search should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     assert!(
         !reborn_home.join("config.toml").exists(),
         "extension search must not seed runtime config"
@@ -1453,11 +1421,7 @@ fn memory_reembed_dry_run_reports_the_backlog_without_calling_the_provider() {
 
     write_reborn_config(&reborn_home, "local-dev");
     let output = run(&reborn_home);
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json report");
     assert_eq!(report["configured"], false, "{report}");
 
@@ -1470,11 +1434,7 @@ fn memory_reembed_dry_run_reports_the_backlog_without_calling_the_provider() {
     );
     std::fs::write(&config, text).expect("config");
     let output = run(&configured_home);
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json report");
     assert_eq!(report["configured"], true, "{report}");
     assert_eq!(report["outcome"], "dry_run", "{report}");
@@ -1496,16 +1456,9 @@ fn profile_list_shows_supported_profiles_without_reborn_home() {
         .output()
         .expect("ironclaw-reborn profile list should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO profiles"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO profiles"), "stdout: {stdout}");
     assert!(stdout.contains("local-dev (default)"), "stdout: {stdout}");
     assert!(stdout.contains("local-dev-yolo"), "stdout: {stdout}");
     assert!(stdout.contains("hosted-single-tenant"), "stdout: {stdout}");
@@ -1535,11 +1488,7 @@ fn profile_list_json_is_stable_and_does_not_resolve_reborn_home() {
         .output()
         .expect("ironclaw-reborn profile list --json should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert_eq!(json["selector"], "ZLO_PROFILE");
@@ -1600,16 +1549,9 @@ fn skills_list_reports_reborn_skill_data() {
         .output()
         .expect("ironclaw-reborn skills list should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO skills"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO skills"), "stdout: {stdout}");
     assert!(stdout.contains("configured:"), "stdout: {stdout}");
     assert!(stdout.contains("source: standalone"), "stdout: {stdout}");
     assert!(stdout.contains("- coding (system)"), "stdout: {stdout}");
@@ -1645,11 +1587,7 @@ fn skills_list_verbose_reports_reborn_skill_details() {
         .output()
         .expect("ironclaw-reborn skills list --verbose should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("profile: local-dev"), "stdout: {stdout}");
     assert!(stdout.contains("reborn_home:"), "stdout: {stdout}");
@@ -1682,11 +1620,7 @@ fn skills_list_json_reports_reborn_skill_data() {
         .output()
         .expect("ironclaw-reborn skills list --json should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert!(
@@ -1774,16 +1708,9 @@ fn models_list_reports_reborn_provider_catalog_without_v1_state() {
         .output()
         .expect("ironclaw-reborn models list should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO model providers"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO model providers"), "stdout: {stdout}");
     assert!(stdout.contains("providers_file:"), "stdout: {stdout}");
     assert!(
         stdout.contains("active: not-configured"),
@@ -1804,11 +1731,7 @@ fn models_status_json_reports_routes_not_configured_without_v1_state() {
         .output()
         .expect("ironclaw-reborn models status --json should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert_eq!(json["routes"], "not-configured");
@@ -1821,16 +1744,15 @@ fn models_status_reads_reborn_default_llm_slot() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
     std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         r#"
 [llm.default]
 provider_id = "openai"
 model = "gpt-5-mini"
 api_key_env = "OPENAI_API_KEY"
 "#,
-    )
-    .expect("write config");
+    );
 
     let output = reborn_command()
         .arg("models")
@@ -1840,11 +1762,7 @@ api_key_env = "OPENAI_API_KEY"
         .output()
         .expect("ironclaw-reborn models status --json should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert_eq!(json["routes"], "configured");
@@ -1869,11 +1787,7 @@ fn models_set_provider_writes_reborn_config_without_v1_state() {
         .output()
         .expect("ironclaw-reborn models set-provider should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("Provider set to `openai`"),
@@ -1906,16 +1820,15 @@ fn models_set_updates_reborn_default_model() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
     std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         r#"
 [llm.default]
 provider_id = "openai"
 model = "gpt-5-mini"
 api_key_env = "OPENAI_API_KEY"
 "#,
-    )
-    .expect("write config");
+    );
 
     let output = reborn_command()
         .arg("models")
@@ -1925,11 +1838,7 @@ api_key_env = "OPENAI_API_KEY"
         .output()
         .expect("ironclaw-reborn models set should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let config = std::fs::read_to_string(reborn_home.join("config.toml")).expect("read config");
     assert!(
         config.contains("provider_id = \"openai\""),
@@ -2027,11 +1936,7 @@ fn update_is_refused_with_the_enable_hint_until_configured() {
     }
 
     let output = run(&["update", "--check", "--json"]);
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
     assert_eq!(json["method"], "none");
     assert_eq!(json["last_run"]["state"], "idle");
@@ -2167,16 +2072,9 @@ fn config_path_reports_reborn_home_without_touching_v1_state() {
         .output()
         .expect("ironclaw-reborn config path should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO config path"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO config path"), "stdout: {stdout}");
     assert!(
         stdout.contains(&format!("reborn_home: {}", reborn_home.display())),
         "stdout: {stdout}"
@@ -2211,11 +2109,7 @@ fn config_path_reports_default_reborn_home_without_creating_directories() {
         .output()
         .expect("ironclaw-reborn config path should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(&format!("reborn_home: {}", reborn_home.display())),
@@ -2246,11 +2140,7 @@ fn config_set_google_client_id_writes_config_toml() {
         .output()
         .expect("zlo config set google.client_id should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("google.client_id: saved"),
@@ -2402,11 +2292,7 @@ fn completion_generates_zsh_script_without_reborn_home() {
         .output()
         .expect("ironclaw-reborn completion should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("#compdef zlo"), "stdout: {stdout}");
     assert!(stdout.contains("_zlo"), "stdout: {stdout}");
@@ -2425,11 +2311,7 @@ fn completion_generates_bash_script_without_reborn_home() {
         .output()
         .expect("ironclaw-reborn completion should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("_zlo()"), "stdout: {stdout}");
     assert!(stdout.contains("COMPREPLY"), "stdout: {stdout}");
@@ -2443,11 +2325,7 @@ fn serve_help_mentions_host_and_port() {
         .output()
         .expect("ironclaw-reborn serve --help should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("--host"), "stdout: {stdout}");
     assert!(stdout.contains("--port"), "stdout: {stdout}");
@@ -2562,11 +2440,10 @@ fn serve_creates_its_token_file_on_first_start_of_an_empty_home() {
     let stderr = refused(busy_port);
     assert!(stderr.contains("another program is using it"), "{stderr}");
     drop(busy);
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         "[remote]\nenabled = true\ntailnet_url = \"https://mac.tail1.ts.net\"\n",
-    )
-    .expect("write remote config");
+    );
     let stderr = refused(unused_local_port());
     assert!(stderr.contains("must be set"), "{stderr}");
     std::fs::remove_file(reborn_home.join("config.toml")).expect("remove remote config");
@@ -2676,7 +2553,10 @@ fn serve_maps_no_database_and_gives_freed_memory_back() {
 
     assert_eq!(status, 200, "the engine must answer from its database");
     let wal_index = maps.lines().any(|line| line.ends_with(".db-shm"));
-    assert!(wal_index, "the database is open, so its WAL index is mapped");
+    assert!(
+        wal_index,
+        "the database is open, so its WAL index is mapped"
+    );
     let databases = maps.lines().filter(|line| line.ends_with(".db")).count();
     assert_eq!(databases, 0, "no database file may be mapped");
     assert!(
@@ -3827,16 +3707,9 @@ fn run_reports_runtime_readiness_snapshot_without_touching_v1_state() {
         .output()
         .expect("ironclaw-reborn run should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO runtime readiness"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO runtime readiness"), "stdout: {stdout}");
     assert!(
         stdout.contains(reborn_home.to_str().expect("utf8 path")),
         "stdout: {stdout}"
@@ -3890,42 +3763,44 @@ fn no_subcommand_defaults_to_serve_command() {
 }
 
 #[test]
-fn doctor_uses_reborn_home_override_without_touching_v1_state() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
+fn reborn_home_without_touching_v1_state() {
+    for (case, arg, expected, expected_2) in [
+        (
+            "doctor uses reborn home override",
+            "doctor",
+            "ZLO doctor",
+            "text_only_driver",
+        ),
+        (
+            "status reports reborn home",
+            "status",
+            "ZLO status",
+            "text_only",
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let reborn_home = temp.path().join("reborn-home");
 
-    let output = Command::new(reborn_bin())
-        .arg("doctor")
-        .env("ZLO_HOME", &reborn_home)
-        .env_remove("ZLO_PROFILE")
-        .env_remove("IRONCLAW_REBORN_PROFILE")
-        .output()
-        .expect("ironclaw-reborn doctor should run");
+        let output = Command::new(reborn_bin())
+            .arg(arg)
+            .env("ZLO_HOME", &reborn_home)
+            .env_remove("ZLO_PROFILE")
+            .env_remove("IRONCLAW_REBORN_PROFILE")
+            .output()
+            .expect(case);
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO doctor"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains(reborn_home.to_str().expect("utf8 path")),
-        "stdout: {stdout}"
-    );
-    assert!(stdout.contains("local-dev"), "stdout: {stdout}");
-    assert!(stdout.contains("text_only_driver"), "stdout: {stdout}");
-    assert!(
-        !stdout.contains("v1_state"),
-        "doctor output should not include v1_state"
-    );
-    assert!(
-        !reborn_home.exists(),
-        "doctor should not create state directories"
-    );
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(expected), "stdout: {stdout}");
+        assert!(
+            stdout.contains(reborn_home.to_str().expect("utf8 path")),
+            "stdout: {stdout}"
+        );
+        assert!(stdout.contains("local-dev"), "stdout: {stdout}");
+        assert!(stdout.contains(expected_2), "stdout: {stdout}");
+        assert!(!stdout.contains("v1_state"), "{case}");
+        assert!(!reborn_home.exists(), "{case}");
+    }
 }
 
 #[test]
@@ -3947,11 +3822,7 @@ fn doctor_bundle_writes_local_zip_without_creating_reborn_home() {
     };
 
     let output = run(&[]);
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("Wrote diagnostics bundle"),
@@ -4013,11 +3884,7 @@ fn traces_state_is_written_under_zlo_home_not_the_user_home() {
         .env("ZLO_HOME", &zlo_home)
         .output()
         .expect("zlo traces opt-out should run");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     assert!(
         zlo_home.join("trace_contributions").is_dir(),
         "trace state is kept under ZLO_HOME"
@@ -4055,11 +3922,7 @@ fn bundle_with_log_and_env(
         command.env(name, value);
     }
     let output = command.output().expect("zlo doctor --bundle should run");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let mut archive =
         zip::ZipArchive::new(std::fs::File::open(&bundle).expect("open bundle")).expect("zip");
     let mut entries = std::collections::BTreeMap::new();
@@ -4257,11 +4120,7 @@ fn doctor_bundle_does_not_migrate_a_legacy_home() {
         .env("HOME", &user_home)
         .output()
         .expect("zlo doctor --bundle should run");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     assert!(
         legacy.join("config.toml").is_file()
             && legacy.join("logs").join("serve.stderr.log").is_file(),
@@ -4292,11 +4151,7 @@ fn repl_help_says_what_it_is() {
         .output()
         .expect("ironclaw-reborn repl --help should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("Talk to the agent in this terminal"),
@@ -4331,11 +4186,7 @@ fn repl_exit_command_seeds_reborn_config() {
         .wait_with_output()
         .expect("ironclaw-reborn repl should finish");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.is_empty(), "stdout should stay reply-only: {stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -4374,13 +4225,10 @@ fn repl_exit_command_seeds_reborn_config() {
 
 #[test]
 fn repl_resolves_codex_auth_env_without_openai_api_key() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-    let home_dir = temp.path().join("home");
-    let codex_auth_path = temp.path().join("codex-auth.json");
-    std::fs::write(
-        &codex_auth_path,
-        r#"{
+    for (case, input) in [
+        (
+            "plain",
+            r#"{
   "auth_mode": "chatgpt",
   "tokens": {
     "access_token": "test-access-token",
@@ -4388,101 +4236,53 @@ fn repl_resolves_codex_auth_env_without_openai_api_key() {
   }
 }
 "#,
-    )
-    .expect("write codex auth fixture");
-
-    let mut child = reborn_command()
-        .arg("repl")
-        .env("ZLO_HOME", &reborn_home)
-        .env("HOME", &home_dir)
-        .env("LLM_BACKEND", "openai_codex")
-        .env("LLM_USE_CODEX_AUTH", "true")
-        .env("CODEX_AUTH_PATH", &codex_auth_path)
-        .env("OPENAI_CODEX_MODEL", "gpt-test-codex")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("ironclaw-reborn repl should start");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin should be piped")
-        .write_all(b"/exit\n")
-        .expect("exit command should be written");
-    let output = child
-        .wait_with_output()
-        .expect("ironclaw-reborn repl should finish");
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("ironclaw: runtime started"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("no LLM selection configured"),
-        "Codex auth should prevent stub-gateway warning: {stderr}"
-    );
-}
-
-#[test]
-fn repl_resolves_codex_api_key_auth_env_without_openai_api_key() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-    let home_dir = temp.path().join("home");
-    let codex_auth_path = temp.path().join("codex-auth.json");
-    std::fs::write(
-        &codex_auth_path,
-        r#"{
+        ),
+        (
+            "api key",
+            r#"{
   "auth_mode": "apiKey",
   "OPENAI_API_KEY": "sk-test-codex-api-key"
 }
 "#,
-    )
-    .expect("write codex auth fixture");
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let reborn_home = temp.path().join("reborn-home");
+        let home_dir = temp.path().join("home");
+        let codex_auth_path = temp.path().join("codex-auth.json");
+        std::fs::write(&codex_auth_path, input).expect("write codex auth fixture");
 
-    let mut child = reborn_command()
-        .arg("repl")
-        .env("ZLO_HOME", &reborn_home)
-        .env("HOME", &home_dir)
-        .env("LLM_BACKEND", "openai_codex")
-        .env("LLM_USE_CODEX_AUTH", "true")
-        .env("CODEX_AUTH_PATH", &codex_auth_path)
-        .env("OPENAI_CODEX_MODEL", "gpt-test-codex")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("ironclaw-reborn repl should start");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin should be piped")
-        .write_all(b"/exit\n")
-        .expect("exit command should be written");
-    let output = child
-        .wait_with_output()
-        .expect("ironclaw-reborn repl should finish");
+        let mut child = reborn_command()
+            .arg("repl")
+            .env("ZLO_HOME", &reborn_home)
+            .env("HOME", &home_dir)
+            .env("LLM_BACKEND", "openai_codex")
+            .env("LLM_USE_CODEX_AUTH", "true")
+            .env("CODEX_AUTH_PATH", &codex_auth_path)
+            .env("OPENAI_CODEX_MODEL", "gpt-test-codex")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("ironclaw-reborn repl should start");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin should be piped")
+            .write_all(b"/exit\n")
+            .expect("exit command should be written");
+        let output = child
+            .wait_with_output()
+            .expect("ironclaw-reborn repl should finish");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("ironclaw: runtime started"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("no LLM selection configured"),
-        "Codex API-key auth should prevent stub-gateway warning: {stderr}"
-    );
+        assert_success(&output);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("ironclaw: runtime started"),
+            "stderr: {stderr}"
+        );
+        assert!(!stderr.contains("no LLM selection configured"), "{case}");
+    }
 }
 
 // Provider/auth validation is always compiled in: the LLM provider is a
@@ -4540,11 +4340,7 @@ fn repl_help_command_prints_repl_commands_and_exits_on_exit() {
         .wait_with_output()
         .expect("ironclaw-reborn repl should finish");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("ZLO commands:"), "stderr: {stderr}");
     assert!(stderr.contains("/exit"), "stderr: {stderr}");
@@ -4574,11 +4370,7 @@ fn run_help_command_prints_repl_commands_and_exits_on_quit() {
         .wait_with_output()
         .expect("ironclaw-reborn run should finish");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.is_empty(), "stdout should stay reply-only: {stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -4742,11 +4534,7 @@ fn first_run_moves_the_ironclaw_data_folder_to_zlo_and_links_the_old_path() {
         .output()
         .expect("zlo config path should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4792,11 +4580,7 @@ fn legacy_ironclaw_reborn_home_env_still_selects_the_home() {
         .output()
         .expect("zlo config path should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(&format!("reborn_home: {}", reborn_home.display())),
@@ -4826,11 +4610,7 @@ fn doctor_default_home_is_reborn_scoped_and_dry_run() {
         .output()
         .expect("ironclaw-reborn doctor should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(reborn_home.to_str().expect("utf8 path")),
@@ -4855,11 +4635,7 @@ fn doctor_reports_explicit_profile() {
         .output()
         .expect("ironclaw-reborn doctor should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout
@@ -4882,11 +4658,7 @@ fn config_path_reports_config_file_profile_when_env_is_unset() {
         .output()
         .expect("ironclaw config path should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("profile: hosted-single-tenant-volume-sandboxed"),
@@ -4907,11 +4679,7 @@ fn doctor_reports_config_file_profile_when_env_is_unset() {
         .output()
         .expect("ironclaw doctor should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.lines().any(|line| line.contains("profile")
@@ -4933,11 +4701,7 @@ fn status_reports_config_file_profile_when_env_is_unset() {
         .output()
         .expect("ironclaw status should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.lines().any(|line| line.contains("profile")
@@ -4959,11 +4723,7 @@ fn doctor_flags_invalid_config_file_profile() {
         .output()
         .expect("ironclaw doctor should run");
 
-    assert!(
-        output.status.success(),
-        "doctor reports diagnostic failures in output, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("config file [boot].profile `not-a-profile` is invalid"),
@@ -4990,11 +4750,7 @@ fn run_reports_explicit_profile() {
         .output()
         .expect("ironclaw-reborn run should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("profile: migration-dry-run"),
@@ -5003,60 +4759,25 @@ fn run_reports_explicit_profile() {
 }
 
 #[test]
-fn doctor_rejects_invalid_profile() {
-    let temp = tempfile::tempdir().expect("tempdir");
+fn rejects_profile_cases() {
+    for (case, arg, input) in [
+        ("doctor rejects invalid profile", "doctor", "prod"),
+        ("doctor rejects empty profile override", "doctor", ""),
+        ("run rejects invalid profile", "run", "prod"),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
 
-    let output = Command::new(reborn_bin())
-        .arg("doctor")
-        .env("ZLO_HOME", temp.path().join("reborn-home"))
-        .env("IRONCLAW_REBORN_PROFILE", "prod")
-        .output()
-        .expect("ironclaw-reborn doctor should run");
+        let output = Command::new(reborn_bin())
+            .arg(arg)
+            .env("ZLO_HOME", temp.path().join("reborn-home"))
+            .env("IRONCLAW_REBORN_PROFILE", input)
+            .output()
+            .expect(case);
 
-    assert!(
-        !output.status.success(),
-        "doctor should reject invalid profile"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(INVALID_PROFILE_MESSAGE), "stderr: {stderr}");
-}
-
-#[test]
-fn doctor_rejects_empty_profile_override() {
-    let temp = tempfile::tempdir().expect("tempdir");
-
-    let output = Command::new(reborn_bin())
-        .arg("doctor")
-        .env("ZLO_HOME", temp.path().join("reborn-home"))
-        .env("IRONCLAW_REBORN_PROFILE", "")
-        .output()
-        .expect("ironclaw-reborn doctor should run");
-
-    assert!(
-        !output.status.success(),
-        "doctor should reject empty profile"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(INVALID_PROFILE_MESSAGE), "stderr: {stderr}");
-}
-
-#[test]
-fn run_rejects_invalid_profile() {
-    let temp = tempfile::tempdir().expect("tempdir");
-
-    let output = Command::new(reborn_bin())
-        .arg("run")
-        .env("ZLO_HOME", temp.path().join("reborn-home"))
-        .env("IRONCLAW_REBORN_PROFILE", "prod")
-        .output()
-        .expect("ironclaw-reborn run should run");
-
-    assert!(
-        !output.status.success(),
-        "run should reject invalid profile"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(INVALID_PROFILE_MESSAGE), "stderr: {stderr}");
+        assert!(!output.status.success(), "{case}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(INVALID_PROFILE_MESSAGE), "stderr: {stderr}");
+    }
 }
 
 #[test]
@@ -5186,11 +4907,7 @@ fn doctor_json_reports_checks_and_summary() {
         .output()
         .expect("ironclaw-reborn doctor --json should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
 
@@ -5226,11 +4943,7 @@ fn config_init_writes_both_files() {
         .env("ZLO_HOME", &reborn_home)
         .output()
         .expect("zlo config init should run");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     assert!(
         reborn_home.join("config.toml").exists(),
         "config.toml missing"
@@ -5320,11 +5033,7 @@ fn config_init_with_force_overwrites() {
         .env("ZLO_HOME", &reborn_home)
         .output()
         .expect("forced init should run");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let config_text =
         std::fs::read_to_string(reborn_home.join("config.toml")).expect("config.toml readable");
@@ -5349,16 +5058,9 @@ fn onboard_bootstraps_reborn_home_without_touching_v1_state() {
         .output()
         .expect("ironclaw-reborn onboard should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO onboarding"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO onboarding"), "stdout: {stdout}");
     assert!(stdout.contains("v1_state: not-used"), "stdout: {stdout}");
     assert!(
         reborn_home.join("config.toml").exists(),
@@ -7015,11 +6717,7 @@ fn onboard_dry_run_is_read_only() {
         .output()
         .expect("ironclaw-reborn onboard --dry-run should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("ZLO onboarding dry run"),
@@ -7046,11 +6744,7 @@ fn onboard_dry_run_reports_existing_marker_as_preserved() {
         .output()
         .expect("ironclaw-reborn onboard --dry-run should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(&format!("would_preserve: {}", marker_path.display())),
@@ -7115,11 +6809,7 @@ fn onboard_import_history_records_pending_step() {
         .output()
         .expect("ironclaw-reborn onboard --import-history should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let marker_text =
         std::fs::read_to_string(reborn_home.join(".onboard-completed.json")).expect("read marker");
     let marker: serde_json::Value = serde_json::from_str(&marker_text).expect("valid marker JSON");
@@ -7215,11 +6905,7 @@ fn onboard_with_force_overwrites_existing_files_and_marker() {
         .output()
         .expect("ironclaw-reborn onboard --force should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_stdout_file_action(&stdout, "config.toml", "overwrote");
     assert_stdout_file_action(&stdout, "providers.json", "overwrote");
@@ -7258,11 +6944,7 @@ fn onboard_reports_suppressed_master_key_fallback_and_still_succeeds() {
         .output()
         .expect("ironclaw-reborn onboard should run");
 
-    assert!(
-        output.status.success(),
-        "onboard must exit 0 even when the OS keychain is suppressed; stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("master_key: OS keychain unavailable; falling back to env/dotfile"),
@@ -7312,11 +6994,7 @@ fn onboard_master_key_provisioning_is_a_noop_once_a_dotfile_is_cached() {
         .output()
         .expect("ironclaw-reborn onboard should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("master_key: cached dotfile already present"),
@@ -7381,45 +7059,6 @@ fn config_path_reports_file_presence() {
 // ─── status ───────────────────────────────────────────────────────────────
 
 #[test]
-fn status_reports_reborn_home_without_touching_v1_state() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-
-    let output = Command::new(reborn_bin())
-        .arg("status")
-        .env("ZLO_HOME", &reborn_home)
-        .env_remove("ZLO_PROFILE")
-        .env_remove("IRONCLAW_REBORN_PROFILE")
-        .output()
-        .expect("ironclaw-reborn status should run");
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO status"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains(reborn_home.to_str().expect("utf8 path")),
-        "stdout: {stdout}"
-    );
-    assert!(stdout.contains("local-dev"), "stdout: {stdout}");
-    assert!(stdout.contains("text_only"), "stdout: {stdout}");
-    assert!(
-        !stdout.contains("v1_state"),
-        "status output should not include v1_state"
-    );
-    assert!(
-        !reborn_home.exists(),
-        "status should not create state directories"
-    );
-}
-
-#[test]
 fn status_json_reports_reborn_home_without_touching_v1_state() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
@@ -7433,11 +7072,7 @@ fn status_json_reports_reborn_home_without_touching_v1_state() {
         .output()
         .expect("ironclaw-reborn status --json should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert_eq!(
@@ -7471,11 +7106,7 @@ fn status_json_reports_present_config_and_providers_files() {
         .env("ZLO_HOME", &reborn_home)
         .output()
         .expect("ironclaw-reborn status --json should run");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("valid status JSON");
     assert_eq!(
@@ -7505,16 +7136,9 @@ fn config_list_reports_entries_without_creating_state() {
         .output()
         .expect("ironclaw-reborn config list should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("ZLO config"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("ZLO config"), "stdout: {stdout}");
     assert!(stdout.contains("api_version"), "stdout: {stdout}");
     assert!(stdout.contains("boot.profile"), "stdout: {stdout}");
     assert!(stdout.contains("harness.id"), "stdout: {stdout}");
@@ -7541,11 +7165,7 @@ fn config_list_json_reports_entries_without_creating_state() {
         .output()
         .expect("ironclaw-reborn config list --json should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     let entries = json["entries"].as_array().expect("entries is array");
@@ -7579,11 +7199,7 @@ fn config_get_known_key_prints_value() {
         .output()
         .expect("ironclaw-reborn config get should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("(not set)") || stdout.contains("local-dev"),
@@ -7604,11 +7220,7 @@ fn config_get_known_key_json_prints_value() {
         .output()
         .expect("ironclaw-reborn config get --json should run");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert_eq!(json["key"], "boot.profile");
@@ -7902,14 +7514,13 @@ fn serve_confirmed_standalone_yolo_rejects_non_loopback_config_host() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
     std::fs::create_dir_all(&reborn_home).expect("reborn home");
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         r#"
 [webui]
 listen_host = "0.0.0.0"
 "#,
-    )
-    .expect("write config");
+    );
 
     let output = local_yolo_command(&temp, &["serve", "--confirm-host-access"])
         .env(
@@ -7968,14 +7579,13 @@ fn run_honors_boot_profile_from_config_file() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
     std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         r#"
 [boot]
 profile = "production"
 "#,
-    )
-    .expect("write config");
+    );
 
     let output = Command::new(reborn_bin())
         .args(["run", "-m", "ping"])
@@ -8004,16 +7614,15 @@ fn run_rejects_inline_secret_in_provider_id_without_echoing_value() {
     let reborn_home = temp.path().join("reborn-home");
     std::fs::create_dir_all(&reborn_home).expect("mkdir");
     let secret = "sk-proj-1234567890abcdef1234567890";
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         format!(
             r#"
 [llm.default]
 provider_id = " {secret} "
 "#
         ),
-    )
-    .expect("write config");
+    );
 
     let output = isolated_no_llm_command(temp.path(), &reborn_home)
         .args(["run", "-m", "ping"])
@@ -8038,16 +7647,15 @@ fn run_accepts_configured_cli_tenant_and_agent_identity() {
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace dir");
     std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         r#"
 [identity]
 tenant = "reborn-cli"
 default_agent = "reborn-cli-agent"
 default_owner = "operator"
 "#,
-    )
-    .expect("write config");
+    );
 
     let output = isolated_no_llm_command(&workspace, &reborn_home)
         .args(["run", "-m", "ping"])
@@ -8073,8 +7681,8 @@ fn run_rejects_unsupported_identity_project_scope_field() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
     std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         r#"
 [identity]
 tenant = "reborn-cli"
@@ -8082,8 +7690,7 @@ default_agent = "reborn-cli-agent"
 default_owner = "operator"
 default_project = "project-alpha"
 "#,
-    )
-    .expect("write config");
+    );
 
     let output = Command::new(reborn_bin())
         .args(["run", "-m", "ping"])
@@ -8105,31 +7712,63 @@ default_project = "project-alpha"
 }
 
 #[test]
-fn run_rejects_unsupported_policy_driver_and_harness_sections() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-    std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
-        r#"
+fn run_rejects_cases() {
+    for (case, input, expected, expected_2) in [
+        (
+            "unsupported policy driver and harness sections",
+            r#"
 [policy]
 default_approval_policy = "ask_always"
 "#,
-    )
-    .expect("write config");
+            "[policy]",
+            "not wired",
+        ),
+        (
+            "zero runner heartbeat interval",
+            r#"
+[runner]
+heartbeat_interval_secs = 0
+"#,
+            "heartbeat_interval_secs",
+            "greater than 0",
+        ),
+        (
+            "runner heartbeat interval past the lease ttl bound",
+            r#"
+[runner]
+heartbeat_interval_secs = 60
+"#,
+            "heartbeat_interval_secs",
+            "must not exceed",
+        ),
+        (
+            "zero runner poll interval",
+            r#"
+[runner]
+poll_interval_ms = 0
+"#,
+            "poll_interval_ms",
+            "greater than 0",
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let reborn_home = temp.path().join("reborn-home");
+        std::fs::create_dir_all(&reborn_home).expect("mkdir");
+        write_config(&reborn_home, input);
 
-    let output = Command::new(reborn_bin())
-        .args(["run", "-m", "ping"])
-        .env_remove("USERPROFILE")
-        .env("ZLO_HOME", &reborn_home)
-        .output()
-        .expect("ironclaw-reborn run should not crash");
-    assert!(!output.status.success(), "unsupported policy must fail");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("[policy]") && stderr.contains("not wired"),
-        "stderr should explain unsupported section; got: {stderr}"
-    );
+        let output = Command::new(reborn_bin())
+            .args(["run", "-m", "ping"])
+            .env_remove("USERPROFILE")
+            .env("ZLO_HOME", &reborn_home)
+            .output()
+            .expect("ironclaw-reborn run should not crash");
+        assert!(!output.status.success(), "{case}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected) && stderr.contains(expected_2),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -8137,14 +7776,13 @@ fn run_rejects_malformed_explicit_provider_overlay() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
     std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         r#"
 [llm.default]
 provider_id = "openai"
 "#,
-    )
-    .expect("write config");
+    );
     std::fs::write(reborn_home.join("providers.json"), "not json").expect("write providers");
 
     let output = Command::new(reborn_bin())
@@ -8166,14 +7804,13 @@ fn run_rejects_empty_required_api_key_env() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
     std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
+    write_config(
+        &reborn_home,
         r#"
 [llm.default]
 provider_id = "empty-key-provider"
 "#,
-    )
-    .expect("write config");
+    );
     std::fs::write(
         reborn_home.join("providers.json"),
         r#"[
@@ -8203,96 +7840,6 @@ provider_id = "empty-key-provider"
     assert!(
         stderr.contains("REBORN_TEST_EMPTY_KEY") && stderr.contains("requires API key env var"),
         "stderr should treat empty key as unset; got: {stderr}"
-    );
-}
-
-#[test]
-fn run_rejects_zero_runner_heartbeat_interval() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-    std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
-        r#"
-[runner]
-heartbeat_interval_secs = 0
-"#,
-    )
-    .expect("write config");
-
-    let output = Command::new(reborn_bin())
-        .args(["run", "-m", "ping"])
-        .env_remove("USERPROFILE")
-        .env("ZLO_HOME", &reborn_home)
-        .output()
-        .expect("ironclaw-reborn run should not crash");
-    assert!(
-        !output.status.success(),
-        "zero heartbeat interval must fail"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("heartbeat_interval_secs") && stderr.contains("greater than 0"),
-        "stderr should explain heartbeat interval rejection; got: {stderr}"
-    );
-}
-
-#[test]
-fn run_rejects_runner_heartbeat_interval_past_the_lease_ttl_bound() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-    std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
-        r#"
-[runner]
-heartbeat_interval_secs = 60
-"#,
-    )
-    .expect("write config");
-
-    let output = Command::new(reborn_bin())
-        .args(["run", "-m", "ping"])
-        .env_remove("USERPROFILE")
-        .env("ZLO_HOME", &reborn_home)
-        .output()
-        .expect("ironclaw-reborn run should not crash");
-    assert!(
-        !output.status.success(),
-        "a heartbeat interval past the lease TTL bound must fail"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("heartbeat_interval_secs") && stderr.contains("must not exceed"),
-        "stderr should explain the lease-TTL bound rejection; got: {stderr}"
-    );
-}
-
-#[test]
-fn run_rejects_zero_runner_poll_interval() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-    std::fs::create_dir_all(&reborn_home).expect("mkdir");
-    std::fs::write(
-        reborn_home.join("config.toml"),
-        r#"
-[runner]
-poll_interval_ms = 0
-"#,
-    )
-    .expect("write config");
-
-    let output = Command::new(reborn_bin())
-        .args(["run", "-m", "ping"])
-        .env_remove("USERPROFILE")
-        .env("ZLO_HOME", &reborn_home)
-        .output()
-        .expect("ironclaw-reborn run should not crash");
-    assert!(!output.status.success(), "zero poll interval must fail");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("poll_interval_ms") && stderr.contains("greater than 0"),
-        "stderr should explain poll interval rejection; got: {stderr}"
     );
 }
 
@@ -8645,11 +8192,7 @@ fn export_then_import_moves_a_setup_between_two_temp_homes() {
         .arg(&passphrase)
         .output()
         .expect("export runs");
-    assert!(
-        output.status.success(),
-        "export stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     assert!(archive.is_file());
     assert!(!String::from_utf8_lossy(&output.stdout).contains("smoke test passphrase"));
 
@@ -8693,11 +8236,7 @@ fn export_then_import_moves_a_setup_between_two_temp_homes() {
         .arg("--replace")
         .output()
         .expect("import runs");
-    assert!(
-        output.status.success(),
-        "import stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Imported the setup"), "stdout: {stdout}");
     assert!(target.join("providers.json").is_file());
@@ -8824,11 +8363,7 @@ fn mcp_install_and_uninstall_edit_only_the_given_client_configs() {
             .arg(&codex)
             .output()
             .expect("zlo mcp should run");
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert_success(&output);
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
 

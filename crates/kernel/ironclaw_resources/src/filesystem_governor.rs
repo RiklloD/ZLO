@@ -1282,39 +1282,9 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl ironclaw_filesystem::RootFilesystem for FaultyAppendBackend {
-        fn capabilities(&self) -> ironclaw_filesystem::BackendCapabilities {
-            self.inner.capabilities()
-        }
-
-        async fn put(
-            &self,
-            path: &VirtualPath,
-            entry: ironclaw_filesystem::Entry,
-            cas: ironclaw_filesystem::CasExpectation,
-        ) -> Result<ironclaw_filesystem::RecordVersion, FilesystemError> {
-            self.inner.put(path, entry, cas).await
-        }
-
-        async fn get(
-            &self,
-            path: &VirtualPath,
-        ) -> Result<Option<ironclaw_filesystem::VersionedEntry>, FilesystemError> {
-            self.inner.get(path).await
-        }
-
-        async fn list_dir(
-            &self,
-            path: &VirtualPath,
-        ) -> Result<Vec<ironclaw_filesystem::DirEntry>, FilesystemError> {
-            self.inner.list_dir(path).await
-        }
-
-        async fn stat(
-            &self,
-            path: &VirtualPath,
-        ) -> Result<ironclaw_filesystem::FileStat, FilesystemError> {
-            self.inner.stat(path).await
+    impl ironclaw_filesystem::RootFilesystemDouble for FaultyAppendBackend {
+        fn inner(&self) -> Option<&dyn ironclaw_filesystem::RootFilesystem> {
+            Some(&self.inner)
         }
 
         async fn append(
@@ -1337,22 +1307,6 @@ mod tests {
                 Some(error) => Err(error),
                 None => self.inner.append_batch(path, payloads).await,
             }
-        }
-
-        async fn tail(
-            &self,
-            path: &VirtualPath,
-            from: SeqNo,
-        ) -> Result<Vec<ironclaw_filesystem::EventRecord>, FilesystemError> {
-            self.inner.tail(path, from).await
-        }
-
-        async fn head_seq(
-            &self,
-            path: &VirtualPath,
-            from: SeqNo,
-        ) -> Result<Option<SeqNo>, FilesystemError> {
-            self.inner.head_seq(path, from).await
         }
     }
 

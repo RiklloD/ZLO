@@ -9,9 +9,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::Body;
-use http::Request;
-use http_body_util::BodyExt;
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
 use ironclaw_host_api::product_adapter::auth::{AuthRequirement, ProtocolAuthEvidence};
 use ironclaw_openai_compat::{
@@ -19,8 +16,10 @@ use ironclaw_openai_compat::{
     OpenAiCompatModelCatalog, OpenAiCompatModelEntry, OpenAiCompatRouterState,
     openai_compat_router, openai_compat_router_with_state,
 };
-use serde_json::Value;
 use tower::ServiceExt;
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{get_request, json_body};
 
 struct StaticModelCatalog {
     entries: Vec<OpenAiCompatModelEntry>,
@@ -94,24 +93,6 @@ async fn models_endpoint_without_catalog_fails_closed_501() {
         let body = json_body(response).await;
         assert_eq!(body["error"]["code"], "unsupported", "{path}");
     }
-}
-
-fn get_request(path: &str) -> Request<Body> {
-    Request::builder()
-        .method("GET")
-        .uri(path)
-        .body(Body::empty())
-        .expect("request")
-}
-
-async fn json_body(response: axum::response::Response) -> Value {
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("body")
-        .to_bytes();
-    serde_json::from_slice(&bytes).expect("json")
 }
 
 fn caller() -> OpenAiCompatAuthenticatedCaller {

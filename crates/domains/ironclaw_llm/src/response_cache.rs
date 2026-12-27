@@ -467,20 +467,16 @@ mod tests {
     }
 
     fn simple_request() -> CompletionRequest {
-        CompletionRequest {
-            messages: vec![ChatMessage::user("hello")],
-            model: None,
-            max_tokens: None,
-            temperature: None,
-            stop_sequences: None,
-            response_format: None,
-            metadata: Default::default(),
-        }
+        completion_request(vec![ChatMessage::user("hello")])
     }
 
     fn different_request() -> CompletionRequest {
+        completion_request(vec![ChatMessage::user("goodbye")])
+    }
+
+    fn completion_request(messages: Vec<ChatMessage>) -> CompletionRequest {
         CompletionRequest {
-            messages: vec![ChatMessage::user("goodbye")],
+            messages,
             model: None,
             max_tokens: None,
             temperature: None,
@@ -591,16 +587,8 @@ mod tests {
     async fn cache_key_over_failover_does_not_depend_on_the_calling_task() {
         use crate::failover::FailoverProvider;
 
-        let injector = Arc::new(crate::testing::fault_injection::FaultInjector::sequence([
-            crate::testing::fault_injection::FaultAction::Fail(
-                crate::testing::fault_injection::FaultType::RequestFailed,
-            ),
-        ]));
-        let primary = Arc::new(
-            StubLlm::new("from primary")
-                .with_model_name("primary")
-                .with_fault_injector(injector),
-        );
+        let primary = Arc::new(StubLlm::new("from primary").with_model_name("primary"));
+        primary.set_failing(true);
         let fallback = Arc::new(StubLlm::new("from fallback").with_model_name("fallback"));
         let failover = FailoverProvider::new(vec![primary.clone(), fallback.clone()]).unwrap();
         let cached = Arc::new(CachedProvider::new(
@@ -624,6 +612,7 @@ mod tests {
             task_cached.complete(ask("c")).await.unwrap()
         });
         first_done_rx.await.unwrap();
+        primary.set_failing(false);
 
         // Another task: the primary has recovered and serves from here on.
         let other = Arc::clone(&cached);
@@ -808,15 +797,7 @@ mod tests {
         assert_eq!(cached.len(), 2);
 
         // Add a third: should evict the oldest
-        let third = CompletionRequest {
-            messages: vec![ChatMessage::user("third")],
-            model: None,
-            max_tokens: None,
-            temperature: None,
-            stop_sequences: None,
-            response_format: None,
-            metadata: Default::default(),
-        };
+        let third = completion_request(vec![ChatMessage::user("third")]);
         cached.complete(third).await.unwrap();
         assert_eq!(cached.len(), 2);
         assert_eq!(stub.calls(), 3);
@@ -992,15 +973,7 @@ mod tests {
 
         // 99 distinct requests — no stats line yet.
         for i in 0..99u32 {
-            let req = CompletionRequest {
-                messages: vec![ChatMessage::user(format!("request {i}"))],
-                model: None,
-                max_tokens: None,
-                temperature: None,
-                stop_sequences: None,
-                response_format: None,
-                metadata: Default::default(),
-            };
+            let req = completion_request(vec![ChatMessage::user(format!("request {i}"))]);
             cached.complete(req).await.unwrap();
         }
         assert!(
@@ -1009,15 +982,7 @@ mod tests {
         );
 
         // 100th request triggers the first stats line.
-        let req = CompletionRequest {
-            messages: vec![ChatMessage::user("request 99")],
-            model: None,
-            max_tokens: None,
-            temperature: None,
-            stop_sequences: None,
-            response_format: None,
-            metadata: Default::default(),
-        };
+        let req = completion_request(vec![ChatMessage::user("request 99")]);
         cached.complete(req).await.unwrap();
         assert!(
             logs_contain("LLM response cache statistics"),
@@ -1040,29 +1005,13 @@ mod tests {
 
         // 99 successful requests.
         for i in 0..99u32 {
-            let req = CompletionRequest {
-                messages: vec![ChatMessage::user(format!("req {i}"))],
-                model: None,
-                max_tokens: None,
-                temperature: None,
-                stop_sequences: None,
-                response_format: None,
-                metadata: Default::default(),
-            };
+            let req = completion_request(vec![ChatMessage::user(format!("req {i}"))]);
             cached.complete(req).await.unwrap();
         }
 
         // 100th request fails — stats must still be logged.
         stub.set_failing(true);
-        let req = CompletionRequest {
-            messages: vec![ChatMessage::user("req 99")],
-            model: None,
-            max_tokens: None,
-            temperature: None,
-            stop_sequences: None,
-            response_format: None,
-            metadata: Default::default(),
-        };
+        let req = completion_request(vec![ChatMessage::user("req 99")]);
         let result = cached.complete(req).await;
         assert!(result.is_err());
         assert!(

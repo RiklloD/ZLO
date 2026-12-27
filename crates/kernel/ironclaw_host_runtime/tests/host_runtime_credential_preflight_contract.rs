@@ -22,6 +22,7 @@ use crate::support;
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
 use std::sync::Arc;
 
+use crate::support::shared::capability_provider_contracts;
 use ironclaw_authorization::{GrantAuthorizer, in_memory_backed_capability_lease_store};
 use ironclaw_extension_registry::{
     ExtensionManifest, ExtensionPackage, ExtensionRegistry, ManifestSource,
@@ -470,15 +471,4 @@ async fn spawn_capability_forged_scope_fails_before_preflight() {
             panic!("expected Err(InvalidRequest) for forged-scope spawn; got Err({other:?})")
         }
     }
-}
-
-fn capability_provider_contracts() -> ironclaw_extension_registry::HostApiContractRegistry {
-    let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
-    contracts
-        .register(std::sync::Arc::new(
-            ironclaw_extension_registry::CapabilityProviderHostApiContract::new()
-                .expect("capability provider contract"),
-        ))
-        .expect("register capability provider contract");
-    contracts
 }

@@ -134,69 +134,42 @@ async fn valid_resume_rejects_projection_scope_mismatch() {
 }
 
 #[tokio::test]
-async fn valid_resume_rejects_projection_payload_thread_mismatch() {
-    let requested = projection_scope("thread-a");
-    let manager = EventStreamManager::new(
-        Arc::new(PayloadThreadMismatchProjectionService),
-        Arc::new(AllowAllProjectionAccessPolicy),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(NoExposureProjectionRedactionValidator),
-    );
+async fn valid_resume_rejects_thread_mismatch() {
+    async fn check(case: &str, service: impl EventProjectionService + 'static) {
+        let requested = projection_scope("thread-a");
+        let manager = EventStreamManager::new(
+            Arc::new(service),
+            Arc::new(AllowAllProjectionAccessPolicy),
+            Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
+            Arc::new(InMemoryProjectionUpdateSource::new(8)),
+            Arc::new(NoExposureProjectionRedactionValidator),
+        );
 
-    let error = manager
-        .subscribe(subscribe_request(
-            requested.clone(),
-            Some(ProjectionCursor::for_scope(requested, EventCursor::new(1))),
-        ))
-        .await
-        .expect_err("foreign thread replay payload rejected");
+        let error = manager
+            .subscribe(subscribe_request(
+                requested.clone(),
+                Some(ProjectionCursor::for_scope(requested, EventCursor::new(1))),
+            ))
+            .await
+            .expect_err(case);
 
-    assert!(matches!(error, ProjectionStreamError::AccessDenied));
-}
+        assert!(
+            matches!(error, ProjectionStreamError::AccessDenied),
+            "{case}"
+        );
+    }
 
-#[tokio::test]
-async fn valid_resume_rejects_capability_activity_thread_mismatch() {
-    let requested = projection_scope("thread-a");
-    let manager = EventStreamManager::new(
-        Arc::new(ActivityThreadMismatchProjectionService),
-        Arc::new(AllowAllProjectionAccessPolicy),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(NoExposureProjectionRedactionValidator),
-    );
-
-    let error = manager
-        .subscribe(subscribe_request(
-            requested.clone(),
-            Some(ProjectionCursor::for_scope(requested, EventCursor::new(1))),
-        ))
-        .await
-        .expect_err("foreign activity replay payload rejected");
-
-    assert!(matches!(error, ProjectionStreamError::AccessDenied));
-}
-
-#[tokio::test]
-async fn valid_resume_rejects_capability_activity_transition_thread_mismatch() {
-    let requested = projection_scope("thread-a");
-    let manager = EventStreamManager::new(
-        Arc::new(ActivityTransitionThreadMismatchProjectionService),
-        Arc::new(AllowAllProjectionAccessPolicy),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(NoExposureProjectionRedactionValidator),
-    );
-
-    let error = manager
-        .subscribe(subscribe_request(
-            requested.clone(),
-            Some(ProjectionCursor::for_scope(requested, EventCursor::new(1))),
-        ))
-        .await
-        .expect_err("foreign activity transition replay payload rejected");
-
-    assert!(matches!(error, ProjectionStreamError::AccessDenied));
+    check("projection payload", PayloadThreadMismatchProjectionService).await;
+    check(
+        "capability activity",
+        ActivityThreadMismatchProjectionService,
+    )
+    .await;
+    check(
+        "capability activity transition",
+        ActivityTransitionThreadMismatchProjectionService,
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -28,5 +28,6 @@ libsql = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
+ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem", features = ["test-support"] }
 [lints]
 workspace = true

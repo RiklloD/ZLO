@@ -650,6 +650,17 @@ mod tests {
 
     // --- Tests: actor None ---
 
+    async fn resolve(
+        provider: &RuntimeCommunicationContextProvider,
+        delivery_tools_visible: bool,
+    ) -> ironclaw_loop_contracts::CommunicationRuntimeContext {
+        provider
+            .begin_communication_context(scope(), Some(actor()))
+            .resolve(delivery_tools_visible)
+            .await
+            .expect("context")
+    }
+
     #[tokio::test]
     async fn actor_none_returns_none() {
         let provider =
@@ -730,11 +741,7 @@ mod tests {
     async fn no_notification_channels_configured_maps_to_known_zero() {
         let provider =
             RuntimeCommunicationContextProvider::new(Arc::new(EmptyNotificationChannelsService));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.notification_channels,
             NotificationChannelsState::Known(0)
@@ -746,11 +753,7 @@ mod tests {
         let provider = RuntimeCommunicationContextProvider::new(Arc::new(
             PopulatedNotificationChannelsService,
         ));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.notification_channels,
             NotificationChannelsState::Known(2),
@@ -762,11 +765,7 @@ mod tests {
     async fn unavailable_notification_channels_do_not_count_as_deliverable() {
         let provider =
             RuntimeCommunicationContextProvider::new(Arc::new(MixedNotificationChannelsService));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.notification_channels,
             NotificationChannelsState::Known(1),
@@ -778,11 +777,7 @@ mod tests {
     async fn notification_channels_error_maps_to_unknown() {
         let provider =
             RuntimeCommunicationContextProvider::new(Arc::new(ErrorNotificationChannelsService));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.notification_channels,
             NotificationChannelsState::Unknown
@@ -795,11 +790,7 @@ mod tests {
     async fn no_lifecycle_service_returns_unknown_channels() {
         let provider =
             RuntimeCommunicationContextProvider::new(Arc::new(EmptyNotificationChannelsService));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(ctx.connected_channels, ConnectedChannelsState::Unknown);
     }
 
@@ -810,11 +801,7 @@ mod tests {
         let provider =
             RuntimeCommunicationContextProvider::new(Arc::new(EmptyNotificationChannelsService))
                 .with_lifecycle_service(Arc::new(EmptyLifecycleService));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.connected_channels,
             ConnectedChannelsState::Known(Vec::new()),
@@ -844,11 +831,7 @@ mod tests {
                         inactive_channel_extension("slack"),
                     ],
                 }));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         let channels = match ctx.connected_channels {
             ConnectedChannelsState::Known(channels) => channels,
             other => panic!("expected Known channels, got {other:?}"),
@@ -896,11 +879,7 @@ mod tests {
                 .with_lifecycle_service(Arc::new(ChannelListLifecycleService {
                     extensions: vec![slack],
                 }));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.connected_channels,
             ConnectedChannelsState::Unknown,
@@ -1046,11 +1025,7 @@ mod tests {
                 .with_extension_credentials(Arc::new(StaticCredentialService {
                     account_status: None,
                 }));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.pending_extension_auth,
             PendingExtensionAuthState::Known(vec!["github".to_string()]),
@@ -1075,11 +1050,7 @@ mod tests {
                 .with_extension_credentials(Arc::new(StaticCredentialService {
                     account_status: Some(CredentialAccountStatus::Configured),
                 }));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.pending_extension_auth,
             PendingExtensionAuthState::Known(Vec::new()),
@@ -1099,11 +1070,7 @@ mod tests {
                 .with_extension_credentials(Arc::new(StaticCredentialService {
                     account_status: Some(CredentialAccountStatus::Expired),
                 }));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(
             ctx.pending_extension_auth,
             PendingExtensionAuthState::Known(vec!["github".to_string()]),
@@ -1125,11 +1092,7 @@ mod tests {
                     account_status: None,
                 }))
                 .with_channel_connections(Arc::new(StaticChannelConnections::connected("slack")));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         let channels = match ctx.connected_channels {
             ConnectedChannelsState::Known(channels) => channels,
             other => panic!("expected Known channels, got {other:?}"),
@@ -1155,11 +1118,7 @@ mod tests {
                     account_status: None,
                 }))
                 .with_channel_connections(Arc::new(StaticChannelConnections::none()));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         let channels = match ctx.connected_channels {
             ConnectedChannelsState::Known(channels) => channels,
             other => panic!("expected Known channels, got {other:?}"),
@@ -1199,11 +1158,7 @@ mod tests {
                     },
                 ),
             ));
-            let ctx = provider
-                .begin_communication_context(scope(), Some(actor()))
-                .resolve(false)
-                .await
-                .expect("context");
+            let ctx = resolve(&provider, false).await;
             let channels = match ctx.connected_channels {
                 ConnectedChannelsState::Known(channels) => channels,
                 other => panic!("expected Known channels, got {other:?}"),
@@ -1227,11 +1182,7 @@ mod tests {
                 .with_lifecycle_service(Arc::new(ChannelListLifecycleService {
                     extensions: vec![credentialed_tool_extension("github")],
                 }));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(ctx.connected_channels, ConnectedChannelsState::Unknown);
         assert_eq!(
             ctx.pending_extension_auth,
@@ -1244,11 +1195,7 @@ mod tests {
         let provider =
             RuntimeCommunicationContextProvider::new(Arc::new(EmptyNotificationChannelsService))
                 .with_lifecycle_service(Arc::new(ErrorLifecycleService));
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("context");
+        let ctx = resolve(&provider, false).await;
         assert_eq!(ctx.connected_channels, ConnectedChannelsState::Unknown);
     }
 
@@ -1317,11 +1264,7 @@ mod tests {
         let provider =
             RuntimeCommunicationContextProvider::new(Arc::new(PanickingPreferencesService));
 
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("actor-present join failure must return Some, not None");
+        let ctx = resolve(&provider, false).await;
 
         assert_eq!(
             ctx.connected_channels,
@@ -1405,11 +1348,7 @@ mod tests {
         let provider =
             RuntimeCommunicationContextProvider::new(Arc::new(HangingPreferencesService));
 
-        let ctx = provider
-            .begin_communication_context(scope(), Some(actor()))
-            .resolve(false)
-            .await
-            .expect("communication_context must return Some even on timeout");
+        let ctx = resolve(&provider, false).await;
 
         assert_eq!(
             ctx.notification_channels,

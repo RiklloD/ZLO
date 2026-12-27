@@ -140,6 +140,43 @@ macro_rules! google_wasm_services_for_test {
     }};
 }
 
+fn wasm_http_response(status: u16, body: Vec<u8>) -> WasmHttpResponse {
+    WasmHttpResponse {
+        status,
+        body,
+        headers_json: "{}".to_string(),
+    }
+}
+
+async fn put_secret(
+    store: &SecretStore<InMemoryBackend>,
+    scope: &ResourceScope,
+    handle: SecretHandle,
+    value: &str,
+) {
+    store
+        .put(scope.clone(), handle, SecretMaterial::from(value), None)
+        .await
+        .unwrap();
+}
+
+async fn invoke<F, G>(
+    services: &HostRuntimeServices<F, G>,
+    capability_id: CapabilityId,
+    scope: ResourceScope,
+    input: serde_json::Value,
+) -> RuntimeCapabilityOutcome
+where
+    F: ironclaw_filesystem::RootFilesystem + 'static,
+    G: ironclaw_resources::ResourceGovernor + 'static,
+{
+    services
+        .host_runtime_for_local_testing()
+        .invoke_capability(wasm_runtime_request_for_scope(capability_id, scope, input))
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn host_runtime_services_compact_github_search_preserves_pagination_and_egress() {
     let capability_id = CapabilityId::new("github.search_issues_pull_requests").unwrap();
@@ -212,25 +249,21 @@ async fn host_runtime_services_compact_github_search_preserves_pagination_and_eg
     .unwrap()
     .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
     .unwrap();
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"repo": "nearai/ironclaw", "type": "pr", "limit": 30, "page": 2}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"repo": "nearai/ironclaw", "type": "pr", "limit": 30, "page": 2}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -313,30 +346,26 @@ async fn host_runtime_services_compact_github_pull_list_preserves_page_shape() {
         Arc::clone(&secret_store),
         account_access_secret.clone(),
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "owner": "nearai",
-                "repo": "ironclaw",
-                "page": 3,
-                "limit": 30
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "owner": "nearai",
+            "repo": "ironclaw",
+            "page": 3,
+            "limit": 30
+        }),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -418,29 +447,25 @@ async fn host_runtime_services_compact_github_repo_list_preserves_page_shape() {
         Arc::clone(&secret_store),
         account_access_secret.clone(),
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "type": "all",
-                "page": 2,
-                "limit": 30
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "type": "all",
+            "page": 2,
+            "limit": 30
+        }),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -531,31 +556,27 @@ async fn host_runtime_services_compact_github_repository_search_preserves_envelo
         Arc::clone(&secret_store),
         account_access_secret.clone(),
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "query": "language:rust",
-                "page": 3,
-                "limit": 2,
-                "sort": "stars",
-                "order": "desc"
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "query": "language:rust",
+            "page": 3,
+            "limit": 2,
+            "sort": "stars",
+            "order": "desc"
+        }),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -626,30 +647,26 @@ async fn host_runtime_services_restages_github_product_auth_for_multi_request_wa
     .unwrap()
     .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
     .unwrap();
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "owner": "nearai",
-                "repo": "ironclaw",
-                "branch": "feature/matrix",
-                "from_ref": "main"
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "owner": "nearai",
+            "repo": "ironclaw",
+            "branch": "feature/matrix",
+            "from_ref": "main"
+        }),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -725,25 +742,21 @@ async fn host_runtime_services_routes_google_drive_wasm_list_files_with_scoped_g
     .unwrap()
     .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
     .unwrap();
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"query": "name contains 'report'"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"query": "name contains 'report'"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -807,25 +820,21 @@ async fn host_runtime_services_extracts_google_drive_download_binary_into_text()
         account_access_secret.clone(),
         required_scopes,
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"file_id": "file-1"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"file_id": "file-1"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -869,25 +878,21 @@ async fn host_runtime_services_strip_google_drive_download_bytes_when_extraction
         account_access_secret.clone(),
         required_scopes,
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"file_id": "file-1"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"file_id": "file-1"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -937,25 +942,15 @@ async fn host_runtime_services_maps_google_drive_wasm_401_to_auth_required() {
         account_access_secret.clone(),
         required_scopes,
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.expired_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.expired_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(&services, capability_id.clone(), scope, json!({})).await;
 
     match outcome {
         RuntimeCapabilityOutcome::AuthRequired(gate) => {
@@ -1009,29 +1004,25 @@ async fn host_runtime_services_maps_google_drive_upload_wasm_401_to_auth_require
         account_access_secret.clone(),
         required_scopes,
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.expired_upload_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.expired_upload_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "name": "report.txt",
-                "content": "stale token upload",
-                "mime_type": "text/plain"
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "name": "report.txt",
+            "content": "stale token upload",
+            "mime_type": "text/plain"
+        }),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::AuthRequired(gate) => {
@@ -1082,25 +1073,21 @@ async fn host_runtime_services_routes_google_docs_wasm_get_document_with_scoped_
         account_access_secret.clone(),
         required_scopes,
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"document_id": "doc-1"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"document_id": "doc-1"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -1152,25 +1139,21 @@ async fn host_runtime_services_routes_google_docs_semantic_inspection_through_bu
         account_access_secret.clone(),
         required_scopes,
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.semantic_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.semantic_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"document_id": "doc-1"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"document_id": "doc-1"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -1243,25 +1226,15 @@ async fn google_docs_semantic_writes_reject_missing_revision_before_batch_update
             account_access_secret.clone(),
             required_scopes,
         );
-        secret_store
-            .put(
-                scope.clone(),
-                account_access_secret,
-                SecretMaterial::from("ya29.missing_revision_fixture_token"),
-                None,
-            )
-            .await
-            .unwrap();
+        put_secret(
+            &secret_store,
+            &scope,
+            account_access_secret,
+            "ya29.missing_revision_fixture_token",
+        )
+        .await;
 
-        let outcome = services
-            .host_runtime_for_local_testing()
-            .invoke_capability(wasm_runtime_request_for_scope(
-                capability_id,
-                scope,
-                arguments,
-            ))
-            .await
-            .unwrap();
+        let outcome = invoke(&services, capability_id, scope, arguments).await;
 
         let failure = match outcome {
             RuntimeCapabilityOutcome::Failed(failure) => failure,
@@ -1305,25 +1278,21 @@ async fn host_runtime_services_routes_google_sheets_wasm_get_spreadsheet_with_sc
         account_access_secret.clone(),
         required_scopes,
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"spreadsheet_id": "sheet-1"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"spreadsheet_id": "sheet-1"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -1365,25 +1334,21 @@ async fn host_runtime_services_routes_google_slides_wasm_get_presentation_with_s
         account_access_secret.clone(),
         required_scopes,
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ya29.fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ya29.fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"presentation_id": "slides-1"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"presentation_id": "slides-1"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -1448,25 +1413,15 @@ async fn host_runtime_services_maps_google_docs_sheets_and_slides_wasm_401_to_au
             account_access_secret.clone(),
             required_scopes.clone(),
         );
-        secret_store
-            .put(
-                scope.clone(),
-                account_access_secret,
-                SecretMaterial::from("ya29.expired_fixture_token"),
-                None,
-            )
-            .await
-            .unwrap();
+        put_secret(
+            &secret_store,
+            &scope,
+            account_access_secret,
+            "ya29.expired_fixture_token",
+        )
+        .await;
 
-        let outcome = services
-            .host_runtime_for_local_testing()
-            .invoke_capability(wasm_runtime_request_for_scope(
-                capability_id.clone(),
-                scope,
-                input,
-            ))
-            .await
-            .unwrap();
+        let outcome = invoke(&services, capability_id.clone(), scope, input).await;
 
         let RuntimeCapabilityOutcome::AuthRequired(gate) = outcome else {
             panic!("{package_id}: expected auth-required outcome, got {outcome:?}");
@@ -1495,25 +1450,15 @@ async fn host_runtime_services_maps_github_wasm_input_errors_to_invalid_input() 
         Arc::clone(&secret_store),
         account_access_secret.clone(),
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(&services, capability_id, scope, json!({})).await;
 
     assert_failed_outcome(outcome, FailureKind::InputEncode);
     assert!(
@@ -1523,13 +1468,15 @@ async fn host_runtime_services_maps_github_wasm_input_errors_to_invalid_input() 
 }
 
 #[tokio::test]
-async fn host_runtime_services_maps_github_search_validation_status_to_invalid_input() {
+async fn host_runtime_services_github_validation() {
+    for (case, input, input_2) in [
+("maps github search validation status to invalid input", br#"{"message":"Validation Failed","errors":[{"message":"\"YYYY-MM-DD\" is not a recognized date/time format.","resource":"Search","field":"q","code":"invalid"}],"status":"422"}"#.to_vec(), FailureKind::InputEncode),
+("keeps github non validation 422 as operation failed", br#"{"message":"Validation failed, or the endpoint has been spammed.","status":"422"}"#
+            .to_vec(), FailureKind::OperationFailed),
+] {
     let capability_id = CapabilityId::new("github.search_issues").unwrap();
     let scope = sample_scope(InvocationId::new());
-    let network = RecordingNetworkHttpEgress::with_status_body(
-        422,
-        br#"{"message":"Validation Failed","errors":[{"message":"\"YYYY-MM-DD\" is not a recognized date/time format.","resource":"Search","field":"q","code":"invalid"}],"status":"422"}"#.to_vec(),
-    );
+    let network = RecordingNetworkHttpEgress::with_status_body(422, input);
     let secret_store = Arc::new(SecretStore::ephemeral());
     let account_access_secret = SecretHandle::new("github_manual_access").unwrap();
     let services = github_wasm_services_for_test!(
@@ -1537,68 +1484,25 @@ async fn host_runtime_services_maps_github_search_validation_status_to_invalid_i
         Arc::clone(&secret_store),
         account_access_secret.clone(),
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"query": "author:serrrfirat is:pr created:YYYY-MM-DD", "limit": 1}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"query": "author:serrrfirat is:pr created:YYYY-MM-DD", "limit": 1}),
+    )
+    .await;
 
-    assert_failed_outcome(outcome, FailureKind::InputEncode);
-    assert_eq!(network.requests().len(), 1);
+    assert_failed_outcome(outcome, input_2);
+    assert_eq!(network.requests().len(), 1, "{case}");
 }
-
-#[tokio::test]
-async fn host_runtime_services_keeps_github_non_validation_422_as_operation_failed() {
-    let capability_id = CapabilityId::new("github.search_issues").unwrap();
-    let scope = sample_scope(InvocationId::new());
-    let network = RecordingNetworkHttpEgress::with_status_body(
-        422,
-        br#"{"message":"Validation failed, or the endpoint has been spammed.","status":"422"}"#
-            .to_vec(),
-    );
-    let secret_store = Arc::new(SecretStore::ephemeral());
-    let account_access_secret = SecretHandle::new("github_manual_access").unwrap();
-    let services = github_wasm_services_for_test!(
-        network.clone(),
-        Arc::clone(&secret_store),
-        account_access_secret.clone(),
-    );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
-
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"query": "author:serrrfirat is:pr created:YYYY-MM-DD", "limit": 1}),
-        ))
-        .await
-        .unwrap();
-
-    assert_failed_outcome(outcome, FailureKind::OperationFailed);
-    assert_eq!(network.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -1639,15 +1543,13 @@ async fn host_runtime_services_missing_github_runtime_secret_blocks_on_auth() {
     .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
     .unwrap();
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::AuthRequired(gate) => {
@@ -1699,15 +1601,13 @@ async fn host_runtime_services_credential_store_fault_is_temporary_not_a_sign_in
     .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
     .unwrap();
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            CapabilityId::new("github.search_issues").unwrap(),
-            sample_scope(InvocationId::new()),
-            json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        CapabilityId::new("github.search_issues").unwrap(),
+        sample_scope(InvocationId::new()),
+        json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
+    )
+    .await;
 
     assert_failed_outcome(outcome, FailureKind::Unavailable);
     assert!(network.requests().is_empty());
@@ -1801,15 +1701,13 @@ async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead
         .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
         .unwrap();
 
-        let outcome = services
-            .host_runtime_for_local_testing()
-            .invoke_capability(wasm_runtime_request_for_scope(
-                capability_id.clone(),
-                scope,
-                json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
-            ))
-            .await
-            .unwrap();
+        let outcome = invoke(
+            &services,
+            capability_id.clone(),
+            scope,
+            json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
+        )
+        .await;
 
         let gap = case.gap;
         let RuntimeCapabilityOutcome::Failed(failure) = outcome else {
@@ -1953,15 +1851,13 @@ async fn host_runtime_services_auth_gate_nobody_can_act_on_fails_before_parking(
         .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
         .unwrap();
 
-        let outcome = services
-            .host_runtime_for_local_testing()
-            .invoke_capability(wasm_runtime_request_for_scope(
-                capability_id.clone(),
-                sample_scope(InvocationId::new()),
-                json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
-            ))
-            .await
-            .unwrap();
+        let outcome = invoke(
+            &services,
+            capability_id.clone(),
+            sample_scope(InvocationId::new()),
+            json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
+        )
+        .await;
 
         let setup = &case.setup;
         assert!(
@@ -2075,25 +1971,21 @@ async fn host_runtime_services_injects_personal_xoxp_token_for_slack_user_search
     .unwrap()
     .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
     .unwrap();
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from(personal_user_token),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        personal_user_token,
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"query": "deploy"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"query": "deploy"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -2190,15 +2082,13 @@ async fn host_runtime_services_missing_slack_account_blocks_slack_user_on_auth()
     .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
     .unwrap();
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"query": "deploy"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"query": "deploy"}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::AuthRequired(gate) => {
@@ -2214,11 +2104,10 @@ async fn host_runtime_services_missing_slack_account_blocks_slack_user_on_auth()
 
 #[tokio::test]
 async fn bundled_github_wasm_executes_search_get_and_comment_operations() {
-    let search_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"total_count":0,"incomplete_results":false,"items":[]}"#.to_vec(),
-    }));
+    let search_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"total_count":0,"incomplete_results":false,"items":[]}"#.to_vec(),
+    )));
     let search = execute_bundled_github_wasm(
         "github.search_issues",
         json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
@@ -2242,11 +2131,7 @@ async fn bundled_github_wasm_executes_search_get_and_comment_operations() {
         None,
     );
 
-    let get_issue_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"number":2,"title":"Reborn GitHub issue","state":"open","html_url":"https://github.com/nearai/ironclaw/issues/2"}"#.to_vec(),
-    }));
+    let get_issue_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(200, br#"{"number":2,"title":"Reborn GitHub issue","state":"open","html_url":"https://github.com/nearai/ironclaw/issues/2"}"#.to_vec())));
     let get_issue = execute_bundled_github_wasm(
         "github.get_issue",
         json!({"owner": "nearai", "repo": "ironclaw", "issue_number": 2}),
@@ -2265,11 +2150,7 @@ async fn bundled_github_wasm_executes_search_get_and_comment_operations() {
         None,
     );
 
-    let comment_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 201,
-        headers_json: "{}".to_string(),
-        body: br##"{"id":44,"html_url":"https://github.com/nearai/ironclaw/issues/2#issuecomment-44","body":"Reborn WASM comment"}"##.to_vec(),
-    }));
+    let comment_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(201, br##"{"id":44,"html_url":"https://github.com/nearai/ironclaw/issues/2#issuecomment-44","body":"Reborn WASM comment"}"##.to_vec())));
     let comment = execute_bundled_github_wasm(
         "github.comment_issue",
         json!({
@@ -2296,11 +2177,10 @@ async fn bundled_github_wasm_executes_search_get_and_comment_operations() {
 
 #[tokio::test]
 async fn bundled_github_wasm_builds_query_from_structured_search_fields() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"total_count":0,"incomplete_results":false,"items":[]}"#.to_vec(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"total_count":0,"incomplete_results":false,"items":[]}"#.to_vec(),
+    )));
     let execution = execute_bundled_github_wasm(
         "github.search_issues",
         json!({
@@ -2324,11 +2204,10 @@ async fn bundled_github_wasm_builds_query_from_structured_search_fields() {
 
 #[tokio::test]
 async fn bundled_github_wasm_replies_to_pull_request_comment_under_pr_path() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 201,
-        headers_json: "{}".to_string(),
-        body: br##"{"id":45,"body":"Reply from Reborn"}"##.to_vec(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        201,
+        br##"{"id":45,"body":"Reply from Reborn"}"##.to_vec(),
+    )));
 
     let reply = execute_bundled_github_wasm(
         "github.reply_pull_request_comment",
@@ -2358,11 +2237,10 @@ async fn bundled_github_wasm_replies_to_pull_request_comment_under_pr_path() {
 
 #[tokio::test]
 async fn bundled_github_wasm_returns_json_for_empty_success_responses() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 204,
-        headers_json: "{}".to_string(),
-        body: Vec::new(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        204,
+        Vec::new(),
+    )));
 
     let dispatch = execute_bundled_github_wasm(
         "github.trigger_workflow",
@@ -2392,11 +2270,10 @@ async fn bundled_github_wasm_returns_json_for_empty_success_responses() {
 
 #[tokio::test]
 async fn bundled_github_wasm_create_branch_rejects_source_ref_without_sha() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"object":{"type":"commit"}}"#.to_vec(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"object":{"type":"commit"}}"#.to_vec(),
+    )));
 
     let create = execute_bundled_github_wasm(
         "github.create_branch",
@@ -2427,11 +2304,10 @@ async fn bundled_github_wasm_create_branch_rejects_source_ref_without_sha() {
 
 #[tokio::test]
 async fn bundled_github_wasm_create_branch_propagates_missing_source_ref() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 404,
-        headers_json: "{}".to_string(),
-        body: br#"{"message":"Not Found"}"#.to_vec(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        404,
+        br#"{"message":"Not Found"}"#.to_vec(),
+    )));
 
     let create = execute_bundled_github_wasm(
         "github.create_branch",
@@ -2458,11 +2334,10 @@ async fn bundled_github_wasm_create_branch_propagates_missing_source_ref() {
 
 #[tokio::test]
 async fn bundled_github_wasm_rejects_raw_sha_as_create_branch_source_ref() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"object":{"sha":"abc"}}"#.to_vec(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"object":{"sha":"abc"}}"#.to_vec(),
+    )));
 
     let create = execute_bundled_github_wasm(
         "github.create_branch",
@@ -2487,11 +2362,10 @@ async fn bundled_github_wasm_rejects_raw_sha_as_create_branch_source_ref() {
 
 #[tokio::test]
 async fn bundled_github_wasm_builds_create_repo_fork_and_release_requests() {
-    let create_repo_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 201,
-        headers_json: "{}".to_string(),
-        body: br#"{"name":"reborn-fixture"}"#.to_vec(),
-    }));
+    let create_repo_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        201,
+        br#"{"name":"reborn-fixture"}"#.to_vec(),
+    )));
     let create_repo = execute_bundled_github_wasm(
         "github.create_repo",
         json!({
@@ -2515,11 +2389,10 @@ async fn bundled_github_wasm_builds_create_repo_fork_and_release_requests() {
         }),
     );
 
-    let list_my_repos_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"[]"#.to_vec(),
-    }));
+    let list_my_repos_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"[]"#.to_vec(),
+    )));
     let list_my_repos = execute_bundled_github_wasm(
         "github.list_repos",
         json!({"limit": 2}),
@@ -2533,11 +2406,10 @@ async fn bundled_github_wasm_builds_create_repo_fork_and_release_requests() {
         None,
     );
 
-    let fork_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 202,
-        headers_json: "{}".to_string(),
-        body: br#"{"name":"ironclaw-fork"}"#.to_vec(),
-    }));
+    let fork_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        202,
+        br#"{"name":"ironclaw-fork"}"#.to_vec(),
+    )));
     let fork = execute_bundled_github_wasm(
         "github.fork_repo",
         json!({
@@ -2561,11 +2433,10 @@ async fn bundled_github_wasm_builds_create_repo_fork_and_release_requests() {
         }),
     );
 
-    let release_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 201,
-        headers_json: "{}".to_string(),
-        body: br#"{"tag_name":"v1.2.3"}"#.to_vec(),
-    }));
+    let release_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        201,
+        br#"{"tag_name":"v1.2.3"}"#.to_vec(),
+    )));
     let release = execute_bundled_github_wasm(
         "github.create_release",
         json!({
@@ -2600,11 +2471,10 @@ async fn bundled_github_wasm_builds_create_repo_fork_and_release_requests() {
 
 #[tokio::test]
 async fn bundled_github_wasm_get_authenticated_user_uses_user_endpoint() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"login":"serrrfirat","type":"User"}"#.to_vec(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"login":"serrrfirat","type":"User"}"#.to_vec(),
+    )));
     let user = execute_bundled_github_wasm(
         "github.get_authenticated_user",
         json!({}),
@@ -2621,11 +2491,10 @@ async fn bundled_github_wasm_get_authenticated_user_uses_user_endpoint() {
 
 #[tokio::test]
 async fn bundled_github_wasm_rejects_relative_file_path_segments_before_egress() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"content":"Zm9v"}"#.to_vec(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"content":"Zm9v"}"#.to_vec(),
+    )));
     let file = execute_bundled_github_wasm(
         "github.get_file_content",
         json!({
@@ -2666,30 +2535,26 @@ async fn host_runtime_services_normalize_bundled_github_text_file_content() {
         Arc::clone(&secret_store),
         account_access_secret.clone(),
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "owner": "nearai",
-                "repo": "ironclaw",
-                "path": "src/main.rs",
-                "ref": "main"
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "owner": "nearai",
+            "repo": "ironclaw",
+            "path": "src/main.rs",
+            "ref": "main"
+        }),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -2729,29 +2594,25 @@ async fn host_runtime_services_marks_bundled_github_binary_file_content_unsuppor
         Arc::clone(&secret_store),
         account_access_secret.clone(),
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "owner": "nearai",
-                "repo": "ironclaw",
-                "path": "assets/data.bin"
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "owner": "nearai",
+            "repo": "ironclaw",
+            "path": "assets/data.bin"
+        }),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => {
@@ -2791,29 +2652,25 @@ async fn host_runtime_services_maps_bundled_github_malformed_file_content_to_ope
         Arc::clone(&secret_store),
         account_access_secret.clone(),
     );
-    secret_store
-        .put(
-            scope.clone(),
-            account_access_secret,
-            SecretMaterial::from("ghp_fake_fixture_token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        &secret_store,
+        &scope,
+        account_access_secret,
+        "ghp_fake_fixture_token",
+    )
+    .await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "owner": "nearai",
-                "repo": "ironclaw",
-                "path": "src/main.rs"
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "owner": "nearai",
+            "repo": "ironclaw",
+            "path": "src/main.rs"
+        }),
+    )
+    .await;
 
     let failure = match outcome {
         RuntimeCapabilityOutcome::Failed(failure) => failure,
@@ -2842,17 +2699,16 @@ async fn host_runtime_services_maps_bundled_github_malformed_file_content_to_ope
 
 #[tokio::test]
 async fn bundled_github_wasm_marks_binary_file_content_unsupported() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{
             "path":"assets/data.bin",
             "type":"file",
             "encoding":"base64",
             "content":"//4="
         }"#
         .to_vec(),
-    }));
+    )));
 
     let file = execute_bundled_github_wasm(
         "github.get_file_content",
@@ -2881,14 +2737,10 @@ async fn bundled_github_wasm_marks_binary_file_content_unsupported() {
 #[tokio::test]
 async fn bundled_github_wasm_surfaces_malformed_file_content_as_typed_failure() {
     let encoded_blob = "%%%not-base64%%%";
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: format!(
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(200, format!(
             r#"{{"path":"src/main.rs","type":"file","encoding":"base64","content":"{encoded_blob}"}}"#
         )
-        .into_bytes(),
-    }));
+        .into_bytes())));
 
     let file = execute_bundled_github_wasm(
         "github.get_file_content",
@@ -2914,11 +2766,10 @@ async fn bundled_github_wasm_surfaces_malformed_file_content_as_typed_failure() 
 
 #[tokio::test]
 async fn bundled_github_wasm_rejects_invalid_review_event_and_merge_method() {
-    let review_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"id":1}"#.to_vec(),
-    }));
+    let review_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"id":1}"#.to_vec(),
+    )));
     let review = execute_bundled_github_wasm(
         "github.create_pr_review",
         json!({
@@ -2939,11 +2790,10 @@ async fn bundled_github_wasm_rejects_invalid_review_event_and_merge_method() {
         "invalid review event should fail before GitHub egress"
     );
 
-    let merge_http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"merged":true}"#.to_vec(),
-    }));
+    let merge_http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"merged":true}"#.to_vec(),
+    )));
     let merge = execute_bundled_github_wasm(
         "github.merge_pull_request",
         json!({
@@ -2996,19 +2846,14 @@ async fn bundled_github_wasm_sanitizes_host_http_and_api_failures() {
             "github_api_egress_denied",
         ),
         (
-            RecordingWasmHostHttp::ok(WasmHttpResponse {
-                status: 403,
-                headers_json: "{}".to_string(),
-                body: br#"{"message":"bad credentials ghp_fake_fixture_token"}"#.to_vec(),
-            }),
+            RecordingWasmHostHttp::ok(wasm_http_response(
+                403,
+                br#"{"message":"bad credentials ghp_fake_fixture_token"}"#.to_vec(),
+            )),
             "github_api_error_status_403",
         ),
         (
-            RecordingWasmHostHttp::ok(WasmHttpResponse {
-                status: 200,
-                headers_json: "{}".to_string(),
-                body: vec![0xff, 0xfe],
-            }),
+            RecordingWasmHostHttp::ok(wasm_http_response(200, vec![0xff, 0xfe])),
             "github_api_invalid_utf8",
         ),
     ];
@@ -3040,11 +2885,10 @@ async fn bundled_github_wasm_sanitizes_host_http_and_api_failures() {
 #[tokio::test]
 async fn bundled_github_wasm_scrubs_credential_shaped_token_from_401_message() {
     let leaked_token = "ghp_fakefixturetoken1234567890abcdefghij";
-    let http = RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 401,
-        headers_json: "{}".to_string(),
-        body: format!(r#"{{"message":"Bad credentials: {leaked_token}"}}"#).into_bytes(),
-    });
+    let http = RecordingWasmHostHttp::ok(wasm_http_response(
+        401,
+        format!(r#"{{"message":"Bad credentials: {leaked_token}"}}"#).into_bytes(),
+    ));
 
     let execution = execute_bundled_github_wasm(
         "github.search_issues",
@@ -3077,11 +2921,10 @@ async fn bundled_github_wasm_leaves_success_json_for_host_output_decode() {
     let execution = execute_bundled_github_wasm(
         "github.get_issue",
         json!({"owner": "nearai", "repo": "ironclaw", "issue_number": 1}),
-        Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-            status: 200,
-            headers_json: "{}".to_string(),
-            body: b"not-json".to_vec(),
-        })),
+        Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+            200,
+            b"not-json".to_vec(),
+        ))),
     );
 
     assert_eq!(wasm_output_json(&execution).as_deref(), Some("not-json"));
@@ -3093,11 +2936,10 @@ async fn bundled_github_wasm_rejects_malformed_compacted_search_response() {
     let execution = execute_bundled_github_wasm(
         "github.search_issues",
         json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
-        Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-            status: 200,
-            headers_json: "{}".to_string(),
-            body: b"not-json".to_vec(),
-        })),
+        Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+            200,
+            b"not-json".to_vec(),
+        ))),
     );
 
     assert_eq!(wasm_output_json(&execution), None);
@@ -3109,11 +2951,10 @@ async fn bundled_github_wasm_rejects_malformed_compacted_search_response() {
 
 #[test]
 fn bundled_google_drive_wasm_rejects_invalid_context_derived_dispatch_inputs() {
-    let http = Arc::new(RecordingWasmHostHttp::ok(WasmHttpResponse {
-        status: 200,
-        headers_json: "{}".to_string(),
-        body: br#"{"files":[]}"#.to_vec(),
-    }));
+    let http = Arc::new(RecordingWasmHostHttp::ok(wasm_http_response(
+        200,
+        br#"{"files":[]}"#.to_vec(),
+    )));
 
     let missing_context = execute_bundled_google_drive_wasm(json!({}), None, Arc::clone(&http));
     assert_eq!(
@@ -4149,15 +3990,13 @@ macro_rules! slack_enrichment_services_for_test {
 }
 
 async fn seed_slack_user_token(secret_store: &SecretStore<InMemoryBackend>, scope: &ResourceScope) {
-    secret_store
-        .put(
-            scope.clone(),
-            SecretHandle::new("slack_personal_access").unwrap(),
-            SecretMaterial::from("xoxp-fake-fixture-token"),
-            None,
-        )
-        .await
-        .unwrap();
+    put_secret(
+        secret_store,
+        scope,
+        SecretHandle::new("slack_personal_access").unwrap(),
+        "xoxp-fake-fixture-token",
+    )
+    .await;
 }
 
 const SLACK_HISTORY_BODY: &str = r#"{"ok":true,"has_more":false,"messages":[
@@ -4188,15 +4027,13 @@ async fn slack_history_output_carries_display_names_alongside_raw_user_ids() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "D0FIRAT"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "D0FIRAT"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4298,15 +4135,13 @@ async fn slack_thread_replies_resolve_names_and_mark_connected_account() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "C0GENERAL", "thread": "1751970001.000100"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "C0GENERAL", "thread": "1751970001.000100"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4367,15 +4202,13 @@ async fn slack_list_conversations_dms_carry_counterpart_display_names() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"kinds": ["dm"]}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"kinds": ["dm"]}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4412,15 +4245,13 @@ async fn slack_list_conversations_surfaces_membership_and_pagination() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"kinds": ["channel", "dm"], "cursor": "page-two-cursor"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"kinds": ["channel", "dm"], "cursor": "page-two-cursor"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4477,15 +4308,13 @@ async fn slack_get_conversation_info_resolves_exact_dm_counterpart() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"conversation": "D0FIRAT"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"conversation": "D0FIRAT"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4507,73 +4336,41 @@ async fn slack_get_conversation_info_resolves_exact_dm_counterpart() {
 /// A successful HTTP response without the requested conversation must not
 /// become a successful empty lookup that could send a later write elsewhere.
 #[tokio::test]
-async fn slack_get_conversation_info_rejects_missing_conversation_identity() {
-    let capability_id = CapabilityId::new("slack.get_conversation_info").unwrap();
-    let scope = sample_scope(InvocationId::new());
-    let network = UrlKeyedSlackEgress::new(vec![(
-        "conversations.info?channel=D0FIRAT",
-        200,
-        r#"{"ok":true,"channel":{"is_im":true,"user":"U0BBB"}}"#,
-    )]);
-    let secret_store = Arc::new(SecretStore::ephemeral());
-    let services = slack_enrichment_services_for_test!(network, Arc::clone(&secret_store));
-    seed_slack_user_token(&secret_store, &scope).await;
+async fn slack_get_conversation_info_rejects() {
+    for (case, input) in [
+        (
+            "missing conversation identity",
+            r#"{"ok":true,"channel":{"is_im":true,"user":"U0BBB"}}"#,
+        ),
+        // A DM lookup without Slack's authoritative counterpart user cannot support
+        // a correct mention, even when the returned conversation ID is exact.
+        (
+            "dm without counterpart",
+            r#"{"ok":true,"channel":{"id":"D0FIRAT","is_channel":false,"is_private":true,"is_im":true,"is_mpim":false}}"#,
+        ),
+    ] {
+        let capability_id = CapabilityId::new("slack.get_conversation_info").unwrap();
+        let scope = sample_scope(InvocationId::new());
+        let network =
+            UrlKeyedSlackEgress::new(vec![("conversations.info?channel=D0FIRAT", 200, input)]);
+        let secret_store = Arc::new(SecretStore::ephemeral());
+        let services = slack_enrichment_services_for_test!(network, Arc::clone(&secret_store));
+        seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
+        let outcome = invoke(
+            &services,
             capability_id,
             scope,
             json!({"conversation": "D0FIRAT"}),
-        ))
-        .await
-        .unwrap();
+        )
+        .await;
 
-    let failure = match outcome {
-        RuntimeCapabilityOutcome::Failed(failure) => failure,
-        other => panic!("expected failed outcome, got {other:?}"),
-    };
-    assert_eq!(
-        failure.kind,
-        FailureKind::OperationFailed,
-        "malformed exact lookup must fail instead of returning an empty conversation: {failure:?}"
-    );
-}
-
-/// A DM lookup without Slack's authoritative counterpart user cannot support
-/// a correct mention, even when the returned conversation ID is exact.
-#[tokio::test]
-async fn slack_get_conversation_info_rejects_dm_without_counterpart() {
-    let capability_id = CapabilityId::new("slack.get_conversation_info").unwrap();
-    let scope = sample_scope(InvocationId::new());
-    let network = UrlKeyedSlackEgress::new(vec![(
-        "conversations.info?channel=D0FIRAT",
-        200,
-        r#"{"ok":true,"channel":{"id":"D0FIRAT","is_channel":false,"is_private":true,"is_im":true,"is_mpim":false}}"#,
-    )]);
-    let secret_store = Arc::new(SecretStore::ephemeral());
-    let services = slack_enrichment_services_for_test!(network, Arc::clone(&secret_store));
-    seed_slack_user_token(&secret_store, &scope).await;
-
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"conversation": "D0FIRAT"}),
-        ))
-        .await
-        .unwrap();
-
-    let failure = match outcome {
-        RuntimeCapabilityOutcome::Failed(failure) => failure,
-        other => panic!("expected failed outcome, got {other:?}"),
-    };
-    assert_eq!(
-        failure.kind,
-        FailureKind::OperationFailed,
-        "a DM without its authoritative counterpart must fail: {failure:?}"
-    );
+        let failure = match outcome {
+            RuntimeCapabilityOutcome::Failed(failure) => failure,
+            other => panic!("expected failed outcome, got {other:?}"),
+        };
+        assert_eq!(failure.kind, FailureKind::OperationFailed, "{case}");
+    }
 }
 
 /// Slack rejects `limit=1000` (the real maximum is 999). The guest must clamp
@@ -4592,15 +4389,13 @@ async fn slack_history_limit_is_clamped_to_slack_maximum() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "D0FIRAT", "limit": 1000}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "D0FIRAT", "limit": 1000}),
+    )
+    .await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(_) => {}
@@ -4634,15 +4429,7 @@ async fn slack_list_conversations_limit_is_clamped_to_slack_maximum() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"limit": 1000}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(&services, capability_id, scope, json!({"limit": 1000})).await;
 
     match outcome {
         RuntimeCapabilityOutcome::Completed(_) => {}
@@ -4684,15 +4471,13 @@ async fn slack_search_matches_carry_display_names_thread_ts_and_page() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"query": "deploy", "sort": "timestamp", "cursor": "3"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"query": "deploy", "sort": "timestamp", "cursor": "3"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4783,15 +4568,13 @@ async fn slack_history_text_resolves_in_text_entities_to_display_names() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "D0FIRAT"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "D0FIRAT"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4879,15 +4662,13 @@ async fn slack_send_message_posts_as_the_connected_user() {
     );
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "D0FIRAT", "text": "hey <@U0BBB> MENTION_X"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "D0FIRAT", "text": "hey <@U0BBB> MENTION_X"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4936,15 +4717,13 @@ async fn slack_send_message_retries_without_as_user_for_granular_apps() {
     );
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "D0FIRAT", "text": "hello again"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "D0FIRAT", "text": "hello again"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -4998,19 +4777,17 @@ async fn slack_send_message_reply_to_maps_onto_thread_ts_and_echoes_both() {
     );
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({
-                "conversation": "D0FIRAT",
-                "text": "quoting you",
-                "reply_to": {"conversation": "D0FIRAT", "message_id": "1751970001.000100"},
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({
+            "conversation": "D0FIRAT",
+            "text": "quoting you",
+            "reply_to": {"conversation": "D0FIRAT", "message_id": "1751970001.000100"},
+        }),
+    )
+    .await;
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
         other => panic!("expected completed outcome, got {other:?}"),
@@ -5052,20 +4829,18 @@ async fn slack_send_message_reply_to_maps_onto_thread_ts_and_echoes_both() {
     );
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({
-                "conversation": "D0FIRAT",
-                "text": "in the thread",
-                "thread": "1751960000.000100",
-                "reply_to": {"conversation": "D0FIRAT", "message_id": "1751970001.000100"},
-            }),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({
+            "conversation": "D0FIRAT",
+            "text": "in the thread",
+            "thread": "1751960000.000100",
+            "reply_to": {"conversation": "D0FIRAT", "message_id": "1751970001.000100"},
+        }),
+    )
+    .await;
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
         other => panic!("expected completed outcome, got {other:?}"),
@@ -5111,15 +4886,13 @@ async fn slack_search_messages_rejects_garbled_cursor_without_calling_the_vendor
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"query": "deploy", "cursor": "not-a-page-number"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"query": "deploy", "cursor": "not-a-page-number"}),
+    )
+    .await;
 
     let failure = match outcome {
         RuntimeCapabilityOutcome::Failed(failure) => failure,
@@ -5163,15 +4936,13 @@ async fn slack_no_text_surfaces_unsupported_content_not_message_too_long() {
     );
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"conversation": "D0FIRAT", "text": "."}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"conversation": "D0FIRAT", "text": "."}),
+    )
+    .await;
 
     let failure = match outcome {
         RuntimeCapabilityOutcome::Failed(failure) => failure,
@@ -5212,15 +4983,13 @@ async fn slack_history_read_survives_users_info_failure_without_names() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "D0FIRAT"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "D0FIRAT"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -5258,15 +5027,7 @@ async fn slack_whoami_resolves_connected_identity() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(&services, capability_id.clone(), scope, json!({})).await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -5304,15 +5065,13 @@ async fn slack_channel_not_found_surfaces_code_in_model_visible_failure() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "C0MISSING"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "C0MISSING"}),
+    )
+    .await;
 
     let failure = match outcome {
         RuntimeCapabilityOutcome::Failed(failure) => failure,
@@ -5358,15 +5117,13 @@ async fn slack_get_user_info_surfaces_status_and_timezone() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"user_ref": "U0CCC"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"user_ref": "U0CCC"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -5426,15 +5183,13 @@ async fn slack_history_name_resolution_is_capped_per_call() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id.clone(),
-            scope,
-            json!({"conversation": "C0BUSY"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id.clone(),
+        scope,
+        json!({"conversation": "C0BUSY"}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -5843,15 +5598,13 @@ async fn slack_standard_op_vendor_error_surfaces_not_a_member() {
     let services = slack_enrichment_services_for_test!(network, Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"conversation": "C0PRIVATE"}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"conversation": "C0PRIVATE"}),
+    )
+    .await;
 
     let failure = match outcome {
         RuntimeCapabilityOutcome::Failed(failure) => failure,
@@ -6048,15 +5801,13 @@ async fn slack_remove_reaction_without_emoji_removes_only_the_connected_accounts
     );
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"message_ref": general_message_ref()}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"message_ref": general_message_ref()}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -6229,15 +5980,13 @@ async fn slack_get_message_falls_back_to_thread_replies_for_a_threaded_reply() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"message_ref": {"conversation": "C0GENERAL", "message_id": "1751970005.000500"}}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"message_ref": {"conversation": "C0GENERAL", "message_id": "1751970005.000500"}}),
+    )
+    .await;
 
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
@@ -6382,15 +6131,13 @@ async fn slack_list_members_limit_is_clamped_to_slack_maximum() {
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"conversation": "C0GENERAL", "limit": 1000}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"conversation": "C0GENERAL", "limit": 1000}),
+    )
+    .await;
     match outcome {
         RuntimeCapabilityOutcome::Completed(_) => {}
         other => panic!("expected completed outcome, got {other:?}"),
@@ -6473,15 +6220,13 @@ async fn slack_resolve_user_scans_exactly_the_requested_page_so_cursors_never_sk
     let services = slack_enrichment_services_for_test!(network.clone(), Arc::clone(&secret_store));
     seed_slack_user_token(&secret_store, &scope).await;
 
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability(wasm_runtime_request_for_scope(
-            capability_id,
-            scope,
-            json!({"query": "bob", "limit": 2}),
-        ))
-        .await
-        .unwrap();
+    let outcome = invoke(
+        &services,
+        capability_id,
+        scope,
+        json!({"query": "bob", "limit": 2}),
+    )
+    .await;
     let output = match outcome {
         RuntimeCapabilityOutcome::Completed(completed) => completed.output,
         other => panic!("expected completed outcome, got {other:?}"),

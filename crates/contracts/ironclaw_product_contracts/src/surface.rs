@@ -446,6 +446,64 @@ pub trait ProductSurface: Send + Sync {
     ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError>;
 }
 
+/// A test double of [`ProductSurface`]: implement it with only the methods the
+/// test needs, and every other call answers "not found".
+#[cfg(any(test, feature = "test-support"))]
+#[async_trait]
+pub trait ProductSurfaceDouble: Send + Sync {
+    async fn invoke(
+        &self,
+        _caller: ProductSurfaceCaller,
+        _request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+
+    async fn query(
+        &self,
+        _caller: ProductSurfaceCaller,
+        _request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+
+    async fn stream_events(
+        &self,
+        _caller: ProductSurfaceCaller,
+        _request: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[async_trait]
+impl<T: ProductSurfaceDouble> ProductSurface for T {
+    async fn invoke(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        ProductSurfaceDouble::invoke(self, caller, request).await
+    }
+
+    async fn query(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        ProductSurfaceDouble::query(self, caller, request).await
+    }
+
+    async fn stream_events(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        ProductSurfaceDouble::stream_events(self, caller, request).await
+    }
+}
+
 /// Product surface bound to one authenticated caller at a trusted edge.
 ///
 /// Route/channel consumers pass this handle inward so operation request DTOs do

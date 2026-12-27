@@ -60,6 +60,8 @@ pub use record::{
     CasExpectation, ContentType, Entry, RecordKind, RecordVersion, SeqNo, VersionedEntry,
 };
 pub use root::RootFilesystem;
+#[cfg(any(test, feature = "test-support"))]
+pub use root::RootFilesystemDouble;
 pub use scoped::{MountViewResolver, ScopedFilesystem};
 pub use types::{
     AtomicSubtreeEntry, BackendCapabilities, BackendId, BackendKind, Capability, ContentKind,

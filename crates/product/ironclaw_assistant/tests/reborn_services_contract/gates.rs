@@ -233,67 +233,40 @@ async fn native_ask_user_dismissal_resumes_with_a_decline_and_answers_need_a_que
 }
 
 #[tokio::test]
-async fn resolve_gate_rejects_missing_run_state_actor() {
-    let coordinator = Arc::new(FakeTurnCoordinator::default());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        coordinator.clone(),
-    );
-    create_thread_for(&services, caller(), "thread-alpha").await;
-    coordinator.set_parked_gate(TurnGateRef::new("gate-alpha").expect("gate"));
-    coordinator.set_run_state_actor(None);
+async fn resolve_gate_rejects_run_state_actor() {
+    for (case, run_state_actor, client_action_id) in [
+        ("missing", None, "gate-missing-actor"),
+        (
+            "mismatched",
+            Some(turn_actor_for_user("user-beta")),
+            "gate-mismatched-actor",
+        ),
+    ] {
+        let coordinator = Arc::new(FakeTurnCoordinator::default());
+        let services = session_services(
+            Arc::new(InMemorySessionThreadService::default()),
+            coordinator.clone(),
+        );
+        create_thread_for(&services, caller(), "thread-alpha").await;
+        coordinator.set_parked_gate(TurnGateRef::new("gate-alpha").expect("gate"));
+        coordinator.set_run_state_actor(run_state_actor);
 
-    let err = services
-        .resolve_gate(
-            caller(),
-            serde_json::from_value::<ProductResolveGateRequest>(json!({
-                "client_action_id": "gate-missing-actor",
-                "thread_id": "thread-alpha",
-                "run_id": run_id_string(),
-                "gate_ref": "gate-alpha",
-                "resolution": "declined"
-            }))
-            .expect("request"),
-        )
+        let err = services
+        .resolve_gate(caller(),
+serde_json::from_value::<ProductResolveGateRequest>(json!({"client_action_id": client_action_id, "thread_id": "thread-alpha", "run_id": run_id_string(), "gate_ref": "gate-alpha", "resolution": "declined"}))
+            .expect("request"))
         .await
-        .expect_err("missing run-state actor must fail closed");
+        .expect_err(case);
 
-    assert_eq!(err.code, ProductSurfaceErrorCode::Forbidden);
-    assert_eq!(err.kind, ProductSurfaceErrorKind::ParticipantDenied);
-    assert_eq!(err.status_code, 403);
-    assert_eq!(coordinator.cancellation_count(), 0);
-}
-
-#[tokio::test]
-async fn resolve_gate_rejects_mismatched_run_state_actor() {
-    let coordinator = Arc::new(FakeTurnCoordinator::default());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        coordinator.clone(),
-    );
-    create_thread_for(&services, caller(), "thread-alpha").await;
-    coordinator.set_parked_gate(TurnGateRef::new("gate-alpha").expect("gate"));
-    coordinator.set_run_state_actor(Some(turn_actor_for_user("user-beta")));
-
-    let err = services
-        .resolve_gate(
-            caller(),
-            serde_json::from_value::<ProductResolveGateRequest>(json!({
-                "client_action_id": "gate-mismatched-actor",
-                "thread_id": "thread-alpha",
-                "run_id": run_id_string(),
-                "gate_ref": "gate-alpha",
-                "resolution": "declined"
-            }))
-            .expect("request"),
-        )
-        .await
-        .expect_err("mismatched run-state actor must be rejected");
-
-    assert_eq!(err.code, ProductSurfaceErrorCode::Forbidden);
-    assert_eq!(err.kind, ProductSurfaceErrorKind::ParticipantDenied);
-    assert_eq!(err.status_code, 403);
-    assert_eq!(coordinator.cancellation_count(), 0);
+        assert_eq!(err.code, ProductSurfaceErrorCode::Forbidden, "{case}");
+        assert_eq!(
+            err.kind,
+            ProductSurfaceErrorKind::ParticipantDenied,
+            "{case}"
+        );
+        assert_eq!(err.status_code, 403, "{case}");
+        assert_eq!(coordinator.cancellation_count(), 0, "{case}");
+    }
 }
 
 #[tokio::test]

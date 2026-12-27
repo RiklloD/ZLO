@@ -5,6 +5,20 @@
 // arch-exempt: large_file, move-only split of runtime/tests/core.rs keeps the WebUI bundle scenarios together; a finer grouping is a follow-up, plan #4471
 use super::*;
 
+fn poll_settings(max_total: std::time::Duration) -> PollSettings {
+    PollSettings {
+        max_total,
+        interval: Duration::from_millis(10),
+    }
+}
+
+fn recording_gateway(reply: &str) -> RecordingGateway {
+    RecordingGateway {
+        reply: reply.to_string(),
+        requests: Arc::new(StdMutex::new(Vec::new())),
+    }
+}
+
 #[tokio::test]
 async fn standalone_runtime_maps_workspace_to_configured_root() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -31,10 +45,7 @@ async fn standalone_runtime_maps_workspace_to_configured_root() {
         source_binding_id: "runtime-workspace-source".to_string(),
         reply_target_binding_id: "runtime-workspace-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: RUNTIME_POLL_TIMEOUT,
-    })
+    .with_poll_settings(poll_settings(RUNTIME_POLL_TIMEOUT))
     .with_model_gateway_override(gateway_for_runtime);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -70,10 +81,7 @@ async fn standalone_runtime_maps_workspace_to_configured_root() {
 #[tokio::test]
 async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "webui projection ok".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("webui projection ok"));
     let input = RebornRuntimeInput::from_build_input(with_test_authenticated_session_channel(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-owner",
@@ -87,10 +95,7 @@ async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
         source_binding_id: "runtime-webui-source".to_string(),
         reply_target_binding_id: "runtime-webui-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -203,10 +208,7 @@ async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
 #[tokio::test]
 async fn webui_workspace_filesystem_lands_attachment_with_read_write_mount() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "attachment mount ok".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("attachment mount ok"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-attachment-mount-owner",
@@ -220,10 +222,7 @@ async fn webui_workspace_filesystem_lands_attachment_with_read_write_mount() {
         source_binding_id: "runtime-attachment-mount-source".to_string(),
         reply_target_binding_id: "runtime-attachment-mount-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -279,10 +278,7 @@ async fn webui_workspace_filesystem_lands_attachment_with_read_write_mount() {
 #[tokio::test]
 async fn production_channel_host_lands_attachment_with_read_write_mount() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "channel attachment mount ok".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("channel attachment mount ok"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-channel-attachment-owner",
@@ -424,10 +420,8 @@ async fn query_product_surface_page(
 async fn production_product_surface_uses_the_durable_notification_inbox() {
     let root = tempfile::tempdir().expect("tempdir");
     let storage_root = root.path().join("standalone");
-    let gateway: Arc<dyn HostManagedModelGateway> = Arc::new(RecordingGateway {
-        reply: "notification composition".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway: Arc<dyn HostManagedModelGateway> =
+        Arc::new(recording_gateway("notification composition"));
     let runtime_input = || {
         RebornRuntimeInput::from_build_input(
             crate::deployment::local_filesystem_build_input(
@@ -754,10 +748,8 @@ async fn production_product_surface_uses_the_durable_notification_inbox() {
 async fn runtime_replay_resolves_historical_terminal_approval_notification() {
     let root = tempfile::tempdir().expect("tempdir");
     let storage_root = root.path().join("standalone");
-    let gateway: Arc<dyn HostManagedModelGateway> = Arc::new(RecordingGateway {
-        reply: "historical approval replay".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway: Arc<dyn HostManagedModelGateway> =
+        Arc::new(recording_gateway("historical approval replay"));
     let runtime_input = || {
         RebornRuntimeInput::from_build_input(
             crate::deployment::local_filesystem_build_input(
@@ -1029,10 +1021,7 @@ async fn install_webui_extension_for_setup(
 #[tokio::test]
 async fn standalone_webui_bundle_uses_lifecycle_product_service_for_setup_extension() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "webui lifecycle ok".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("webui lifecycle ok"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-lifecycle-owner",
@@ -1046,10 +1035,7 @@ async fn standalone_webui_bundle_uses_lifecycle_product_service_for_setup_extens
         source_binding_id: "runtime-webui-lifecycle-source".to_string(),
         reply_target_binding_id: "runtime-webui-lifecycle-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1122,10 +1108,7 @@ async fn standalone_webui_bundle_uses_lifecycle_product_service_for_setup_extens
 #[tokio::test]
 async fn standalone_webui_bundle_exposes_outbound_delivery_targets_view() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "webui outbound ok".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("webui outbound ok"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-outbound-owner",
@@ -1139,10 +1122,7 @@ async fn standalone_webui_bundle_exposes_outbound_delivery_targets_view() {
         source_binding_id: "runtime-webui-outbound-source".to_string(),
         reply_target_binding_id: "runtime-webui-outbound-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1190,10 +1170,7 @@ async fn standalone_webui_bundle_exposes_outbound_delivery_targets_view() {
 #[tokio::test]
 async fn standalone_webui_bundle_invokes_skill_install_with_scoped_mounts() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "webui skill ok".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("webui skill ok"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-skill-owner",
@@ -1207,10 +1184,7 @@ async fn standalone_webui_bundle_invokes_skill_install_with_scoped_mounts() {
         source_binding_id: "runtime-webui-skill-source".to_string(),
         reply_target_binding_id: "runtime-webui-skill-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1270,10 +1244,7 @@ async fn webui_route_rejects_list_automations_without_agent_binding() {
     use tower::ServiceExt;
 
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "unused".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("unused"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-no-agent-owner",
@@ -1287,10 +1258,7 @@ async fn webui_route_rejects_list_automations_without_agent_binding() {
         source_binding_id: "runtime-webui-no-agent-source".to_string(),
         reply_target_binding_id: "runtime-webui-no-agent-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1332,10 +1300,7 @@ async fn webui_operator_diagnostics_route_exposes_composed_readiness_evidence() 
     use tower::ServiceExt;
 
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "unused".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("unused"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-diagnostics-owner",
@@ -1349,10 +1314,7 @@ async fn webui_operator_diagnostics_route_exposes_composed_readiness_evidence() 
         source_binding_id: "runtime-webui-diagnostics-source".to_string(),
         reply_target_binding_id: "runtime-webui-diagnostics-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1487,10 +1449,7 @@ async fn webui_operator_diagnostics_route_exposes_composed_readiness_evidence() 
 #[tokio::test]
 async fn runtime_product_surface_without_local_runtime_still_lists_automations_from_core_store() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "unused".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("unused"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-no-host-owner",
@@ -1504,10 +1463,7 @@ async fn runtime_product_surface_without_local_runtime_still_lists_automations_f
         source_binding_id: "runtime-webui-no-host-source".to_string(),
         reply_target_binding_id: "runtime-webui-no-host-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1542,10 +1498,7 @@ async fn runtime_product_surface_without_local_runtime_still_lists_automations_f
 #[tokio::test]
 async fn standalone_webui_setup_extension_stores_and_rotates_runtime_credentials() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "webui lifecycle ok".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("webui lifecycle ok"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-credential-owner",
@@ -1559,10 +1512,7 @@ async fn standalone_webui_setup_extension_stores_and_rotates_runtime_credentials
         source_binding_id: "runtime-webui-credential-source".to_string(),
         reply_target_binding_id: "runtime-webui-credential-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1627,10 +1577,7 @@ async fn standalone_webui_setup_extension_stores_and_rotates_runtime_credentials
 #[tokio::test]
 async fn standalone_webui_bundle_routes_approval_gates_into_interaction_service() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "unused".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("unused"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-approval-owner",
@@ -1644,10 +1591,7 @@ async fn standalone_webui_bundle_routes_approval_gates_into_interaction_service(
         source_binding_id: "runtime-webui-approval-source".to_string(),
         reply_target_binding_id: "runtime-webui-approval-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1700,10 +1644,7 @@ async fn standalone_webui_bundle_routes_approval_gates_into_interaction_service(
 #[tokio::test]
 async fn standalone_webui_bundle_routes_auth_gates_into_interaction_service() {
     let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "unused".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
+    let gateway = Arc::new(recording_gateway("unused"));
     let input = RebornRuntimeInput::from_build_input(
         crate::deployment::local_filesystem_build_input(
             "runtime-webui-auth-owner",
@@ -1717,10 +1658,7 @@ async fn standalone_webui_bundle_routes_auth_gates_into_interaction_service() {
         source_binding_id: "runtime-webui-auth-source".to_string(),
         reply_target_binding_id: "runtime-webui-auth-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
@@ -1800,10 +1738,7 @@ async fn standalone_webui_bundle_records_selectable_filesystem_skill_context() {
         source_binding_id: "runtime-webui-skill-source".to_string(),
         reply_target_binding_id: "runtime-webui-skill-reply".to_string(),
     })
-    .with_poll_settings(PollSettings {
-        interval: Duration::from_millis(10),
-        max_total: Duration::from_secs(3),
-    })
+    .with_poll_settings(poll_settings(Duration::from_secs(3)))
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");

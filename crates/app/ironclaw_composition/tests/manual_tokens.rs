@@ -1,18 +1,18 @@
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::{Arc, Mutex};
 
+use crate::support::shared::NoopContinuationDispatcher;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ironclaw_auth::{
-    AuthChallenge, AuthContinuationEvent, AuthContinuationRef, AuthErrorCode, AuthFlowId,
-    AuthFlowManager, AuthFlowRecord, AuthFlowStatus, AuthInteractionId, AuthInteractionService,
-    AuthProductError, AuthProductScope, AuthProviderClient, AuthProviderId, AuthSessionId,
-    AuthSurface, CredentialAccountLabel, CredentialAccountListRequest, CredentialAccountService,
+    AuthChallenge, AuthContinuationEvent, AuthContinuationRef, AuthErrorCode, AuthFlowManager,
+    AuthFlowRecord, AuthFlowStatus, AuthInteractionId, AuthInteractionService, AuthProductError,
+    AuthProductScope, AuthProviderClient, AuthProviderId, AuthSessionId, AuthSurface,
+    CredentialAccountLabel, CredentialAccountListRequest, CredentialAccountService,
     CredentialAccountStatus, CredentialAccountUpdateBinding, CredentialOwnership,
-    CredentialSelectionInput, CredentialSetupService, InMemoryAuthProductServices,
-    ManualTokenCompletionInput, ManualTokenSetupRequest, NewAuthFlow, NewCredentialAccount,
-    OAuthAuthorizationUrl, OAuthCallbackClaimRequest, OAuthCallbackFailureInput,
-    OAuthCallbackInput, SecretCleanupService, SecretSubmitRequest, SecretSubmitResult, Timestamp,
+    CredentialSetupService, InMemoryAuthProductServices, ManualTokenCompletionInput,
+    ManualTokenSetupRequest, NewAuthFlow, NewCredentialAccount, OAuthAuthorizationUrl,
+    SecretCleanupService, SecretSubmitRequest, SecretSubmitResult,
 };
 use ironclaw_auth::{
     RebornAuthContinuationDispatcher, RebornManualTokenError, RebornManualTokenSetupRequest,
@@ -25,25 +25,6 @@ use ironclaw_host_api::{
 use secrecy::SecretString;
 
 const RAW_TOKEN: &str = "super-secret-manual-token";
-
-#[derive(Debug, Default)]
-struct NoopContinuationDispatcher;
-
-#[async_trait]
-impl RebornAuthContinuationDispatcher for NoopContinuationDispatcher {
-    async fn dispatch_auth_continuation(
-        &self,
-        _event: AuthContinuationEvent,
-    ) -> Result<(), AuthProductError> {
-        Ok(())
-    }
-    async fn dispatch_canceled_auth_continuation(
-        &self,
-        _event: AuthContinuationEvent,
-    ) -> Result<(), AuthProductError> {
-        Ok(())
-    }
-}
 
 #[derive(Debug, Default)]
 struct RecordingContinuationDispatcher {
@@ -256,44 +237,12 @@ impl FailingManualTokenFlowManager {
 }
 
 #[async_trait]
-impl AuthFlowManager for FailingManualTokenFlowManager {
+impl ironclaw_auth::AuthFlowManagerDouble for FailingManualTokenFlowManager {
     async fn create_flow(&self, _request: NewAuthFlow) -> Result<AuthFlowRecord, AuthProductError> {
         Err(self
             .create_error
             .clone()
             .unwrap_or(AuthProductError::BackendUnavailable))
-    }
-
-    async fn get_flow(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-    ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-        unreachable!("manual-token cleanup tests do not read flows")
-    }
-
-    async fn claim_oauth_callback(
-        &self,
-        _scope: &AuthProductScope,
-        _request: OAuthCallbackClaimRequest,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("manual-token cleanup tests do not claim OAuth callbacks")
-    }
-
-    async fn complete_oauth_callback(
-        &self,
-        _scope: &AuthProductScope,
-        _input: OAuthCallbackInput,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("manual-token cleanup tests do not complete OAuth callbacks")
-    }
-
-    async fn complete_credential_selection(
-        &self,
-        _scope: &AuthProductScope,
-        _input: CredentialSelectionInput,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("manual-token cleanup tests do not complete account selection")
     }
 
     async fn complete_manual_token(
@@ -314,40 +263,6 @@ impl AuthFlowManager for FailingManualTokenFlowManager {
     ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
         self.canceled.lock().unwrap().push(interaction_id);
         Ok(None)
-    }
-
-    async fn fail_oauth_callback(
-        &self,
-        _scope: &AuthProductScope,
-        _input: OAuthCallbackFailureInput,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("manual-token cleanup tests do not fail OAuth callbacks")
-    }
-
-    async fn mark_continuation_dispatched(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-        _emitted_at: Timestamp,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("manual-token cleanup tests do not mark continuations")
-    }
-
-    async fn cancel_flow(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("manual-token cleanup tests do not cancel generic flows")
-    }
-
-    async fn fail_completed_continuation(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-        _error: AuthErrorCode,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("manual-token cleanup tests do not fail completed continuations")
     }
 }
 

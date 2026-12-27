@@ -53,9 +53,6 @@ use ironclaw_composition::{
 };
 use ironclaw_conversations::{AdapterInstallationId, AdapterKind};
 use ironclaw_extension_contracts::external::ExternalActorRef;
-use ironclaw_host_api::process::{
-    CommandExecutionOutput, CommandExecutionRequest, RuntimeProcessError, SandboxCommandTransport,
-};
 use ironclaw_host_api::{
     ids::{AgentId, TenantId, UserId},
     runtime_policy::{
@@ -78,6 +75,7 @@ use ironclaw_product_contracts::{
 use serde_json::json;
 
 use crate::first_party_support;
+use crate::support::shared::RecordingSandboxTransport;
 use ironclaw_triggers::{
     TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID, TRIGGER_TRUSTED_ADAPTER_KIND,
     TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE, TriggerId, TriggerPollerWorkerConfig, TriggerRecord,
@@ -119,25 +117,6 @@ impl HostManagedModelGateway for RecordingGateway {
         Ok(HostManagedModelResponse::assistant_reply(
             "trigger prod e2e ok".to_string(),
         ))
-    }
-}
-
-#[derive(Debug)]
-struct RecordingSandboxTransport;
-
-#[async_trait]
-impl SandboxCommandTransport for RecordingSandboxTransport {
-    async fn run_command(
-        &self,
-        _request: CommandExecutionRequest,
-    ) -> Result<CommandExecutionOutput, RuntimeProcessError> {
-        Ok(CommandExecutionOutput {
-            output: String::new(),
-            saved_output: None,
-            exit_code: 0,
-            sandboxed: true,
-            duration: Duration::ZERO,
-        })
     }
 }
 

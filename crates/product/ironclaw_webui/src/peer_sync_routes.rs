@@ -209,9 +209,8 @@ mod tests {
     };
     use ironclaw_product_contracts::environment_access::{DeviceGrant, DeviceId};
     use ironclaw_product_contracts::surface::{
-        ProductSurface, ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse,
-        ProductSurfaceQueryPage, ProductSurfaceQueryRequest, ProductSurfaceStreamRequest,
-        ProductSurfaceStreamResponse,
+        ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse, ProductSurfaceQueryPage,
+        ProductSurfaceQueryRequest,
     };
     use serde_json::json;
     use tower::ServiceExt;
@@ -225,7 +224,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl ProductSurface for Recording {
+    impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Recording {
         async fn invoke(
             &self,
             _: ProductSurfaceCaller,
@@ -252,13 +251,6 @@ mod tests {
                 items: vec![json!({"environment_id": "here", "domains": {}})],
                 next_cursor: None,
             })
-        }
-        async fn stream_events(
-            &self,
-            _: ProductSurfaceCaller,
-            _: ProductSurfaceStreamRequest,
-        ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-            Err(ProductSurfaceError::not_found())
         }
     }
 

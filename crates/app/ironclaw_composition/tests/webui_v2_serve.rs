@@ -10,6 +10,7 @@
 //! composition.
 
 #![deny(clippy::let_underscore_must_use)]
+use crate::support::{send_empty, send_get, send_json};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -292,16 +293,7 @@ async fn health_route_is_public_for_platform_probes() {
     );
     let app = webui_v2_app(product_surface.clone(), config).expect("webui v2 app");
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/health")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, "/api/health").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024).await.expect("body");
@@ -985,16 +977,7 @@ async fn served_static_text(path: &str) -> String {
 }
 
 async fn served_static_text_from(app: axum::Router, path: &str) -> String {
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(path)
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, path).await;
     assert_eq!(response.status(), StatusCode::OK, "GET {path}");
     let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024)
         .await
@@ -1107,30 +1090,43 @@ async fn bearer_happy_path_dispatches_to_service_with_host_tenant() {
 }
 
 #[tokio::test]
-async fn session_endpoint_reports_operator_capability_for_operator_authenticator() {
-    let (app, _services) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .header(header::AUTHORIZATION, format!("Bearer {VALID_TOKEN}"))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+async fn session_endpoint_reports_operator_capability_for_authenticator() {
+    for (case, input, expected, expected_2) in [
+        ("operator capability for operator", build_app(), true, false),
+        (
+            "no operator capability for multi user",
+            build_app_with_authenticator(Arc::new(MultiUserToken)),
+            false,
+            true,
+        ),
+    ] {
+        let (app, _services) = input;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/webchat/v2/session")
+                    .header(header::AUTHORIZATION, format!("Bearer {VALID_TOKEN}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("oneshot");
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body: serde_json::Value =
-        serde_json::from_str(&read_body_string(response).await).expect("session json");
-    assert_eq!(body["tenant_id"], TENANT);
-    assert_eq!(body["user_id"], USER);
-    assert_eq!(body["capabilities"]["operator_webui_config"], true);
-    assert_eq!(
-        body["features"]["workspace_requires_scoped_projection"], false,
-        "single-user/operator local WebUI keeps raw workspace fallback unless explicitly enabled"
-    );
+        assert_eq!(response.status(), StatusCode::OK, "{case}");
+        let body: serde_json::Value =
+            serde_json::from_str(&read_body_string(response).await).expect("session json");
+        assert_eq!(body["tenant_id"], TENANT, "{case}");
+        assert_eq!(body["user_id"], USER, "{case}");
+        assert_eq!(
+            body["capabilities"]["operator_webui_config"], expected,
+            "{case}"
+        );
+        assert_eq!(
+            body["features"]["workspace_requires_scoped_projection"], expected_2,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1165,33 +1161,6 @@ async fn session_endpoint_reports_workspace_scoped_projection_from_serve_config(
     assert_eq!(
         body["features"]["workspace_requires_scoped_projection"], true,
         "WebuiServeConfig must feed scoped-workspace fallback behavior into /session"
-    );
-}
-
-#[tokio::test]
-async fn session_endpoint_reports_no_operator_capability_for_multi_user_authenticator() {
-    let (app, _services) = build_app_with_authenticator(Arc::new(MultiUserToken));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .header(header::AUTHORIZATION, format!("Bearer {VALID_TOKEN}"))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body: serde_json::Value =
-        serde_json::from_str(&read_body_string(response).await).expect("session json");
-    assert_eq!(body["tenant_id"], TENANT);
-    assert_eq!(body["user_id"], USER);
-    assert_eq!(body["capabilities"]["operator_webui_config"], false);
-    assert_eq!(
-        body["features"]["workspace_requires_scoped_projection"], true,
-        "multi-user WebUI must fail closed instead of exposing a raw shared workspace root"
     );
 }
 
@@ -1261,17 +1230,13 @@ async fn session_endpoint_scopes_composite_signed_session_even_when_operator_rou
 #[tokio::test]
 async fn missing_bearer_returns_401_before_service() {
     let (app, services) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/threads")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({}).to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/webchat/v2/threads",
+        json!({}).to_string(),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(
         services
@@ -1347,16 +1312,7 @@ async fn trace_credits_bearer_happy_path_returns_unenrolled_zero_state_for_fresh
 #[tokio::test]
 async fn trace_credits_missing_bearer_returns_401() {
     let (app, _services) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/traces/credit")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, "/api/webchat/v2/traces/credit").await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -1425,18 +1381,11 @@ async fn invalid_bearer_returns_401() {
 #[tokio::test]
 async fn sse_query_token_authenticates_event_stream() {
     let (app, services) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!(
-                    "/api/webchat/v2/threads/thread-x/events?token={VALID_TOKEN}"
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &app,
+        format!("/api/webchat/v2/threads/thread-x/events?token={VALID_TOKEN}"),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response
@@ -1469,16 +1418,7 @@ async fn sse_query_token_authenticates_event_stream() {
 #[tokio::test]
 async fn sse_without_bearer_or_query_token_returns_401() {
     let (app, services) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/events")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, "/api/webchat/v2/threads/thread-x/events").await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(
         services
@@ -1496,18 +1436,11 @@ async fn timeline_route_rejects_query_token_shim() {
     // headers). A query-token leaked via referer must not authenticate
     // a state read.
     let (app, _services) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!(
-                    "/api/webchat/v2/threads/thread-x/timeline?token={VALID_TOKEN}"
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(
+        &app,
+        format!("/api/webchat/v2/threads/thread-x/timeline?token={VALID_TOKEN}"),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -2136,16 +2069,7 @@ fn expand_route_pattern(pattern: &str) -> String {
 async fn static_root_serves_index_with_substituted_csp_nonce() {
     let (app, _) = build_app();
     // No Authorization header on purpose: the SPA shell must load anonymously.
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, "/").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response
@@ -2179,17 +2103,7 @@ async fn legacy_v2_urls_redirect_to_root_without_losing_query_data() {
         ("/v2//evil.example?keep=1", "/evil.example?keep=1"),
         (r"/v2/\evil.example", "/evil.example"),
     ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(source)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&app, source).await;
         assert_eq!(
             response.status(),
             StatusCode::TEMPORARY_REDIRECT,
@@ -2219,17 +2133,7 @@ async fn root_static_mount_keeps_server_namespaces_fail_closed() {
         (Method::GET, "/webhooks/not-a-route"),
         (Method::POST, "/webhooks/not-a-route"),
     ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method.clone())
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_empty(&app, method.clone(), path).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
     }
 }
@@ -2249,17 +2153,7 @@ async fn root_static_mount_rejects_noncanonical_path_separators() {
         "/api%5Cnot-a-route",
         "//chat",
     ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&app, path).await;
         assert_eq!(
             response.status(),
             StatusCode::BAD_REQUEST,
@@ -2271,17 +2165,7 @@ async fn root_static_mount_rejects_noncanonical_path_separators() {
 #[tokio::test]
 async fn root_manifest_and_wallet_popup_are_served_with_owned_contracts() {
     let (app, _) = build_app();
-    let manifest_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/assets/site.webmanifest")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let manifest_response = send_get(&app, "/assets/site.webmanifest").await;
     assert_eq!(manifest_response.status(), StatusCode::OK);
     assert_eq!(
         manifest_response
@@ -2297,16 +2181,7 @@ async fn root_manifest_and_wallet_popup_are_served_with_owned_contracts() {
     assert_eq!(manifest["start_url"], "/");
     assert_eq!(manifest["scope"], "/");
 
-    let wallet_response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/wallet/connect")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let wallet_response = send_get(&app, "/wallet/connect").await;
     assert_eq!(wallet_response.status(), StatusCode::OK);
     let wallet_csp = wallet_response
         .headers()
@@ -2321,30 +2196,9 @@ async fn root_manifest_and_wallet_popup_are_served_with_owned_contracts() {
 #[tokio::test]
 async fn static_js_asset_returns_javascript_content_type() {
     let (app, _) = build_app();
-    let shell = read_body_string(
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot"),
-    )
-    .await;
+    let shell = read_body_string(send_get(&app, "/").await).await;
     let app_js_path = shell_vite_asset_path(&shell, ".js");
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(app_js_path)
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, app_js_path).await;
     assert_eq!(response.status(), StatusCode::OK);
     let ct = response
         .headers()
@@ -2440,30 +2294,9 @@ async fn static_chat_events_clear_gate_when_run_resumes() {
 #[tokio::test]
 async fn static_css_asset_returns_text_css_content_type() {
     let (app, _) = build_app();
-    let shell = read_body_string(
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot"),
-    )
-    .await;
+    let shell = read_body_string(send_get(&app, "/").await).await;
     let app_css_path = shell_vite_asset_path(&shell, ".css");
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(app_css_path)
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, app_css_path).await;
     assert_eq!(response.status(), StatusCode::OK);
     let ct = response
         .headers()
@@ -2588,16 +2421,7 @@ async fn static_near_process_animation_respects_reduced_motion() {
 #[tokio::test]
 async fn static_unknown_extension_path_returns_404() {
     let (app, _) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/missing-asset.bin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, "/missing-asset.bin").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
@@ -2608,16 +2432,7 @@ async fn static_client_side_route_falls_back_to_spa_shell() {
     // view. Without this, a hard refresh on `/chat/<id>` would
     // 404 instead of resuming the chat view.
     let (app, _) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/chat/some-thread-id")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_get(&app, "/chat/some-thread-id").await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_body_string(response).await;
     assert!(body.contains("v2-root"));
@@ -2634,31 +2449,8 @@ async fn static_root_emits_a_fresh_nonce_per_request() {
     }
 
     let (app, _) = build_app();
-    let body_a = read_body_string(
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot"),
-    )
-    .await;
-    let body_b = read_body_string(
-        app.oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot"),
-    )
-    .await;
+    let body_a = read_body_string(send_get(&app, "/").await).await;
+    let body_b = read_body_string(send_get(&app, "/").await).await;
 
     let nonce_a = nonce_attribute(&body_a);
     let nonce_b = nonce_attribute(&body_b);
@@ -2862,17 +2654,7 @@ async fn ironhub_register_mount_is_public_and_reaches_the_link_service() {
         "sig": "signature-checked-by-link-service"
     });
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri(IRONHUB_REGISTER_PATH)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body.to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(&app, Method::POST, IRONHUB_REGISTER_PATH, body.to_string()).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(link.register_calls.lock().expect("lock").len(), 1);
@@ -2881,17 +2663,7 @@ async fn ironhub_register_mount_is_public_and_reaches_the_link_service() {
 #[tokio::test]
 async fn ironhub_register_handler_is_absent_when_the_gate_is_disabled() {
     let (app, _) = build_app();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri(IRONHUB_REGISTER_PATH)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let response = send_json(&app, Method::POST, IRONHUB_REGISTER_PATH, "{}").await;
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
@@ -2949,17 +2721,7 @@ async fn public_route_mount_is_merged_without_bearer_auth_and_keeps_descriptor_p
     // The bearer-protected v2 surface must still 401 without a
     // token, defense in depth that the public merge did not widen
     // auth bypass beyond its mounted paths.
-    let protected = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/threads")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let protected = send_json(&app, Method::POST, "/api/webchat/v2/threads", "{}").await;
     assert_eq!(protected.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -2996,16 +2758,7 @@ async fn public_route_mount_reserves_its_root_namespace_from_spa_fallback() {
     let exact = app.clone().oneshot(exact_request).await.expect("oneshot");
     assert_eq!(exact.status(), StatusCode::NO_CONTENT);
 
-    let unknown = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/future-host/not-a-route")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+    let unknown = send_get(&app, "/future-host/not-a-route").await;
     assert_eq!(
         unknown.status(),
         StatusCode::NOT_FOUND,

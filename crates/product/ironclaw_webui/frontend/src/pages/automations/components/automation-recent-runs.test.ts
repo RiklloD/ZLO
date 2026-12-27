@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
 import { runSummaryView } from "../lib/automations-presenters";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import { collectScalars, valuesAfter, visit } from "../../../lib/vm-component-harness";
 
 const COPY = {
   "automations.detail.noThread": "No thread",
@@ -21,46 +22,7 @@ const COPY = {
 };
 
 function sourceForTest() {
-  const source = readFileSync(new URL("./automation-recent-runs.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { RecentRunRow, RunDots, RunHistorySummary };`;
-}
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function collectScalars(root) {
-  const scalars = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (const value of node.values) {
-      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-        scalars.push(value);
-      }
-    }
-  });
-  return scalars;
+  return `${moduleSourceForVm(new URL("./automation-recent-runs.tsx", import.meta.url))}\nglobalThis.__testExports = { RecentRunRow, RunDots, RunHistorySummary };`;
 }
 
 function componentProps(root, component) {
@@ -69,17 +31,6 @@ function componentProps(root, component) {
     if (node.type === component) props.push(node.props || {});
   });
   return props;
-}
-
-function deepValuesAfter(root, fragment) {
-  const values = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.strings) || !Array.isArray(node.values)) return;
-    node.strings.forEach((part, index) => {
-      if (part.includes(fragment)) values.push(node.values[index]);
-    });
-  });
-  return values;
 }
 
 function t(key, vars = {}) {
@@ -143,7 +94,7 @@ test("RunDots renders exactly eight runs without an overflow chip", () => {
 
   const rendered = RunDots({ runs: runs(8) });
 
-  assert.equal(deepValuesAfter(rendered, "aria-label=")[0], "Showing 8 of 8 recent runs");
+  assert.equal(valuesAfter(rendered, "aria-label=")[0], "Showing 8 of 8 recent runs");
   assert.equal(collectScalars(rendered).includes("+1"), false);
 });
 
@@ -151,11 +102,11 @@ test("RunDots renders an overflow chip and caps very large hidden counts", () =>
   const { RunDots } = loadComponents();
 
   const tenRuns = RunDots({ runs: runs(10) });
-  assert.equal(deepValuesAfter(tenRuns, "aria-label=")[0], "Showing 8 of 10 recent runs");
+  assert.equal(valuesAfter(tenRuns, "aria-label=")[0], "Showing 8 of 10 recent runs");
   assert.ok(collectScalars(tenRuns).includes("+2"));
 
   const manyRuns = RunDots({ runs: runs(1200) });
-  assert.equal(deepValuesAfter(manyRuns, "aria-label=")[0], "Showing 8 of 1200 recent runs");
+  assert.equal(valuesAfter(manyRuns, "aria-label=")[0], "Showing 8 of 1200 recent runs");
   assert.ok(collectScalars(manyRuns).includes("+999"));
 });
 

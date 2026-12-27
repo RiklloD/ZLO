@@ -127,6 +127,50 @@ pub trait ProcessInvocationStatePort: Send + Sync {
     ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`ProcessInvocationStatePort`]; see [`ironclaw_host_api::test_double`].
+    ProcessInvocationStateDouble for ProcessInvocationStatePort {
+        async fn start(
+            &self,
+            start: ProcessInvocationStart
+        ) -> Result<ProcessInvocationRecord, ProcessInvocationError>;
+        async fn block_approval(
+            &self,
+            scope: &ResourceScope,
+            invocation_id: InvocationId,
+            approval: ApprovalRequest
+        ) -> Result<ProcessInvocationRecord, ProcessInvocationError>;
+        async fn block_auth(
+            &self,
+            scope: &ResourceScope,
+            invocation_id: InvocationId,
+            error_kind: String
+        ) -> Result<ProcessInvocationRecord, ProcessInvocationError>;
+        async fn complete(
+            &self,
+            scope: &ResourceScope,
+            invocation_id: InvocationId
+        ) -> Result<ProcessInvocationRecord, ProcessInvocationError>;
+        async fn fail(
+            &self,
+            scope: &ResourceScope,
+            invocation_id: InvocationId,
+            error_kind: String
+        ) -> Result<ProcessInvocationRecord, ProcessInvocationError>;
+        async fn get(
+            &self,
+            scope: &ResourceScope,
+            invocation_id: InvocationId
+        ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError>;
+        async fn records_for_scope(
+            &self,
+            scope: &ResourceScope
+        ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError>;
+        defaults {}
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CapabilityRunMetadata {
     record_type: String,

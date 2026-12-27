@@ -317,6 +317,49 @@ pub trait CapabilityLeaseStorePort: Send + Sync {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`CapabilityLeaseStorePort`]; see [`ironclaw_host_api::test_double`].
+    CapabilityLeaseStoreDouble for CapabilityLeaseStorePort {
+        async fn issue(&self, lease: CapabilityLease) -> Result<CapabilityLease, CapabilityLeaseError>;
+        async fn revoke(
+            &self,
+            scope: &ResourceScope,
+            lease_id: CapabilityGrantId
+        ) -> Result<CapabilityLease, CapabilityLeaseError>;
+        async fn get(
+            &self,
+            scope: &ResourceScope,
+            lease_id: CapabilityGrantId
+        ) -> Option<CapabilityLease>;
+        async fn claim(
+            &self,
+            scope: &ResourceScope,
+            lease_id: CapabilityGrantId,
+            invocation_fingerprint: &InvocationFingerprint
+        ) -> Result<CapabilityLease, CapabilityLeaseError>;
+        async fn consume(
+            &self,
+            scope: &ResourceScope,
+            lease_id: CapabilityGrantId
+        ) -> Result<CapabilityLease, CapabilityLeaseError>;
+        async fn begin_dispatch_claimed(
+            &self,
+            scope: &ResourceScope,
+            lease_id: CapabilityGrantId,
+            invocation_fingerprint: &InvocationFingerprint
+        ) -> Result<CapabilityLease, CapabilityLeaseError>;
+        async fn abort_dispatch_claimed(
+            &self,
+            scope: &ResourceScope,
+            lease_id: CapabilityGrantId
+        ) -> Result<CapabilityLease, CapabilityLeaseError>;
+        async fn leases_for_scope(&self, scope: &ResourceScope) -> Vec<CapabilityLease>;
+        async fn active_leases_for_context(&self, context: &ExecutionContext) -> Vec<CapabilityLease>;
+        defaults {}
+    }
+}
+
 /// Filesystem-backed capability lease store under the `/authorization` mount
 /// alias.
 ///

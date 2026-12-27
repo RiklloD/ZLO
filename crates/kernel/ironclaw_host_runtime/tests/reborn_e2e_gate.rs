@@ -1,40 +1,34 @@
 #![deny(clippy::let_underscore_must_use)]
-use crate::support;
 
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
-use support::legacy_capability_fixture_to_v2;
 
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
-use async_trait::async_trait;
-use chrono::Utc;
+use crate::support::shared::{
+    ApprovalThenGrantAuthorizer, EchoScriptBackend, ObligatingAuthorizer, assert_event_kinds,
+    caller_supplied_policy, parse_manifest, sample_policy, trust_decision_with_dispatch_authority,
+};
 use ironclaw_approvals::LeaseApproval;
 use ironclaw_authorization::{
     CapabilityLeaseStatus, CapabilityLeaseStore, CapabilityLeaseStorePort, GrantAuthorizer,
-    TrustAwareCapabilityDispatchAuthorizer, in_memory_backed_capability_lease_store,
+    in_memory_backed_capability_lease_store,
 };
 use ironclaw_capabilities::CapabilityObligationHandler;
 use ironclaw_event_log::{
     DurableEventLog, EventStreamKey, InMemoryAuditSink, InMemoryDurableEventLog, InMemoryEventSink,
     ReadScope, RuntimeEventKind,
 };
-use ironclaw_extension_registry::{
-    ExtensionManifest, ExtensionPackage, ExtensionRegistry, ManifestSource,
-};
+use ironclaw_extension_registry::{ExtensionPackage, ExtensionRegistry};
 use ironclaw_filesystem::{DiskFilesystem, InMemoryBackend, RootFilesystem};
 use ironclaw_host_api::capability_surface::CapabilitySurfacePolicy;
 use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_api::{
-    action::{Action, NetworkMethod, NetworkPolicy, NetworkScheme, NetworkTargetPattern},
-    approval::ApprovalRequest,
-    capability::{
-        CapabilityDescriptor, CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints,
-    },
-    decision::{Decision, Obligation, Obligations},
-    host_port::HostPortCatalog,
+    action::{NetworkMethod, NetworkPolicy},
+    capability::{CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints},
+    decision::Obligation,
     http::{
         RuntimeCredentialInjection, RuntimeCredentialSource, RuntimeCredentialTarget,
         RuntimeHttpEgress, RuntimeHttpEgressError, RuntimeHttpEgressRequest,
@@ -63,10 +57,7 @@ use ironclaw_sandbox::{
     ScriptRuntimeConfig,
 };
 use ironclaw_secrets::{SecretMaterial, SecretStore, SecretStorePort};
-use ironclaw_trust::{
-    AdminConfig, AdminEntry, AuthorityCeiling, EffectiveTrustClass, HostTrustAssignment,
-    HostTrustPolicy, TrustDecision, TrustProvenance,
-};
+use ironclaw_trust::{AdminConfig, AdminEntry, HostTrustAssignment, HostTrustPolicy};
 use serde_json::json;
 
 #[tokio::test]
@@ -837,67 +828,6 @@ async fn approve_dispatch_for_services(
         .unwrap()
 }
 
-struct ApprovalThenGrantAuthorizer;
-
-#[async_trait]
-impl TrustAwareCapabilityDispatchAuthorizer for ApprovalThenGrantAuthorizer {
-    async fn authorize_dispatch_with_trust(
-        &self,
-        context: &ExecutionContext,
-        descriptor: &CapabilityDescriptor,
-        estimate: &ResourceEstimate,
-        trust_decision: &TrustDecision,
-    ) -> Decision {
-        if context.grants.grants.is_empty() {
-            Decision::RequireApproval {
-                request: ApprovalRequest {
-                    id: ApprovalRequestId::new(),
-                    correlation_id: context.correlation_id,
-                    requested_by: Principal::Extension(context.extension_id.clone()),
-                    action: Box::new(Action::Dispatch {
-                        capability: descriptor.id.clone(),
-                        estimated_resources: estimate.clone(),
-                    }),
-                    invocation_fingerprint: None,
-                    reason: "approval required".to_string(),
-                    reusable_scope: None,
-                },
-            }
-        } else {
-            GrantAuthorizer::new()
-                .authorize_dispatch_with_trust(context, descriptor, estimate, trust_decision)
-                .await
-        }
-    }
-}
-
-struct ObligatingAuthorizer {
-    obligations: Vec<Obligation>,
-}
-
-impl ObligatingAuthorizer {
-    fn new(obligations: Vec<Obligation>) -> Self {
-        Self { obligations }
-    }
-}
-
-#[async_trait]
-impl TrustAwareCapabilityDispatchAuthorizer for ObligatingAuthorizer {
-    async fn authorize_dispatch_with_trust(
-        &self,
-        _context: &ExecutionContext,
-        _descriptor: &CapabilityDescriptor,
-        _estimate: &ResourceEstimate,
-        _trust_decision: &TrustDecision,
-    ) -> Decision {
-        Decision::Allow {
-            obligations: Obligations::new(self.obligations.clone()).unwrap(),
-        }
-    }
-}
-
-struct EchoScriptBackend;
-
 /// A backend that stays blocked until the test drops the release handle (or
 /// 10 s pass), standing in for a Docker teardown that never finishes.
 struct StuckScriptBackend {
@@ -941,17 +871,6 @@ impl ScriptBackend for FailingScriptBackend {
             "BACKEND_PROVIDER_ERROR_SECRET_3067 /private/tmp/backend-path sk-live {}",
             concat!("ghp_", "012345678901234567890123456789012345")
         ))
-    }
-}
-
-impl ScriptBackend for EchoScriptBackend {
-    fn execute(
-        &self,
-        request: ScriptBackendRequest,
-        _slot: ScriptExecutionSlot,
-    ) -> Result<ScriptBackendOutput, String> {
-        let value = serde_json::from_str(&request.stdin_json).map_err(|error| error.to_string())?;
-        Ok(ScriptBackendOutput::json(value))
     }
 }
 
@@ -1016,17 +935,6 @@ async fn seed_script_manifest_assets(filesystem: &InMemoryBackend) {
         .unwrap();
 }
 
-fn parse_manifest(manifest: &str) -> ExtensionManifest {
-    let manifest = legacy_capability_fixture_to_v2(manifest);
-    ExtensionManifest::parse(
-        &manifest,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap()
-}
-
 fn execution_context_with_dispatch_grant() -> ExecutionContext {
     let mut grants = CapabilitySet::default();
     grants.grants.push(dispatch_grant());
@@ -1089,18 +997,6 @@ fn local_manifest_trust_policy() -> HostTrustPolicy {
     .unwrap()
 }
 
-fn trust_decision_with_dispatch_authority() -> TrustDecision {
-    TrustDecision {
-        effective_trust: EffectiveTrustClass::user_trusted(),
-        authority_ceiling: AuthorityCeiling {
-            allowed_effects: vec![EffectKind::DispatchCapability],
-            max_resource_ceiling: None,
-        },
-        provenance: TrustProvenance::Default,
-        evaluated_at: Utc::now(),
-    }
-}
-
 fn sample_scope(invocation_id: InvocationId) -> ResourceScope {
     ResourceScope {
         tenant_id: TenantId::new("tenant1").unwrap(),
@@ -1113,41 +1009,8 @@ fn sample_scope(invocation_id: InvocationId) -> ResourceScope {
     }
 }
 
-fn sample_policy() -> NetworkPolicy {
-    NetworkPolicy {
-        allowed_targets: vec![NetworkTargetPattern {
-            scheme: Some(NetworkScheme::Https),
-            host_pattern: "api.example.test".to_string(),
-            port: None,
-        }],
-        deny_private_ip_ranges: true,
-        max_egress_bytes: Some(4096),
-    }
-}
-
-fn caller_supplied_policy() -> NetworkPolicy {
-    NetworkPolicy {
-        allowed_targets: vec![NetworkTargetPattern {
-            scheme: Some(NetworkScheme::Https),
-            host_pattern: "caller.example.test".to_string(),
-            port: None,
-        }],
-        deny_private_ip_ranges: false,
-        max_egress_bytes: Some(1),
-    }
-}
-
 fn script_capability_id() -> CapabilityId {
     CapabilityId::new("script.echo").unwrap()
-}
-
-fn assert_event_kinds(events: &InMemoryEventSink, expected: &[RuntimeEventKind]) {
-    let actual = events
-        .events()
-        .into_iter()
-        .map(|event| event.kind)
-        .collect::<Vec<_>>();
-    assert_eq!(actual, expected);
 }
 
 fn assert_failed_outcome(outcome: RuntimeCapabilityOutcome, expected: FailureKind) {
@@ -1177,14 +1040,3 @@ effects = ["dispatch_capability"]
 default_permission = "allow"
 parameters_schema = { type = "object" }
 "#;
-
-fn capability_provider_contracts() -> ironclaw_extension_registry::HostApiContractRegistry {
-    let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
-    contracts
-        .register(std::sync::Arc::new(
-            ironclaw_extension_registry::CapabilityProviderHostApiContract::new()
-                .expect("capability provider contract"),
-        ))
-        .expect("register capability provider contract");
-    contracts
-}

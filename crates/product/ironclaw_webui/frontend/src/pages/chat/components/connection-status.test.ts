@@ -4,6 +4,7 @@ import { test } from "vitest";
 import vm from "node:vm";
 
 import { CONNECTION_STATUS } from "../lib/connection-status";
+import { findNode } from "../../../lib/vm-component-harness";
 
 const DISCLOSURE_ID = "connection-status-details";
 
@@ -33,28 +34,6 @@ function loadConnectionStatusForTest({ expanded = false } = {}) {
     context,
   );
   return context.globalThis.__testExports.ConnectionStatus;
-}
-
-function findNode(value, predicate, seen = new Set()) {
-  if (!value || typeof value !== "object" || seen.has(value)) return null;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const candidate of value) {
-      const match = findNode(candidate, predicate, seen);
-      if (match) return match;
-    }
-    return null;
-  }
-  if (predicate(value)) return value;
-
-  for (const key of ["children", "values"]) {
-    const candidates = Array.isArray(value[key]) ? value[key] : [];
-    for (const candidate of candidates) {
-      const match = findNode(candidate, predicate, seen);
-      if (match) return match;
-    }
-  }
-  return null;
 }
 
 function nodeByTestId(rendered, testId) {

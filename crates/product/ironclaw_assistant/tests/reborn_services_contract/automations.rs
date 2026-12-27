@@ -511,129 +511,49 @@ async fn list_automations_forwards_include_completed_false_to_product_service() 
 }
 
 #[tokio::test]
-async fn pause_automation_rejects_missing_agent_id() {
-    let automation_service = Arc::new(RecordingAutomationService::default());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_automation_product_service(automation_service.clone());
+async fn automation_rejects_missing_agent_id() {
+    for (case, input, input_2) in [
+        (
+            "pause",
+            AUTOMATION_PAUSE_CAPABILITY_ID,
+            serde_json::json!({"automation_id": "trigger-alpha"}),
+        ),
+        (
+            "run",
+            AUTOMATION_RUN_CAPABILITY_ID,
+            serde_json::json!({"automation_id": "trigger-alpha"}),
+        ),
+        (
+            "resume",
+            AUTOMATION_RESUME_CAPABILITY_ID,
+            serde_json::json!({"automation_id": "trigger-alpha"}),
+        ),
+        (
+            "rename",
+            AUTOMATION_RENAME_CAPABILITY_ID,
+            serde_json::json!({"automation_id": "trigger-alpha", "name": "Renamed"}),
+        ),
+        (
+            "delete",
+            AUTOMATION_DELETE_CAPABILITY_ID,
+            serde_json::json!({"automation_id": "trigger-alpha"}),
+        ),
+    ] {
+        let automation_service = Arc::new(RecordingAutomationService::default());
+        let services = session_services(
+            Arc::new(InMemorySessionThreadService::default()),
+            Arc::new(FakeTurnCoordinator::default()),
+        )
+        .with_automation_product_service(automation_service.clone());
 
-    let err = invoke_json_product_capability(
-        &services,
-        caller_without_agent(),
-        AUTOMATION_PAUSE_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "trigger-alpha".to_string(),
-        },
-    )
-    .await
-    .expect_err("missing agent id should fail closed");
+        let err = invoke_json_product_capability(&services, caller_without_agent(), input, input_2)
+            .await
+            .expect_err("missing agent id should fail closed");
 
-    assert_eq!(err.code, ProductSurfaceErrorCode::InvalidRequest);
-    assert_eq!(err.status_code, 400);
-    assert_eq!(automation_service.mutation_calls().len(), 0);
-}
-
-#[tokio::test]
-async fn run_automation_rejects_missing_agent_id() {
-    let automation_service = Arc::new(RecordingAutomationService::default());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_automation_product_service(automation_service.clone());
-
-    let err = invoke_json_product_capability(
-        &services,
-        caller_without_agent(),
-        AUTOMATION_RUN_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "trigger-alpha".to_string(),
-        },
-    )
-    .await
-    .expect_err("missing agent id should fail closed");
-
-    assert_eq!(err.code, ProductSurfaceErrorCode::InvalidRequest);
-    assert_eq!(err.status_code, 400);
-    assert_eq!(automation_service.mutation_calls().len(), 0);
-}
-
-#[tokio::test]
-async fn resume_automation_rejects_missing_agent_id() {
-    let automation_service = Arc::new(RecordingAutomationService::default());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_automation_product_service(automation_service.clone());
-
-    let err = invoke_json_product_capability(
-        &services,
-        caller_without_agent(),
-        AUTOMATION_RESUME_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "trigger-alpha".to_string(),
-        },
-    )
-    .await
-    .expect_err("missing agent id should fail closed");
-
-    assert_eq!(err.code, ProductSurfaceErrorCode::InvalidRequest);
-    assert_eq!(err.status_code, 400);
-    assert_eq!(automation_service.mutation_calls().len(), 0);
-}
-
-#[tokio::test]
-async fn rename_automation_rejects_missing_agent_id() {
-    let automation_service = Arc::new(RecordingAutomationService::default());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_automation_product_service(automation_service.clone());
-
-    let err = invoke_json_product_capability(
-        &services,
-        caller_without_agent(),
-        AUTOMATION_RENAME_CAPABILITY_ID,
-        RebornRenameAutomationProductRequest {
-            automation_id: "trigger-alpha".to_string(),
-            name: Some("Renamed".to_string()),
-        },
-    )
-    .await
-    .expect_err("missing agent id should fail closed");
-
-    assert_eq!(err.code, ProductSurfaceErrorCode::InvalidRequest);
-    assert_eq!(err.status_code, 400);
-    assert_eq!(automation_service.mutation_calls().len(), 0);
-}
-
-#[tokio::test]
-async fn delete_automation_rejects_missing_agent_id() {
-    let automation_service = Arc::new(RecordingAutomationService::default());
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_automation_product_service(automation_service.clone());
-
-    let err = invoke_json_product_capability(
-        &services,
-        caller_without_agent(),
-        AUTOMATION_DELETE_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "trigger-alpha".to_string(),
-        },
-    )
-    .await
-    .expect_err("missing agent id should fail closed");
-
-    assert_eq!(err.code, ProductSurfaceErrorCode::InvalidRequest);
-    assert_eq!(err.status_code, 400);
-    assert_eq!(automation_service.mutation_calls().len(), 0);
+        assert_eq!(err.code, ProductSurfaceErrorCode::InvalidRequest, "{case}");
+        assert_eq!(err.status_code, 400, "{case}");
+        assert_eq!(automation_service.mutation_calls().len(), 0, "{case}");
+    }
 }
 
 #[tokio::test]

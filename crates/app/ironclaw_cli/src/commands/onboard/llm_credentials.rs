@@ -1458,71 +1458,85 @@ mod tests {
     /// is invisible to it at boot — the store is the only channel that
     /// reaches the daemon. See `provision_llm_credentials`'s doc.
     #[test]
-    fn provision_llm_credentials_seeds_from_env_on_interactive_confirm_yes() {
-        let _env_guard = crate::runtime::test_env::lock_runtime_env();
-        let _llm_env = mask_llm_env_for_test();
-        ironclaw_common::env_helpers::set_runtime_env("OPENAI_API_KEY", "sk-env-detected-value");
-        let (_tmp, context) = RebornCliContext::test_context();
-        let home = context.boot_config().home();
-        std::fs::create_dir_all(home.path()).expect("create reborn home");
-        seed_cached_master_key(home);
+    fn provision_llm_credentials_seeds_from_env() {
+        for (case, mut prompts) in [
+            (
+                "on interactive confirm yes",
+                Box::new(ConfirmingPromptSource {
+                    confirm_answer: true,
+                    provider: "openai",
+                    key: "unused",
+                    model: None,
+                }) as Box<dyn PromptSource>,
+            ),
+            // A non-interactive session with a complete `openai` config in the
+            // environment must seed `[llm.default]` from it SILENTLY (no prompt
+            // possible) AND persist the detected key into the encrypted secret
+            // store — the installed service inherits only `IRONCLAW_REBORN_HOME`,
+            // not the seeding shell's env, so the store is the only channel that
+            // reaches the daemon.
+            ("when headless", Box::new(NonInteractivePromptSource)),
+        ] {
+            let _env_guard = crate::runtime::test_env::lock_runtime_env();
+            let _llm_env = mask_llm_env_for_test();
+            ironclaw_common::env_helpers::set_runtime_env(
+                "OPENAI_API_KEY",
+                "sk-env-detected-value",
+            );
+            let (_tmp, context) = RebornCliContext::test_context();
+            let home = context.boot_config().home();
+            std::fs::create_dir_all(home.path()).expect("create reborn home");
+            seed_cached_master_key(home);
 
-        let mut prompts = ConfirmingPromptSource {
-            confirm_answer: true,
-            provider: "openai",
-            key: "unused",
-            model: None,
-        };
-        let outcome = provision_llm_credentials(
-            context.boot_config(),
-            &mut prompts,
-            &EncryptedLlmKeyStoreOpener,
-            &PanickingProbe,
-            false,
-        );
-        ironclaw_common::env_helpers::remove_runtime_env("OPENAI_API_KEY");
-        let outcome = outcome.expect("provision must succeed on confirm-yes");
-        assert_eq!(
-            outcome,
-            LlmCredentialProvisionOutcome::ConfiguredFromEnv {
-                provider_id: "openai".to_string(),
-                model: "gpt-5-mini".to_string(),
-            }
-        );
+            let outcome = provision_llm_credentials(
+                context.boot_config(),
+                prompts.as_mut(),
+                &EncryptedLlmKeyStoreOpener,
+                &PanickingProbe,
+                false,
+            );
+            ironclaw_common::env_helpers::remove_runtime_env("OPENAI_API_KEY");
+            let outcome = outcome.expect(case);
+            assert_eq!(
+                outcome,
+                LlmCredentialProvisionOutcome::ConfiguredFromEnv {
+                    provider_id: "openai".to_string(),
+                    model: "gpt-5-mini".to_string(),
+                },
+                "{case}"
+            );
 
-        let config_text =
-            std::fs::read_to_string(home.config_file_path()).expect("read config.toml");
-        assert!(
-            config_text.contains("provider_id = \"openai\""),
-            "config.toml: {config_text}"
-        );
+            let config_text =
+                std::fs::read_to_string(home.config_file_path()).expect("read config.toml");
+            assert!(
+                config_text.contains("provider_id = \"openai\""),
+                "config.toml: {config_text}"
+            );
 
-        // Verify through the compatibility RUNTIME storage root — the same db
-        // `serve` opens at boot; pins the onboard-write/serve-read convergence.
-        let home_path = home
-            .path()
-            .join(ironclaw_config::RebornProfile::Standalone.local_runtime_storage_subdir());
-        let stored = crate::runtime::block_on_cli(async move {
-            let store = ironclaw_composition::open_standalone_secret_store(&home_path)
+            // Verify through the compatibility RUNTIME storage root — the same db
+            // `serve` opens at boot; pins the onboard-write/serve-read convergence.
+            let home_path = home
+                .path()
+                .join(ironclaw_config::RebornProfile::Standalone.local_runtime_storage_subdir());
+            let stored = crate::runtime::block_on_cli(async move {
+                let store = ironclaw_composition::open_standalone_secret_store(&home_path)
+                    .await
+                    .map_err(anyhow::Error::from)?;
+                ironclaw_operator::LlmKeyStore::new(
+                    ironclaw_composition::RuntimeOperatorSecretValueStore::shared(store),
+                )
+                .read("openai")
                 .await
-                .map_err(anyhow::Error::from)?;
-            ironclaw_operator::LlmKeyStore::new(
-                ironclaw_composition::RuntimeOperatorSecretValueStore::shared(store),
-            )
-            .read("openai")
-            .await
-            .map_err(anyhow::Error::from)
-        })
-        .expect("read back through a fresh open of the same root");
-        let material = stored.expect(
-            "an env-detected+confirmed seed must persist the key into the secret store — a \
-             service manager does not inherit the shell env, so the store is the only channel \
-             that reaches the daemon",
-        );
-        assert_eq!(
-            secrecy::ExposeSecret::expose_secret(&material),
-            "sk-env-detected-value"
-        );
+                .map_err(anyhow::Error::from)
+            })
+            .expect("read back through a fresh open of the same root");
+            let material = stored.expect(case);
+            assert_eq!(
+                secrecy::ExposeSecret::expose_secret(&material),
+                "sk-env-detected-value",
+                "{case}"
+            );
+        }
     }
 
     /// A "no" answer to the confirm prompt must fall through to the full
@@ -1560,75 +1574,6 @@ mod tests {
             },
             "declining the env-detected provider must fall through to the full menu, landing \
              the menu's own selection instead of the env-detected one"
-        );
-    }
-
-    /// A non-interactive session with a complete `openai` config in the
-    /// environment must seed `[llm.default]` from it SILENTLY (no prompt
-    /// possible) AND persist the detected key into the encrypted secret
-    /// store — the installed service inherits only `IRONCLAW_REBORN_HOME`,
-    /// not the seeding shell's env, so the store is the only channel that
-    /// reaches the daemon.
-    #[test]
-    fn provision_llm_credentials_seeds_from_env_when_headless() {
-        let _env_guard = crate::runtime::test_env::lock_runtime_env();
-        let _llm_env = mask_llm_env_for_test();
-        ironclaw_common::env_helpers::set_runtime_env("OPENAI_API_KEY", "sk-env-detected-value");
-        let (_tmp, context) = RebornCliContext::test_context();
-        let home = context.boot_config().home();
-        std::fs::create_dir_all(home.path()).expect("create reborn home");
-        seed_cached_master_key(home);
-
-        let mut prompts = NonInteractivePromptSource;
-        let outcome = provision_llm_credentials(
-            context.boot_config(),
-            &mut prompts,
-            &EncryptedLlmKeyStoreOpener,
-            &PanickingProbe,
-            false,
-        );
-        ironclaw_common::env_helpers::remove_runtime_env("OPENAI_API_KEY");
-        let outcome = outcome.expect("headless provision with a detected env config must succeed");
-        assert_eq!(
-            outcome,
-            LlmCredentialProvisionOutcome::ConfiguredFromEnv {
-                provider_id: "openai".to_string(),
-                model: "gpt-5-mini".to_string(),
-            }
-        );
-        let config_text =
-            std::fs::read_to_string(home.config_file_path()).expect("read config.toml");
-        assert!(
-            config_text.contains("provider_id = \"openai\""),
-            "config.toml: {config_text}"
-        );
-
-        // Verify through the compatibility RUNTIME storage root — the same db
-        // `serve` opens at boot; pins the onboard-write/serve-read convergence
-        // for the headless env-seed path too.
-        let home_path = home
-            .path()
-            .join(ironclaw_config::RebornProfile::Standalone.local_runtime_storage_subdir());
-        let stored = crate::runtime::block_on_cli(async move {
-            let store = ironclaw_composition::open_standalone_secret_store(&home_path)
-                .await
-                .map_err(anyhow::Error::from)?;
-            ironclaw_operator::LlmKeyStore::new(
-                ironclaw_composition::RuntimeOperatorSecretValueStore::shared(store),
-            )
-            .read("openai")
-            .await
-            .map_err(anyhow::Error::from)
-        })
-        .expect("read back through a fresh open of the same root");
-        let material = stored.expect(
-            "a headless env-seed must persist the key into the secret store — a service \
-             manager does not inherit the shell env, so the store is the only channel that \
-             reaches the daemon",
-        );
-        assert_eq!(
-            secrecy::ExposeSecret::expose_secret(&material),
-            "sk-env-detected-value"
         );
     }
 

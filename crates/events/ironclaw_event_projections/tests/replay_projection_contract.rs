@@ -34,6 +34,36 @@ use ironclaw_host_api::{
     runtime::{RuntimeKind, TrustClass},
 };
 
+fn projection_request(scope: ProjectionScope) -> ProjectionRequest {
+    ProjectionRequest {
+        scope,
+        after: None,
+        limit: 16,
+    }
+}
+
+async fn snapshot(
+    service: &impl EventProjectionService,
+    scope: &ResourceScope,
+) -> ironclaw_event_projections::ProjectionSnapshot {
+    let scope = ProjectionScope::from_resource_scope(scope);
+    service.snapshot(projection_request(scope)).await.unwrap()
+}
+
+async fn audit_snapshot(
+    service: &impl AuditProjectionService,
+    scope: &ResourceScope,
+) -> ironclaw_event_projections::AuditProjectionSnapshot {
+    service
+        .snapshot(AuditProjectionRequest {
+            scope: ProjectionScope::from_resource_scope(scope),
+            after: None,
+            limit: 10,
+        })
+        .await
+        .unwrap()
+}
+
 #[test]
 fn audit_projection_stage_wire_strings_stay_compatible_with_audit_stage() {
     for (stage, wire) in [
@@ -78,14 +108,7 @@ async fn replay_audit_projection_preserves_valid_capability_targets() {
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(AuditProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&ctx.resource_scope),
-            after: None,
-            limit: 10,
-        })
-        .await
-        .unwrap();
+    let snapshot = audit_snapshot(&service, &ctx.resource_scope).await;
 
     assert_eq!(snapshot.entries.len(), 1);
     assert_eq!(snapshot.entries[0].action_kind, "dispatch");
@@ -255,14 +278,7 @@ async fn replay_audit_projection_does_not_expose_unsafe_action_targets() {
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(AuditProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&ctx.resource_scope),
-            after: None,
-            limit: 10,
-        })
-        .await
-        .unwrap();
+    let snapshot = audit_snapshot(&service, &ctx.resource_scope).await;
 
     assert_eq!(snapshot.entries.len(), 1);
     assert_eq!(snapshot.entries[0].stage, AuditStage::Denied);
@@ -320,14 +336,7 @@ async fn replay_audit_projection_preserves_only_safe_obligation_status_labels() 
     });
     log.append(duplicate_audit).await.unwrap();
 
-    let snapshot = service
-        .snapshot(AuditProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&ctx.resource_scope),
-            after: None,
-            limit: 10,
-        })
-        .await
-        .unwrap();
+    let snapshot = audit_snapshot(&service, &ctx.resource_scope).await;
 
     assert_eq!(snapshot.entries.len(), 3);
     assert_eq!(
@@ -388,14 +397,7 @@ async fn replay_projection_service_projects_timeline_and_run_status_by_scope() {
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope_a),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope_a).await;
 
     assert_eq!(snapshot.timeline.entries.len(), 3);
     assert!(snapshot.timeline.entries.iter().all(|entry| {
@@ -614,14 +616,7 @@ async fn replay_projection_updates_return_rebase_signal_for_foreign_or_stale_cur
         other => panic!("expected rebase-required projection error, got {other:?}"),
     }
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
     assert_eq!(snapshot.timeline.entries.len(), 1);
 }
 
@@ -719,14 +714,7 @@ async fn replay_projection_folds_dispatch_lifecycle_into_capability_activity() {
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.capability_activities.len(), 1);
     let activity = &snapshot.capability_activities[0];
@@ -817,14 +805,7 @@ async fn replay_projection_folds_process_completed_into_completed_capability_act
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.capability_activities.len(), 1);
     assert_eq!(
@@ -923,14 +904,7 @@ async fn replay_projection_orders_capability_activities_by_first_cursor() {
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&first_scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &first_scope).await;
 
     let activities = snapshot.capability_activities;
     assert_eq!(
@@ -1123,14 +1097,7 @@ async fn replay_projection_capability_activity_stays_metadata_only() {
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
     let rendered = serde_json::to_string(&snapshot.capability_activities).unwrap();
 
     assert!(!rendered.contains("RAW_PROVIDER_ERROR_SENTINEL"));
@@ -1163,14 +1130,7 @@ async fn replay_projection_preserves_safe_capability_error_detail() {
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.capability_activities.len(), 1);
     let activity = &snapshot.capability_activities[0];
@@ -1223,11 +1183,7 @@ async fn terminal_only_model_stream_reaches_the_same_final_run_projection() {
         .unwrap();
     }
 
-    let request = ProjectionRequest {
-        scope: ProjectionScope::from_resource_scope(&scope),
-        after: None,
-        limit: 16,
-    };
+    let request = projection_request(ProjectionScope::from_resource_scope(&scope));
     let historical = historical_service.snapshot(request.clone()).await.unwrap();
     let terminal_only = terminal_only_service.snapshot(request).await.unwrap();
     assert_eq!(historical.runs.len(), 1);
@@ -1271,14 +1227,7 @@ async fn replay_projection_keeps_model_completed_running_until_reply_finalized()
     .await
     .unwrap();
 
-    let after_model_completed = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let after_model_completed = snapshot(&service, &scope).await;
     assert_eq!(after_model_completed.runs.len(), 1);
     assert_eq!(
         after_model_completed.runs[0].status,
@@ -1293,14 +1242,7 @@ async fn replay_projection_keeps_model_completed_running_until_reply_finalized()
     .await
     .unwrap();
 
-    let after_reply_finalized = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let after_reply_finalized = snapshot(&service, &scope).await;
     assert_eq!(after_reply_finalized.runs.len(), 1);
     assert_eq!(
         after_reply_finalized.runs[0].status,
@@ -1334,14 +1276,7 @@ async fn replay_projection_keeps_model_failed_non_terminal_until_loop_terminal_e
     .await
     .unwrap();
 
-    let after_attempt_failure = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let after_attempt_failure = snapshot(&service, &scope).await;
     assert_eq!(after_attempt_failure.runs.len(), 1);
     assert_eq!(
         after_attempt_failure.runs[0].status,
@@ -1372,14 +1307,7 @@ async fn replay_projection_keeps_model_failed_non_terminal_until_loop_terminal_e
     .await
     .unwrap();
 
-    let after_terminal_completion = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let after_terminal_completion = snapshot(&service, &scope).await;
     assert_eq!(after_terminal_completion.runs.len(), 1);
     assert_eq!(
         after_terminal_completion.runs[0].status,
@@ -1410,14 +1338,7 @@ async fn replay_projection_keeps_model_failed_non_terminal_until_loop_terminal_e
     .await
     .unwrap();
 
-    let after_terminal_failure = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&failed_scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let after_terminal_failure = snapshot(&service, &failed_scope).await;
     assert_eq!(after_terminal_failure.runs.len(), 1);
     assert_eq!(
         after_terminal_failure.runs[0].status,
@@ -1447,14 +1368,7 @@ async fn replay_projection_projects_loop_cancelled_as_terminal_cancelled_status(
         .await
         .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.runs.len(), 1);
     assert_eq!(snapshot.runs[0].status, RunProjectionStatus::Cancelled);
@@ -1556,14 +1470,7 @@ async fn replay_projection_keeps_spawned_process_run_active_until_terminal_proce
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.runs.len(), 1);
     assert_eq!(snapshot.runs[0].process_id, Some(process_id));
@@ -1615,14 +1522,7 @@ async fn replay_projection_orders_runs_by_recent_activity_descending() {
         scopes.push(scope);
     }
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scopes[0]),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scopes[0]).await;
 
     assert_eq!(
         snapshot.runs.len(),
@@ -1660,14 +1560,7 @@ async fn replay_projection_output_does_not_expose_raw_runtime_details() {
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
     let serialized = serde_json::to_string(&snapshot).unwrap();
 
     for forbidden in [
@@ -1690,11 +1583,9 @@ async fn replay_projection_errors_do_not_expose_backend_details() {
     let scope = scope_for_thread(ThreadId::new("thread-a").unwrap());
 
     let error = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
+        .snapshot(projection_request(ProjectionScope::from_resource_scope(
+            &scope,
+        )))
         .await
         .unwrap_err();
     let message = error.to_string();
@@ -1929,14 +1820,7 @@ async fn replay_projection_re_sanitizes_unsanitized_runtime_events_from_custom_b
     });
     let service = ReplayEventProjectionService::new(Arc::clone(&backend));
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.timeline.entries.len(), 1);
     assert_eq!(
@@ -2006,14 +1890,7 @@ async fn replay_projection_dispatch_succeeded_does_not_clobber_terminal_process_
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.runs.len(), 1);
     assert_eq!(snapshot.runs[0].status, RunProjectionStatus::Failed);
@@ -2144,14 +2021,7 @@ async fn replay_projection_dispatch_succeeded_does_not_clobber_terminal_process_
     .await
     .unwrap();
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.runs.len(), 1);
     assert_eq!(snapshot.runs[0].status, RunProjectionStatus::Killed);
@@ -2410,11 +2280,7 @@ async fn replay_projection_rejects_cursor_minted_under_a_different_scope() {
     // earlier event — a positive control proving the rejection above did
     // not paper over a real read failure.
     let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: projection_scope_a.clone(),
-            after: None,
-            limit: 16,
-        })
+        .snapshot(projection_request(projection_scope_a.clone()))
         .await
         .unwrap();
     assert_eq!(snapshot.timeline.entries.len(), 1);
@@ -2623,14 +2489,7 @@ async fn replay_projection_re_sanitizes_recovery_labels_from_custom_backend() {
     });
     let service = ReplayEventProjectionService::new(backend);
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     let entry = &snapshot.timeline.entries[0];
     assert_eq!(entry.kind, TimelineEntryKind::FailureRecovered);
@@ -2745,14 +2604,7 @@ async fn hook_runtime_events_project_with_sanitized_hook_metadata() {
     });
     let service = ReplayEventProjectionService::new(Arc::clone(&backend));
 
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.timeline.entries.len(), 3);
 
@@ -2947,14 +2799,7 @@ async fn hook_runtime_events_do_not_alter_run_status_projection() {
         ],
     });
     let service = ReplayEventProjectionService::new(Arc::clone(&backend));
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.runs.len(), 1, "single invocation, single run");
     assert_eq!(
@@ -3004,14 +2849,7 @@ async fn hook_only_runtime_events_default_run_status_to_running() {
         }],
     });
     let service = ReplayEventProjectionService::new(Arc::clone(&backend));
-    let snapshot = service
-        .snapshot(ProjectionRequest {
-            scope: ProjectionScope::from_resource_scope(&scope),
-            after: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
+    let snapshot = snapshot(&service, &scope).await;
 
     assert_eq!(snapshot.runs.len(), 1, "hook-only run still surfaces");
     assert_eq!(

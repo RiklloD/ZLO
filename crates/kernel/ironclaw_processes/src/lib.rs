@@ -44,6 +44,8 @@ pub use capability_process::{
     map_process_journal_error, process_record_from_snapshot, submit_capability_process,
 };
 pub use host::{ProcessHost, ProcessSubscription};
+#[cfg(any(test, feature = "test-support"))]
+pub use invocation_state::ProcessInvocationStateDouble;
 pub use invocation_state::{
     ProcessInvocationError, ProcessInvocationRecord, ProcessInvocationStart,
     ProcessInvocationStatePort, ProcessInvocationStatus, ProcessInvocationStore,

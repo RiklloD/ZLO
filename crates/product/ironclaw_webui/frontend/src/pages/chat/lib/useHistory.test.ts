@@ -14,6 +14,7 @@ import {
   isRunFailureMessageId,
   isRunStoppedMessageId,
 } from "./message-types";
+import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 
 function useHistorySourceForTest() {
   const helpers = readFileSync(
@@ -128,23 +129,29 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+const hookContext = (overrides: DynamicTestOptions = {}): vm.Context => ({
+  console,
+  authScope: () => "test-user",
+  globalThis: {},
+  React: createReactStub(),
+  ...overrides,
+});
+
 test("useHistory records a load error when timeline fetch fails", async () => {
   const setCalls = [];
   const consoleErrors = [];
-  const context: vm.Context = {
+  const context: vm.Context = hookContext({
     console: {
       error: (...args) => consoleErrors.push(args),
     },
     fetchTimeline: async () => {
       throw new Error("timeline unavailable");
     },
-    authScope: () => "test-user",
-    globalThis: {},
     messagesFromTimeline: () => {
       throw new Error("failed timeline should not be transformed");
     },
     React: createReactStub({ setCalls }),
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.useHistory("thread-1", {});
@@ -162,22 +169,18 @@ test("useHistory starts an older-page load while latest refresh is in flight", a
   const latestPage = deferred();
   const olderPage = deferred();
   const fetchCalls = [];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: ({ cursor }) => {
       fetchCalls.push(cursor || null);
       return cursor ? olderPage.promise : latestPage.promise;
     },
-    globalThis: {},
     messagesFromTimeline: (records) =>
       records.map((record) => ({
         id: record.id,
         role: "user",
         sequence: record.sequence,
       })),
-    React: createReactStub(),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -211,8 +214,7 @@ test("useHistory discards stale cursor pages after a refresh changes cursor wind
   const fetchCalls = [];
   const setCalls = [];
   let latestCalls = 0;
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: ({ cursor }) => {
       fetchCalls.push(cursor || null);
       if (!cursor) {
@@ -224,7 +226,6 @@ test("useHistory discards stale cursor pages after a refresh changes cursor wind
       if (cursor === "cursor-before-151") return staleOlderPage.promise;
       throw new Error(`unexpected cursor ${cursor}`);
     },
-    globalThis: {},
     messagesFromTimeline: (records) =>
       records.map((record) => ({
         id: record.id,
@@ -232,8 +233,7 @@ test("useHistory discards stale cursor pages after a refresh changes cursor wind
         sequence: record.sequence,
       })),
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -289,8 +289,7 @@ test("useHistory discards stale cursor pages after a refresh changes cursor wind
 test("useHistory merges cursor pages connected by raw filtered boundary records", async () => {
   const setCalls = [];
   const fetchCalls = [];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async ({ cursor }) => {
       fetchCalls.push(cursor || null);
       if (!cursor) {
@@ -319,7 +318,6 @@ test("useHistory merges cursor pages connected by raw filtered boundary records"
         next_cursor: "cursor-before-101",
       };
     },
-    globalThis: {},
     messagesFromTimeline: (records) =>
       records
         .filter((record) => record.kind !== "tool_result_reference")
@@ -329,8 +327,7 @@ test("useHistory merges cursor pages connected by raw filtered boundary records"
           sequence: record.sequence,
         })),
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -354,7 +351,7 @@ test("useHistory merges cursor pages connected by raw filtered boundary records"
 });
 
 test("cursor page merge guard requires the current cursor or a connected page", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { cursorPageCanMerge } = context.globalThis.__testExports;
 
@@ -407,8 +404,7 @@ test("useHistory full refresh preserves older rows and cursor across raw filtere
   const setCalls = [];
   const fetchCalls = [];
   let latestCalls = 0;
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async ({ cursor }) => {
       fetchCalls.push(cursor || null);
       assert.equal(cursor || null, null);
@@ -438,7 +434,6 @@ test("useHistory full refresh preserves older rows and cursor across raw filtere
         next_cursor: "cursor-before-101",
       };
     },
-    globalThis: {},
     messagesFromTimeline: (records) =>
       records
         .filter((record) => record.kind !== "tool_result_reference")
@@ -448,8 +443,7 @@ test("useHistory full refresh preserves older rows and cursor across raw filtere
           sequence: record.sequence,
         })),
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -479,17 +473,14 @@ test("useHistory tags messages with the thread they belong to (messagesThreadId)
   // navigation. Pin that the tag is set from the first render and after a load.
   const threadId = "thread-tagged";
   const setCalls = [];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => ({
       messages: [{ message_id: "m1", kind: "user", status: "accepted", content: "hi" }],
       next_cursor: null,
     }),
-    globalThis: {},
     messagesFromTimeline: () => [{ id: "msg-m1", role: "user", content: "hi" }],
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -513,8 +504,7 @@ test("useHistory full refresh preserves SSE-only activity messages", async () =>
   const threadId = "thread-activity";
   const runId = "run-activity";
   const setCalls = [];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => ({
       messages: [
         {
@@ -527,7 +517,6 @@ test("useHistory full refresh preserves SSE-only activity messages", async () =>
       ],
       next_cursor: null,
     }),
-    globalThis: {},
     messagesFromTimeline: () => [
       {
         id: "msg-assistant-1",
@@ -540,8 +529,7 @@ test("useHistory full refresh preserves SSE-only activity messages", async () =>
       },
     ],
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -573,16 +561,13 @@ test("useHistory background refresh preserves a live partial assistant reply", a
   const threadId = "thread-streaming";
   const runId = "run-streaming";
   const setCalls = [];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => ({ messages: [], next_cursor: null }),
-    globalThis: {},
     messagesFromTimeline: () => [
       { id: "msg-user-1", role: "user", content: "compare them" },
     ],
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -614,14 +599,11 @@ test("useHistory background refresh preserves a live partial assistant reply", a
 
 test("useHistory can seed a newly-created thread before navigation", async () => {
   const setCalls = [];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => ({ messages: [], next_cursor: null }),
-    globalThis: {},
     messagesFromTimeline: () => [],
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -662,16 +644,13 @@ test("useHistory can seed a newly-created thread before navigation", async () =>
 
 test("useHistory clears visible messages immediately when switching to an uncached thread", () => {
   const ReactStub = createPersistentReactStub();
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => {
       throw new Error("render reset should not need timeline fetch");
     },
-    globalThis: {},
     messagesFromTimeline: () => [],
     React: ReactStub,
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -700,14 +679,10 @@ test("useHistory clears visible messages immediately when switching to an uncach
 });
 
 test("useHistory seedThreadMessages updates an accepted first message by timeline id", async () => {
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => new Promise(() => {}),
-    globalThis: {},
     messagesFromTimeline: () => [],
-    React: createReactStub(),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -735,14 +710,11 @@ test("useHistory seedThreadMessages updates an accepted first message by timelin
 
 test("useHistory seedThreadMessages updates the mounted target thread", async () => {
   const setCalls = [];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => new Promise(() => {}),
-    globalThis: {},
     messagesFromTimeline: () => [],
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -772,14 +744,11 @@ test("useHistory seedThreadMessages updates the mounted target thread", async ()
 
 test("useHistory setMessages restamps messages onto the active thread", async () => {
   const setCalls = [];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => new Promise(() => {}),
-    globalThis: {},
     messagesFromTimeline: () => [],
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -799,14 +768,11 @@ test("useHistory setMessages restamps messages onto the active thread", async ()
 test("useHistory stamps messagesThreadId during synchronous thread switches", async () => {
   const setCalls = [];
   const React = createPersistentReactStub({ setCalls });
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => new Promise(() => {}),
-    globalThis: {},
     messagesFromTimeline: () => [],
     React,
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -844,17 +810,14 @@ test("useHistory full refresh preserves unnumbered live gate activity after time
       activityOrder: 3,
     },
   ];
-  const context: vm.Context = {
-    console,
+  const context: vm.Context = hookContext({
     fetchTimeline: async () => ({
       messages: [],
       next_cursor: null,
     }),
-    globalThis: {},
     messagesFromTimeline: () => timelineMessages,
     React: createReactStub({ setCalls }),
-    authScope: () => "test-user",
-  };
+  });
 
   vm.runInNewContext(useHistorySourceForTest(), context);
   context.globalThis.__testExports.clearHistoryCache();
@@ -889,7 +852,7 @@ test("useHistory full refresh preserves unnumbered live gate activity after time
 });
 
 test("mergeFullRefresh keeps requested client-only bubbles and lets the timeline win otherwise", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -921,7 +884,7 @@ test("mergeFullRefresh keeps requested client-only bubbles and lets the timeline
 });
 
 test("mergeFullRefresh keeps run failures beside the prompt that failed", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -956,7 +919,7 @@ test("mergeFullRefresh keeps run failures beside the prompt that failed", () => 
 });
 
 test("mergeFullRefresh keeps a stopped notice when the durable timeline refreshes", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -986,7 +949,7 @@ test("mergeFullRefresh keeps a stopped notice when the durable timeline refreshe
 });
 
 test("mergeFullRefresh keeps a failed request with its client-only prompt", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1051,7 +1014,7 @@ test("mergeFullRefresh keeps a failed request with its client-only prompt", () =
 });
 
 test("mergeFullRefresh keeps stream failures at their original boundary", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1083,7 +1046,7 @@ test("mergeFullRefresh keeps stream failures at their original boundary", () => 
 });
 
 test("mergeFullRefresh preserves paginated older timeline messages", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1107,7 +1070,7 @@ test("mergeFullRefresh preserves paginated older timeline messages", () => {
 });
 
 test("mergeFullRefresh sorts preserved older timeline messages before pending rows", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1130,7 +1093,7 @@ test("mergeFullRefresh sorts preserved older timeline messages before pending ro
 });
 
 test("mergeFullRefresh drops older timeline messages when the fresh page skipped ahead", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1153,7 +1116,7 @@ test("mergeFullRefresh drops older timeline messages when the fresh page skipped
 });
 
 test("nextCursorAfterFullRefresh does not rewind past loaded older pages", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { nextCursorAfterFullRefresh } = context.globalThis.__testExports;
 
@@ -1182,7 +1145,7 @@ test("nextCursorAfterFullRefresh does not rewind past loaded older pages", () =>
 });
 
 test("nextCursorAfterFullRefresh uses the fresh cursor after a non-overlapping refresh", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { nextCursorAfterFullRefresh } = context.globalThis.__testExports;
 
@@ -1214,7 +1177,7 @@ test("nextCursorAfterFullRefresh uses the fresh cursor after a non-overlapping r
 });
 
 test("mergeFullRefresh carries optimistic timestamps onto confirmed messages", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1244,7 +1207,7 @@ test("mergeFullRefresh carries optimistic timestamps onto confirmed messages", (
 });
 
 test("mergeFullRefresh carries live assistant timestamps onto confirmed replies", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1276,12 +1239,7 @@ test("mergeFullRefresh carries live assistant timestamps onto confirmed replies"
 });
 
 test("mergeFullRefresh keeps same-run activity before confirmed assistant replies", () => {
-  const context: vm.Context = {
-    globalThis: {},
-    React: createReactStub(),
-    isFinalAssistantMessage,
-    isRunActivityMessage,
-  };
+  const context: vm.Context = hookContext({ isFinalAssistantMessage, isRunActivityMessage });
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1335,12 +1293,7 @@ test("mergeFullRefresh keeps same-run activity before confirmed assistant replie
 });
 
 test("mergeFullRefresh preserves completed intermediate assistant phases", () => {
-  const context: vm.Context = {
-    globalThis: {},
-    React: createReactStub(),
-    isFinalAssistantMessage,
-    isRunActivityMessage,
-  };
+  const context: vm.Context = hookContext({ isFinalAssistantMessage, isRunActivityMessage });
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 
@@ -1402,7 +1355,7 @@ test("mergeFullRefresh preserves completed intermediate assistant phases", () =>
 });
 
 test("mergeFullRefresh uses run-settled time for confirmed assistant replies", () => {
-  const context: vm.Context = { globalThis: {}, React: createReactStub() };
+  const context: vm.Context = hookContext();
   vm.runInNewContext(useHistorySourceForTest(), context);
   const { mergeFullRefresh } = context.globalThis.__testExports;
 

@@ -169,6 +169,64 @@ pub trait ExtensionInstallationStorePort: Send + Sync {
     ) -> Result<(), ExtensionInstallationError>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`ExtensionInstallationStorePort`]; see [`ironclaw_host_api::test_double`].
+    ExtensionInstallationStoreDouble for ExtensionInstallationStorePort {
+        async fn list_manifests(
+            &self
+        ) -> Result<Vec<ExtensionManifestRecord>, ExtensionInstallationError>;
+        async fn get_manifest(
+            &self,
+            extension_id: &ExtensionId
+        ) -> Result<Option<ExtensionManifestRecord>, ExtensionInstallationError>;
+        async fn persist_removal_tombstone(
+            &self,
+            manifest: ExtensionManifestRecord
+        ) -> Result<(), ExtensionInstallationError>;
+        async fn upsert_manifest_and_installation(
+            &self,
+            manifest: ExtensionManifestRecord,
+            installation: ExtensionInstallation
+        ) -> Result<(), ExtensionInstallationError>;
+        async fn list_installations(
+            &self
+        ) -> Result<Vec<ExtensionInstallation>, ExtensionInstallationError>;
+        async fn get_installation(
+            &self,
+            installation_id: &ExtensionInstallationId
+        ) -> Result<Option<ExtensionInstallation>, ExtensionInstallationError>;
+        async fn upsert_installation(
+            &self,
+            installation: ExtensionInstallation
+        ) -> Result<(), ExtensionInstallationError>;
+        async fn activate_membership(
+            &self,
+            installation_id: &ExtensionInstallationId,
+            user_id: &UserId
+        ) -> Result<ExtensionInstallation, ExtensionInstallationError>;
+        async fn deactivate_membership(
+            &self,
+            installation_id: &ExtensionInstallationId,
+            user_id: &UserId
+        ) -> Result<MembershipDeactivation, ExtensionInstallationError>;
+        async fn delete_installation(
+            &self,
+            installation_id: &ExtensionInstallationId
+        ) -> Result<(), ExtensionInstallationError>;
+        async fn delete_manifest(
+            &self,
+            extension_id: &ExtensionId
+        ) -> Result<(), ExtensionInstallationError>;
+        defaults {
+            async fn admit_package_definition(
+                &self,
+                record: ExtensionManifestRecord
+            ) -> Result<PackageDefinitionAdmissionOutcome, ExtensionInstallationError>;
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MembershipDeactivation {
     MembershipRemoved(Box<ExtensionInstallation>),

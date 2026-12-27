@@ -57,21 +57,50 @@ use ironclaw_outbound::{
 };
 use ironclaw_skills::SkillTrust;
 use ironclaw_threads::{
-    AcceptInboundMessageRequest, AcceptedInboundMessage, AcceptedInboundMessageReplay,
-    AppendAssistantDraftRequest, AppendCapabilityDisplayPreviewRequest,
-    AppendFinalizedAssistantMessageRequest, AppendToolResultReferenceRequest, AttachmentKind,
-    AttachmentRef, ContextMessage, ContextMessages, ContextWindow, CreateSummaryArtifactRequest,
-    EnsureThreadRequest, InMemorySessionThreadService, LoadContextMessagesRequest, MessageContent,
-    MessageKind, MessageStatus, ProviderToolCallReferenceEnvelope, RedactMessageRequest,
-    ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-    SessionThreadService, SummaryArtifact, SummaryModelContextPolicy, ThreadHistory,
-    ThreadHistoryRequest, ThreadMessageId, ThreadMessageRecord, ThreadScope,
-    ToolResultReferenceEnvelope, ToolResultSafeSummary, UpdateAssistantDraftRequest,
-    UpdateToolResultReferenceRequest,
+    AcceptInboundMessageRequest, AcceptedInboundMessage, AppendFinalizedAssistantMessageRequest,
+    AppendToolResultReferenceRequest, AttachmentKind, AttachmentRef, ContextMessage,
+    ContextMessages, ContextWindow, CreateSummaryArtifactRequest, EnsureThreadRequest,
+    InMemorySessionThreadService, LoadContextMessagesRequest, MessageContent, MessageKind,
+    MessageStatus, ProviderToolCallReferenceEnvelope, SessionThreadError, SessionThreadService,
+    SummaryModelContextPolicy, ThreadHistory, ThreadHistoryRequest, ThreadMessageId,
+    ThreadMessageRecord, ThreadScope, ToolResultReferenceEnvelope, ToolResultSafeSummary,
 };
 use ironclaw_turns::HostManagedLoopPromptPort;
 use ironclaw_turns::{LoopMessageRef, LoopResultRef, TurnActor, TurnId, TurnRunId, TurnScope};
 use tracing_test::traced_test;
+
+fn model_request(messages: Vec<LoopModelMessage>) -> LoopModelRequest {
+    LoopModelRequest {
+        messages,
+        inline_messages: Vec::new(),
+        surface_version: None,
+        model_preference: None,
+        fallback_index: 0,
+        iteration: 0,
+        capability_view: None,
+        tool_choice: None,
+    }
+}
+
+fn text_context_request() -> LoopContextRequest {
+    LoopContextRequest {
+        after: None,
+        limit: 16,
+        mode: ironclaw_loop_contracts::PromptMode::TextOnly,
+    }
+}
+
+fn prompt_request(max_messages: Option<u32>) -> LoopPromptBundleRequest {
+    LoopPromptBundleRequest {
+        max_messages,
+        mode: ironclaw_loop_contracts::PromptMode::TextOnly,
+        context_cursor: None,
+        surface_version: None,
+        checkpoint_state_ref: None,
+        inline_messages: Vec::new(),
+        capability_view: None,
+    }
+}
 
 #[tokio::test]
 async fn thread_context_port_loads_policy_filtered_transcript_messages() {
@@ -84,11 +113,7 @@ async fn thread_context_port_loads_policy_filtered_transcript_messages() {
     );
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -130,11 +155,7 @@ async fn thread_context_port_applies_prompt_token_budget_to_scanned_messages() {
     .with_prompt_context_token_budget(PromptContextTokenBudget::new(6, 0, 0));
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -166,11 +187,7 @@ async fn thread_context_port_uses_documented_ascii_token_rate() {
     .with_prompt_context_token_budget(PromptContextTokenBudget::new(10, 0, 0));
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -206,15 +223,7 @@ async fn prompt_port_default_scan_reaches_past_old_sixteen_message_tail() {
     );
 
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(128),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(Some(128)))
         .await
         .unwrap();
 
@@ -283,15 +292,7 @@ async fn thread_context_port_pins_the_run_accepted_task_ahead_of_the_recent_tail
         Arc::new(InMemoryLoopHostMilestoneSink::default()),
     );
     let prompt = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(3),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(Some(3)))
         .await
         .unwrap();
     assert_eq!(prompt.recent_window_truncation, Some(truncation));
@@ -379,18 +380,7 @@ async fn model_port_empty_request_applies_prompt_token_budget_to_context_fallbac
     .with_prompt_context_token_budget(PromptContextTokenBudget::new(6, 0, 0));
     issue_prompt_grant(&fixture.run_context, &[]);
 
-    port.stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages: Vec::new(),
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
-    .await
-    .unwrap();
+    port.stream_model(model_request(Vec::new())).await.unwrap();
 
     let calls = gateway.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -417,18 +407,7 @@ async fn model_port_empty_request_pins_the_run_accepted_task_on_cache_miss() {
     );
     issue_prompt_grant(&fixture.run_context, &[]);
 
-    port.stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages: Vec::new(),
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
-    .await
-    .unwrap();
+    port.stream_model(model_request(Vec::new())).await.unwrap();
 
     let calls = gateway.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -606,16 +585,7 @@ async fn model_port_retains_usage_reported_by_failed_calls() {
         16,
     )
     .with_prompt_diagnostic_sink(sink.clone())
-    .stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
+    .stream_model(model_request(messages))
     .await
     .expect_err("model call fails");
     assert_eq!(error.kind, AgentLoopHostErrorKind::Unavailable);
@@ -656,16 +626,7 @@ async fn model_port_keeps_omitted_usage_unavailable() {
         16,
     )
     .with_prompt_diagnostic_sink(sink.clone())
-    .stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
+    .stream_model(model_request(messages))
     .await
     .expect("model call succeeds");
 
@@ -703,16 +664,7 @@ async fn model_port_records_full_capability_surface_when_request_has_no_view() {
         provider_tool_definition(capability_id.clone(), "demo__full_surface"),
     ])))
     .with_prompt_diagnostic_sink(sink.clone())
-    .stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
+    .stream_model(model_request(messages))
     .await
     .expect("model response");
 
@@ -747,16 +699,7 @@ async fn model_port_continues_when_diagnostic_capability_lookup_fails() {
     )
     .with_capability_port(capabilities.clone())
     .with_prompt_diagnostic_sink(sink.clone())
-    .stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
+    .stream_model(model_request(messages))
     .await
     .expect("diagnostic failure must not fail the model request");
 
@@ -780,117 +723,63 @@ async fn model_port_continues_when_diagnostic_capability_lookup_fails() {
 }
 
 #[tokio::test]
-async fn prompt_and_model_ports_share_cached_context_window_for_one_request() {
-    let fixture = GatedThreadFixture::new().await;
-    let context_window_cache = Arc::new(ThreadContextWindowCache::default());
-    let context_port = Arc::new(
-        ThreadBackedLoopContextPort::new(
+async fn model_context_window_cases() {
+    for (case, input) in [
+        (
+            "prompt and model ports share cached context window for one request",
+            16,
+        ),
+        (
+            "model port reuses smaller prompt context window for explicit prompt refs",
+            128,
+        ),
+    ] {
+        let fixture = GatedThreadFixture::new().await;
+        let context_window_cache = Arc::new(ThreadContextWindowCache::default());
+        let context_port = Arc::new(
+            ThreadBackedLoopContextPort::new(
+                Arc::clone(&fixture.thread_service),
+                fixture.thread_scope.clone(),
+                fixture.run_context.clone(),
+                16,
+            )
+            .with_context_window_cache(Arc::clone(&context_window_cache)),
+        );
+        let prompt_port = HostManagedLoopPromptPort::new(
+            fixture.run_context.clone(),
+            context_port,
+            Arc::new(InMemoryLoopHostMilestoneSink::default()),
+        );
+        let prompt_bundle = prompt_port
+            .build_prompt_bundle(prompt_request(Some(16)))
+            .await
+            .unwrap();
+        let gateway = Arc::new(RecordingGateway::reply("model says hi"));
+        let model_port = ThreadBackedLoopModelPort::new(
             Arc::clone(&fixture.thread_service),
             fixture.thread_scope.clone(),
             fixture.run_context.clone(),
-            16,
+            gateway,
+            input,
         )
-        .with_context_window_cache(Arc::clone(&context_window_cache)),
-    );
-    let prompt_port = HostManagedLoopPromptPort::new(
-        fixture.run_context.clone(),
-        context_port,
-        Arc::new(InMemoryLoopHostMilestoneSink::default()),
-    );
-    let prompt_bundle = prompt_port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(16),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
-        .await
-        .unwrap();
-    let gateway = Arc::new(RecordingGateway::reply("model says hi"));
-    let model_port = ThreadBackedLoopModelPort::new(
-        Arc::clone(&fixture.thread_service),
-        fixture.thread_scope.clone(),
-        fixture.run_context.clone(),
-        gateway,
-        16,
-    )
-    .with_context_window_cache(context_window_cache);
+        .with_context_window_cache(context_window_cache);
 
-    model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: prompt_bundle.messages,
-            surface_version: prompt_bundle.surface_version,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
-        .await
-        .unwrap();
+        model_port
+            .stream_model(LoopModelRequest {
+                inline_messages: Vec::new(),
+                messages: prompt_bundle.messages,
+                surface_version: prompt_bundle.surface_version,
+                model_preference: None,
+                fallback_index: 0,
+                iteration: 0,
+                capability_view: None,
+                tool_choice: None,
+            })
+            .await
+            .unwrap();
 
-    assert_eq!(fixture.thread_service.context_window_loads(), 1);
-}
-
-#[tokio::test]
-async fn model_port_reuses_smaller_prompt_context_window_for_explicit_prompt_refs() {
-    let fixture = GatedThreadFixture::new().await;
-    let context_window_cache = Arc::new(ThreadContextWindowCache::default());
-    let context_port = Arc::new(
-        ThreadBackedLoopContextPort::new(
-            Arc::clone(&fixture.thread_service),
-            fixture.thread_scope.clone(),
-            fixture.run_context.clone(),
-            16,
-        )
-        .with_context_window_cache(Arc::clone(&context_window_cache)),
-    );
-    let prompt_port = HostManagedLoopPromptPort::new(
-        fixture.run_context.clone(),
-        context_port,
-        Arc::new(InMemoryLoopHostMilestoneSink::default()),
-    );
-    let prompt_bundle = prompt_port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(16),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
-        .await
-        .unwrap();
-    let gateway = Arc::new(RecordingGateway::reply("model says hi"));
-    let model_port = ThreadBackedLoopModelPort::new(
-        Arc::clone(&fixture.thread_service),
-        fixture.thread_scope.clone(),
-        fixture.run_context.clone(),
-        gateway,
-        128,
-    )
-    .with_context_window_cache(context_window_cache);
-
-    model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: prompt_bundle.messages,
-            surface_version: prompt_bundle.surface_version,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
-        .await
-        .unwrap();
-
-    assert_eq!(fixture.thread_service.context_window_loads(), 1);
+        assert_eq!(fixture.thread_service.context_window_loads(), 1, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -951,15 +840,7 @@ async fn context_window_cache_does_not_cross_thread_scope_boundaries() {
         Arc::new(InMemoryLoopHostMilestoneSink::default()),
     );
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(16),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(Some(16)))
         .await
         .unwrap();
     let gateway = Arc::new(RecordingGateway::reply("model says hi"));
@@ -1010,11 +891,7 @@ async fn thread_context_port_rejects_run_actor_owner_mismatch() {
     );
 
     let error = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .expect_err("owner mismatch must be rejected before the thread read");
 
@@ -1048,11 +925,7 @@ async fn thread_context_port_accepts_explicit_owner_with_distinct_actor() {
     );
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .expect("explicit owner should allow actor/owner divergence");
 
@@ -1075,11 +948,7 @@ async fn thread_context_port_accepts_matching_run_actor_owner() {
     );
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .expect("matching run actor owner must load context");
 
@@ -1111,11 +980,7 @@ async fn thread_context_port_preserves_summary_replacements_as_system_messages()
     );
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1160,11 +1025,7 @@ async fn thread_context_port_builds_skill_instruction_snippets_from_real_skill_m
     .with_skill_context_source(source);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1208,11 +1069,7 @@ async fn thread_context_port_builds_skill_instruction_snippets_from_skill_bundle
     .with_skill_context_source(source);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1281,11 +1138,7 @@ async fn thread_context_port_skill_bundle_source_fails_closed_when_visibility_mi
     .with_skill_context_source(source);
 
     let error = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap_err();
 
@@ -1310,11 +1163,7 @@ async fn context_port_populates_identity_when_source_set() {
     .with_identity_context_source(source);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1344,11 +1193,7 @@ async fn context_port_applies_identity_budget_to_trusted_content() {
     .with_identity_budget(IdentityBudget::new(4).unwrap());
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1366,11 +1211,7 @@ async fn context_port_empty_identity_when_source_unset() {
     );
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1394,11 +1235,7 @@ async fn context_port_renders_channel_conversation_context_as_one_framed_block()
         // Every prompt build renders the block exactly once — no accumulation
         // across builds within the run.
         let bundle = adapter
-            .load_loop_context(LoopContextRequest {
-                after: None,
-                limit: 16,
-                mode: PromptMode::TextOnly,
-            })
+            .load_loop_context(text_context_request())
             .await
             .unwrap();
 
@@ -1456,11 +1293,7 @@ async fn context_port_preserves_secret_like_channel_context_for_gateway_redactio
     );
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .expect("secret-like advisory context must not fail the context load");
 
@@ -1497,15 +1330,7 @@ async fn prompt_bundle_materializes_channel_conversation_context_exactly_once() 
     .with_instruction_materialization_store(Arc::clone(&store));
 
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: Some(16),
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(Some(16)))
         .await
         .unwrap();
 
@@ -1556,19 +1381,11 @@ async fn context_port_caches_stable_identity_within_run() {
     .with_identity_context_source(source.clone());
 
     let first = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
     let second = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1599,11 +1416,7 @@ async fn context_port_caches_identity_candidates_per_prompt_mode() {
     .with_identity_context_source(source.clone());
 
     let text_only = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
     let codeact = adapter
@@ -1644,11 +1457,7 @@ async fn context_port_defense_gate_excludes_personal_identity_from_host_source_b
     .with_identity_context_source(source);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1677,11 +1486,7 @@ async fn context_port_includes_personal_identity_when_profile_allows_it() {
     .with_identity_context_source(source);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1760,19 +1565,11 @@ async fn context_port_emits_safe_milestone_when_personal_identity_is_admitted() 
     .with_milestone_sink(milestone_sink);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
     let second_bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1819,11 +1616,7 @@ async fn context_port_does_not_emit_personal_context_milestone_when_context_load
     .with_milestone_sink(milestone_sink);
 
     let error = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .expect_err("skill context failure should fail context loading");
 
@@ -1856,11 +1649,7 @@ async fn context_port_survives_personal_context_admitted_milestone_sink_failure(
     .with_milestone_sink(milestone_sink.clone());
 
     let first = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
     assert_eq!(first.identity_messages.len(), 1);
@@ -1871,11 +1660,7 @@ async fn context_port_survives_personal_context_admitted_milestone_sink_failure(
     ));
 
     let second = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
     assert_eq!(second.identity_messages.len(), 1);
@@ -1916,11 +1701,7 @@ async fn context_port_milestone_counts_only_budget_admitted_personal_identity() 
     .with_milestone_sink(milestone_sink);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -1957,16 +1738,8 @@ async fn context_port_dedupes_personal_context_admitted_milestone_under_concurre
     .with_identity_context_source(source)
     .with_milestone_sink(milestone_sink);
 
-    let first = adapter.load_loop_context(LoopContextRequest {
-        after: None,
-        limit: 16,
-        mode: PromptMode::TextOnly,
-    });
-    let second = adapter.load_loop_context(LoopContextRequest {
-        after: None,
-        limit: 16,
-        mode: PromptMode::TextOnly,
-    });
+    let first = adapter.load_loop_context(text_context_request());
+    let second = adapter.load_loop_context(text_context_request());
     let (first, second) = tokio::join!(first, second);
 
     assert_eq!(first.unwrap().identity_messages.len(), 1);
@@ -1995,11 +1768,7 @@ async fn context_port_does_not_emit_milestone_when_no_personal_context_admitted(
     .with_milestone_sink(milestone_sink);
 
     let _bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -2030,15 +1799,7 @@ async fn prompt_and_model_ports_materialize_trusted_identity_content() {
         HostManagedLoopPromptPort::new(fixture.run_context.clone(), context_port, milestones)
             .with_instruction_materialization_store(materialization_store);
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
     assert_eq!(prompt_bundle.messages[0].role, "system");
@@ -2060,16 +1821,7 @@ async fn prompt_and_model_ports_materialize_trusted_identity_content() {
     .with_identity_context_source(source);
 
     model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: prompt_bundle.messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(prompt_bundle.messages))
         .await
         .unwrap();
 
@@ -2148,16 +1900,7 @@ async fn model_port_maps_invalid_model_output_to_recoverable_model_error() {
     );
 
     let error = model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap_err();
 
@@ -2250,11 +1993,7 @@ async fn thread_context_port_filters_skill_visibility_and_installed_prompt_conte
     .with_skill_context_source(source);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -2332,11 +2071,7 @@ async fn thread_context_port_ignores_malformed_hidden_skill_content() {
     .with_skill_context_source(source);
 
     let bundle = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
 
@@ -2367,11 +2102,7 @@ async fn thread_context_port_fails_closed_when_visible_skill_content_is_missing(
     .with_skill_context_source(source);
 
     let error = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap_err();
 
@@ -2401,11 +2132,7 @@ async fn thread_context_port_fails_closed_when_skill_policy_data_is_missing() {
     .with_skill_context_source(source);
 
     let error = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap_err();
 
@@ -2440,15 +2167,7 @@ async fn prompt_and_model_ports_send_selected_skill_context_to_gateway() {
     let prompt_port =
         HostManagedLoopPromptPort::new(fixture.run_context.clone(), context_port, milestones);
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
     assert_eq!(prompt_bundle.messages.len(), 2);
@@ -2469,16 +2188,7 @@ async fn prompt_and_model_ports_send_selected_skill_context_to_gateway() {
     .with_skill_context_source(source);
 
     model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: prompt_bundle.messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(prompt_bundle.messages))
         .await
         .unwrap();
 
@@ -2535,15 +2245,7 @@ async fn prompt_and_model_ports_resolve_skill_refs_after_prompt_sorting() {
     let prompt_port =
         HostManagedLoopPromptPort::new(fixture.run_context.clone(), context_port, milestones);
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
 
@@ -2574,16 +2276,7 @@ async fn prompt_and_model_ports_resolve_skill_refs_after_prompt_sorting() {
     .with_skill_context_source(source);
 
     model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: prompt_bundle.messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(prompt_bundle.messages))
         .await
         .unwrap();
 
@@ -2642,15 +2335,7 @@ async fn prompt_and_model_ports_resolve_instruction_memory_and_identity_refs() {
         HostManagedLoopPromptPort::new(fixture.run_context.clone(), context_port, milestones)
             .with_instruction_materialization_store(materialization_store.clone());
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
     // identity + instruction + user message + memory recall framing (#7294)
@@ -2668,16 +2353,7 @@ async fn prompt_and_model_ports_resolve_instruction_memory_and_identity_refs() {
     .with_instruction_materialization_store(materialization_store);
 
     model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: prompt_bundle.messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(prompt_bundle.messages))
         .await
         .unwrap();
 
@@ -2722,16 +2398,7 @@ async fn model_port_rejects_policy_denied_identity_ref_before_gateway_call() {
     .with_identity_context_source(Arc::new(PolicyDeniedIdentityContextSource));
 
     let error = model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap_err();
 
@@ -2770,15 +2437,7 @@ async fn prompt_port_records_installed_skill_trust_metadata_without_prompt_paylo
     );
 
     prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
 
@@ -2831,15 +2490,7 @@ async fn prompt_port_records_multiple_active_skill_metadata_in_prompt_order() {
     );
 
     prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
 
@@ -2896,15 +2547,7 @@ async fn prompt_and_model_ports_keep_duplicate_skill_names_distinct() {
         Arc::new(InMemoryLoopHostMilestoneSink::default()),
     );
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
 
@@ -2925,16 +2568,7 @@ async fn prompt_and_model_ports_keep_duplicate_skill_names_distinct() {
     .with_skill_context_source(source);
 
     model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: prompt_bundle.messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(prompt_bundle.messages))
         .await
         .unwrap();
 
@@ -2968,15 +2602,7 @@ async fn model_port_rejects_skill_context_refs_when_source_changes_after_prompt_
         Arc::new(InMemoryLoopHostMilestoneSink::default()),
     );
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
 
@@ -2996,16 +2622,7 @@ async fn model_port_rejects_skill_context_refs_when_source_changes_after_prompt_
     .with_skill_context_source(source);
 
     let error = model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages: prompt_bundle.messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(prompt_bundle.messages))
         .await
         .unwrap_err();
 
@@ -3051,11 +2668,7 @@ async fn thread_ports_reject_thread_scope_mismatch_before_thread_access() {
     );
 
     let error = adapter
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap_err();
 
@@ -3132,14 +2745,7 @@ async fn transcript_port_finalizes_assistant_reply_into_durable_thread_history()
         .unwrap();
 
     assert!(message_ref.as_str().starts_with("msg:"));
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let assistant = history
         .messages
         .iter()
@@ -3390,14 +2996,7 @@ async fn finalized_assistant_attachment_seal_failure_prevents_transcript_write()
         .unwrap_err();
 
     assert_eq!(error.kind, AgentLoopHostErrorKind::TranscriptWriteFailed);
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     assert!(
         history
             .messages
@@ -3742,14 +3341,7 @@ async fn transcript_port_appends_tool_result_reference_envelope_idempotently() {
         .unwrap();
 
     assert_eq!(first_ref, second_ref);
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let records = history
         .messages
         .iter()
@@ -3842,14 +3434,7 @@ async fn transcript_port_appends_model_observation_in_tool_result_reference_enve
         .await
         .unwrap();
 
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let record = history
         .messages
         .iter()
@@ -3895,14 +3480,7 @@ async fn transcript_port_drops_invalid_model_observation_without_failing_append(
         .await
         .expect("invalid model observation should not fail append");
 
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let record = history
         .messages
         .iter()
@@ -3959,14 +3537,7 @@ async fn transcript_port_degrades_control_char_result_reference_preview_without_
         .await
         .expect("control-char preview should not fail append");
 
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let record = history
         .messages
         .iter()
@@ -4033,14 +3604,7 @@ async fn transcript_port_persists_result_reference_item_count() {
         .await
         .expect("item_count observation should not fail append");
 
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let record = history
         .messages
         .iter()
@@ -4086,14 +3650,7 @@ async fn transcript_port_degrades_unsafe_tool_result_summary_without_borking() {
         .await
         .expect("unsafe summary must degrade to a fixed label, not end the run");
 
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let reference = history
         .messages
         .iter()
@@ -4181,14 +3738,7 @@ async fn transcript_port_keeps_finalized_reply_successful_after_milestone_sink_f
         LoopHostMilestoneKind::AssistantReplyFinalized { message_ref: finalized_ref }
             if finalized_ref == &message_ref
     ));
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let finalized = history
         .messages
         .iter()
@@ -4232,14 +3782,7 @@ async fn transcript_port_finalize_is_idempotent_for_matching_reply() {
             .unwrap()
             .contains("RAW_IDEMPOTENT_REPLY_SENTINEL")
     );
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let finalized = history
         .messages
         .iter()
@@ -4284,14 +3827,7 @@ async fn transcript_port_finalize_is_idempotent_under_concurrent_duplicate_calls
         LoopHostMilestoneKind::AssistantReplyFinalized { message_ref }
             if message_ref == &first_ref
     ));
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let finalized = history
         .messages
         .iter()
@@ -4398,19 +3934,7 @@ async fn model_port_resolves_thread_message_refs_and_delegates_to_gateway() {
     let messages = user_model_messages(&fixture);
     issue_prompt_grant(&fixture.run_context, &messages);
 
-    let response = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
-        .await
-        .unwrap();
+    let response = port.stream_model(model_request(messages)).await.unwrap();
 
     assert_eq!(response.chunks[0].safe_text_delta, "model says hi");
     assert_eq!(
@@ -4447,18 +3971,7 @@ async fn model_port_resolves_a_transcript_ref_requested_more_than_once() {
     messages.push(repeated);
     issue_prompt_grant(&fixture.run_context, &messages);
 
-    port.stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
-    .await
-    .unwrap();
+    port.stream_model(model_request(messages)).await.unwrap();
 
     let calls = gateway.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -4535,16 +4048,7 @@ async fn model_port_rejects_missing_fallback_route_evidence() {
     issue_prompt_grant(&fixture.run_context, &messages);
 
     let error = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap_err();
 
@@ -4665,18 +4169,7 @@ async fn model_port_reads_image_attachment_bytes_into_model_image_parts() {
     }];
     issue_prompt_grant(&fixture.run_context, &messages);
 
-    port.stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
-    .await
-    .unwrap();
+    port.stream_model(model_request(messages)).await.unwrap();
 
     // The read port was consulted exactly once, for the landed storage key.
     assert_eq!(
@@ -4715,18 +4208,7 @@ async fn model_port_merges_consecutive_text_user_messages_for_prompt() {
     );
     issue_prompt_grant(&fixture.run_context, &[]);
 
-    port.stream_model(LoopModelRequest {
-        messages: Vec::new(),
-        inline_messages: Vec::new(),
-        surface_version: None,
-        model_preference: None,
-        capability_view: None,
-        fallback_index: 0,
-        iteration: 0,
-        tool_choice: None,
-    })
-    .await
-    .unwrap();
+    port.stream_model(model_request(Vec::new())).await.unwrap();
 
     let messages = {
         let calls = gateway.calls.lock().unwrap();
@@ -4740,14 +4222,7 @@ async fn model_port_merges_consecutive_text_user_messages_for_prompt() {
         "first follow-up\nsecond follow-up\nthird follow-up"
     );
 
-    let history = fixture
-        .thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: fixture.thread_scope.clone(),
-            thread_id: fixture.thread_id.clone(),
-        })
-        .await
-        .unwrap();
+    let history = fixture.history().await;
     let user_rows = history
         .messages
         .iter()
@@ -4775,18 +4250,7 @@ async fn model_port_threads_resolved_model_route_snapshot_to_gateway() {
     let messages = user_model_messages(&fixture);
     issue_prompt_grant(&fixture.run_context, &messages);
 
-    port.stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
-    .await
-    .unwrap();
+    port.stream_model(model_request(messages)).await.unwrap();
 
     let calls = gateway.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -4822,18 +4286,7 @@ async fn model_port_resolves_explicit_refs_that_fall_outside_context_window() {
     let messages = user_model_messages(&fixture);
     issue_prompt_grant(&fixture.run_context, &messages);
 
-    port.stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
-    .await
-    .unwrap();
+    port.stream_model(model_request(messages)).await.unwrap();
 
     let calls = gateway.calls.lock().unwrap();
     assert_eq!(calls[0].messages[0].content, "hello reborn");
@@ -4898,18 +4351,7 @@ async fn model_port_preserves_provider_metadata_for_explicit_refs_outside_contex
     }];
     issue_prompt_grant(&fixture.run_context, &messages);
 
-    port.stream_model(LoopModelRequest {
-        inline_messages: Vec::new(),
-        messages,
-        surface_version: None,
-        model_preference: None,
-        fallback_index: 0,
-        iteration: 0,
-        capability_view: None,
-        tool_choice: None,
-    })
-    .await
-    .unwrap();
+    port.stream_model(model_request(messages)).await.unwrap();
 
     let calls = gateway.calls.lock().unwrap();
     let provider_call = calls[0].messages[0]
@@ -4948,15 +4390,7 @@ async fn prompt_port_builds_bundle_with_tool_result_reference_context() {
     );
 
     let prompt_bundle = prompt_port
-        .build_prompt_bundle(ironclaw_loop_contracts::LoopPromptBundleRequest {
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-            context_cursor: None,
-            surface_version: None,
-            checkpoint_state_ref: None,
-            max_messages: None,
-            inline_messages: Vec::new(),
-            capability_view: None,
-        })
+        .build_prompt_bundle(prompt_request(None))
         .await
         .unwrap();
 
@@ -4993,11 +4427,7 @@ async fn model_port_round_trips_tool_result_reference_context_as_typed_model_inp
         16,
     );
     let context = context_port
-        .load_loop_context(LoopContextRequest {
-            after: None,
-            limit: 16,
-            mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-        })
+        .load_loop_context(text_context_request())
         .await
         .unwrap();
     assert_eq!(context.messages[0].role, "tool_result_reference");
@@ -5024,16 +4454,7 @@ async fn model_port_round_trips_tool_result_reference_context_as_typed_model_inp
     issue_prompt_grant(&fixture.run_context, &messages);
 
     model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap();
 
@@ -5094,16 +4515,7 @@ async fn model_port_projects_legacy_untagged_observation_as_safe_summary_without
     issue_prompt_grant(&fixture.run_context, &messages);
 
     model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .expect("an untagged legacy observation must not poison prompt projection");
 
@@ -5156,16 +4568,7 @@ async fn model_port_rejects_malformed_tool_result_reference_content() {
     issue_prompt_grant(&fixture.run_context, &messages);
 
     let error = model_port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .expect_err("malformed tool result reference content should fail");
 
@@ -5202,16 +4605,7 @@ async fn model_port_rejects_missing_explicit_tool_result_reference_before_gatewa
     issue_prompt_grant(&fixture.run_context, &messages);
 
     let error = model_port
-        .stream_model(LoopModelRequest {
-            messages,
-            inline_messages: Vec::new(),
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .expect_err("missing tool result reference should fail before model call");
 
@@ -5309,16 +4703,7 @@ async fn model_port_emits_started_and_failed_milestones_when_gateway_fails() {
     issue_prompt_grant(&fixture.run_context, &messages);
 
     let error = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap_err();
 
@@ -5369,19 +4754,7 @@ async fn model_port_logs_model_started_milestone_failure_without_losing_response
     let messages = user_model_messages(&fixture);
     issue_prompt_grant(&fixture.run_context, &messages);
 
-    let response = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
-        .await
-        .unwrap();
+    let response = port.stream_model(model_request(messages)).await.unwrap();
 
     assert!(matches!(
         response.output,
@@ -5413,19 +4786,7 @@ async fn model_port_logs_model_completed_milestone_failure_without_losing_respon
     let messages = user_model_messages(&fixture);
     issue_prompt_grant(&fixture.run_context, &messages);
 
-    let response = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
-        .await
-        .unwrap();
+    let response = port.stream_model(model_request(messages)).await.unwrap();
 
     assert!(matches!(
         response.output,
@@ -5456,16 +4817,7 @@ async fn model_port_rejects_message_role_that_disagrees_with_thread_record() {
     issue_prompt_grant(&fixture.run_context, &messages);
 
     let error = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap_err();
 
@@ -5488,16 +4840,7 @@ async fn model_port_surfaces_fail_closed_gateway_policy_errors_without_raw_detai
     issue_prompt_grant(&fixture.run_context, &messages);
 
     let error = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap_err();
 
@@ -5526,16 +4869,7 @@ async fn model_port_replaces_invalid_gateway_safe_summary_with_stable_summary() 
     issue_prompt_grant(&fixture.run_context, &messages);
 
     let error = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap_err();
 
@@ -5588,16 +4922,7 @@ async fn model_port_preserves_gateway_safe_reason_kind() {
     issue_prompt_grant(&fixture.run_context, &messages);
 
     let error = port
-        .stream_model(LoopModelRequest {
-            inline_messages: Vec::new(),
-            messages,
-            surface_version: None,
-            model_preference: None,
-            fallback_index: 0,
-            iteration: 0,
-            capability_view: None,
-            tool_choice: None,
-        })
+        .stream_model(model_request(messages))
         .await
         .unwrap_err();
 
@@ -5926,6 +5251,16 @@ struct ThreadFixture {
 }
 
 impl ThreadFixture {
+    async fn history(&self) -> ThreadHistory {
+        self.thread_service
+            .list_thread_history(ThreadHistoryRequest {
+                scope: self.thread_scope.clone(),
+                thread_id: self.thread_id.clone(),
+            })
+            .await
+            .unwrap()
+    }
+
     async fn new() -> Self {
         Self::new_with_user_content("hello reborn").await
     }
@@ -6104,6 +5439,16 @@ struct GatedThreadFixture {
 }
 
 impl GatedThreadFixture {
+    async fn history(&self) -> ThreadHistory {
+        self.thread_service
+            .list_thread_history(ThreadHistoryRequest {
+                scope: self.thread_scope.clone(),
+                thread_id: self.thread_id.clone(),
+            })
+            .await
+            .unwrap()
+    }
+
     async fn new() -> Self {
         let base = ThreadFixture::new().await;
         let gated = Arc::new(GatedFinalizeThreadService {
@@ -6186,53 +5531,9 @@ impl ScriptedTranscriptWriteThreadService {
 }
 
 #[async_trait]
-impl SessionThreadService for ScriptedTranscriptWriteThreadService {
-    async fn ensure_thread(
-        &self,
-        _request: EnsureThreadRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        panic!("scripted transcript service does not create threads")
-    }
-
-    async fn accept_inbound_message(
-        &self,
-        _request: AcceptInboundMessageRequest,
-    ) -> Result<AcceptedInboundMessage, SessionThreadError> {
-        panic!("scripted transcript service does not accept inbound messages")
-    }
-
-    async fn replay_accepted_inbound_message(
-        &self,
-        _request: ReplayAcceptedInboundMessageRequest,
-    ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError> {
-        panic!("scripted transcript service does not replay inbound messages")
-    }
-
-    async fn mark_message_submitted(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _turn_id: String,
-        _turn_run_id: String,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("scripted transcript service does not mark submitted")
-    }
-
-    async fn mark_message_rejected_busy(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("scripted transcript service does not reject messages")
-    }
-
-    async fn append_assistant_draft(
-        &self,
-        _request: AppendAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("scripted transcript service does not append assistant drafts")
+impl ironclaw_threads::SessionThreadServiceDouble for ScriptedTranscriptWriteThreadService {
+    fn inner(&self) -> Option<&dyn SessionThreadService> {
+        Some(self.inner.as_ref())
     }
 
     async fn append_finalized_assistant_message(
@@ -6254,95 +5555,6 @@ impl SessionThreadService for ScriptedTranscriptWriteThreadService {
         }
         self.inner.append_tool_result_reference(request).await
     }
-
-    async fn append_capability_display_preview(
-        &self,
-        _request: AppendCapabilityDisplayPreviewRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("scripted transcript service does not append capability display previews")
-    }
-
-    async fn update_tool_result_reference(
-        &self,
-        _request: UpdateToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("scripted transcript service does not update tool result references")
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        _request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("scripted transcript service does not update assistant drafts")
-    }
-
-    async fn finalize_assistant_message(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _content: MessageContent,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("scripted transcript service does not finalize draft messages")
-    }
-
-    async fn redact_message(
-        &self,
-        _request: RedactMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("scripted transcript service does not redact messages")
-    }
-
-    async fn load_context_window(
-        &self,
-        _request: ironclaw_threads::LoadContextWindowRequest,
-    ) -> Result<ContextWindow, SessionThreadError> {
-        panic!("scripted transcript service does not load context windows")
-    }
-
-    async fn load_context_messages(
-        &self,
-        _request: LoadContextMessagesRequest,
-    ) -> Result<ContextMessages, SessionThreadError> {
-        panic!("scripted transcript service does not load context messages")
-    }
-
-    async fn list_thread_history(
-        &self,
-        request: ThreadHistoryRequest,
-    ) -> Result<ThreadHistory, SessionThreadError> {
-        self.inner.list_thread_history(request).await
-    }
-
-    async fn create_summary_artifact(
-        &self,
-        _request: CreateSummaryArtifactRequest,
-    ) -> Result<SummaryArtifact, SessionThreadError> {
-        panic!("scripted transcript service does not create summaries")
-    }
-
-    async fn read_structured_finalization(
-        &self,
-        request: ironclaw_threads::ReadStructuredFinalizationRequest,
-    ) -> Result<Option<ironclaw_threads::StructuredFinalizationRecord>, SessionThreadError> {
-        self.inner.read_structured_finalization(request).await
-    }
-
-    async fn put_structured_finalization(
-        &self,
-        request: ironclaw_threads::PutStructuredFinalizationRequest,
-    ) -> Result<ironclaw_threads::StructuredFinalizationRecord, SessionThreadError> {
-        self.inner.put_structured_finalization(request).await
-    }
-
-    async fn publish_structured_finalization_message(
-        &self,
-        request: ironclaw_threads::PublishStructuredFinalizationMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .publish_structured_finalization_message(request)
-            .await
-    }
 }
 
 struct GatedFinalizeThreadService {
@@ -6358,85 +5570,9 @@ impl GatedFinalizeThreadService {
 }
 
 #[async_trait]
-impl SessionThreadService for GatedFinalizeThreadService {
-    async fn ensure_thread(
-        &self,
-        request: EnsureThreadRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        self.inner.ensure_thread(request).await
-    }
-
-    async fn accept_inbound_message(
-        &self,
-        request: AcceptInboundMessageRequest,
-    ) -> Result<AcceptedInboundMessage, SessionThreadError> {
-        self.inner.accept_inbound_message(request).await
-    }
-
-    async fn replay_accepted_inbound_message(
-        &self,
-        request: ReplayAcceptedInboundMessageRequest,
-    ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError> {
-        self.inner.replay_accepted_inbound_message(request).await
-    }
-
-    async fn mark_message_submitted(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ThreadId,
-        message_id: ThreadMessageId,
-        turn_id: String,
-        turn_run_id: String,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .mark_message_submitted(scope, thread_id, message_id, turn_id, turn_run_id)
-            .await
-    }
-
-    async fn mark_message_rejected_busy(
-        &self,
-        scope: &ThreadScope,
-        thread_id: &ThreadId,
-        message_id: ThreadMessageId,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .mark_message_rejected_busy(scope, thread_id, message_id)
-            .await
-    }
-
-    async fn append_assistant_draft(
-        &self,
-        request: AppendAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_assistant_draft(request).await
-    }
-
-    async fn append_tool_result_reference(
-        &self,
-        request: AppendToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_tool_result_reference(request).await
-    }
-
-    async fn append_capability_display_preview(
-        &self,
-        request: AppendCapabilityDisplayPreviewRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.append_capability_display_preview(request).await
-    }
-
-    async fn update_tool_result_reference(
-        &self,
-        request: UpdateToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.update_tool_result_reference(request).await
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.update_assistant_draft(request).await
+impl ironclaw_threads::SessionThreadServiceDouble for GatedFinalizeThreadService {
+    fn inner(&self) -> Option<&dyn SessionThreadService> {
+        Some(self.inner.as_ref())
     }
 
     async fn finalize_assistant_message(
@@ -6455,63 +5591,12 @@ impl SessionThreadService for GatedFinalizeThreadService {
             .await
     }
 
-    async fn redact_message(
-        &self,
-        request: RedactMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner.redact_message(request).await
-    }
-
     async fn load_context_window(
         &self,
         request: ironclaw_threads::LoadContextWindowRequest,
     ) -> Result<ContextWindow, SessionThreadError> {
         self.context_window_loads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_context_window(request).await
-    }
-
-    async fn load_context_messages(
-        &self,
-        request: LoadContextMessagesRequest,
-    ) -> Result<ContextMessages, SessionThreadError> {
-        self.inner.load_context_messages(request).await
-    }
-
-    async fn list_thread_history(
-        &self,
-        request: ThreadHistoryRequest,
-    ) -> Result<ThreadHistory, SessionThreadError> {
-        self.inner.list_thread_history(request).await
-    }
-
-    async fn create_summary_artifact(
-        &self,
-        request: CreateSummaryArtifactRequest,
-    ) -> Result<SummaryArtifact, SessionThreadError> {
-        self.inner.create_summary_artifact(request).await
-    }
-
-    async fn read_structured_finalization(
-        &self,
-        request: ironclaw_threads::ReadStructuredFinalizationRequest,
-    ) -> Result<Option<ironclaw_threads::StructuredFinalizationRecord>, SessionThreadError> {
-        self.inner.read_structured_finalization(request).await
-    }
-
-    async fn put_structured_finalization(
-        &self,
-        request: ironclaw_threads::PutStructuredFinalizationRequest,
-    ) -> Result<ironclaw_threads::StructuredFinalizationRecord, SessionThreadError> {
-        self.inner.put_structured_finalization(request).await
-    }
-
-    async fn publish_structured_finalization_message(
-        &self,
-        request: ironclaw_threads::PublishStructuredFinalizationMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.inner
-            .publish_structured_finalization_message(request)
-            .await
     }
 }
 
@@ -6565,100 +5650,7 @@ impl StaticContextThreadService {
 }
 
 #[async_trait]
-impl SessionThreadService for StaticContextThreadService {
-    async fn ensure_thread(
-        &self,
-        _request: EnsureThreadRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        panic!("static context service does not create threads")
-    }
-
-    async fn accept_inbound_message(
-        &self,
-        _request: AcceptInboundMessageRequest,
-    ) -> Result<AcceptedInboundMessage, SessionThreadError> {
-        panic!("static context service does not accept inbound messages")
-    }
-
-    async fn replay_accepted_inbound_message(
-        &self,
-        _request: ReplayAcceptedInboundMessageRequest,
-    ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError> {
-        panic!("static context service does not replay inbound messages")
-    }
-
-    async fn mark_message_submitted(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _turn_id: String,
-        _turn_run_id: String,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not mark submitted")
-    }
-
-    async fn mark_message_rejected_busy(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not reject messages")
-    }
-
-    async fn append_assistant_draft(
-        &self,
-        _request: AppendAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not append assistant drafts")
-    }
-
-    async fn append_tool_result_reference(
-        &self,
-        _request: AppendToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not append tool result references")
-    }
-
-    async fn append_capability_display_preview(
-        &self,
-        _request: AppendCapabilityDisplayPreviewRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not append capability display previews")
-    }
-
-    async fn update_tool_result_reference(
-        &self,
-        _request: UpdateToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not update tool result references")
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        _request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not update assistant drafts")
-    }
-
-    async fn finalize_assistant_message(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _content: MessageContent,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not finalize assistant messages")
-    }
-
-    async fn redact_message(
-        &self,
-        _request: RedactMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        panic!("static context service does not redact messages")
-    }
-
+impl ironclaw_threads::SessionThreadServiceDouble for StaticContextThreadService {
     async fn load_context_window(
         &self,
         request: ironclaw_threads::LoadContextWindowRequest,
@@ -6681,20 +5673,6 @@ impl SessionThreadService for StaticContextThreadService {
             thread_id: request.thread_id,
             messages: vec![context_message],
         })
-    }
-
-    async fn list_thread_history(
-        &self,
-        _request: ThreadHistoryRequest,
-    ) -> Result<ThreadHistory, SessionThreadError> {
-        panic!("static context service does not list history")
-    }
-
-    async fn create_summary_artifact(
-        &self,
-        _request: CreateSummaryArtifactRequest,
-    ) -> Result<SummaryArtifact, SessionThreadError> {
-        panic!("static context service does not create summaries")
     }
 }
 
@@ -7179,11 +6157,7 @@ async fn thread_context_port_loads_memory_snippets_through_wired_service_once_pe
     )
     .with_memory_context_service(Arc::clone(&service) as Arc<_>);
 
-    let request = || LoopContextRequest {
-        after: None,
-        limit: 16,
-        mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-    };
+    let request = || text_context_request();
     let first = adapter.load_loop_context(request()).await.unwrap();
     let second = adapter.load_loop_context(request()).await.unwrap();
 
@@ -7260,11 +6234,7 @@ async fn context_port_retries_memory_degradation_note_after_milestone_sink_failu
     .with_memory_context_service(Arc::new(DegradedMemoryPromptContextService) as Arc<_>)
     .with_milestone_sink(milestone_sink.clone());
 
-    let request = || LoopContextRequest {
-        after: None,
-        limit: 16,
-        mode: ironclaw_loop_contracts::PromptMode::TextOnly,
-    };
+    let request = || text_context_request();
 
     // First prompt build: the publish is attempted and fails. The turn survives.
     adapter.load_loop_context(request()).await.unwrap();

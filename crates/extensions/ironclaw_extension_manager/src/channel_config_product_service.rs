@@ -135,7 +135,7 @@ mod tests {
     use ironclaw_extension_registry::{
         ExtensionInstallation, ExtensionInstallationError, ExtensionInstallationId,
         ExtensionInstallationStore, ExtensionInstallationStorePort, ExtensionManifestRecord,
-        ExtensionManifestRef, MembershipDeactivation,
+        ExtensionManifestRef,
     };
     use ironclaw_filesystem::{
         Fault, FaultInjecting, FilesystemOperation, InMemoryBackend, RootFilesystem,
@@ -362,11 +362,9 @@ mod tests {
     }
 
     #[async_trait]
-    impl ExtensionInstallationStorePort for DeferredFirstManifestRead {
-        async fn list_manifests(
-            &self,
-        ) -> Result<Vec<ExtensionManifestRecord>, ExtensionInstallationError> {
-            self.inner.list_manifests().await
+    impl ironclaw_extension_registry::ExtensionInstallationStoreDouble for DeferredFirstManifestRead {
+        fn inner(&self) -> Option<&dyn ExtensionInstallationStorePort> {
+            Some(self.inner.as_ref())
         }
 
         async fn get_manifest(
@@ -377,77 +375,6 @@ mod tests {
                 return Ok(None);
             }
             self.inner.get_manifest(extension_id).await
-        }
-
-        async fn persist_removal_tombstone(
-            &self,
-            manifest: ExtensionManifestRecord,
-        ) -> Result<(), ExtensionInstallationError> {
-            self.inner.persist_removal_tombstone(manifest).await
-        }
-
-        async fn upsert_manifest_and_installation(
-            &self,
-            manifest: ExtensionManifestRecord,
-            installation: ExtensionInstallation,
-        ) -> Result<(), ExtensionInstallationError> {
-            self.inner
-                .upsert_manifest_and_installation(manifest, installation)
-                .await
-        }
-
-        async fn list_installations(
-            &self,
-        ) -> Result<Vec<ExtensionInstallation>, ExtensionInstallationError> {
-            self.inner.list_installations().await
-        }
-
-        async fn get_installation(
-            &self,
-            installation_id: &ExtensionInstallationId,
-        ) -> Result<Option<ExtensionInstallation>, ExtensionInstallationError> {
-            self.inner.get_installation(installation_id).await
-        }
-
-        async fn upsert_installation(
-            &self,
-            installation: ExtensionInstallation,
-        ) -> Result<(), ExtensionInstallationError> {
-            self.inner.upsert_installation(installation).await
-        }
-
-        async fn activate_membership(
-            &self,
-            installation_id: &ExtensionInstallationId,
-            user_id: &UserId,
-        ) -> Result<ExtensionInstallation, ExtensionInstallationError> {
-            self.inner
-                .activate_membership(installation_id, user_id)
-                .await
-        }
-
-        async fn deactivate_membership(
-            &self,
-            installation_id: &ExtensionInstallationId,
-            user_id: &UserId,
-        ) -> Result<MembershipDeactivation, ExtensionInstallationError> {
-            self.inner
-                .deactivate_membership(installation_id, user_id)
-                .await
-        }
-
-        async fn delete_installation(
-            &self,
-            installation_id: &ExtensionInstallationId,
-        ) -> Result<(), ExtensionInstallationError> {
-            self.inner.delete_installation(installation_id).await
-        }
-
-        async fn delete_manifest(
-            &self,
-            extension_id: &ExtensionId,
-        ) -> Result<(), ExtensionInstallationError> {
-            self.inner.delete_manifest(extension_id).await
         }
     }
 

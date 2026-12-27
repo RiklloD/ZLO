@@ -21,10 +21,7 @@ async fn value_score_caps_novelty_and_records_scorecard() {
         duplicate_score: Some(0.0),
         coverage_tags: Vec::new(),
     });
-    let envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let envelope = redacted(raw).await;
 
     let estimate = estimate_initial_credit(&envelope);
     assert_eq!(estimate.scorecard.novelty, 0.85);
@@ -35,14 +32,7 @@ async fn value_score_caps_novelty_and_records_scorecard() {
 }
 #[tokio::test]
 async fn research_scorecard_extension_fields_default_for_older_envelopes() {
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let envelope = redacted_sample().await;
     let mut json = serde_json::to_value(&envelope).expect("envelope serializes");
     let object = json.as_object_mut().expect("envelope is a json object");
     object.remove("hindsight");
@@ -58,14 +48,7 @@ async fn research_scorecard_extension_fields_default_for_older_envelopes() {
 }
 #[tokio::test]
 async fn process_evaluator_labels_allow_partial_future_payloads() {
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let envelope = redacted_sample().await;
     let mut json = serde_json::to_value(&envelope).expect("envelope serializes");
     let object = json.as_object_mut().expect("envelope is a json object");
     object.insert(
@@ -91,14 +74,7 @@ async fn process_evaluator_labels_allow_partial_future_payloads() {
 }
 #[tokio::test]
 async fn process_evaluator_labels_do_not_require_raw_content() {
-    let raw = RawTraceContribution::from_recorded_trace(
-        &sample_trace(),
-        RecordedTraceContributionOptions::default(),
-    );
-    let mut envelope = DeterministicTraceRedactor::default()
-        .redact_trace(raw)
-        .await
-        .expect("redaction should succeed");
+    let mut envelope = redacted_sample().await;
     envelope.process_evaluation = Some(
         ProcessEvaluationLabels::default()
             .set_evaluator_version("process-evaluator-v1")

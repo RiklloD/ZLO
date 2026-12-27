@@ -10,6 +10,7 @@ use std::{
 
 use tempfile::tempdir;
 
+use ironclaw_filesystem::RootFilesystem;
 use ironclaw_host_api::{
     ids::{
         AgentId, InvocationId, MissionId, ProjectId, ResourceReservationId, TenantId, ThreadId,
@@ -72,47 +73,12 @@ impl<F> RejectAppendFilesystem<F> {
 }
 
 #[async_trait::async_trait]
-impl<F> ironclaw_filesystem::RootFilesystem for RejectAppendFilesystem<F>
+impl<F> ironclaw_filesystem::RootFilesystemDouble for RejectAppendFilesystem<F>
 where
     F: ironclaw_filesystem::RootFilesystem,
 {
-    fn capabilities(&self) -> ironclaw_filesystem::BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: ironclaw_filesystem::Entry,
-        cas: ironclaw_filesystem::CasExpectation,
-    ) -> Result<ironclaw_filesystem::RecordVersion, ironclaw_filesystem::FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Option<ironclaw_filesystem::VersionedEntry>, ironclaw_filesystem::FilesystemError>
-    {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Vec<ironclaw_filesystem::DirEntry>, ironclaw_filesystem::FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<ironclaw_filesystem::FileStat, ironclaw_filesystem::FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), ironclaw_filesystem::FilesystemError> {
-        self.inner.delete(path).await
+    fn inner(&self) -> Option<&dyn ironclaw_filesystem::RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn append(
@@ -206,47 +172,12 @@ impl<F> BlockFirstAppendFilesystem<F> {
 }
 
 #[async_trait::async_trait]
-impl<F> ironclaw_filesystem::RootFilesystem for BlockFirstAppendFilesystem<F>
+impl<F> ironclaw_filesystem::RootFilesystemDouble for BlockFirstAppendFilesystem<F>
 where
     F: ironclaw_filesystem::RootFilesystem,
 {
-    fn capabilities(&self) -> ironclaw_filesystem::BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: ironclaw_filesystem::Entry,
-        cas: ironclaw_filesystem::CasExpectation,
-    ) -> Result<ironclaw_filesystem::RecordVersion, ironclaw_filesystem::FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Option<ironclaw_filesystem::VersionedEntry>, ironclaw_filesystem::FilesystemError>
-    {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Vec<ironclaw_filesystem::DirEntry>, ironclaw_filesystem::FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<ironclaw_filesystem::FileStat, ironclaw_filesystem::FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), ironclaw_filesystem::FilesystemError> {
-        self.inner.delete(path).await
+    fn inner(&self) -> Option<&dyn ironclaw_filesystem::RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn append(
@@ -1190,68 +1121,44 @@ fn persistent_governor_rejects_unknown_persisted_resource_fields() {
 }
 
 #[test]
-fn persistent_governor_rejects_unknown_reservation_scope_fields() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("resource-governor.json");
-    let scope = sample_scope("tenant1", "user1", Some("project1"));
-
-    let governor = PersistentResourceGovernor::new(JsonFileResourceGovernorStore::new(&path));
-    governor
-        .reserve(scope.clone(), ResourceEstimate::default())
-        .unwrap();
-
-    let mut snapshot: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    snapshot["state"]["reservations"].as_array_mut().unwrap()[0][1]["reservation"]["scope"]["unexpected_scope"] =
-        serde_json::json!(true);
-    fs::write(&path, serde_json::to_string_pretty(&snapshot).unwrap()).unwrap();
-
-    let reloaded = PersistentResourceGovernor::new(JsonFileResourceGovernorStore::new(&path));
-    let error = reloaded
-        .try_set_limit(
-            ResourceAccount::tenant(scope.tenant_id),
-            ResourceLimits::default(),
-        )
-        .unwrap_err();
-
-    assert!(matches!(
-        error,
-        ResourceError::Storage { reason } if reason.contains("unknown field")
-    ));
-}
-
-#[test]
-fn persistent_governor_rejects_unknown_reservation_estimate_fields() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("resource-governor.json");
-    let scope = sample_scope("tenant1", "user1", Some("project1"));
-
-    let governor = PersistentResourceGovernor::new(JsonFileResourceGovernorStore::new(&path));
-    governor
-        .reserve(
-            scope.clone(),
+fn persistent_governor_rejects_unknown_reservation_fields() {
+    for (case, input, input_2) in [
+        ("scope", ResourceEstimate::default(), "unexpected_scope"),
+        (
+            "estimate",
             ResourceEstimate::default().set_usd(dec!(0.20)),
-        )
-        .unwrap();
+            "unexpected_estimate",
+        ),
+    ] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("resource-governor.json");
+        let scope = sample_scope("tenant1", "user1", Some("project1"));
 
-    let mut snapshot: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    snapshot["state"]["reservations"].as_array_mut().unwrap()[0][1]["reservation"]["estimate"]["unexpected_estimate"] =
-        serde_json::json!(true);
-    fs::write(&path, serde_json::to_string_pretty(&snapshot).unwrap()).unwrap();
+        let governor = PersistentResourceGovernor::new(JsonFileResourceGovernorStore::new(&path));
+        governor.reserve(scope.clone(), input).unwrap();
 
-    let reloaded = PersistentResourceGovernor::new(JsonFileResourceGovernorStore::new(&path));
-    let error = reloaded
-        .try_set_limit(
-            ResourceAccount::tenant(scope.tenant_id),
-            ResourceLimits::default(),
-        )
-        .unwrap_err();
+        let mut snapshot: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        snapshot["state"]["reservations"].as_array_mut().unwrap()[0][1]["reservation"][case]
+            [input_2] = serde_json::json!(true);
+        fs::write(&path, serde_json::to_string_pretty(&snapshot).unwrap()).unwrap();
 
-    assert!(matches!(
-        error,
-        ResourceError::Storage { reason } if reason.contains("unknown field")
-    ));
+        let reloaded = PersistentResourceGovernor::new(JsonFileResourceGovernorStore::new(&path));
+        let error = reloaded
+            .try_set_limit(
+                ResourceAccount::tenant(scope.tenant_id),
+                ResourceLimits::default(),
+            )
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                ResourceError::Storage { reason } if reason.contains("unknown field")
+            ),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -1873,9 +1780,9 @@ impl PersistentVersionMismatchBackend {
 }
 
 #[async_trait::async_trait]
-impl ironclaw_filesystem::RootFilesystem for PersistentVersionMismatchBackend {
-    fn capabilities(&self) -> ironclaw_filesystem::BackendCapabilities {
-        self.inner.capabilities()
+impl ironclaw_filesystem::RootFilesystemDouble for PersistentVersionMismatchBackend {
+    fn inner(&self) -> Option<&dyn ironclaw_filesystem::RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
     async fn put(
@@ -1898,53 +1805,6 @@ impl ironclaw_filesystem::RootFilesystem for PersistentVersionMismatchBackend {
                 .await?;
         }
         self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(
-        &self,
-        path: &ironclaw_host_api::path::VirtualPath,
-    ) -> Result<Option<ironclaw_filesystem::VersionedEntry>, ironclaw_filesystem::FilesystemError>
-    {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(
-        &self,
-        path: &ironclaw_host_api::path::VirtualPath,
-    ) -> Result<Vec<ironclaw_filesystem::DirEntry>, ironclaw_filesystem::FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(
-        &self,
-        path: &ironclaw_host_api::path::VirtualPath,
-    ) -> Result<ironclaw_filesystem::FileStat, ironclaw_filesystem::FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(
-        &self,
-        path: &ironclaw_host_api::path::VirtualPath,
-    ) -> Result<(), ironclaw_filesystem::FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &ironclaw_host_api::path::VirtualPath,
-        filter: &ironclaw_filesystem::Filter,
-        page: ironclaw_filesystem::Page,
-    ) -> Result<Vec<ironclaw_filesystem::VersionedEntry>, ironclaw_filesystem::FilesystemError>
-    {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &ironclaw_host_api::path::VirtualPath,
-        spec: &ironclaw_filesystem::IndexSpec,
-    ) -> Result<(), ironclaw_filesystem::FilesystemError> {
-        self.inner.ensure_index(path, spec).await
     }
 }
 

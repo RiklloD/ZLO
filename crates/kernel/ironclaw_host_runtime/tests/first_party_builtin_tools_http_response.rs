@@ -572,35 +572,58 @@ async fn builtin_http_save_passes_save_to_and_returns_saved_body_metadata() {
 }
 
 #[tokio::test]
-async fn builtin_http_save_rejects_response_body_limit_above_save_ceiling_before_egress() {
-    let egress = Arc::new(RecordingRuntimeHttpEgress::default());
-    let runtime = runtime_with_http_egress(Arc::clone(&egress));
-    let mounts = MountView::new(vec![MountGrant::new(
-        MountAlias::new("/workspace").unwrap(),
-        VirtualPath::new("/projects/workspace").unwrap(),
-        MountPermissions::read_write(),
-    )])
-    .unwrap();
-
-    let error = invoke_with_context(
-        &runtime,
-        HTTP_SAVE_CAPABILITY_ID,
-        json!({
-            "url": "https://api.example.test/v1/items",
-            "save_to": "/workspace/response.json",
-            "response_body_limit": 10 * 1024 * 1024 + 1
-        }),
-        execution_context_with_mounts_and_network(
-            [HTTP_SAVE_CAPABILITY_ID],
-            mounts,
-            http_test_policy(),
+async fn builtin_http_save_rejects_save_before_egress() {
+    for (case, input, input_2) in [
+        (
+            "response body limit above save ceiling",
+            MountPermissions::read_write(),
+            json!({
+                "url": "https://api.example.test/v1/items",
+                "save_to": "/workspace/response.json",
+                "response_body_limit": 10 * 1024 * 1024 + 1
+            }),
         ),
-    )
-    .await
-    .unwrap_err();
+        (
+            "missing save to",
+            MountPermissions::read_write(),
+            json!({
+                "url": "https://api.example.test/v1/items"
+            }),
+        ),
+        (
+            "save to without write mount",
+            MountPermissions::read_only(),
+            json!({
+                "url": "https://api.example.test/v1/items",
+                "save_to": "/workspace/response.json"
+            }),
+        ),
+    ] {
+        let egress = Arc::new(RecordingRuntimeHttpEgress::default());
+        let runtime = runtime_with_http_egress(Arc::clone(&egress));
+        let mounts = MountView::new(vec![MountGrant::new(
+            MountAlias::new("/workspace").unwrap(),
+            VirtualPath::new("/projects/workspace").unwrap(),
+            input,
+        )])
+        .unwrap();
 
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(egress.requests().is_empty());
+        let error = invoke_with_context(
+            &runtime,
+            HTTP_SAVE_CAPABILITY_ID,
+            input_2,
+            execution_context_with_mounts_and_network(
+                [HTTP_SAVE_CAPABILITY_ID],
+                mounts,
+                http_test_policy(),
+            ),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error, FailureKind::InputEncode, "{case}");
+        assert!(egress.requests().is_empty(), "{case}");
+    }
 }
 
 #[tokio::test]
@@ -1084,36 +1107,6 @@ async fn builtin_http_rejects_save_to_on_network_only_capability_before_egress()
 }
 
 #[tokio::test]
-async fn builtin_http_save_rejects_missing_save_to_before_egress() {
-    let egress = Arc::new(RecordingRuntimeHttpEgress::default());
-    let runtime = runtime_with_http_egress(Arc::clone(&egress));
-    let mounts = MountView::new(vec![MountGrant::new(
-        MountAlias::new("/workspace").unwrap(),
-        VirtualPath::new("/projects/workspace").unwrap(),
-        MountPermissions::read_write(),
-    )])
-    .unwrap();
-
-    let error = invoke_with_context(
-        &runtime,
-        HTTP_SAVE_CAPABILITY_ID,
-        json!({
-            "url": "https://api.example.test/v1/items"
-        }),
-        execution_context_with_mounts_and_network(
-            [HTTP_SAVE_CAPABILITY_ID],
-            mounts,
-            http_test_policy(),
-        ),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(egress.requests().is_empty());
-}
-
-#[tokio::test]
 async fn builtin_http_save_rejects_save_to_without_mount_authority_before_egress() {
     let egress = Arc::new(RecordingRuntimeHttpEgress::default());
     let runtime = runtime_with_http_egress(Arc::clone(&egress));
@@ -1126,37 +1119,6 @@ async fn builtin_http_save_rejects_save_to_without_mount_authority_before_egress
             "save_to": "/workspace/response.json"
         }),
         execution_context_with_network([HTTP_SAVE_CAPABILITY_ID], http_test_policy()),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(egress.requests().is_empty());
-}
-
-#[tokio::test]
-async fn builtin_http_save_rejects_save_to_without_write_mount_before_egress() {
-    let egress = Arc::new(RecordingRuntimeHttpEgress::default());
-    let runtime = runtime_with_http_egress(Arc::clone(&egress));
-    let mounts = MountView::new(vec![MountGrant::new(
-        MountAlias::new("/workspace").unwrap(),
-        VirtualPath::new("/projects/workspace").unwrap(),
-        MountPermissions::read_only(),
-    )])
-    .unwrap();
-
-    let error = invoke_with_context(
-        &runtime,
-        HTTP_SAVE_CAPABILITY_ID,
-        json!({
-            "url": "https://api.example.test/v1/items",
-            "save_to": "/workspace/response.json"
-        }),
-        execution_context_with_mounts_and_network(
-            [HTTP_SAVE_CAPABILITY_ID],
-            mounts,
-            http_test_policy(),
-        ),
     )
     .await
     .unwrap_err();

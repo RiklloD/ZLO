@@ -537,6 +537,26 @@ mod tests {
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
+    /// `GET uri` against a clone of `router`.
+    async fn send_get(router: &axum::Router, uri: impl AsRef<str>) -> axum::response::Response {
+        send_empty(router, axum::http::Method::GET, uri).await
+    }
+
+    /// A request without a body, against a clone of `router`.
+    async fn send_empty(
+        router: &axum::Router,
+        method: axum::http::Method,
+        uri: impl AsRef<str>,
+    ) -> axum::response::Response {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri.as_ref());
+        let request = request.body(axum::body::Body::empty()).expect("request");
+        tower::ServiceExt::oneshot(router.clone(), request)
+            .await
+            .expect("response")
+    }
+
     async fn body_string(response: Response) -> String {
         let bytes = to_bytes(response.into_body(), 64 * 1024)
             .await
@@ -555,16 +575,7 @@ mod tests {
     #[tokio::test]
     async fn standalone_root_returns_spa_shell() {
         let app = static_router();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&app, "/").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response
@@ -607,17 +618,7 @@ mod tests {
             ("/v2/%2F%2Fevil.example", "/%2F%2Fevil.example"),
             ("/v2/%5C%5Cevil.example", "/%5C%5Cevil.example"),
         ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::GET)
-                        .uri(source)
-                        .body(Body::empty())
-                        .expect("request"),
-                )
-                .await
-                .expect("oneshot");
+            let response = send_get(&app, source).await;
             assert_eq!(
                 response.status(),
                 StatusCode::TEMPORARY_REDIRECT,
@@ -649,16 +650,7 @@ mod tests {
     async fn standalone_known_asset_returns_bytes() {
         let app = static_router();
         let css_path = asset_path_with("assets/app-", ".css");
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(format!("/{css_path}"))
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&app, format!("/{css_path}")).await;
         assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers();
         let ct = headers
@@ -688,17 +680,7 @@ mod tests {
     #[tokio::test]
     async fn static_assets_revalidate_with_etag() {
         let app = static_router();
-        let first = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/assets/site.webmanifest")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let first = send_get(&app, "/assets/site.webmanifest").await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(
             first
@@ -821,16 +803,7 @@ mod tests {
     #[tokio::test]
     async fn standalone_spa_shell_carries_matching_csp_nonce() {
         let app = static_router();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&app, "/").await;
         assert_eq!(response.status(), StatusCode::OK);
         let csp = response
             .headers()
@@ -867,16 +840,7 @@ mod tests {
         // `unsafe-eval`, or allowed `'unsafe-inline'` scripts must fail
         // here, not ship silently. (security-parity 03 row 3b.)
         let app = static_router();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&app, "/").await;
         assert_eq!(response.status(), StatusCode::OK);
         let csp = response
             .headers()
@@ -982,17 +946,7 @@ mod tests {
 
         // The isolated wallet popup carries a deliberately relaxed CSP so the
         // wallet connector can load remote executors and reach wallet relays.
-        let wallet = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/wallet/connect")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let wallet = send_get(&app, "/wallet/connect").await;
         assert_eq!(wallet.status(), StatusCode::OK);
         let wallet_csp = wallet
             .headers()
@@ -1009,16 +963,7 @@ mod tests {
 
         // The SPA shell must NOT inherit that looseness: no `'unsafe-inline'`
         // scripts and connect-src stays same-origin only.
-        let shell = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let shell = send_get(&app, "/").await;
         let shell_csp = shell
             .headers()
             .get(axum::http::header::CONTENT_SECURITY_POLICY)
@@ -1049,17 +994,7 @@ mod tests {
             "/styles/../../../etc/passwd",
             "/foo/./bar",
         ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::GET)
-                        .uri(path)
-                        .body(Body::empty())
-                        .expect("request"),
-                )
-                .await
-                .expect("oneshot");
+            let response = send_get(&app, path).await;
             assert_eq!(
                 response.status(),
                 StatusCode::NOT_FOUND,
@@ -1081,17 +1016,7 @@ mod tests {
             (Method::GET, "/webhooks/not-a-route"),
             (Method::POST, "/webhooks/not-a-route"),
         ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(method.clone())
-                        .uri(path)
-                        .body(Body::empty())
-                        .expect("request"),
-                )
-                .await
-                .expect("oneshot");
+            let response = send_empty(&app, method.clone(), path).await;
             assert_eq!(
                 response.status(),
                 StatusCode::NOT_FOUND,
@@ -1107,16 +1032,7 @@ mod tests {
                 .try_with_additional_reserved_root_namespaces(["future-host"])
                 .expect("canonical unowned namespace"),
         );
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/future-host/not-a-route")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&app, "/future-host/not-a-route").await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
@@ -1196,17 +1112,7 @@ mod tests {
             "/api%5Cnot-a-route",
             "//chat",
         ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::GET)
-                        .uri(path)
-                        .body(Body::empty())
-                        .expect("request"),
-                )
-                .await
-                .expect("oneshot");
+            let response = send_get(&app, path).await;
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_REQUEST,
@@ -1225,17 +1131,7 @@ mod tests {
         // simpler form which the wildcard handler also has to match.
         let app = static_router();
         for path in ["/admin", "/login", "/settings"] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::GET)
-                        .uri(path)
-                        .body(Body::empty())
-                        .expect("request"),
-                )
-                .await
-                .expect("oneshot");
+            let response = send_get(&app, path).await;
             assert_eq!(
                 response.status(),
                 StatusCode::OK,
@@ -1249,16 +1145,7 @@ mod tests {
     #[tokio::test]
     async fn standalone_spa_fallback_for_client_route() {
         let app = static_router();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/chat/abc")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let response = send_get(&app, "/chat/abc").await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_string(response).await;
         assert!(body.contains("v2-root"));
@@ -1274,17 +1161,7 @@ mod tests {
         // would 404 instead of rendering the SPA shell.
         let app = static_router();
         for path in ["/a.b/c", "/v1.2/dashboard"] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::GET)
-                        .uri(path)
-                        .body(Body::empty())
-                        .expect("request"),
-                )
-                .await
-                .expect("oneshot");
+            let response = send_get(&app, path).await;
             assert_eq!(
                 response.status(),
                 StatusCode::OK,
@@ -1302,17 +1179,7 @@ mod tests {
             "/workspace/workspace/attachments/2026-07-30/message-1-test.txt",
             "/workspace/workspace/generated/hello.html",
         ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(Method::GET)
-                        .uri(path)
-                        .body(Body::empty())
-                        .expect("request"),
-                )
-                .await
-                .expect("oneshot");
+            let response = send_get(&app, path).await;
             assert_eq!(
                 response.status(),
                 StatusCode::OK,
@@ -1322,16 +1189,7 @@ mod tests {
             assert!(body.contains("v2-root"), "`{path}` did not render shell");
         }
 
-        let missing_asset = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/assets/missing.txt")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+        let missing_asset = send_get(&app, "/assets/missing.txt").await;
         assert_eq!(
             missing_asset.status(),
             StatusCode::NOT_FOUND,

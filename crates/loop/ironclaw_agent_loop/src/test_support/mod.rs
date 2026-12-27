@@ -26,14 +26,15 @@ use ironclaw_loop_contracts::{
     CapabilityDescriptorView, CapabilityFailureDetail, CapabilityInputRef, CapabilityProgress,
     CapabilitySurfaceProfileId, CapabilitySurfaceVersion, CheckpointPolicy, CheckpointSchemaId,
     ConcurrencyClass, ContentDigest, ContextProfileId, FinalizeAssistantMessage,
-    LoopCancellationPort, LoopCancellationSignal, LoopCheckpointKind, LoopCheckpointRequest,
-    LoopCheckpointStateRef, LoopCompactionError, LoopCompactionOutcome, LoopCompactionRequest,
-    LoopCompactionResponse, LoopContextBundle, LoopContextCompactionMetadata, LoopContextRequest,
-    LoopDriverId, LoopFailureKind, LoopInput, LoopInputAck, LoopInputAckToken, LoopInputBatch,
-    LoopInputCursor, LoopInputCursorToken, LoopModelMessage, LoopModelRequest, LoopModelResponse,
-    LoopProgressEvent, LoopPromptBundle, LoopPromptBundleRef, LoopPromptBundleRequest, LoopRequest,
-    LoopRequestBatch, LoopRunContext, LoopRunInfoPort, ModelProfileId, ModelStreamChunk,
-    ParentLoopOutput, ProviderToolCallReference, RedactedRunProfileProvenance, ResolvedRunProfile,
+    LoadCheckpointPayloadRequest, LoadedCheckpointPayload, LoopCancellationPort,
+    LoopCancellationSignal, LoopCheckpointKind, LoopCheckpointRequest, LoopCheckpointStateRef,
+    LoopCompactionError, LoopCompactionOutcome, LoopCompactionRequest, LoopCompactionResponse,
+    LoopContextBundle, LoopContextCompactionMetadata, LoopContextRequest, LoopDriverId,
+    LoopFailureKind, LoopInput, LoopInputAck, LoopInputAckToken, LoopInputBatch, LoopInputCursor,
+    LoopInputCursorToken, LoopModelMessage, LoopModelRequest, LoopModelResponse, LoopProgressEvent,
+    LoopPromptBundle, LoopPromptBundleRef, LoopPromptBundleRequest, LoopRequest, LoopRequestBatch,
+    LoopRunContext, LoopRunInfoPort, ModelProfileId, ModelStreamChunk, ParentLoopOutput,
+    ProviderToolCallReference, RedactedRunProfileProvenance, ResolvedRunProfile,
     ResourceBudgetPolicy, ResourceBudgetTier, RunClassId, RunProfileFingerprint,
     RuntimeProfileConstraints, SchedulingClass, StageCheckpointPayloadRequest, SteeringPolicy,
     VisibleCapabilityRequest, VisibleCapabilitySurface, resolution,
@@ -72,9 +73,16 @@ pub struct MockAgentLoopDriverHost {
     cancellation: Mutex<Option<LoopCancellationSignal>>,
     cancellation_notify: tokio::sync::Notify,
     cancel_after_capability_batch: Mutex<Option<LoopCancellationSignal>>,
+    loadable_checkpoint: Option<(TurnCheckpointId, LoadedCheckpointPayload)>,
+    checkpoint_loads: Mutex<usize>,
 }
 
 impl MockAgentLoopDriverHost {
+    /// How often a checkpoint payload was loaded. Loads stay out of the call log.
+    pub fn load_call_count(&self) -> usize {
+        *lock_or_panic(&self.checkpoint_loads)
+    }
+
     /// Starts a new builder with the default test run context.
     pub fn builder() -> MockAgentLoopDriverHostBuilder {
         MockAgentLoopDriverHostBuilder::new()
@@ -141,9 +149,20 @@ pub struct MockAgentLoopDriverHostBuilder {
     compaction_result: Result<LoopCompactionOutcome, LoopCompactionError>,
     cancellation: Option<LoopCancellationSignal>,
     cancel_after_capability_batch: Option<LoopCancellationSignal>,
+    loadable_checkpoint: Option<(TurnCheckpointId, LoadedCheckpointPayload)>,
 }
 
 impl MockAgentLoopDriverHostBuilder {
+    /// Lets the host load `payload` for `checkpoint_id`, and nothing else.
+    pub fn loadable_checkpoint(
+        mut self,
+        checkpoint_id: TurnCheckpointId,
+        payload: LoadedCheckpointPayload,
+    ) -> Self {
+        self.loadable_checkpoint = Some((checkpoint_id, payload));
+        self
+    }
+
     /// Creates a builder using [`ScenarioScript::reply_only`].
     pub fn new() -> Self {
         Self {
@@ -157,6 +176,7 @@ impl MockAgentLoopDriverHostBuilder {
             compaction_result: Err(LoopCompactionError::InputTooLarge),
             cancellation: None,
             cancel_after_capability_batch: None,
+            loadable_checkpoint: None,
         }
     }
 
@@ -256,6 +276,8 @@ impl MockAgentLoopDriverHostBuilder {
                 cancellation: Mutex::new(self.cancellation),
                 cancellation_notify: tokio::sync::Notify::new(),
                 cancel_after_capability_batch: Mutex::new(self.cancel_after_capability_batch),
+                loadable_checkpoint: self.loadable_checkpoint,
+                checkpoint_loads: Mutex::new(0),
             },
             checkpoints,
         )
@@ -893,6 +915,32 @@ impl ironclaw_loop_contracts::LoopCheckpointPort for MockAgentLoopDriverHost {
         let ordinal = self.checkpoints.sequence().len();
         LoopCheckpointStateRef::for_run(&self.run_context, format!("state-{ordinal}"))
             .map_err(|error| AgentLoopHostError::new(AgentLoopHostErrorKind::Internal, error))
+    }
+
+    async fn load_checkpoint_payload(
+        &self,
+        request: LoadCheckpointPayloadRequest,
+    ) -> Result<LoadedCheckpointPayload, AgentLoopHostError> {
+        *lock_or_panic(&self.checkpoint_loads) += 1;
+        let Some((_, loaded)) = self
+            .loadable_checkpoint
+            .as_ref()
+            .filter(|(id, _)| *id == request.checkpoint_id)
+        else {
+            return Err(AgentLoopHostError::new(
+                AgentLoopHostErrorKind::Unavailable,
+                "test checkpoint not found",
+            ));
+        };
+        if request.expected_schema_id != loaded.schema_id
+            || request.expected_schema_version != loaded.schema_version
+        {
+            return Err(AgentLoopHostError::new(
+                AgentLoopHostErrorKind::Invalid,
+                "test checkpoint schema mismatch",
+            ));
+        }
+        Ok(loaded.clone())
     }
 }
 

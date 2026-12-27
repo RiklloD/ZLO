@@ -175,41 +175,34 @@ async fn env_bearer_wrong_token_rejected() {
 }
 
 #[tokio::test]
-async fn missing_authorization_header_rejected() {
-    let (app, services) = env_bearer_app();
-    let response = app
-        .oneshot(create_thread_request(None))
-        .await
-        .expect("oneshot");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(
-        services
-            .create_thread_callers
-            .lock()
-            .expect("lock")
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn bearer_with_empty_token_rejected() {
-    // `Authorization: Bearer ` (prefix only, no token) extracts an empty
-    // token, which the constant-time compare rejects. This is the case
-    // `EnvBearerAuthenticator::new` guards against by forbidding an empty
-    // configured token — verified here end-to-end at the route layer.
-    let (app, services) = env_bearer_app();
-    let response = app
-        .oneshot(create_thread_request(Some("Bearer ")))
-        .await
-        .expect("oneshot");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(
-        services
-            .create_thread_callers
-            .lock()
-            .expect("lock")
-            .is_empty()
-    );
+async fn missing_authorization_header_rejected_cases() {
+    for (case, input) in [
+        ("missing authorization header", None),
+        // `Authorization: Bearer ` (prefix only, no token) extracts an empty
+        // token, which the constant-time compare rejects. This is the case
+        // `EnvBearerAuthenticator::new` guards against by forbidding an empty
+        // configured token — verified here end-to-end at the route layer.
+        ("bearer with empty token", Some("Bearer ")),
+        // A bare token with no `Bearer ` prefix is not a valid credential —
+        // it falls through to the `?token=` shim, which is not honored on a
+        // POST mutation, so the request is unauthenticated.
+        ("bearer without prefix", Some(ENV_TOKEN)),
+    ] {
+        let (app, services) = env_bearer_app();
+        let response = app
+            .oneshot(create_thread_request(input))
+            .await
+            .expect("oneshot");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{case}");
+        assert!(
+            services
+                .create_thread_callers
+                .lock()
+                .expect("lock")
+                .is_empty(),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -231,26 +224,6 @@ async fn bearer_prefix_is_case_insensitive_parity_with_v1() {
     assert_eq!(
         services.create_thread_callers.lock().expect("lock").len(),
         1
-    );
-}
-
-#[tokio::test]
-async fn bearer_without_prefix_rejected() {
-    // A bare token with no `Bearer ` prefix is not a valid credential —
-    // it falls through to the `?token=` shim, which is not honored on a
-    // POST mutation, so the request is unauthenticated.
-    let (app, services) = env_bearer_app();
-    let response = app
-        .oneshot(create_thread_request(Some(ENV_TOKEN)))
-        .await
-        .expect("oneshot");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(
-        services
-            .create_thread_callers
-            .lock()
-            .expect("lock")
-            .is_empty()
     );
 }
 

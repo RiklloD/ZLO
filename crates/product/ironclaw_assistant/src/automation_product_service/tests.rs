@@ -1206,90 +1206,46 @@ async fn automation_service_active_hold_blocked_auth_reports_auth() {
 }
 
 #[tokio::test]
-async fn automation_service_active_hold_missing_state_omits_hold() {
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let c = caller();
-    let id = TriggerId::new();
-    let record = make_active_fire_record(id, &c, now());
-    repo.upsert_trigger(record).await.expect("upsert");
+async fn automation_service_active_hold() {
+    for (case, outcome_2) in [
+        (
+            "missing state omits hold",
+            ScriptedActiveRunOutcome::State(TriggerActiveRunState::Missing),
+        ),
+        // A terminal run whose fire cleanup hasn't landed yet must not display as
+        // held — the run finished, it just hasn't been unlocked (#5886).
+        (
+            "terminal state omits hold",
+            ScriptedActiveRunOutcome::State(TriggerActiveRunState::Terminal {
+                status: TriggerRunHistoryStatus::Ok,
+            }),
+        ),
+        // silent-ok: lookup failure must degrade to "no hold", not fail the list
+        // (#5886 — display-only projection).
+        (
+            "lookup failure is silent ok",
+            ScriptedActiveRunOutcome::FailBackend,
+        ),
+    ] {
+        let repo = Arc::new(InMemoryTriggerRepository::default());
+        let c = caller();
+        let id = TriggerId::new();
+        let record = make_active_fire_record(id, &c, now());
+        repo.upsert_trigger(record).await.expect("upsert");
 
-    let lookup = Arc::new(ScriptedActiveRunLookup {
-        outcome: ScriptedActiveRunOutcome::State(TriggerActiveRunState::Missing),
-    });
-    let service = RebornAutomationProductService::new(repo, lookup);
-    let result = service
-        .list_automations(c, automation_list_request(10, 0))
-        .await
-        .expect("list automations");
+        let lookup = Arc::new(ScriptedActiveRunLookup { outcome: outcome_2 });
+        let service = RebornAutomationProductService::new(repo, lookup);
+        let result = service
+            .list_automations(c, automation_list_request(10, 0))
+            .await
+            .expect(case);
 
-    let found = result
-        .iter()
-        .find(|a| a.automation_id == id.to_string())
-        .expect("record present");
-    assert!(
-        found.active_hold.is_none(),
-        "a possibly-stale Missing snapshot must not fabricate a hold"
-    );
-}
-
-#[tokio::test]
-async fn automation_service_active_hold_terminal_state_omits_hold() {
-    // A terminal run whose fire cleanup hasn't landed yet must not display as
-    // held — the run finished, it just hasn't been unlocked (#5886).
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let c = caller();
-    let id = TriggerId::new();
-    let record = make_active_fire_record(id, &c, now());
-    repo.upsert_trigger(record).await.expect("upsert");
-
-    let lookup = Arc::new(ScriptedActiveRunLookup {
-        outcome: ScriptedActiveRunOutcome::State(TriggerActiveRunState::Terminal {
-            status: TriggerRunHistoryStatus::Ok,
-        }),
-    });
-    let service = RebornAutomationProductService::new(repo, lookup);
-    let result = service
-        .list_automations(c, automation_list_request(10, 0))
-        .await
-        .expect("list automations");
-
-    let found = result
-        .iter()
-        .find(|a| a.automation_id == id.to_string())
-        .expect("record present");
-    assert!(
-        found.active_hold.is_none(),
-        "a terminal run must not surface as held"
-    );
-}
-
-#[tokio::test]
-async fn automation_service_active_hold_lookup_failure_is_silent_ok() {
-    // silent-ok: lookup failure must degrade to "no hold", not fail the list
-    // (#5886 — display-only projection).
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let c = caller();
-    let id = TriggerId::new();
-    let record = make_active_fire_record(id, &c, now());
-    repo.upsert_trigger(record).await.expect("upsert");
-
-    let lookup = Arc::new(ScriptedActiveRunLookup {
-        outcome: ScriptedActiveRunOutcome::FailBackend,
-    });
-    let service = RebornAutomationProductService::new(repo, lookup);
-    let result = service
-        .list_automations(c, automation_list_request(10, 0))
-        .await
-        .expect("list_automations must still succeed when the lookup errors");
-
-    let found = result
-        .iter()
-        .find(|a| a.automation_id == id.to_string())
-        .expect("record present");
-    assert!(
-        found.active_hold.is_none(),
-        "a lookup error must omit the hold, not surface one"
-    );
+        let found = result
+            .iter()
+            .find(|a| a.automation_id == id.to_string())
+            .expect("record present");
+        assert!(found.active_hold.is_none(), "{case}");
+    }
 }
 
 #[tokio::test]

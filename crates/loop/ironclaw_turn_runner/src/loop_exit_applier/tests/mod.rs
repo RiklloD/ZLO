@@ -38,6 +38,17 @@ mod support;
 
 use support::*;
 
+fn loop_failed(checkpoint_id: Option<TurnCheckpointId>) -> LoopFailed {
+    LoopFailed {
+        checkpoint_id,
+        reason_kind: LoopFailureKind::ModelError,
+        model_usage: None,
+        exit_id: test_exit_id(),
+        explanation_message_refs: Vec::new(),
+        safe_summary: None,
+    }
+}
+
 #[tokio::test]
 async fn loop_exit_applier_rejects_driver_supplied_evidence_policy() {
     let fixture = Fixture::new(InMemoryLoopExitEvidencePort::new());
@@ -566,14 +577,7 @@ async fn thread_checkpoint_evidence_accepts_durable_cancelled_run() {
 async fn loop_exit_events_hide_raw_diagnostics() {
     let evidence = InMemoryLoopExitEvidencePort::new();
     let fixture = Fixture::new(evidence);
-    let exit = LoopExit::Failed(LoopFailed {
-        reason_kind: LoopFailureKind::ModelError,
-        checkpoint_id: None,
-        model_usage: None,
-        exit_id: test_exit_id(),
-        explanation_message_refs: Vec::new(),
-        safe_summary: None,
-    });
+    let exit = LoopExit::Failed(loop_failed(None));
 
     let state = fixture
         .applier
@@ -1835,14 +1839,7 @@ async fn thread_checkpoint_evidence_rejects_auth_blocked_checkpoint_state_mismat
 async fn thread_checkpoint_evidence_fails_closed_for_failure_evidence() {
     let evidence = text_checkpoint_evidence(Arc::new(PanicLoopCheckpointStore));
     let claimed = claimed_run();
-    let failed = LoopFailed {
-        reason_kind: LoopFailureKind::ModelError,
-        checkpoint_id: None,
-        model_usage: None,
-        exit_id: test_exit_id(),
-        explanation_message_refs: Vec::new(),
-        safe_summary: None,
-    };
+    let failed = loop_failed(None);
     let verified = evidence
         .verify_failure_evidence(FailureEvidenceRequest {
             scope: &claimed.state.scope,
@@ -1940,14 +1937,7 @@ async fn loop_exit_applier_accepts_thread_checkpoint_failure_evidence() {
     let evidence = text_checkpoint_evidence(loop_checkpoint_store);
     let transition = Arc::new(RecordingTransitionPort::new());
     let applier = LoopExitApplier::new(transition.clone(), Arc::new(evidence));
-    let exit = LoopExit::Failed(LoopFailed {
-        reason_kind: LoopFailureKind::ModelError,
-        checkpoint_id: Some(checkpoint.checkpoint_id),
-        model_usage: None,
-        exit_id: test_exit_id(),
-        explanation_message_refs: Vec::new(),
-        safe_summary: None,
-    });
+    let exit = LoopExit::Failed(loop_failed(Some(checkpoint.checkpoint_id)));
 
     let state = applier.apply(&claimed, exit).await.expect("applied");
 
@@ -2015,14 +2005,7 @@ async fn loop_exit_applier_accepts_run_scoped_failure_checkpoint_ref_and_rejects
     let accepted = applier
         .apply(
             &claimed,
-            LoopExit::Failed(LoopFailed {
-                reason_kind: LoopFailureKind::ModelError,
-                checkpoint_id: Some(accepted_checkpoint.checkpoint_id),
-                model_usage: None,
-                exit_id: test_exit_id(),
-                explanation_message_refs: Vec::new(),
-                safe_summary: None,
-            }),
+            LoopExit::Failed(loop_failed(Some(accepted_checkpoint.checkpoint_id))),
         )
         .await
         .expect("accepted checkpoint applied");
@@ -2036,14 +2019,7 @@ async fn loop_exit_applier_accepts_run_scoped_failure_checkpoint_ref_and_rejects
     let rejected = applier
         .apply(
             &claimed,
-            LoopExit::Failed(LoopFailed {
-                reason_kind: LoopFailureKind::ModelError,
-                checkpoint_id: Some(rejected_checkpoint.checkpoint_id),
-                model_usage: None,
-                exit_id: test_exit_id(),
-                explanation_message_refs: Vec::new(),
-                safe_summary: None,
-            }),
+            LoopExit::Failed(loop_failed(Some(rejected_checkpoint.checkpoint_id))),
         )
         .await
         .expect("rejected checkpoint applied as protocol violation");
@@ -2068,14 +2044,7 @@ async fn thread_checkpoint_evidence_rejects_mismatched_failure_checkpoint_state(
     let payload = serde_json::to_vec(&loop_state).expect("state payload serializes");
     let checkpoint = put_final_checkpoint(loop_checkpoint_store.as_ref(), &claimed, payload).await;
     let evidence = text_checkpoint_evidence(loop_checkpoint_store);
-    let failed = LoopFailed {
-        reason_kind: LoopFailureKind::ModelError,
-        checkpoint_id: Some(checkpoint.checkpoint_id),
-        model_usage: None,
-        exit_id: test_exit_id(),
-        explanation_message_refs: Vec::new(),
-        safe_summary: None,
-    };
+    let failed = loop_failed(Some(checkpoint.checkpoint_id));
 
     let verified = evidence
         .verify_failure_evidence(FailureEvidenceRequest {

@@ -2,12 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 
 import { runVmModuleForTest } from "../../test-support/vm-module-harness";
-
-function component(name) {
-  return function TestComponent() {
-    return name;
-  };
-}
+import { component } from "../../lib/vm-component-harness";
 
 // `isLoopbackBrowserOrigin` defaults to `true` (local origin) so existing
 // providers-only test cases keep exercising the local-install-hint path

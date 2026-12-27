@@ -41,6 +41,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use ratchet_support::{production_rust_files, workspace_root};
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{MIN_SCANNED_FILES, is_sanctioned};
 
 /// The retired identity spellings. A hit outside the sanctioned paths is a
 /// regression, not a style issue.
@@ -103,24 +106,11 @@ const SANCTIONED_PATHS: &[(&str, &[&str])] = &[
     ("reborn_web_push_vocabulary_retired.rs", &[]),
 ];
 
-/// Sanity floor: far below the real scanned-file count, guarding only the
-/// partial-tree shape where "no retired spelling found" would be
-/// indistinguishable from "almost nothing was looked at".
-const MIN_SCANNED_FILES: usize = 500;
-
 fn sanctioned_terms(path: &str) -> Option<&'static [&'static str]> {
     SANCTIONED_PATHS
         .iter()
         .find(|(fragment, _)| path.contains(fragment))
         .map(|(_, terms)| *terms)
-}
-
-fn is_sanctioned(sanctioned: Option<&'static [&'static str]>, term: &str) -> bool {
-    match sanctioned {
-        None => false,
-        Some([]) => true,
-        Some(terms) => terms.contains(&term),
-    }
 }
 
 /// A scan error is a gate failure, not a skip — same shape as

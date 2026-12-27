@@ -21,25 +21,21 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_filesystem::{
     BackendCapabilities, CasExpectation, DirEntry, DiskFilesystem, Entry, Fault, FaultInjecting,
-    FaultKind, FileStat, FilesystemError, FilesystemOperation, Filter, InMemoryBackend, IndexSpec,
-    OrderedPage, Page, RecordVersion, RootFilesystem, ScopedFilesystem, SeqNo, StorageTxn,
-    TxnCapability, VersionedEntry,
+    FaultKind, FilesystemError, FilesystemOperation, Filter, InMemoryBackend, OrderedPage, Page,
+    RecordVersion, RootFilesystem, ScopedFilesystem, StorageTxn, TxnCapability, VersionedEntry,
 };
 use ironclaw_host_api::{
     ids::{
         AgentId, CapabilityId, InvocationId, ProjectId, ProviderToolName, TenantId, ThreadId,
         UserId,
     },
-    mount::{MountGrant, MountPermissions, MountView},
-    path::{HostPath, MountAlias, ScopedPath, VirtualPath},
+    path::{HostPath, ScopedPath, VirtualPath},
 };
 use ironclaw_threads::{
     AcceptInboundMessageRequest, AppendAssistantDraftRequest,
     AppendCapabilityDisplayPreviewRequest, AppendFinalizedAssistantMessageRequest,
-    AppendToolResultReferenceRequest, AttachmentKind, AttachmentRef,
-    CapabilityDisplayPreviewEnvelope, CapabilityDisplayPreviewEnvelopeInput,
-    CapabilityDisplayPreviewStatus, CreateSummaryArtifactRequest, EnsureThreadRequest,
-    FilesystemSessionThreadService, FinalizedAssistantMessageByRunRequest,
+    AppendToolResultReferenceRequest, AttachmentKind, AttachmentRef, CreateSummaryArtifactRequest,
+    EnsureThreadRequest, FilesystemSessionThreadService, FinalizedAssistantMessageByRunRequest,
     FinalizedToolResultReferenceRequest, InboundMessageReplayMetadata, ListThreadsForScopeRequest,
     LoadContextMessagesRequest, LoadContextWindowRequest, MessageContent, MessageKind,
     MessageStatus, PREPARED_CONTEXT_METADATA_MARKER_KEY, ProviderToolCallReferenceEnvelope,
@@ -53,6 +49,12 @@ use ironclaw_threads::{
 use tokio::{
     sync::{Barrier, Mutex, OwnedMutexGuard},
     time::{Duration, timeout},
+};
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{
+    assert_unknown_thread, ensure_thread, list_threads_for_scope_request, preview_envelope, scope,
+    scoped_threads_fs_at,
 };
 
 fn provider_call_reference(call_id: &str) -> ProviderToolCallReferenceEnvelope {
@@ -72,22 +74,33 @@ fn provider_call_reference(call_id: &str) -> ProviderToolCallReferenceEnvelope {
     }
 }
 
+fn thread_history_request(scope: ThreadScope, thread_id: ThreadId) -> ThreadHistoryRequest {
+    ThreadHistoryRequest { scope, thread_id }
+}
+
+fn accept_inbound_message_request(
+    scope: ThreadScope,
+    thread_id: ThreadId,
+    content: MessageContent,
+) -> AcceptInboundMessageRequest {
+    AcceptInboundMessageRequest {
+        scope,
+        thread_id,
+        content,
+        actor_id: "actor-a".into(),
+        source_binding_id: None,
+        reply_target_binding_id: None,
+        external_event_id: None,
+    }
+}
+
 #[tokio::test]
 async fn filesystem_history_preserves_typed_intrinsic_outcome_without_provider_metadata() {
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(Arc::clone(&backend), "tenant-provider-evidence", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("fs-provider-evidence");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-provider-evidence").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-fs-provider-evidence"), None).await;
     let first = service
         .append_tool_result_reference(AppendToolResultReferenceRequest {
             intrinsic_outcome: Some(ToolResultIntrinsicOutcome::NothingToReport),
@@ -102,10 +115,10 @@ async fn filesystem_history_preserves_typed_intrinsic_outcome_without_provider_m
         .await
         .unwrap();
     let thread_after_first = service
-        .read_thread(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .read_thread(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     drop(service);
@@ -125,10 +138,10 @@ async fn filesystem_history_preserves_typed_intrinsic_outcome_without_provider_m
         .await
         .unwrap();
     let thread_after_duplicate = service
-        .read_thread(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .read_thread(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(first, duplicate, "atomic replay must be side-effect free");
@@ -138,10 +151,10 @@ async fn filesystem_history_preserves_typed_intrinsic_outcome_without_provider_m
     );
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert!(
@@ -173,16 +186,13 @@ async fn filesystem_tool_result_update_targets_the_exact_provider_call_row() {
     let scoped = scoped_threads_fs_at(backend, "tenant-exact-result-update", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("fs-exact-result-update");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-exact-result-update").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-fs-exact-result-update"),
+        None,
+    )
+    .await;
     let spawn = service
         .append_tool_result_reference(AppendToolResultReferenceRequest {
             intrinsic_outcome: None,
@@ -246,16 +256,13 @@ async fn filesystem_tool_result_dedup_keys_distinct_provider_calls_sharing_a_res
     let scoped = scoped_threads_fs_at(backend, "tenant-shared-continuation", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("fs-shared-continuation");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-shared-continuation").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-fs-shared-continuation"),
+        None,
+    )
+    .await;
     let first_call = provider_call_reference("call_1");
 
     let first = service
@@ -317,10 +324,7 @@ async fn filesystem_tool_result_dedup_keys_distinct_provider_calls_sharing_a_res
         "call_2"
     );
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(
@@ -340,16 +344,7 @@ async fn filesystem_delete_thread_removes_owned_thread_and_hides_missing_or_wron
     let service = FilesystemSessionThreadService::new(scoped);
     let owned_scope = scope("delete-owned");
     let wrong_scope = scope("delete-wrong");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: owned_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-delete-owned").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &owned_scope, Some("thread-delete-owned"), None).await;
 
     let wrong_scope_error = service
         .delete_thread(&wrong_scope, &thread.thread_id)
@@ -358,10 +353,10 @@ async fn filesystem_delete_thread_removes_owned_thread_and_hides_missing_or_wron
     assert_unknown_thread(wrong_scope_error, &thread.thread_id);
 
     service
-        .read_thread(ThreadHistoryRequest {
-            scope: owned_scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .read_thread(thread_history_request(
+            owned_scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .expect("wrong-scope delete must not remove owned thread");
 
@@ -371,10 +366,10 @@ async fn filesystem_delete_thread_removes_owned_thread_and_hides_missing_or_wron
         .expect("owned delete succeeds");
 
     let deleted_error = service
-        .read_thread(ThreadHistoryRequest {
-            scope: owned_scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .read_thread(thread_history_request(
+            owned_scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .expect_err("deleted thread should no longer be readable");
     assert_unknown_thread(deleted_error, &thread.thread_id);
@@ -399,16 +394,7 @@ async fn filesystem_tool_result_records_survive_restart_and_enforce_scope() {
     let scoped = scoped_threads_fs_at(Arc::clone(&backend), "tenant-tool-results", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let owner_scope = scope("fs-tool-results");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: owner_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-tool-results").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &owner_scope, Some("thread-fs-tool-results"), None).await;
     let content = br#"{\"message\":\"persisted tool output\"}"#.to_vec();
     service
         .put_tool_result_record(PutToolResultRecordRequest {
@@ -532,16 +518,7 @@ async fn filesystem_concurrent_duplicate_tool_result_writes_converge() {
     let scoped = scoped_threads_fs_at(backend, "tenant-tool-result-race", "alice");
     let service = Arc::new(FilesystemSessionThreadService::new(scoped));
     let scope = scope("fs-tool-result-race");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-tool-result-race").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-fs-tool-result-race"), None).await;
     let result_ref = "result:fs-concurrent-tool-result".to_string();
     let content = b"concurrent durable tool output".to_vec();
 
@@ -610,26 +587,8 @@ async fn filesystem_finalized_tool_result_reference_lookup_is_scoped_and_hides_r
     let service = FilesystemSessionThreadService::new(scoped);
     let other_scope = scope("fs-ref-lookup-other");
     let scope = scope("fs-ref-lookup");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-ref-lookup").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
-    let sibling = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-ref-lookup-sibling").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-fs-ref-lookup"), None).await;
+    let sibling = ensure_thread(&service, &scope, Some("thread-fs-ref-lookup-sibling"), None).await;
     let append = |thread_id: ThreadId, run: String, result_ref: String| {
         service.append_tool_result_reference(AppendToolResultReferenceRequest {
             intrinsic_outcome: None,
@@ -736,16 +695,7 @@ async fn filesystem_redaction_retains_durable_tool_result_record() {
     let scoped = scoped_threads_fs_at(backend, "tenant-tool-redaction", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("fs-tool-redaction");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-tool-redaction").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-fs-tool-redaction"), None).await;
     let result_ref = "result:fs-redacted-tool".to_string();
     let result = service
         .append_tool_result_reference(AppendToolResultReferenceRequest {
@@ -803,33 +753,23 @@ async fn filesystem_delete_thread_invalidates_thread_index_cache() {
     let scoped = scoped_threads_fs_at(backend, "tenant-delete-cache", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let request_scope = scope("delete-cache");
-    let keep = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-delete-cache-keep").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
-    let delete = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-delete-cache-remove").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let keep = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-delete-cache-keep"),
+        None,
+    )
+    .await;
+    let delete = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-delete-cache-remove"),
+        None,
+    )
+    .await;
 
     let warmed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: request_scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(request_scope.clone(), None))
         .await
         .unwrap();
     assert_eq!(warmed.threads.len(), 2);
@@ -840,11 +780,7 @@ async fn filesystem_delete_thread_invalidates_thread_index_cache() {
         .expect("delete succeeds");
 
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: request_scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(request_scope, None))
         .await
         .unwrap();
     let ids: Vec<&ThreadId> = listed
@@ -866,16 +802,13 @@ async fn filesystem_first_context_window_uses_one_shot_accepted_message_cache() 
     );
     let service = FilesystemSessionThreadService::new(scoped);
     let request_scope = scope("first-context-window-cache");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-first-context-window-cache").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-first-context-window-cache"),
+        None,
+    )
+    .await;
 
     let accepted = service
         .accept_inbound_message(AcceptInboundMessageRequest {
@@ -955,22 +888,15 @@ async fn filesystem_delete_thread_retry_cleans_stale_thread_index_row() {
     let scoped = scoped_threads_fs_at(backend, "tenant-delete-stale-index", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let request_scope = scope("delete-stale-index");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-delete-stale-index").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("stale title".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-delete-stale-index"),
+        Some("stale title"),
+    )
+    .await;
     let warmed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: request_scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(request_scope.clone(), None))
         .await
         .unwrap();
     assert_eq!(warmed.threads.len(), 1);
@@ -990,11 +916,7 @@ async fn filesystem_delete_thread_retry_cleans_stale_thread_index_row() {
     assert_unknown_thread(retry_error, &thread.thread_id);
 
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: request_scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(request_scope, None))
         .await
         .unwrap();
     assert!(
@@ -1012,22 +934,15 @@ async fn filesystem_list_threads_skips_stale_thread_index_after_partial_delete()
     let scoped = scoped_threads_fs_at(backend, "tenant-list-stale-index", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let request_scope = scope("list-stale-index");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-list-stale-index").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("stale title".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-list-stale-index"),
+        Some("stale title"),
+    )
+    .await;
     service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: request_scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(request_scope.clone(), None))
         .await
         .expect("warm list creates thread index row");
 
@@ -1044,11 +959,7 @@ async fn filesystem_list_threads_skips_stale_thread_index_after_partial_delete()
         .expect("explicit repair removes stale projection rows");
 
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: request_scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(request_scope.clone(), None))
         .await
         .unwrap();
     assert!(
@@ -1077,16 +988,13 @@ async fn filesystem_read_thread_ignores_stale_thread_index_generation() {
     let scoped = scoped_threads_fs_at(backend, "tenant-read-stale-index", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let request_scope = scope("read-stale-index");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-read-stale-index").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-read-stale-index"),
+        None,
+    )
+    .await;
     let source_updated_at = thread.updated_at;
 
     let index_path = thread_index_record_path_for_test(&request_scope, thread.thread_id.as_str());
@@ -1115,10 +1023,7 @@ async fn filesystem_read_thread_ignores_stale_thread_index_generation() {
         .expect("test setup writes stale derived index row");
 
     let read = service
-        .read_thread(ThreadHistoryRequest {
-            scope: request_scope,
-            thread_id: thread.thread_id,
-        })
+        .read_thread(thread_history_request(request_scope, thread.thread_id))
         .await
         .unwrap();
 
@@ -1138,16 +1043,13 @@ async fn filesystem_delete_thread_removes_inbound_idempotency_records() {
     let scoped = scoped_threads_fs_at(backend, "tenant-delete-idempotency", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let request_scope = scope("delete-idempotency");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-delete-idempotency").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-delete-idempotency"),
+        None,
+    )
+    .await;
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: request_scope.clone(),
@@ -1185,16 +1087,7 @@ async fn filesystem_finalized_assistant_lookup_by_run_uses_persisted_message() {
     let scoped = scoped_threads_fs_at(Arc::clone(&backend), "tenant-finalized-by-run", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("finalized-by-run");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-finalized-by-run").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-finalized-by-run"), None).await;
     let draft = service
         .append_assistant_draft(AppendAssistantDraftRequest {
             scope: scope.clone(),
@@ -1260,28 +1153,15 @@ async fn filesystem_list_thread_history_returns_durable_message_timestamps() {
     let scoped = scoped_threads_fs_at(backend, "tenant-message-timestamps", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("message-timestamps");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-message-timestamps").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-message-timestamps"), None).await;
 
     let before_user = Utc::now();
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("hello"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("hello"),
+        ))
         .await
         .unwrap();
     let after_user = Utc::now();
@@ -1310,10 +1190,7 @@ async fn filesystem_list_thread_history_returns_durable_message_timestamps() {
     let final_updated_at = finalized.updated_at.expect("finalized has updated_at");
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     let user = history
@@ -1340,16 +1217,7 @@ async fn filesystem_append_finalized_assistant_message_is_finalized_and_idempote
     let scoped = scoped_threads_fs_at(backend, "tenant-finalized-append", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("finalized-append");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-finalized-append").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-finalized-append"), None).await;
 
     let first = service
         .append_finalized_assistant_message(AppendFinalizedAssistantMessageRequest {
@@ -1405,10 +1273,10 @@ async fn filesystem_append_finalized_assistant_message_is_finalized_and_idempote
     );
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -1443,10 +1311,10 @@ async fn filesystem_append_finalized_assistant_message_is_finalized_and_idempote
         .expect("latest finalized assistant message remains indexed by run");
     assert_eq!(latest.message_id, sibling.message_id);
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 2);
@@ -1478,10 +1346,7 @@ async fn filesystem_append_finalized_assistant_message_is_finalized_and_idempote
         "attachment-mismatched finalized replay must fail loud, got {mismatch:?}"
     );
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(
@@ -1501,26 +1366,13 @@ async fn filesystem_read_thread_message_maps_misses_to_none_and_propagates_backe
     let scoped = scoped_threads_fs_at(Arc::clone(&backend), "tenant-read-message", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let read_scope = scope("read-message");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: read_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-read-message").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &read_scope, Some("thread-read-message"), None).await;
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: read_scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("hello"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            read_scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("hello"),
+        ))
         .await
         .unwrap();
 
@@ -1587,16 +1439,13 @@ async fn filesystem_append_finalized_assistant_message_finalizes_existing_draft_
     let scoped = scoped_threads_fs_at(backend, "tenant-finalized-existing-draft", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("finalized-existing-draft");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-finalized-existing-draft").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-finalized-existing-draft"),
+        None,
+    )
+    .await;
 
     let draft = service
         .append_assistant_draft(AppendAssistantDraftRequest {
@@ -1647,10 +1496,7 @@ async fn filesystem_append_finalized_assistant_message_finalizes_existing_draft_
     // not materialize a second history row. Assert the caller-visible
     // single-row invariant, not just the returned record.
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -1676,16 +1522,7 @@ async fn filesystem_redacts_append_only_finalized_assistant_message() {
     let scoped = scoped_threads_fs_at(backend, "tenant-redact-append-only", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("redact-append-only");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-redact-append-only").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-redact-append-only"), None).await;
 
     // No prior draft -> this finalized message is append-only.
     let finalized = service
@@ -1714,10 +1551,7 @@ async fn filesystem_redacts_append_only_finalized_assistant_message() {
     // Reads must reflect the redaction, not the original append-log entry,
     // and must not duplicate the message.
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -1736,16 +1570,7 @@ async fn filesystem_message_row_write_failure_rejects_source_message() {
     let scoped = scoped_threads_fs_at(backend, "tenant-lookup-index-failure", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("lookup-index-failure");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-lookup-index-failure").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-lookup-index-failure"), None).await;
     service
         .append_assistant_draft(AppendAssistantDraftRequest {
             scope: scope.clone(),
@@ -1757,10 +1582,7 @@ async fn filesystem_message_row_write_failure_rejects_source_message() {
         .expect_err("message-row projection failure must reject the append");
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .expect("read transcript after rolled-back append");
     assert!(history.messages.is_empty());
@@ -1772,16 +1594,13 @@ async fn filesystem_lookup_index_read_failure_fails_without_transcript_scan() {
     let scoped = scoped_threads_fs_at(backend, "tenant-lookup-index-read-failure", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("lookup-index-read-failure");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-lookup-index-read-failure").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-lookup-index-read-failure"),
+        None,
+    )
+    .await;
     let error = service
         .append_assistant_draft(AppendAssistantDraftRequest {
             scope: scope.clone(),
@@ -1816,26 +1635,13 @@ async fn filesystem_store_persists_preview_history_while_hiding_it_from_context(
     let scoped = scoped_threads_fs_at(backend, "tenant-preview", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("fs-preview");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-preview").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-fs-preview"), None).await;
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("run a tool"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("run a tool"),
+        ))
         .await
         .unwrap();
 
@@ -1879,10 +1685,10 @@ async fn filesystem_store_persists_preview_history_while_hiding_it_from_context(
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(
@@ -1925,27 +1731,14 @@ async fn filesystem_store_exact_compaction_replacement_summary_replay_is_idempot
     let scoped = scoped_threads_fs_at(backend, "tenant-summary", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let thread_scope = scope("fs-summary");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: thread_scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &thread_scope, None, None).await;
     for text in ["one", "two"] {
         service
-            .accept_inbound_message(AcceptInboundMessageRequest {
-                scope: thread_scope.clone(),
-                thread_id: thread.thread_id.clone(),
-                actor_id: "actor-a".into(),
-                source_binding_id: None,
-                reply_target_binding_id: None,
-                external_event_id: None,
-                content: MessageContent::text(text),
-            })
+            .accept_inbound_message(accept_inbound_message_request(
+                thread_scope.clone(),
+                thread.thread_id.clone(),
+                MessageContent::text(text),
+            ))
             .await
             .unwrap();
     }
@@ -1996,10 +1789,7 @@ async fn filesystem_store_exact_compaction_replacement_summary_replay_is_idempot
     ));
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: thread_scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(thread_scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.summary_artifacts.len(), 1);
@@ -2012,27 +1802,14 @@ async fn filesystem_store_overlapping_replacement_summaries_are_rejected() {
     let scoped = scoped_threads_fs_at(backend, "tenant-overlap", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let thread_scope = scope("fs-overlap");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: thread_scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &thread_scope, None, None).await;
     for text in ["one", "two", "three"] {
         service
-            .accept_inbound_message(AcceptInboundMessageRequest {
-                scope: thread_scope.clone(),
-                thread_id: thread.thread_id.clone(),
-                actor_id: "actor-a".into(),
-                source_binding_id: None,
-                reply_target_binding_id: None,
-                external_event_id: None,
-                content: MessageContent::text(text),
-            })
+            .accept_inbound_message(accept_inbound_message_request(
+                thread_scope.clone(),
+                thread.thread_id.clone(),
+                MessageContent::text(text),
+            ))
             .await
             .unwrap();
     }
@@ -2094,38 +1871,21 @@ async fn filesystem_unvalidated_barrier_outside_retained_suffix_is_never_emitted
     let scoped = scoped_threads_fs_at(backend, "tenant-barrier-paging", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let thread_scope = scope("fs-barrier-paging");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: thread_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-barrier-paging").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &thread_scope, Some("thread-barrier-paging"), None).await;
     let covered = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: thread_scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("covered secret"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread_scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("covered secret"),
+        ))
         .await
         .unwrap();
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: thread_scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("covered second row"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            thread_scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("covered second row"),
+        ))
         .await
         .unwrap();
     service
@@ -2152,15 +1912,11 @@ async fn filesystem_unvalidated_barrier_outside_retained_suffix_is_never_emitted
         .unwrap();
     for index in 0..6 {
         service
-            .accept_inbound_message(AcceptInboundMessageRequest {
-                scope: thread_scope.clone(),
-                thread_id: thread.thread_id.clone(),
-                actor_id: "actor-a".into(),
-                source_binding_id: None,
-                reply_target_binding_id: None,
-                external_event_id: None,
-                content: MessageContent::text(format!("suffix {index}")),
-            })
+            .accept_inbound_message(accept_inbound_message_request(
+                thread_scope.clone(),
+                thread.thread_id.clone(),
+                MessageContent::text(format!("suffix {index}")),
+            ))
             .await
             .unwrap();
     }
@@ -2190,16 +1946,7 @@ async fn filesystem_preview_append_retries_converge_on_one_message() {
     let scoped = scoped_threads_fs_at(backend, "tenant-preview-race", "alice");
     let service = Arc::new(FilesystemSessionThreadService::new(scoped));
     let scope = scope("fs-preview-race");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-preview-race").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-fs-preview-race"), None).await;
     let invocation_id = InvocationId::new();
 
     let left = {
@@ -2239,10 +1986,7 @@ async fn filesystem_preview_append_retries_converge_on_one_message() {
     assert_eq!(left.message_id, right.message_id);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     let preview_count = history
@@ -2259,26 +2003,13 @@ async fn filesystem_context_limit_counts_only_model_visible_messages() {
     let scoped = scoped_threads_fs_at(backend, "tenant-visible-window", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("fs-visible-window");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fs-visible-window").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-fs-visible-window"), None).await;
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("original task"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("original task"),
+        ))
         .await
         .unwrap();
 
@@ -2362,16 +2093,7 @@ async fn filesystem_transactional_accept_concurrent_duplicate_replays_existing_m
     let scoped = scoped_threads_fs_at(backend, "tenant-accept-race", "alice");
     let service = Arc::new(FilesystemSessionThreadService::new(scoped));
     let scope = scope("accept-race");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-accept-race").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-accept-race"), None).await;
 
     let left = {
         let service = Arc::clone(&service);
@@ -2417,25 +2139,18 @@ async fn filesystem_transactional_accept_concurrent_duplicate_replays_existing_m
     assert_ne!(left.idempotent_replay, right.idempotent_replay);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
     assert_eq!(history.messages[0].message_id, left.message_id);
 
     let follow_up = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: history.thread.scope.clone(),
-            thread_id: history.thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("real follow-up"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            history.thread.scope.clone(),
+            history.thread.thread_id.clone(),
+            MessageContent::text("real follow-up"),
+        ))
         .await
         .unwrap();
     assert_eq!(
@@ -2450,16 +2165,13 @@ async fn filesystem_fallback_accept_concurrent_duplicate_replays_existing_messag
     let scoped = scoped_threads_fs_at(backend, "tenant-fallback-accept-race", "alice");
     let service = Arc::new(FilesystemSessionThreadService::new(scoped));
     let request_scope = scope("fallback-accept-race");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fallback-accept-race").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-fallback-accept-race"),
+        None,
+    )
+    .await;
     let request = AcceptInboundMessageRequest {
         scope: request_scope.clone(),
         thread_id: thread.thread_id.clone(),
@@ -2495,10 +2207,7 @@ async fn filesystem_fallback_accept_concurrent_duplicate_replays_existing_messag
     );
     assert_eq!(left.replay_metadata, right.replay_metadata);
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request_scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(request_scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -2542,16 +2251,13 @@ async fn filesystem_session_thread_service_isolates_two_tenants_with_same_user_p
     };
     let thread_id = ThreadId::new("thread-shared-id").unwrap();
 
-    service_a
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope_a.clone(),
-            thread_id: Some(thread_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("Tenant A".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(
+        &service_a,
+        &scope_a,
+        Some(thread_id.as_str()),
+        Some("Tenant A"),
+    )
+    .await;
     service_a
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: scope_a.clone(),
@@ -2567,10 +2273,7 @@ async fn filesystem_session_thread_service_isolates_two_tenants_with_same_user_p
 
     // Tenant A sees its thread.
     let history_a = service_a
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope_a,
-            thread_id: thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope_a, thread_id.clone()))
         .await
         .unwrap();
     assert_eq!(history_a.thread.title.as_deref(), Some("Tenant A"));
@@ -2579,10 +2282,7 @@ async fn filesystem_session_thread_service_isolates_two_tenants_with_same_user_p
     // Tenant B does NOT see tenant A's thread despite identical
     // (agent_id, project_id, owner_user_id, thread_id).
     let history_b = service_b
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope_b.clone(),
-            thread_id: thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope_b.clone(), thread_id.clone()))
         .await;
     assert!(
         history_b.is_err(),
@@ -2613,16 +2313,7 @@ async fn filesystem_accepted_inbound_replay_preserves_resolved_model_metadata() 
     let scoped = scoped_threads_fs_at(backend, "tenant-model-replay", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let request_scope = scope("model-replay");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-model-replay").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &request_scope, Some("thread-model-replay"), None).await;
     let request = AcceptInboundMessageRequest {
         scope: request_scope.clone(),
         thread_id: thread.thread_id,
@@ -2683,16 +2374,13 @@ async fn filesystem_fallback_idempotency_failure_precedes_message_persistence() 
     );
     let service = FilesystemSessionThreadService::new(scoped);
     let request_scope = scope("fallback-idempotency-failure");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fallback-idempotency-failure").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-fallback-idempotency-failure"),
+        None,
+    )
+    .await;
     let request = AcceptInboundMessageRequest {
         scope: request_scope.clone(),
         thread_id: thread.thread_id.clone(),
@@ -2725,10 +2413,10 @@ async fn filesystem_fallback_idempotency_failure_precedes_message_persistence() 
         .await
         .expect_err("the failed idempotency intent must fail acceptance");
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request_scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            request_scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert!(
@@ -2750,10 +2438,7 @@ async fn filesystem_fallback_idempotency_failure_precedes_message_persistence() 
         Some("model-b")
     );
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request_scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(request_scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -2769,16 +2454,13 @@ async fn filesystem_fallback_resumes_intent_with_original_model_after_message_fa
     );
     let service = FilesystemSessionThreadService::new(scoped);
     let request_scope = scope("fallback-message-failure");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-fallback-message-failure").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-fallback-message-failure"),
+        None,
+    )
+    .await;
     let request = AcceptInboundMessageRequest {
         scope: request_scope.clone(),
         thread_id: thread.thread_id.clone(),
@@ -2840,10 +2522,7 @@ async fn filesystem_fallback_resumes_intent_with_original_model_after_message_fa
         Some("model-a")
     );
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request_scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(request_scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -2855,16 +2534,7 @@ async fn filesystem_store_rejects_cross_actor_duplicate_external_event_replay() 
     let scoped = scoped_threads_fs_at(backend, "tenant-a", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let request_scope = scope("actor-replay");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-actor-replay").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &request_scope, Some("thread-actor-replay"), None).await;
 
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
@@ -2942,15 +2612,11 @@ async fn durable_history_flow(service: &impl SessionThreadService, label: &str) 
     assert!(duplicate.idempotent_replay);
 
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("safe follow-up"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("safe follow-up"),
+        ))
         .await
         .unwrap();
 
@@ -3026,10 +2692,10 @@ async fn assert_reopened_history(
 ) {
     let thread_scope = scope(label);
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: thread_scope.clone(),
-            thread_id: thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            thread_scope.clone(),
+            thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(history.thread.title.as_deref(), Some("Durable thread"));
@@ -3060,10 +2726,10 @@ async fn assert_reopened_history(
     assert_eq!(context.messages[1].content, "final answer");
 
     let wrong_scope = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope(&format!("{label}-wrong")),
+        .list_thread_history(thread_history_request(
+            scope(&format!("{label}-wrong")),
             thread_id,
-        })
+        ))
         .await;
     assert!(wrong_scope.is_err());
 }
@@ -3090,11 +2756,7 @@ async fn filesystem_list_threads_for_scope_is_scope_filtered_and_paginated() {
     // Empty store → empty list, no cursor (matches the missing-root
     // is_not_found arm in `list_dir`).
     let initial = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_a.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), None))
         .await
         .unwrap();
     assert!(initial.threads.is_empty(), "fresh store must be empty");
@@ -3137,11 +2799,7 @@ async fn filesystem_list_threads_for_scope_is_scope_filtered_and_paginated() {
     // stamps strictly increase — the activity-desc ordering therefore
     // surfaces the last-created thread (003) first.
     let scope_a_all = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_a.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), None))
         .await
         .unwrap();
     let ids: Vec<&str> = scope_a_all
@@ -3157,11 +2815,7 @@ async fn filesystem_list_threads_for_scope_is_scope_filtered_and_paginated() {
 
     // Pagination: limit=2 → first page is [003, 002] with cursor=002.
     let page_1 = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_a.clone(),
-            limit: Some(2),
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), Some(2)))
         .await
         .unwrap();
     let page_1_ids: Vec<&str> = page_1
@@ -3194,11 +2848,7 @@ async fn filesystem_list_threads_for_scope_is_scope_filtered_and_paginated() {
     // per-scope directory layout — `scope_axes_string` puts A and B at
     // different paths, so `list_dir` on B's root cannot return A's ids.
     let scope_b_all = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_b,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_b, None))
         .await
         .unwrap();
     let ids_b: Vec<&str> = scope_b_all
@@ -3224,16 +2874,7 @@ async fn filesystem_thread_create_declares_indexes_once_per_mount() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("index-ddl");
     let create = async |id: &str| {
-        service
-            .ensure_thread(EnsureThreadRequest {
-                scope: scope.clone(),
-                thread_id: Some(ThreadId::new(id.to_string()).unwrap()),
-                created_by_actor_id: "actor-a".into(),
-                title: None,
-                metadata_json: None,
-            })
-            .await
-            .unwrap();
+        ensure_thread(&service, &scope, Some(id), None).await;
     };
 
     create("ddl-000").await;
@@ -3264,11 +2905,7 @@ async fn filesystem_thread_create_declares_indexes_once_per_mount() {
     // Listing resolves the root-declared spec from the deeper per-scope path,
     // and needs no further declaration to do it.
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
     assert_eq!(listed.threads.len(), 5);
@@ -3292,16 +2929,7 @@ async fn filesystem_list_threads_derives_titles_without_transcript_probes() {
     let scope = scope("title-seed");
     for i in 0..3 {
         let thread_id = ThreadId::new(format!("thread-title-{i}")).unwrap();
-        service
-            .ensure_thread(EnsureThreadRequest {
-                scope: scope.clone(),
-                thread_id: Some(thread_id.clone()),
-                created_by_actor_id: "actor-a".into(),
-                title: None,
-                metadata_json: None,
-            })
-            .await
-            .unwrap();
+        ensure_thread(&service, &scope, Some(thread_id.as_str()), None).await;
         service
             .accept_inbound_message(AcceptInboundMessageRequest {
                 scope: scope.clone(),
@@ -3321,11 +2949,7 @@ async fn filesystem_list_threads_derives_titles_without_transcript_probes() {
     // Steady state is what write-time seeding is for, so measure the list
     // after that migration has run.
     service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     let reads_before = backend
@@ -3334,11 +2958,7 @@ async fn filesystem_list_threads_derives_titles_without_transcript_probes() {
         .filter(|path| path.as_str().contains("/messages/"))
         .count();
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     assert_eq!(listed.threads.len(), 3);
@@ -3372,16 +2992,7 @@ async fn filesystem_redaction_clears_the_cached_sidebar_title() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("title-redact");
     let thread_id = ThreadId::new("thread-title-redact").unwrap();
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(thread_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(&service, &scope, Some(thread_id.as_str()), None).await;
     let accepted = service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: scope.clone(),
@@ -3395,11 +3006,7 @@ async fn filesystem_redaction_clears_the_cached_sidebar_title() {
         .await
         .unwrap();
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     assert!(
@@ -3421,11 +3028,7 @@ async fn filesystem_redaction_clears_the_cached_sidebar_title() {
         .expect("redaction succeeds");
 
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     let title = listed.threads[0].title.as_deref().unwrap_or_default();
@@ -3447,16 +3050,7 @@ async fn filesystem_migration_backfills_legacy_derived_titles() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("title-heal");
     let thread_id = ThreadId::new("thread-title-heal").unwrap();
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(thread_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(&service, &scope, Some(thread_id.as_str()), None).await;
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: scope.clone(),
@@ -3503,11 +3097,7 @@ async fn filesystem_migration_backfills_legacy_derived_titles() {
     };
     let before_first = probes(&backend);
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     assert_eq!(
@@ -3528,11 +3118,7 @@ async fn filesystem_migration_backfills_legacy_derived_titles() {
 
     let before_second = probes(&backend);
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     assert_eq!(
@@ -3559,16 +3145,7 @@ async fn filesystem_transcript_migration_retries_writer_admission_contention() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("migrate-admit");
     let thread_id = ThreadId::new("thread-migrate-admit").unwrap();
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(thread_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(&service, &scope, Some(thread_id.as_str()), None).await;
     service
         .append_finalized_assistant_message(AppendFinalizedAssistantMessageRequest {
             scope: scope.clone(),
@@ -3600,10 +3177,7 @@ async fn filesystem_transcript_migration_retries_writer_admission_contention() {
     );
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope.clone(), thread_id.clone()))
         .await
         .expect("writer-admission contention must be retried, not surfaced as a 503");
     assert_eq!(history.messages.len(), 1);
@@ -3622,16 +3196,7 @@ async fn filesystem_transcript_migration_retries_a_lost_cas_race() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("migrate-race");
     let thread_id = ThreadId::new("thread-migrate-race").unwrap();
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(thread_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(&service, &scope, Some(thread_id.as_str()), None).await;
     service
         .append_finalized_assistant_message(AppendFinalizedAssistantMessageRequest {
             scope: scope.clone(),
@@ -3668,10 +3233,7 @@ async fn filesystem_transcript_migration_retries_a_lost_cas_race() {
     );
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope.clone(), thread_id.clone()))
         .await
         .expect("a single lost CAS race must be retried, not surfaced");
     assert_eq!(history.messages.len(), 1);
@@ -3696,20 +3258,8 @@ async fn filesystem_transcript_reads_memoize_the_migration_marker() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("migrate-memo");
     let thread_id = ThreadId::new("thread-migrate-memo").unwrap();
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(thread_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
-    let request = ThreadHistoryRequest {
-        scope: scope.clone(),
-        thread_id: thread_id.clone(),
-    };
+    ensure_thread(&service, &scope, Some(thread_id.as_str()), None).await;
+    let request = thread_history_request(scope.clone(), thread_id.clone());
     service.list_thread_history(request.clone()).await.unwrap();
     let marker_reads = || {
         backend
@@ -3739,16 +3289,7 @@ async fn filesystem_transcript_migration_conflict_retries_are_bounded() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("migrate-bound");
     let thread_id = ThreadId::new("thread-migrate-bound").unwrap();
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(thread_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(&service, &scope, Some(thread_id.as_str()), None).await;
     service
         .append_finalized_assistant_message(AppendFinalizedAssistantMessageRequest {
             scope: scope.clone(),
@@ -3780,10 +3321,7 @@ async fn filesystem_transcript_migration_conflict_retries_are_bounded() {
     );
 
     let error = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(scope.clone(), thread_id.clone()))
         .await
         .expect_err("a permanently conflicting migration must fail, not loop");
     assert!(
@@ -3822,22 +3360,14 @@ async fn filesystem_list_threads_page_does_not_scan_scope_or_source_directory() 
             .unwrap();
     }
     service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: Some(10),
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), Some(10)))
         .await
         .expect("complete the required index migration before measuring steady-state reads");
     let query_count = backend.count(FilesystemOperation::Query);
     let list_count = backend.count(FilesystemOperation::ListDir);
 
     let page = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: Some(10),
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, Some(10)))
         .await
         .unwrap();
 
@@ -3884,11 +3414,7 @@ async fn filesystem_explicit_migration_rebuilds_missing_thread_index_rows() {
     );
 
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     let ids: Vec<&str> = listed
@@ -3899,11 +3425,7 @@ async fn filesystem_explicit_migration_rebuilds_missing_thread_index_rows() {
     assert_eq!(ids, ["legacy-002", "legacy-001"]);
 
     let listed_again = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
     let ids_again: Vec<&str> = listed_again
@@ -3930,16 +3452,13 @@ async fn filesystem_history_survives_transcript_migration_racing_a_message_updat
     );
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let scope = scope("transcript-migration-race");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-transcript-migration-race").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(
+        &service,
+        &scope,
+        Some("thread-transcript-migration-race"),
+        None,
+    )
+    .await;
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: scope.clone(),
@@ -3968,10 +3487,7 @@ async fn filesystem_history_survives_transcript_migration_racing_a_message_updat
     backend.arm();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .expect("a concurrent current-code update must not fail history migration");
 
@@ -4009,11 +3525,7 @@ async fn optional_index_write_cache_does_not_skip_required_migration_marker() {
             .is_none()
     );
     service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .expect("required index query");
     assert!(
@@ -4060,11 +3572,7 @@ async fn filesystem_list_threads_recovers_index_row_without_projection_keys() {
     // Listing once writes the scope's thread-index completion marker, which is
     // what later suppresses the repair pass.
     let seeded = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     assert_eq!(
@@ -4100,20 +3608,12 @@ async fn filesystem_list_threads_recovers_index_row_without_projection_keys() {
     // cache, so the scope is re-declared from durable state alone.
     let restarted = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     wait_for_thread_index_projection_repair(scoped.as_ref(), &scope).await;
     let listed = restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
     let ids: Vec<&str> = listed
@@ -4158,11 +3658,7 @@ async fn filesystem_list_threads_recovers_index_row_missing_only_activity_sort_k
             .unwrap();
     }
     service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
 
@@ -4194,20 +3690,12 @@ async fn filesystem_list_threads_recovers_index_row_missing_only_activity_sort_k
 
     let restarted = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     wait_for_thread_index_projection_repair(scoped.as_ref(), &scope).await;
     let listed = restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
     let ids: Vec<&str> = listed
@@ -4257,11 +3745,7 @@ async fn filesystem_list_threads_recovers_index_row_when_write_precedes_first_li
                 .unwrap();
         }
         seeding_service
-            .list_threads_for_scope(ListThreadsForScopeRequest {
-                scope: scope.clone(),
-                limit: None,
-                cursor: None,
-            })
+            .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
             .await
             .unwrap();
     }
@@ -4298,32 +3782,21 @@ async fn filesystem_list_threads_recovers_index_row_when_write_precedes_first_li
     // effect (because the fresh process's in-memory "known row" cache is
     // empty too), which would repair it incidentally and defeat the test.
     let restarted = FilesystemSessionThreadService::new(Arc::clone(&scoped));
-    restarted
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("write-before-list-thread").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("write-before-list-thread".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(
+        &restarted,
+        &scope,
+        Some("write-before-list-thread"),
+        Some("write-before-list-thread"),
+    )
+    .await;
 
     restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .unwrap();
     wait_for_thread_index_projection_repair(scoped.as_ref(), &scope).await;
     let listed = restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
     let ids: Vec<&str> = listed
@@ -4370,11 +3843,7 @@ async fn filesystem_list_threads_reconciles_unrelated_scopes_independently() {
             .await
             .unwrap();
         seeding_service
-            .list_threads_for_scope(ListThreadsForScopeRequest {
-                scope: scope.clone(),
-                limit: None,
-                cursor: None,
-            })
+            .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
             .await
             .expect("seed listing writes the completed migration marker");
     }
@@ -4383,11 +3852,8 @@ async fn filesystem_list_threads_reconciles_unrelated_scopes_independently() {
     let restarted = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let blocked = timeout(
         Duration::from_secs(2),
-        restarted.list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: blocked_scope.clone(),
-            limit: None,
-            cursor: None,
-        }),
+        restarted
+            .list_threads_for_scope(list_threads_for_scope_request(blocked_scope.clone(), None)),
     )
     .await
     .expect("listing must not wait for its background projection repair")
@@ -4399,11 +3865,10 @@ async fn filesystem_list_threads_reconciles_unrelated_scopes_independently() {
 
     let unrelated = timeout(
         Duration::from_secs(2),
-        restarted.list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: unrelated_scope.clone(),
-            limit: None,
-            cursor: None,
-        }),
+        restarted.list_threads_for_scope(list_threads_for_scope_request(
+            unrelated_scope.clone(),
+            None,
+        )),
     )
     .await
     .expect("unrelated scope must not wait behind another scope's repair")
@@ -4442,11 +3907,7 @@ async fn filesystem_list_threads_degrades_to_projected_rows_when_reconcile_fails
             .unwrap();
     }
     seeding_service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .expect("seed listing writes the completed migration marker");
 
@@ -4479,11 +3940,7 @@ async fn filesystem_list_threads_degrades_to_projected_rows_when_reconcile_fails
     );
     let restarted = FilesystemSessionThreadService::new(scoped);
     let degraded = restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .expect("a reconcile failure must degrade to projected listing rows");
     let degraded_ids: Vec<&str> = degraded
@@ -4500,11 +3957,7 @@ async fn filesystem_list_threads_degrades_to_projected_rows_when_reconcile_fails
     let repaired = timeout(Duration::from_secs(5), async {
         loop {
             let listed = restarted
-                .list_threads_for_scope(ListThreadsForScopeRequest {
-                    scope: scope.clone(),
-                    limit: None,
-                    cursor: None,
-                })
+                .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
                 .await
                 .expect("listing remains available while repair retries");
             if listed.threads.len() == 2 {
@@ -4539,22 +3992,15 @@ async fn filesystem_list_threads_bounds_persistent_projection_repair_failures() 
     );
     let scope = scope("index-reconcile-persistent-failure");
     let seeding_service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
+    ensure_thread(
+        &seeding_service,
+        &scope,
+        Some("persistent-failure-thread"),
+        Some("persistent failure thread"),
+    )
+    .await;
     seeding_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("persistent-failure-thread").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("persistent failure thread".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
-    seeding_service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .expect("seed listing writes the completed v1 migration marker");
 
@@ -4568,11 +4014,7 @@ async fn filesystem_list_threads_bounds_persistent_projection_repair_failures() 
 
     for expected_attempts in 1..=3 {
         restarted
-            .list_threads_for_scope(ListThreadsForScopeRequest {
-                scope: scope.clone(),
-                limit: None,
-                cursor: None,
-            })
+            .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
             .await
             .expect("listing remains available while background repair fails");
         timeout(Duration::from_secs(5), async {
@@ -4586,11 +4028,7 @@ async fn filesystem_list_threads_bounds_persistent_projection_repair_failures() 
 
     for _ in 0..5 {
         restarted
-            .list_threads_for_scope(ListThreadsForScopeRequest {
-                scope: scope.clone(),
-                limit: None,
-                cursor: None,
-            })
+            .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
             .await
             .expect("listing remains available after the retry budget is exhausted");
     }
@@ -4628,22 +4066,15 @@ async fn filesystem_list_threads_retries_reconcile_projection_repair_after_cas_r
     let scope = scope("index-reconcile-cas-race");
     let thread_id = ThreadId::new("current-version-damaged-row").unwrap();
     let seeding_service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
+    ensure_thread(
+        &seeding_service,
+        &scope,
+        Some(thread_id.as_str()),
+        Some("current version damaged row"),
+    )
+    .await;
     seeding_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(thread_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("current version damaged row".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
-    seeding_service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .expect("seed listing writes the completed migration marker");
 
@@ -4673,20 +4104,12 @@ async fn filesystem_list_threads_retries_reconcile_projection_repair_after_cas_r
 
     let restarted = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), None))
         .await
         .expect("listing retries the projection repair after a CAS race");
     wait_for_thread_index_projection_repair(scoped.as_ref(), &scope).await;
     let listed = restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .expect("listing observes the repaired projection after a CAS race");
     assert_eq!(listed.threads.len(), 1);
@@ -4716,16 +4139,13 @@ async fn filesystem_list_threads_repairs_oversized_scope_in_background() {
             .await
             .unwrap();
     }
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(damaged_id.clone()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("damaged oversized row".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(
+        &service,
+        &scope,
+        Some(damaged_id.as_str()),
+        Some("damaged oversized row"),
+    )
+    .await;
 
     // Make the fresh service take its marker-complete reconcile branch instead
     // of the full migration. Then remove the damaged row's projection keys.
@@ -4758,11 +4178,7 @@ async fn filesystem_list_threads_repairs_oversized_scope_in_background() {
 
     let restarted = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: Some(200),
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope.clone(), Some(200)))
         .await
         .expect("listing schedules oversized repair without waiting for it");
     wait_for_thread_index_projection_repair(scoped.as_ref(), &scope).await;
@@ -4813,16 +4229,13 @@ async fn filesystem_list_threads_does_not_treat_partial_source_cache_as_complete
     let service_b = FilesystemSessionThreadService::new(scoped_b);
     let scope = scope("index-cache");
 
-    service_a
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("cached-source-a").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("cached source a".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(
+        &service_a,
+        &scope,
+        Some("cached-source-a"),
+        Some("cached source a"),
+    )
+    .await;
     service_b
         .ensure_thread(EnsureThreadRequest {
             scope: scope.clone(),
@@ -4835,11 +4248,7 @@ async fn filesystem_list_threads_does_not_treat_partial_source_cache_as_complete
         .unwrap();
 
     let listed = service_a
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
     let ids: Vec<&str> = listed
@@ -4908,11 +4317,7 @@ async fn filesystem_explicit_migration_retries_after_source_read_error() {
         .await
         .unwrap();
     let second = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
     let second_ids: Vec<&str> = second
@@ -4934,27 +4339,21 @@ async fn filesystem_list_threads_bootstrap_preserves_fresher_existing_index_acti
     let writer = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let request_scope = scope("index-bootstrap-fresh");
 
-    let older = writer
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-bootstrap-older").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("older".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let older = ensure_thread(
+        &writer,
+        &request_scope,
+        Some("thread-bootstrap-older"),
+        Some("older"),
+    )
+    .await;
     wait_until_after(older.updated_at.expect("older thread has activity stamp")).await;
-    let newer = writer
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-bootstrap-newer").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("newer".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let newer = ensure_thread(
+        &writer,
+        &request_scope,
+        Some("thread-bootstrap-newer"),
+        Some("newer"),
+    )
+    .await;
     wait_until_after(newer.updated_at.expect("newer thread has activity stamp")).await;
 
     writer
@@ -4969,11 +4368,7 @@ async fn filesystem_list_threads_bootstrap_preserves_fresher_existing_index_acti
 
     let cold_bootstrap = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let listed = cold_bootstrap
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: request_scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(request_scope.clone(), None))
         .await
         .unwrap();
     let ids: Vec<&str> = listed
@@ -4985,11 +4380,7 @@ async fn filesystem_list_threads_bootstrap_preserves_fresher_existing_index_acti
 
     let cold_after_bootstrap = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let listed_again = cold_after_bootstrap
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: request_scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(request_scope, None))
         .await
         .unwrap();
     let ids_again: Vec<&str> = listed_again
@@ -5038,11 +4429,7 @@ async fn filesystem_list_threads_orders_by_last_activity_not_creation() {
 
     // Initially newest-created is first.
     let before = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_a.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), None))
         .await
         .unwrap();
     let before_ids: Vec<&str> = before
@@ -5071,11 +4458,7 @@ async fn filesystem_list_threads_orders_by_last_activity_not_creation() {
 
     // The freshly-used thread now leads the Recent list.
     let after = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope_a.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), None))
         .await
         .unwrap();
     let after_ids: Vec<&str> = after
@@ -5090,10 +4473,10 @@ async fn filesystem_list_threads_orders_by_last_activity_not_creation() {
     // recently touched* one. A per-thread-sequence sort (transcript length)
     // would wrongly float `t-newer` above `t-older` after the steps below.
     let older_stamp = service
-        .read_thread(ThreadHistoryRequest {
-            scope: scope_a.clone(),
-            thread_id: ThreadId::new("t-older").unwrap(),
-        })
+        .read_thread(thread_history_request(
+            scope_a.clone(),
+            ThreadId::new("t-older").unwrap(),
+        ))
         .await
         .unwrap()
         .updated_at
@@ -5117,10 +4500,10 @@ async fn filesystem_list_threads_orders_by_last_activity_not_creation() {
             .unwrap();
     }
     let newer_stamp = service
-        .read_thread(ThreadHistoryRequest {
-            scope: scope_a.clone(),
-            thread_id: ThreadId::new("t-newer").unwrap(),
-        })
+        .read_thread(thread_history_request(
+            scope_a.clone(),
+            ThreadId::new("t-newer").unwrap(),
+        ))
         .await
         .unwrap()
         .updated_at
@@ -5148,11 +4531,7 @@ async fn filesystem_list_threads_orders_by_last_activity_not_creation() {
     let final_list = tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
             let listed = service
-                .list_threads_for_scope(ListThreadsForScopeRequest {
-                    scope: scope_a.clone(),
-                    limit: None,
-                    cursor: None,
-                })
+                .list_threads_for_scope(list_threads_for_scope_request(scope_a.clone(), None))
                 .await
                 .unwrap();
             if listed.threads[0].thread_id.as_str() == "t-older" {
@@ -5188,16 +4567,13 @@ async fn filesystem_thread_activity_burst_coalesces_index_touches_and_orders_aft
         .with_thread_index_touch_flush_interval(std::time::Duration::from_millis(500));
     let request_scope = scope("coalesced-index-touch");
 
-    let older = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-coalesced-older").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("older".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let older = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-coalesced-older"),
+        Some("older"),
+    )
+    .await;
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: request_scope.clone(),
@@ -5220,16 +4596,13 @@ async fn filesystem_thread_activity_burst_coalesces_index_touches_and_orders_aft
         .await
         .unwrap();
     wait_until_after(draft.updated_at.expect("draft activity stamp")).await;
-    let newer = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-coalesced-newer").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("newer".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let newer = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-coalesced-newer"),
+        Some("newer"),
+    )
+    .await;
     wait_until_after(newer.updated_at.expect("newer creation stamp")).await;
     backend.reset_thread_index_put_count();
 
@@ -5255,11 +4628,7 @@ async fn filesystem_thread_activity_burst_coalesces_index_touches_and_orders_aft
     let listed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             let listed = service
-                .list_threads_for_scope(ListThreadsForScopeRequest {
-                    scope: request_scope.clone(),
-                    limit: None,
-                    cursor: None,
-                })
+                .list_threads_for_scope(list_threads_for_scope_request(request_scope.clone(), None))
                 .await
                 .unwrap();
             if listed.threads[0].thread_id == older.thread_id {
@@ -5288,16 +4657,13 @@ async fn filesystem_failed_deferred_thread_index_touch_is_retried() {
     let service = FilesystemSessionThreadService::new(scoped)
         .with_thread_index_touch_flush_interval(std::time::Duration::from_secs(1));
     let request_scope = scope("deferred-index-retry");
-    let older = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-deferred-retry-older").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("older".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let older = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-deferred-retry-older"),
+        Some("older"),
+    )
+    .await;
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: request_scope.clone(),
@@ -5320,16 +4686,13 @@ async fn filesystem_failed_deferred_thread_index_touch_is_retried() {
         .await
         .unwrap();
     wait_until_after(draft.updated_at.expect("draft activity stamp")).await;
-    let newer = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-deferred-retry-newer").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("newer".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let newer = ensure_thread(
+        &service,
+        &request_scope,
+        Some("thread-deferred-retry-newer"),
+        Some("newer"),
+    )
+    .await;
     wait_until_after(newer.updated_at.expect("newer creation stamp")).await;
     backend.add_fault(
         Fault::on(FilesystemOperation::WriteFile)
@@ -5351,11 +4714,7 @@ async fn filesystem_failed_deferred_thread_index_touch_is_retried() {
     let listed = tokio::time::timeout(std::time::Duration::from_secs(4), async {
         loop {
             let listed = service
-                .list_threads_for_scope(ListThreadsForScopeRequest {
-                    scope: request_scope.clone(),
-                    limit: None,
-                    cursor: None,
-                })
+                .list_threads_for_scope(list_threads_for_scope_request(request_scope.clone(), None))
                 .await
                 .unwrap();
             if listed.threads[0].thread_id == older.thread_id {
@@ -5379,16 +4738,7 @@ async fn filesystem_list_threads_for_scope_derives_title_from_first_user_message
     // Thread #1: title-less, assistant speaks before the first user message.
     // Derivation must skip assistant records and pick the first non-empty
     // trimmed line from the earliest user message.
-    let derived = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("t-derived").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let derived = ensure_thread(&service, &scope, Some("t-derived"), None).await;
     service
         .append_assistant_draft(AppendAssistantDraftRequest {
             scope: scope.clone(),
@@ -5425,30 +4775,18 @@ async fn filesystem_list_threads_for_scope_derives_title_from_first_user_message
 
     // Thread #2: title-less and has no messages at all → must stay None
     // (the derive helper has nothing to extract from).
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("t-empty").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(&service, &scope, Some("t-empty"), None).await;
 
     // Thread #3: caller supplied an explicit title → list MUST preserve
     // it untouched. This is the "creator-supplied wins over derivation"
     // invariant.
-    service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("t-explicit").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: Some("Caller-supplied title".into()),
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    ensure_thread(
+        &service,
+        &scope,
+        Some("t-explicit"),
+        Some("Caller-supplied title"),
+    )
+    .await;
     service
         .accept_inbound_message(AcceptInboundMessageRequest {
             scope: scope.clone(),
@@ -5463,11 +4801,7 @@ async fn filesystem_list_threads_for_scope_derives_title_from_first_user_message
         .unwrap();
 
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
 
@@ -5504,27 +4838,14 @@ async fn filesystem_rejected_busy_marks_user_message_and_persists_status() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("rb-ok");
 
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, None, None).await;
 
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("arrived while busy"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("arrived while busy"),
+        ))
         .await
         .unwrap();
     let rejected = service
@@ -5536,10 +4857,7 @@ async fn filesystem_rejected_busy_marks_user_message_and_persists_status() {
 
     // Re-list to confirm the status was persisted to the filesystem store.
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope.clone(), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -5554,16 +4872,7 @@ async fn filesystem_rejected_busy_rejects_non_user_message() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("rb-non-user");
 
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, None, None).await;
 
     // An assistant draft is not a user message — the transition must be rejected.
     let draft = service
@@ -5596,27 +4905,14 @@ async fn filesystem_rejected_busy_rejects_already_submitted_user_message() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("rb-submitted");
 
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, None, None).await;
 
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("already submitted"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("already submitted"),
+        ))
         .await
         .unwrap();
 
@@ -5656,27 +4952,14 @@ async fn filesystem_rejected_busy_cannot_be_marked_submitted_is_terminal() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("rb-terminal");
 
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, None, None).await;
 
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("resend after busy"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("resend after busy"),
+        ))
         .await
         .unwrap();
 
@@ -5707,10 +4990,7 @@ async fn filesystem_rejected_busy_cannot_be_marked_submitted_is_terminal() {
 
     // Re-list to confirm the status was NOT mutated in the filesystem store.
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope.clone(), thread.thread_id))
         .await
         .unwrap();
     assert_eq!(
@@ -5732,27 +5012,14 @@ async fn legacy_deferred_busy_message_round_trips_through_filesystem_store() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("legacy-deferred-busy");
 
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, None, None).await;
 
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("arrived while busy"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("arrived while busy"),
+        ))
         .await
         .unwrap();
 
@@ -5764,10 +5031,7 @@ async fn legacy_deferred_busy_message_round_trips_through_filesystem_store() {
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(
@@ -5826,16 +5090,6 @@ async fn filesystem_session_thread_ensure_thread_fails_closed_on_byte_only_backe
         matches!(&err, SessionThreadError::Backend(msg) if msg.contains("compare-and-swap")),
         "expected Backend(CasUnsupported) from byte-only DiskFilesystem but got {err:?}",
     );
-}
-
-fn scope(label: &str) -> ThreadScope {
-    ThreadScope {
-        tenant_id: TenantId::new(format!("tenant-{label}")).unwrap(),
-        agent_id: AgentId::new(format!("agent-{label}")).unwrap(),
-        project_id: Some(ProjectId::new(format!("project-{label}")).unwrap()),
-        owner_user_id: Some(UserId::new(format!("user-{label}")).unwrap()),
-        mission_id: None,
-    }
 }
 
 fn sample_finalized_attachment_ref() -> AttachmentRef {
@@ -5976,54 +5230,6 @@ fn thread_root_path_for_test(scope: &ThreadScope, thread_id: &str) -> ScopedPath
             .as_str()
     ))
     .unwrap()
-}
-
-fn assert_unknown_thread(error: SessionThreadError, thread_id: &ThreadId) {
-    match error {
-        SessionThreadError::UnknownThread { thread_id: actual } => assert_eq!(actual, *thread_id),
-        other => panic!("expected UnknownThread for {thread_id}, got {other:?}"),
-    }
-}
-
-fn preview_envelope(invocation_id: InvocationId) -> CapabilityDisplayPreviewEnvelope {
-    CapabilityDisplayPreviewEnvelope::new(CapabilityDisplayPreviewEnvelopeInput {
-        invocation_id,
-        capability_id: CapabilityId::new("demo.echo").unwrap(),
-        status: CapabilityDisplayPreviewStatus::Completed,
-        title: "echo".to_string(),
-        subtitle: None,
-        input_summary: Some("{\"message\":\"hello\"}".to_string()),
-        output_summary: Some("text output".to_string()),
-        output_preview: Some("hello".to_string()),
-        output_kind: Some("text".to_string()),
-        output_bytes: Some(5),
-        result_ref: Some("result:demo-preview".to_string()),
-        truncated: false,
-        updated_at: Utc::now(),
-        activity_order: None,
-    })
-    .unwrap()
-}
-
-/// Wrap a [`RootFilesystem`] in a [`ScopedFilesystem`] that exposes the
-/// `/threads` alias rooted under a single tenant/user subtree of the
-/// underlying backend. The `tenant`/`user` arguments map to the
-/// production composition's `invocation_mount_view`-style rewriting:
-/// `/threads → /tenants/<tenant>/users/<user>/threads`. Two
-/// `ScopedFilesystem`s built with different `tenant` arguments over the
-/// same `RootFilesystem` cannot see each other's data.
-fn scoped_threads_fs_at<F>(backend: Arc<F>, tenant: &str, user: &str) -> Arc<ScopedFilesystem<F>>
-where
-    F: RootFilesystem,
-{
-    let target = format!("/tenants/{tenant}/users/{user}/threads");
-    let mounts = MountView::new(vec![MountGrant::new(
-        MountAlias::new("/threads").expect("alias"),
-        VirtualPath::new(target).expect("target"),
-        MountPermissions::read_write_list_delete(),
-    )])
-    .expect("mount view");
-    Arc::new(ScopedFilesystem::with_fixed_view(backend, mounts))
 }
 
 /// Real thread store backend that fails message-row writes. Lookup projections
@@ -6272,9 +5478,9 @@ impl TransactionalRaceTxn {
 }
 
 #[async_trait]
-impl RootFilesystem for QueryCountingBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
+impl ironclaw_filesystem::RootFilesystemDouble for QueryCountingBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn put(
@@ -6292,10 +5498,6 @@ impl RootFilesystem for QueryCountingBackend {
     async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
         self.get_count.fetch_add(1, Ordering::SeqCst);
         self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
     }
 
     async fn list_dir_page(
@@ -6330,49 +5532,12 @@ impl RootFilesystem for QueryCountingBackend {
         self.query_count.fetch_add(1, Ordering::SeqCst);
         self.inner.query_ordered(path, filter, page).await
     }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
-        self.inner.begin(path).await
-    }
-
-    async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError> {
-        self.inner.reserve_sequence(path).await
-    }
 }
 
 #[async_trait]
-impl RootFilesystem for BlockingScopeReconcileBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
+impl ironclaw_filesystem::RootFilesystemDouble for BlockingScopeReconcileBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
@@ -6382,71 +5547,12 @@ impl RootFilesystem for BlockingScopeReconcileBackend {
         }
         self.inner.list_dir(path).await
     }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn query_ordered(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: &OrderedPage,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query_ordered(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
-    async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
-        self.inner.begin(path).await
-    }
-
-    async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError> {
-        self.inner.reserve_sequence(path).await
-    }
 }
 
 #[async_trait]
-impl RootFilesystem for MigrationRaceBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
+impl ironclaw_filesystem::RootFilesystemDouble for MigrationRaceBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn query(
@@ -6467,31 +5573,6 @@ impl RootFilesystem for MigrationRaceBackend {
         Ok(rows)
     }
 
-    async fn query_ordered(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: &OrderedPage,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query_ordered(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-
     async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
         if let Some(message_path) = self.pending_message_path.lock().await.take() {
             let versioned =
@@ -6509,25 +5590,16 @@ impl RootFilesystem for MigrationRaceBackend {
         }
         self.inner.begin(path).await
     }
-
-    async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError> {
-        self.inner.reserve_sequence(path).await
-    }
 }
 
 #[async_trait]
-impl RootFilesystem for TransactionalRaceBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities().with_txn(TxnCapability::MultiKey)
+impl ironclaw_filesystem::RootFilesystemDouble for TransactionalRaceBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
+    fn capabilities(&self) -> BackendCapabilities {
+        self.inner.capabilities().with_txn(TxnCapability::MultiKey)
     }
 
     async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
@@ -6539,44 +5611,6 @@ impl RootFilesystem for TransactionalRaceBackend {
             return Ok(result);
         }
         self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn query_ordered(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: &OrderedPage,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query_ordered(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
     }
 
     async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
@@ -6591,60 +5625,9 @@ impl RootFilesystem for TransactionalRaceBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for FallbackRaceBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn query_ordered(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: &OrderedPage,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query_ordered(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
+impl ironclaw_filesystem::RootFilesystemDouble for FallbackRaceBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
@@ -6657,25 +5640,12 @@ impl RootFilesystem for FallbackRaceBackend {
         }
         self.inner.begin(path).await
     }
-
-    async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError> {
-        self.inner.reserve_sequence(path).await
-    }
 }
 
 #[async_trait]
-impl RootFilesystem for ConcurrentToolResultWriteBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
+impl ironclaw_filesystem::RootFilesystemDouble for ConcurrentToolResultWriteBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
@@ -6687,44 +5657,6 @@ impl RootFilesystem for ConcurrentToolResultWriteBackend {
             return Ok(result);
         }
         self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn query_ordered(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: &OrderedPage,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query_ordered(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
     }
 }
 
@@ -6779,16 +5711,7 @@ async fn filesystem_persists_attachment_refs_and_clears_them_on_redaction() {
     let scoped = scoped_threads_fs_at(backend, "tenant-attachments", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let scope = scope("attachments");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-attachments").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-attachments"), None).await;
 
     let attachment = AttachmentRef {
         id: "att-1".into(),
@@ -6816,10 +5739,10 @@ async fn filesystem_persists_attachment_refs_and_clears_them_on_redaction() {
     // serialize → store → deserialize round trip, not just an in-process cache.
     let reopened = FilesystemSessionThreadService::new(scoped);
     let history = reopened
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -6836,10 +5759,7 @@ async fn filesystem_persists_attachment_refs_and_clears_them_on_redaction() {
         .unwrap();
 
     let after = reopened
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(after.messages[0].status, MessageStatus::Redacted);
@@ -6858,16 +5778,7 @@ async fn filesystem_persists_multiple_attachment_refs_in_order() {
     let scoped = scoped_threads_fs_at(backend, "tenant-multi-att", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let scope = scope("multi-attachments");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-multi-att").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-multi-att"), None).await;
 
     let attachments = vec![
         AttachmentRef {
@@ -6915,10 +5826,7 @@ async fn filesystem_persists_multiple_attachment_refs_in_order() {
     // serialize → store → deserialize boundary.
     let reopened = FilesystemSessionThreadService::new(scoped);
     let history = reopened
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages.len(), 1);
@@ -6927,7 +5835,6 @@ async fn filesystem_persists_multiple_attachment_refs_in_order() {
 
 #[tokio::test]
 async fn filesystem_accept_rejects_duplicate_attachment_ids() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
     // The accept path validates attachment refs before persisting. Drive the
     // real caller (not just the helper) so a regression that drops the check
     // would fail here, and assert nothing was written on rejection.
@@ -6935,16 +5842,7 @@ async fn filesystem_accept_rejects_duplicate_attachment_ids() {
     let scoped = scoped_threads_fs_at(backend, "tenant-dup-att", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
     let scope = scope("dup-attachments");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-dup-att").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-dup-att"), None).await;
 
     // Capture the creation activity stamp and let the clock advance, so a
     // spurious activity bump on the rejected accept would be strictly later
@@ -6977,10 +5875,10 @@ async fn filesystem_accept_rejects_duplicate_attachment_ids() {
 
     // Rejection must not leave a half-written message behind.
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     assert!(history.messages.is_empty());
@@ -6989,11 +5887,7 @@ async fn filesystem_accept_rejects_duplicate_attachment_ids() {
     // otherwise an invalid message would float the thread to the top of
     // the sidebar without ever being appended.
     let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(scope, None))
         .await
         .unwrap();
     let record = listed
@@ -7019,42 +5913,25 @@ async fn filesystem_summary_spanning_interior_rejected_busy_is_applied() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("rej-busy-sum");
 
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-rej-busy-sum").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-rej-busy-sum"), None).await;
 
     // seq 1: visible user message
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("first"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("first"),
+        ))
         .await
         .unwrap();
 
     // seq 2: accepted then rejected-busy (permanently terminal, never resurfaces)
     let second = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("rejected busy interior"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("rejected busy interior"),
+        ))
         .await
         .unwrap();
     service
@@ -7064,15 +5941,11 @@ async fn filesystem_summary_spanning_interior_rejected_busy_is_applied() {
 
     // seq 3: visible user message
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("third"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("third"),
+        ))
         .await
         .unwrap();
 
@@ -7115,28 +5988,15 @@ async fn filesystem_summary_spanning_interior_draft_is_not_applied() {
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("draft-sum");
 
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-draft-sum").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-draft-sum"), None).await;
 
     // seq 1: visible user message
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("first"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("first"),
+        ))
         .await
         .unwrap();
 
@@ -7153,15 +6013,11 @@ async fn filesystem_summary_spanning_interior_draft_is_not_applied() {
 
     // seq 3: visible user message
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("third"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("third"),
+        ))
         .await
         .unwrap();
 
@@ -7171,15 +6027,11 @@ async fn filesystem_summary_spanning_interior_draft_is_not_applied() {
     // incorrectly surface it.
     for sequence in 4..=20 {
         service
-            .accept_inbound_message(AcceptInboundMessageRequest {
-                scope: scope.clone(),
-                thread_id: thread.thread_id.clone(),
-                actor_id: "actor-a".into(),
-                source_binding_id: None,
-                reply_target_binding_id: None,
-                external_event_id: None,
-                content: MessageContent::text(format!("filler {sequence}")),
-            })
+            .accept_inbound_message(accept_inbound_message_request(
+                scope.clone(),
+                thread.thread_id.clone(),
+                MessageContent::text(format!("filler {sequence}")),
+            ))
             .await
             .unwrap();
     }
@@ -7252,26 +6104,13 @@ async fn create_summary_artifact_surfaces_backend_error_on_storage_write_failure
     let scoped = scoped_threads_fs_at(backend, "tenant-summary-write-fail", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("fs-summary-write-fail");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-summary-write-fail").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-summary-write-fail"), None).await;
     service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("large tool-heavy turn content"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("large tool-heavy turn content"),
+        ))
         .await
         .unwrap();
 
@@ -7306,16 +6145,7 @@ async fn filesystem_assistant_draft_append_allows_later_reply_in_same_turn_run()
     let scoped = scoped_threads_fs_at(backend, "tenant-assistant-sibling", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("assistant-sibling");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-assistant-sibling").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-assistant-sibling"), None).await;
 
     let first = service
         .append_assistant_draft(AppendAssistantDraftRequest {
@@ -7368,10 +6198,10 @@ async fn filesystem_assistant_draft_append_allows_later_reply_in_same_turn_run()
         .unwrap();
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+        ))
         .await
         .unwrap();
     let assistant_messages: Vec<_> = history
@@ -7407,27 +6237,14 @@ async fn filesystem_queued_user_message_is_resequenced_when_submitted() {
     let scoped = scoped_threads_fs_at(backend, "tenant-queued-order", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("queued-order");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-queued-order").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-queued-order"), None).await;
 
     let queued = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("queued follow-up"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("queued follow-up"),
+        ))
         .await
         .unwrap();
     service
@@ -7471,10 +6288,7 @@ async fn filesystem_queued_user_message_is_resequenced_when_submitted() {
     assert!(assistant.sequence < submitted.sequence);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages[0].kind, MessageKind::Assistant);
@@ -7495,26 +6309,13 @@ async fn filesystem_mark_message_submitted_is_idempotent_for_same_run() {
     let scoped = scoped_threads_fs_at(backend, "tenant-idempotent-submit", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
     let scope = scope("idempotent-submit");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: Some(ThreadId::new("thread-idempotent-submit").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(&service, &scope, Some("thread-idempotent-submit"), None).await;
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("idempotent submit"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("idempotent submit"),
+        ))
         .await
         .unwrap();
 
@@ -7557,10 +6358,7 @@ async fn filesystem_mark_message_submitted_is_idempotent_for_same_run() {
     );
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope,
-            thread_id: thread.thread_id,
-        })
+        .list_thread_history(thread_history_request(scope, thread.thread_id))
         .await
         .unwrap();
     assert_eq!(history.messages[0].status, MessageStatus::Submitted);
@@ -7574,8 +6372,6 @@ async fn filesystem_mark_message_submitted_is_idempotent_for_same_run() {
 /// it, and vice versa.
 #[tokio::test]
 async fn filesystem_list_threads_excludes_ownerless_threads_from_owner_scoped_listings() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-host", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
@@ -7608,11 +6404,7 @@ async fn filesystem_list_threads_excludes_ownerless_threads_from_owner_scoped_li
         .unwrap();
 
     let owner_view = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: owned_scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(owned_scope, None))
         .await
         .unwrap();
     let owner_ids: Vec<&str> = owner_view
@@ -7627,11 +6419,7 @@ async fn filesystem_list_threads_excludes_ownerless_threads_from_owner_scoped_li
     );
 
     let ownerless_view = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: ownerless_scope,
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(ownerless_scope, None))
         .await
         .unwrap();
     let ownerless_ids: Vec<&str> = ownerless_view
@@ -7714,11 +6502,7 @@ async fn filesystem_listing_backfills_the_marker_onto_legacy_subagent_threads() 
         .unwrap();
 
     let view = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: listing_scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(listing_scope.clone(), None))
         .await
         .unwrap();
     let ids: Vec<&str> = view
@@ -7735,11 +6519,7 @@ async fn filesystem_listing_backfills_the_marker_onto_legacy_subagent_threads() 
     // The stamp is durable — a second listing (marker predicate only, no
     // legacy spelling consulted) still hides it.
     let second = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: listing_scope.clone(),
-            limit: None,
-            cursor: None,
-        })
+        .list_threads_for_scope(list_threads_for_scope_request(listing_scope.clone(), None))
         .await
         .unwrap();
     assert_eq!(second.threads.len(), 1);
@@ -7749,10 +6529,10 @@ async fn filesystem_listing_backfills_the_marker_onto_legacy_subagent_threads() 
     // matching — prove it is actually the stamp by reading the thread record
     // back and asserting the marker landed.
     let stamped = service
-        .read_thread(ThreadHistoryRequest {
-            scope: listing_scope,
-            thread_id: ThreadId::new("subagent-legacy-001").unwrap(),
-        })
+        .read_thread(thread_history_request(
+            listing_scope,
+            ThreadId::new("subagent-legacy-001").unwrap(),
+        ))
         .await
         .expect("legacy subagent thread record is readable after backfill");
     let metadata: serde_json::Value = stamped
@@ -7804,10 +6584,10 @@ async fn filesystem_concurrent_duplicate_prepared_accepts_converge() {
         "exactly one racer is the non-replay winner (left={left:?} right={right:?})"
     );
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request.scope.clone(),
-            thread_id: left.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            request.scope.clone(),
+            left.thread_id.clone(),
+        ))
         .await
         .expect("history");
     assert_eq!(
@@ -7857,10 +6637,10 @@ async fn filesystem_prepared_accept_retries_after_a_crash_before_the_commit_mark
         "no commit marker landed, so the retry is the first completed accept"
     );
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request.scope.clone(),
-            thread_id: retried.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            request.scope.clone(),
+            retried.thread_id.clone(),
+        ))
         .await
         .expect("history");
     assert_eq!(
@@ -7978,10 +6758,10 @@ async fn filesystem_accept_prepared_context_mints_seeds_and_journals() {
     assert!(!accepted.idempotent_replay);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request.scope.clone(),
-            thread_id: accepted.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            request.scope.clone(),
+            accepted.thread_id.clone(),
+        ))
         .await
         .expect("seeded thread history");
     assert_eq!(history.thread.scope.owner_user_id, None);
@@ -8087,10 +6867,10 @@ async fn filesystem_accept_prepared_context_replays_without_orphans() {
     assert_eq!(replay.accepted_message_ref, first.accepted_message_ref);
 
     let history = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: request.scope.clone(),
-            thread_id: first.thread_id.clone(),
-        })
+        .list_thread_history(thread_history_request(
+            request.scope.clone(),
+            first.thread_id.clone(),
+        ))
         .await
         .expect("history");
     assert_eq!(history.messages.len(), 2, "replay must not duplicate rows");
@@ -8117,26 +6897,13 @@ async fn guarded_delivery_conformance(
     scope: ThreadScope,
 ) {
     use ironclaw_threads::{GuardedDelivery, MessageDelivery, MessageDeliveryChange};
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: scope.clone(),
-            thread_id: None,
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
+    let thread = ensure_thread(service, &scope, None, None).await;
     let accepted = service
-        .accept_inbound_message(AcceptInboundMessageRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            actor_id: "actor-a".into(),
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            external_event_id: None,
-            content: MessageContent::text("steer me"),
-        })
+        .accept_inbound_message(accept_inbound_message_request(
+            scope.clone(),
+            thread.thread_id.clone(),
+            MessageContent::text("steer me"),
+        ))
         .await
         .unwrap();
     service

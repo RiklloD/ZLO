@@ -1,11 +1,11 @@
 #![deny(clippy::let_underscore_must_use)]
-use crate::support;
-
-use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
-use support::legacy_capability_fixture_to_v2;
 
 use std::sync::Arc;
 
+use crate::support::shared::{
+    capability_id, dispatch_result, execution_context_without_grants, local_test_runtime_policy,
+    registry_with_echo_capability_permission,
+};
 use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_approvals::{
@@ -15,25 +15,18 @@ use ironclaw_approvals::{
     test_support::in_memory_backed_persistent_approval_policy_store,
 };
 use ironclaw_authorization::{GrantAuthorizer, TrustAwareCapabilityDispatchAuthorizer};
-use ironclaw_extension_registry::{
-    ExtensionManifest, ExtensionPackage, ExtensionRegistry, ManifestSource,
-};
+use ironclaw_extension_registry::ExtensionRegistry;
 use ironclaw_filesystem::{InMemoryBackend, ScopedFilesystem};
 use ironclaw_host_api::dispatch_test_support::TestDispatcher;
 use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_api::{
     action::NetworkPolicy,
-    capability::{CapabilitySet, EffectKind, GrantConstraints},
-    dispatch::CapabilityDispatchResult,
-    host_port::HostPortCatalog,
-    ids::{CapabilityId, ExtensionId, PackageId, ResourceReservationId, RunId, ThreadId, UserId},
+    capability::{EffectKind, GrantConstraints},
+    ids::{PackageId, ThreadId},
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
-    resource::{
-        ReservationStatus, ResourceEstimate, ResourceReceipt, ResourceScope, ResourceUsage,
-    },
-    runtime::{RuntimeKind, TrustClass},
-    scope::{ExecutionContext, Principal},
+    resource::ResourceEstimate,
+    scope::Principal,
 };
 use ironclaw_host_runtime::{CapabilitySurfaceVersion, DefaultHostRuntime, HostRuntime};
 use ironclaw_processes::{
@@ -45,67 +38,87 @@ use ironclaw_processes::{
 use ironclaw_trust::{AdminConfig, AdminEntry, HostTrustAssignment, HostTrustPolicy};
 use serde_json::json;
 
-#[tokio::test]
-async fn default_runtime_uses_persistent_policy_as_dispatch_authority() {
-    let registry = Arc::new(registry_with_echo_capability());
-    let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
-    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
-    let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
-    let approval_requests = Arc::new(ironclaw_approvals::in_memory_backed_approval_request_store());
-    let policies = Arc::new(in_memory_backed_persistent_approval_policy_store());
-    let context = execution_context_without_grants();
-    policies
-        .allow(PersistentApprovalPolicyInput {
-            scope: context.resource_scope.clone(),
-            action: PersistentApprovalAction::Dispatch,
-            capability_id: capability_id(),
-            grantee: Principal::Extension(context.extension_id.clone()),
-            approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: Some(1),
-            },
-            source_approval_request_id: None,
-        })
-        .await
-        .expect("seed persistent policy");
-    let policy_store: Arc<dyn PersistentApprovalPolicyStorePort> = policies;
-
-    let runtime = DefaultHostRuntime::new(
-        registry,
-        dispatcher.clone(),
-        authorizer,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-        local_test_runtime_policy(),
-    )
-    .with_trust_policy(Arc::new(local_manifest_trust_policy()))
-    .with_invocation_state(run_state)
-    .with_approval_requests(approval_requests)
-    .with_persistent_approval_policies(policy_store);
-
-    let outcome = runtime
-        .invoke_capability((
-            context,
-            capability_id(),
-            ResourceEstimate::default(),
-            json!({"message": "hello"}),
-        ))
-        .await
-        .unwrap();
-
-    match outcome {
-        ironclaw_host_runtime::RuntimeCapabilityOutcome::Completed(completed) => {
-            assert_eq!(completed.capability_id, capability_id());
-            assert_eq!(completed.output, json!({"ok": true}));
-        }
-        other => panic!("expected Completed outcome, got {:?}", other),
+fn grant_constraints(
+    allowed_effects: Vec<EffectKind>,
+    max_invocations: Option<u64>,
+) -> GrantConstraints {
+    GrantConstraints {
+        allowed_effects,
+        max_invocations,
+        mounts: MountView::default(),
+        network: NetworkPolicy::default(),
+        secrets: Vec::new(),
+        resource_ceiling: None,
+        expires_at: None,
     }
-    assert!(dispatcher.call_count() > 0);
+}
+
+#[tokio::test]
+async fn default_runtime_persistent_policy() {
+    for (case, input) in [
+        (
+            "uses persistent policy as dispatch authority",
+            registry_with_echo_capability(),
+        ),
+        (
+            "reuses persistent policy for manifest ask",
+            registry_with_echo_capability_permission("ask"),
+        ),
+    ] {
+        let registry = Arc::new(input);
+        let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
+        let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
+        let run_state =
+            Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
+        let approval_requests =
+            Arc::new(ironclaw_approvals::in_memory_backed_approval_request_store());
+        let policies = Arc::new(in_memory_backed_persistent_approval_policy_store());
+        let context = execution_context_without_grants();
+        policies
+            .allow(PersistentApprovalPolicyInput {
+                scope: context.resource_scope.clone(),
+                action: PersistentApprovalAction::Dispatch,
+                capability_id: capability_id(),
+                grantee: Principal::Extension(context.extension_id.clone()),
+                approved_by: Principal::User(context.user_id.clone()),
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
+                source_approval_request_id: None,
+            })
+            .await
+            .expect("seed persistent policy");
+        let policy_store: Arc<dyn PersistentApprovalPolicyStorePort> = policies;
+
+        let runtime = DefaultHostRuntime::new(
+            registry,
+            dispatcher.clone(),
+            authorizer,
+            CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+            local_test_runtime_policy(),
+        )
+        .with_trust_policy(Arc::new(local_manifest_trust_policy()))
+        .with_invocation_state(run_state)
+        .with_approval_requests(approval_requests)
+        .with_persistent_approval_policies(policy_store);
+
+        let outcome = runtime
+            .invoke_capability((
+                context,
+                capability_id(),
+                ResourceEstimate::default(),
+                json!({"message": "hello"}),
+            ))
+            .await
+            .unwrap();
+
+        match outcome {
+            ironclaw_host_runtime::RuntimeCapabilityOutcome::Completed(completed) => {
+                assert_eq!(completed.capability_id, capability_id(), "{case}");
+                assert_eq!(completed.output, json!({"ok": true}), "{case}");
+            }
+            other => panic!("expected Completed outcome, got {:?}", other),
+        }
+        assert!(dispatcher.call_count() > 0, "{case}");
+    }
 }
 
 // Regression: an auth-resume (BlockedAuth → credential supplied → resume) for a
@@ -136,15 +149,7 @@ async fn default_runtime_uses_persistent_policy_as_auth_resume_authority() {
             capability_id: capability_id(),
             grantee: Principal::Extension(context.extension_id.clone()),
             approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: Some(1),
-            },
+            constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             source_approval_request_id: None,
         })
         .await
@@ -228,15 +233,7 @@ async fn default_runtime_uses_user_grantee_persistent_policy_as_dispatch_authori
             capability_id: capability_id(),
             grantee: Principal::User(context.user_id.clone()),
             approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: Some(1),
-            },
+            constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             source_approval_request_id: None,
         })
         .await
@@ -301,15 +298,7 @@ async fn default_runtime_uses_threadless_filesystem_policy_after_thread_change()
             capability_id: capability_id(),
             grantee: Principal::Extension(context.extension_id.clone()),
             approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: None,
-            },
+            constraints: grant_constraints(vec![EffectKind::DispatchCapability], None),
             source_approval_request_id: None,
         })
         .await
@@ -364,15 +353,7 @@ async fn default_runtime_does_not_replay_tenant_grantee_persistent_policy() {
             capability_id: capability_id(),
             grantee: Principal::Tenant(context.tenant_id.clone()),
             approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: Some(1),
-            },
+            constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             source_approval_request_id: None,
         })
         .await
@@ -427,15 +408,7 @@ async fn default_runtime_skips_unusable_persistent_policy_for_later_match() {
             capability_id: capability_id(),
             grantee: Principal::Extension(context.extension_id.clone()),
             approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: Vec::new(),
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: Some(1),
-            },
+            constraints: grant_constraints(Vec::new(), Some(1)),
             source_approval_request_id: None,
         })
         .await
@@ -447,15 +420,7 @@ async fn default_runtime_skips_unusable_persistent_policy_for_later_match() {
             capability_id: capability_id(),
             grantee: Principal::User(context.user_id.clone()),
             approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: Some(1),
-            },
+            constraints: grant_constraints(vec![EffectKind::DispatchCapability], Some(1)),
             source_approval_request_id: None,
         })
         .await
@@ -535,69 +500,6 @@ async fn default_runtime_falls_back_when_persistent_policy_lookup_fails() {
         other => panic!("expected authorization failure, got {:?}", other),
     }
     assert_eq!(dispatcher.call_count(), 0);
-}
-
-#[tokio::test]
-async fn default_runtime_reuses_persistent_policy_for_manifest_ask() {
-    let registry = Arc::new(registry_with_echo_capability_permission("ask"));
-    let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
-    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
-    let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
-    let approval_requests = Arc::new(ironclaw_approvals::in_memory_backed_approval_request_store());
-    let policies = Arc::new(in_memory_backed_persistent_approval_policy_store());
-    let context = execution_context_without_grants();
-    policies
-        .allow(PersistentApprovalPolicyInput {
-            scope: context.resource_scope.clone(),
-            action: PersistentApprovalAction::Dispatch,
-            capability_id: capability_id(),
-            grantee: Principal::Extension(context.extension_id.clone()),
-            approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: Some(1),
-            },
-            source_approval_request_id: None,
-        })
-        .await
-        .expect("seed persistent policy");
-    let policy_store: Arc<dyn PersistentApprovalPolicyStorePort> = policies;
-
-    let runtime = DefaultHostRuntime::new(
-        registry,
-        dispatcher.clone(),
-        authorizer,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-        local_test_runtime_policy(),
-    )
-    .with_trust_policy(Arc::new(local_manifest_trust_policy()))
-    .with_invocation_state(run_state)
-    .with_approval_requests(approval_requests)
-    .with_persistent_approval_policies(policy_store);
-
-    let outcome = runtime
-        .invoke_capability((
-            context,
-            capability_id(),
-            ResourceEstimate::default(),
-            json!({"message": "hello"}),
-        ))
-        .await
-        .unwrap();
-
-    match outcome {
-        ironclaw_host_runtime::RuntimeCapabilityOutcome::Completed(completed) => {
-            assert_eq!(completed.capability_id, capability_id());
-            assert_eq!(completed.output, json!({"ok": true}));
-        }
-        other => panic!("expected Completed outcome, got {:?}", other),
-    }
-    assert!(dispatcher.call_count() > 0);
 }
 
 #[tokio::test]
@@ -687,15 +589,7 @@ async fn default_runtime_uses_persistent_policy_for_no_project_no_thread_scope()
             capability_id: capability_id(),
             grantee: Principal::Extension(context.extension_id.clone()),
             approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: None,
-            },
+            constraints: grant_constraints(vec![EffectKind::DispatchCapability], None),
             source_approval_request_id: None,
         })
         .await
@@ -751,15 +645,10 @@ async fn default_runtime_uses_persistent_policy_as_spawn_capability_authority() 
             capability_id: capability_id(),
             grantee: Principal::Extension(context.extension_id.clone()),
             approved_by: Principal::User(context.user_id.clone()),
-            constraints: GrantConstraints {
-                allowed_effects: vec![EffectKind::DispatchCapability, EffectKind::SpawnProcess],
-                mounts: MountView::default(),
-                network: NetworkPolicy::default(),
-                secrets: Vec::new(),
-                resource_ceiling: None,
-                expires_at: None,
-                max_invocations: Some(1),
-            },
+            constraints: grant_constraints(
+                vec![EffectKind::DispatchCapability, EffectKind::SpawnProcess],
+                Some(1),
+            ),
             source_approval_request_id: None,
         })
         .await
@@ -797,32 +686,6 @@ async fn default_runtime_uses_persistent_policy_as_spawn_capability_authority() 
             assert_eq!(spawned.capability_id, capability_id());
         }
         other => panic!("expected SpawnedProcess outcome, got {:?}", other),
-    }
-}
-
-fn local_test_runtime_policy() -> ironclaw_host_api::runtime_policy::EffectiveRuntimePolicy {
-    ironclaw_runtime_policy::resolve(ironclaw_runtime_policy::ResolveRequest::new(
-        ironclaw_host_api::runtime_policy::DeploymentMode::LocalSingleUser,
-        ironclaw_host_api::runtime_policy::RuntimeProfile::LocalHost,
-    ))
-    .unwrap()
-}
-
-fn dispatch_result() -> CapabilityDispatchResult {
-    CapabilityDispatchResult {
-        capability_id: capability_id(),
-        provider: extension_id(),
-        runtime: RuntimeKind::Wasm,
-        output: json!({"ok": true}),
-        display_preview: None,
-        usage: ResourceUsage::default(),
-        receipt: ResourceReceipt {
-            id: ResourceReservationId::new(),
-            scope: ResourceScope::system(),
-            status: ReservationStatus::Reconciled,
-            estimate: ResourceEstimate::default(),
-            actual: Some(ResourceUsage::default()),
-        },
     }
 }
 
@@ -885,64 +748,6 @@ fn registry_with_echo_capability() -> ExtensionRegistry {
     registry_with_echo_capability_permission("allow")
 }
 
-fn registry_with_echo_capability_permission(permission: &str) -> ExtensionRegistry {
-    let manifest = format!(
-        r#"
-id = "echo"
-name = "Echo"
-version = "0.1.0"
-description = "Echo test extension"
-trust = "third_party"
-
-[runtime]
-kind = "wasm"
-module = "echo.wasm"
-
-[[capabilities]]
-id = "echo.say"
-description = "Echoes input"
-effects = ["dispatch_capability"]
-default_permission = "{permission}"
-parameters_schema = {{}}
-"#
-    );
-    let manifest = parse_manifest(&manifest);
-    let package = ExtensionPackage::from_manifest(
-        manifest,
-        VirtualPath::new("/system/extensions/echo").unwrap(),
-    )
-    .unwrap()
-    .with_unverified_contents_for_test();
-    let mut registry = ExtensionRegistry::new();
-    registry.insert(package).unwrap();
-    registry
-}
-
-fn parse_manifest(manifest: &str) -> ExtensionManifest {
-    let manifest = legacy_capability_fixture_to_v2(manifest);
-    ExtensionManifest::parse(
-        &manifest,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap()
-}
-
-fn execution_context_without_grants() -> ExecutionContext {
-    let mut context = ExecutionContext::local_default(
-        UserId::new("user").unwrap(),
-        ExtensionId::new("caller").unwrap(),
-        RuntimeKind::Wasm,
-        TrustClass::UserTrusted,
-        CapabilitySet::default(),
-        MountView::default(),
-    )
-    .unwrap();
-    context.run_id = Some(RunId::new());
-    context
-}
-
 fn scoped_approval_fs() -> Arc<ScopedFilesystem<InMemoryBackend>> {
     let mounts = MountView::new(vec![MountGrant::new(
         MountAlias::new("/approvals").unwrap(),
@@ -978,23 +783,4 @@ fn local_manifest_trust_policy_with_effects(allowed_effects: Vec<EffectKind>) ->
         ),
     ]))])
     .unwrap()
-}
-
-fn capability_id() -> CapabilityId {
-    CapabilityId::new("echo.say").unwrap()
-}
-
-fn extension_id() -> ExtensionId {
-    ExtensionId::new("echo").unwrap()
-}
-
-fn capability_provider_contracts() -> ironclaw_extension_registry::HostApiContractRegistry {
-    let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
-    contracts
-        .register(std::sync::Arc::new(
-            ironclaw_extension_registry::CapabilityProviderHostApiContract::new()
-                .expect("capability provider contract"),
-        ))
-        .expect("register capability provider contract");
-    contracts
 }

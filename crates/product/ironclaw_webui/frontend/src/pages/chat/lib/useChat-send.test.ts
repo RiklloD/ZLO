@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
@@ -96,23 +95,6 @@ function stateUpdatesFor(updates, slot) {
 }
 
 function useChatSourceForTest() {
-  const source = readFileSync(
-    new URL("../hooks/useChat.ts", import.meta.url),
-    "utf8",
-  );
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace("export function useChat", "function useChat"));
-  }
   // Inline the shared OAuth-events source and the extracted `useChannelOnboarding`
   // hook so their window-dependent primitives (e.g. openAuthPopup) compile inside
   // the vm and resolve the per-test `window`, and so `useChat` drives the real
@@ -122,7 +104,7 @@ function useChatSourceForTest() {
   const channelOnboardingSource = moduleSourceForVm(
     new URL("../hooks/useChannelOnboarding.ts", import.meta.url),
   );
-  return `${productAuthOAuthEventsSource()}\n${channelOnboardingSource}\n${lines.join("\n")}\nglobalThis.__testExports = { useChat };`;
+  return `${productAuthOAuthEventsSource()}\n${channelOnboardingSource}\n${moduleSourceForVm(new URL("../hooks/useChat.ts", import.meta.url))}\nglobalThis.__testExports = { useChat };`;
 }
 
 function runUseChatSource(context) {
@@ -259,6 +241,74 @@ function createReactStub({
   return react;
 }
 
+const historyStub = (overrides: DynamicTestOptions = {}) => () => ({
+  messages: [],
+  hasMore: false,
+  nextCursor: null,
+  isLoading: false,
+  loadError: null,
+  loadHistory: () => {},
+  seedThreadMessages: () => {},
+  setMessages: () => {},
+  ...overrides,
+});
+
+/** A history whose messages live in the test's own variable. */
+const liveHistory = (messages, store, overrides: DynamicTestOptions = {}) => () =>
+  historyStub({
+    messages: messages(),
+    setMessages: (updater) =>
+      store(typeof updater === "function" ? updater(messages()) : updater),
+    ...overrides,
+  })();
+
+const noChannels = { fetchQuery: async () => ({ channels: [] }), invalidateQueries: () => {} };
+
+/** `useChat`'s injected world for an existing, idle thread; a test names only what differs. */
+const chatContext = (overrides: DynamicTestOptions = {}): vm.Context => ({
+  AbortController,
+  Date,
+  Error,
+  Map,
+  Math,
+  addPending,
+  toRenderAttachment,
+  toWireAttachment,
+  clearInterval,
+  clearTimeout,
+  removePending,
+  setInterval,
+  setTimeout,
+  timelineMessageIdFromAcceptedRef,
+  failureMessageForRequestError,
+  createToolActivityState,
+  failGateToolActivity,
+  resetToolActivityState,
+  Set,
+  cancelRunRequest: async () => {},
+  globalThis: {},
+  resolveGateRequest: async () => {},
+  submitManualToken: async () => {},
+  useChatEvents: () => () => {},
+  useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
+  React: createReactStub(),
+  recordAcceptedMessageRef,
+  createThreadRequest: async () => {
+    throw new Error("createThreadRequest should not run");
+  },
+  queryClient: {
+    fetchQuery: async () => {
+      throw new Error("ordinary prompts should not fetch connectable channels");
+    },
+    invalidateQueries: () => {},
+  },
+  sendMessage: async () => {
+    throw new Error("sendMessage should not run");
+  },
+  useHistory: historyStub(),
+  ...overrides,
+});
+
 test("useChat: disconnected SSE rewrites an active driver_unavailable error", () => {
   const threadId = "thread-1";
   const setCalls = [];
@@ -278,51 +328,16 @@ test("useChat: disconnected SSE rewrites an active driver_unavailable error", ()
     [STATE_SLOT.activeRun, { runId: "run-1", threadId, status: "running" }],
     [STATE_SLOT.isProcessing, true],
   ]);
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ initialByIndex, setCalls, runEffects: true }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("send should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadError: null,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
+    ),
     useSSE: () => ({ status: CONNECTION_STATUS.DISCONNECTED }),
-  };
+  });
 
   runUseChatSource(context);
   const chat = context.globalThis.__testExports.useChat(threadId);
@@ -359,51 +374,16 @@ test("useChat: disconnected SSE surfaces connection error before run id is known
     },
   ];
   const initialByIndex = new Map<number, DynamicTestValue>([[STATE_SLOT.isProcessing, true]]);
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ initialByIndex, setCalls, runEffects: true }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("send should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadError: null,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
+    ),
     useSSE: () => ({ status: CONNECTION_STATUS.DISCONNECTED }),
-  };
+  });
 
   runUseChatSource(context);
   const chat = context.globalThis.__testExports.useChat(threadId);
@@ -434,51 +414,16 @@ test("useChat: disconnected SSE ignores a stale active run after processing ende
     [STATE_SLOT.activeRun, { runId: "run-1", threadId, status: "running" }],
     [STATE_SLOT.isProcessing, false],
   ]);
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ initialByIndex, setCalls, runEffects: true }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("send should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadError: null,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
+    ),
     useSSE: () => ({ status: CONNECTION_STATUS.DISCONNECTED }),
-  };
+  });
 
   runUseChatSource(context);
   const chat = context.globalThis.__testExports.useChat(threadId);
@@ -494,42 +439,13 @@ test("useChat.send: accepted ref reconciles pending message on timeline reload",
   let renderedMessages: DynamicTestValue[] = [];
   let loadHistory;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
+  const context: vm.Context = chatContext({
     sendMessage: async () => ({
       accepted_message_ref: "msg:message-1",
       run_id: "run-1",
       status: "queued",
       thread_id: threadId,
     }),
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
     useHistory: (_threadId, options) => {
       loadHistory = async () => {
         const pendingMessages = options.getPendingMessages();
@@ -560,8 +476,7 @@ test("useChat.send: accepted ref reconciles pending message on timeline reload",
         },
       };
     },
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -586,22 +501,7 @@ test("useChat.send: accepted ref reconciles pending message on timeline reload",
 function createSendCaptureContext() {
   let sentBody = null;
   let renderedMessages: DynamicTestValue[] = [];
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
+  const context: vm.Context = chatContext({
     queryClient: {
       fetchQuery: async () => {
         throw new Error("attachment sends should not fetch connectable channels");
@@ -609,9 +509,6 @@ function createSendCaptureContext() {
       invalidateQueries: () => {},
     },
     recordAcceptedMessageRef: () => null,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async (body) => {
       sentBody = body;
       return {
@@ -621,23 +518,11 @@ function createSendCaptureContext() {
         thread_id: body.threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    useHistory: historyStub({ setMessages: (updater) => {
+      renderedMessages =
+        typeof updater === "function" ? updater(renderedMessages) : updater;
+    } }),
+  });
   return {
     context,
     sentBody: () => sentBody,
@@ -749,59 +634,26 @@ test("useChat.send: target-thread send does not append into active thread", asyn
   const seededByThread = new Map();
   const stateUpdates = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("target thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async ({ threadId }) => ({
       accepted_message_ref: "msg:target-message-1",
       run_id: "run-target",
       status: "queued",
       thread_id: threadId,
     }),
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: currentMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (threadId, updater) => {
-        const previous = seededByThread.get(threadId) || [];
-        const next = typeof updater === "function" ? updater(previous) : updater;
-        seededByThread.set(threadId, next);
+    useHistory: liveHistory(
+      () => currentMessages,
+      (next) => {
+        currentMessages = next;
       },
-      setMessages: (updater) => {
-        currentMessages =
-          typeof updater === "function" ? updater(currentMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (threadId, updater) => {
+      const previous = seededByThread.get(threadId) || [];
+      const next = typeof updater === "function" ? updater(previous) : updater;
+      seededByThread.set(threadId, next);
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -826,58 +678,24 @@ test("useChat.send: target-thread rejected_busy updates seeded cache", async () 
   const seededByThread = new Map();
   const stateUpdates = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("target thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => ({
       outcome: "rejected_busy",
       notice: "Thread is busy, please try again.",
     }),
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: currentMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (threadId, updater) => {
-        const previous = seededByThread.get(threadId) || [];
-        const next = typeof updater === "function" ? updater(previous) : updater;
-        seededByThread.set(threadId, next);
+    useHistory: liveHistory(
+      () => currentMessages,
+      (next) => {
+        currentMessages = next;
       },
-      setMessages: (updater) => {
-        currentMessages =
-          typeof updater === "function" ? updater(currentMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (threadId, updater) => {
+      const previous = seededByThread.get(threadId) || [];
+      const next = typeof updater === "function" ? updater(previous) : updater;
+      seededByThread.set(threadId, next);
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -903,57 +721,23 @@ test("useChat.send: target-thread thrown errors update seeded cache", async () =
   const seededByThread = new Map();
   const stateUpdates = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("target thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       throw new Error("network unavailable");
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: currentMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (threadId, updater) => {
-        const previous = seededByThread.get(threadId) || [];
-        const next = typeof updater === "function" ? updater(previous) : updater;
-        seededByThread.set(threadId, next);
+    useHistory: liveHistory(
+      () => currentMessages,
+      (next) => {
+        currentMessages = next;
       },
-      setMessages: (updater) => {
-        currentMessages =
-          typeof updater === "function" ? updater(currentMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (threadId, updater) => {
+      const previous = seededByThread.get(threadId) || [];
+      const next = typeof updater === "function" ? updater(previous) : updater;
+      seededByThread.set(threadId, next);
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -988,12 +772,7 @@ test("useChat.send: pending approval blocks before sendMessage", async () => {
   let renderedMessages: DynamicTestValue[] = [];
   let sendCalls = 0;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [3, false],
@@ -1001,46 +780,17 @@ test("useChat.send: pending approval blocks before sendMessage", async () => {
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       sendCalls += 1;
       throw new Error("sendMessage should not be called");
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1065,33 +815,7 @@ test("useChat.send: request failures use safe copy in the selected language", as
     "chat.failure.request": "请求在发送前失败。",
   });
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    failureMessageForRequestError,
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
+  const context: vm.Context = chatContext({
     sendMessage: async () => {
       sendAttempt += 1;
       if (sendAttempt === 1) throw new TypeError("Failed to fetch");
@@ -1104,25 +828,14 @@ test("useChat.send: request failures use safe copy in the selected language", as
         },
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: "idle" }),
+    ),
     useT: () => zh,
-  };
+  });
 
   runUseChatSource(context);
 
@@ -1157,55 +870,22 @@ test("useChat.send: create-thread failure appends inline error on new chat", asy
   let createThreadCalls = 0;
   let sendCalls = 0;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
+  const context: vm.Context = chatContext({
     createThreadRequest: async () => {
       createThreadCalls += 1;
       throw new Error("Thread service unavailable");
     },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       sendCalls += 1;
       throw new Error("sendMessage should not run");
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: "idle" }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1241,63 +921,36 @@ test("useChat.retryMessage: pre-admission rejection keeps failed bubble retryabl
   let seededMessages = null;
   let sendCalls = 0;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [3, false],
         [4, pendingGate],
       ]),
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
     queryClient: {
       fetchQuery: async () => {
         throw new Error("approval gate should block before channel discovery");
       },
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       sendCalls += 1;
       throw new Error("sendMessage should not run");
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (_threadId, updater) => {
-        seededMessages =
-          typeof updater === "function"
-            ? updater(seededMessages ?? renderedMessages)
-            : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (_threadId, updater) => {
+      seededMessages =
+        typeof updater === "function"
+          ? updater(seededMessages ?? renderedMessages)
+          : updater;
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1335,32 +988,7 @@ test("useChat.retryMessage: retry removes the prior request error bubble", async
   let renderedMessages: DynamicTestValue[] = [failedMessage, failedRequestError];
   let sendCalls = 0;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
+  const context: vm.Context = chatContext({
     sendMessage: async () => {
       sendCalls += 1;
       return {
@@ -1370,24 +998,13 @@ test("useChat.retryMessage: retry removes the prior request error bubble", async
         thread_id: threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: "idle" }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1419,12 +1036,7 @@ test("useChat.send: accepted send does not clear a gate received while in flight
   const stateSlots = new Map();
   let renderedMessages: DynamicTestValue[] = [];
   let setPendingGateFromEvents = null;
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [3, false],
@@ -1433,25 +1045,6 @@ test("useChat.send: accepted send does not clear a gate received while in flight
       setCalls: stateUpdates,
       stateSlots,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       setPendingGateFromEvents(replacementGate);
       return {
@@ -1461,27 +1054,17 @@ test("useChat.send: accepted send does not clear a gate received while in flight
         thread_id: threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: ({ setPendingGate }) => {
       setPendingGateFromEvents = setPendingGate;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1509,12 +1092,7 @@ test("useChat.send: rejected busy attaches notice to a gate received while in fl
   let renderedMessages: DynamicTestValue[] = [];
   let setPendingGateFromEvents = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [3, false],
@@ -1523,25 +1101,6 @@ test("useChat.send: rejected busy attaches notice to a gate received while in fl
       setCalls: stateUpdates,
       stateSlots,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       setPendingGateFromEvents(replacementGate);
       return {
@@ -1551,27 +1110,17 @@ test("useChat.send: rejected busy attaches notice to a gate received while in fl
         thread_id: threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: ({ setPendingGate }) => {
       setPendingGateFromEvents = setPendingGate;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1608,12 +1157,7 @@ test("useChat.send: rejected busy seeds notice when active thread changed in fli
   let renderedMessages: DynamicTestValue[] = [];
   let setPendingGateFromEvents = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [3, false],
@@ -1623,25 +1167,6 @@ test("useChat.send: rejected busy seeds notice when active thread changed in fli
       stateSlots,
       refs,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       refs[0].current = nextThreadId;
       setPendingGateFromEvents(pendingGate);
@@ -1652,31 +1177,22 @@ test("useChat.send: rejected busy seeds notice when active thread changed in fli
         thread_id: threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: ({ setPendingGate }) => {
       setPendingGateFromEvents = setPendingGate;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (seedThreadId, updater) => {
-        const previous = seededByThread.get(seedThreadId) || [];
-        const next = typeof updater === "function" ? updater(previous) : updater;
-        seededByThread.set(seedThreadId, next);
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (seedThreadId, updater) => {
+      const previous = seededByThread.get(seedThreadId) || [];
+      const next = typeof updater === "function" ? updater(previous) : updater;
+      seededByThread.set(seedThreadId, next);
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1704,12 +1220,7 @@ test("useChat.send: rejected busy appends system notice after gate resolves in f
   let renderedMessages: DynamicTestValue[] = [];
   let setPendingGateFromEvents = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [3, false],
@@ -1718,25 +1229,6 @@ test("useChat.send: rejected busy appends system notice after gate resolves in f
       setCalls: stateUpdates,
       stateSlots,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       setPendingGateFromEvents(null);
       return {
@@ -1746,27 +1238,17 @@ test("useChat.send: rejected busy appends system notice after gate resolves in f
         thread_id: threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: ({ setPendingGate }) => {
       setPendingGateFromEvents = setPendingGate;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1798,12 +1280,7 @@ test("useChat.send: gate received after callback creation blocks before send", a
   let renderedMessages: DynamicTestValue[] = [];
   let setPendingGateFromEvents = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [3, false],
@@ -1812,49 +1289,17 @@ test("useChat.send: gate received after callback creation blocks before send", a
       setCalls: stateUpdates,
       stateSlots,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: ({ setPendingGate }) => {
       setPendingGateFromEvents = setPendingGate;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1892,12 +1337,7 @@ test("useChat.send: repeated sends under the same pending gate stay blocked loca
   let renderedMessages: DynamicTestValue[] = [];
   let sendCalls = 0;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [3, false],
@@ -1905,46 +1345,17 @@ test("useChat.send: repeated sends under the same pending gate stay blocked loca
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       sendCalls += 1;
       throw new Error("sendMessage should not run");
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -1971,12 +1382,7 @@ test("useChat.cancelRun keeps local state until the cancel request succeeds", as
   let stoppedRun = null;
   let chatEventOptions = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       // useChat state call order: cooldownUntil, now, activeRun,
       // isProcessing, pendingGate.
@@ -1987,54 +1393,24 @@ test("useChat.cancelRun keeps local state until the cancel request succeeds", as
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
     appendRunStoppedMessage: (_setMessages, { runId, t: translate }) => {
       stoppedRun = {
         runId,
         content: translate("chat.runStopped"),
       };
     },
-    toRenderAttachment,
-    toWireAttachment,
     cancelRunRequest: async (request) => {
       cancelRequest = request;
       return new Promise((resolve) => {
         resolveCancelRequest = resolve;
       });
     },
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
+    queryClient: noChannels,
     useChatEvents: (options) => {
       chatEventOptions = options;
       return () => {};
     },
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -2071,12 +1447,7 @@ test("useChat.cancelRun preserves local state when the cancel request fails", as
   const threadId = "thread-1";
   const stateUpdates = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [2, { runId: "run-1", threadId, status: "running" }],
@@ -2085,42 +1456,11 @@ test("useChat.cancelRun preserves local state when the cancel request fails", as
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
     cancelRunRequest: async () => {
       throw new Error("cancel request failed");
     },
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    queryClient: noChannels,
+  });
 
   runUseChatSource(context);
 
@@ -2135,12 +1475,7 @@ test("useChat.cancelRun preserves local state when the cancel request fails", as
 
 test("useChat clears transient run and gate state during thread switch render", () => {
   const stateUpdates = [];
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       // useChat state call order: cooldownUntil, now, activeRun,
       // isProcessing, pendingGate, pendingOnboarding, busyGateNotice,
@@ -2162,40 +1497,8 @@ test("useChat clears transient run and gate state during thread switch render", 
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    queryClient: noChannels,
+  });
 
   runUseChatSource(context);
   const chat = context.globalThis.__testExports.useChat("thread-new");
@@ -2231,12 +1534,7 @@ test("useChat.approve deny marks the current gated tool declined before resume",
   ];
   let resolveRequest = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [2, { runId, threadId, status: "awaiting_gate" }],
@@ -2251,46 +1549,18 @@ test("useChat.approve deny marks the current gated tool declined before resume",
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    createToolActivityState,
-    failGateToolActivity,
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
+    queryClient: noChannels,
     resolveGateRequest: async (request) => {
       resolveRequest = request;
       return { outcome: "resumed", run_id: runId, status: "queued" };
     },
-    resetToolActivityState,
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -2322,12 +1592,7 @@ test("useChat.approve deny treats queued response without outcome as resumed", a
   const gateRef = "gate-queued-response";
   const stateUpdates = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [2, { runId, threadId, status: "awaiting_gate" }],
@@ -2342,41 +1607,9 @@ test("useChat.approve deny treats queued response without outcome as resumed", a
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    createToolActivityState,
-    failGateToolActivity,
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
+    queryClient: noChannels,
     resolveGateRequest: async () => ({ run_id: runId, status: "queued" }),
-    resetToolActivityState,
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -2396,12 +1629,7 @@ test("useChat.approve treats already_terminal false as resumed", async () => {
   const gateRef = "gate-already-terminal-false";
   const stateUpdates = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [2, { runId, threadId, status: "awaiting_gate" }],
@@ -2416,41 +1644,9 @@ test("useChat.approve treats already_terminal false as resumed", async () => {
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    createToolActivityState,
-    failGateToolActivity,
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
+    queryClient: noChannels,
     resolveGateRequest: async () => ({ run_id: runId, already_terminal: false }),
-    resetToolActivityState,
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -2480,12 +1676,7 @@ test("useChat.approve deny with already_terminal true does not synthesize failed
     },
   ];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [2, { runId, threadId, status: "awaiting_gate" }],
@@ -2500,43 +1691,15 @@ test("useChat.approve deny with already_terminal true does not synthesize failed
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    createToolActivityState,
-    failGateToolActivity,
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
+    queryClient: noChannels,
     resolveGateRequest: async () => ({ run_id: runId, already_terminal: true }),
-    resetToolActivityState,
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -2564,12 +1727,7 @@ test("useChat.cancelRun completion does not clear a newer run", async () => {
   let resolveCancelRequest;
   let updateActiveRun;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [2, { runId: "run-1", threadId, status: "running" }],
@@ -2577,51 +1735,21 @@ test("useChat.cancelRun completion does not clear a newer run", async () => {
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
     cancelRunRequest: async () =>
       new Promise((resolve) => {
         resolveCancelRequest = resolve;
       }),
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async () => ({
       accepted_message_ref: "msg:message-2",
       run_id: "run-2",
       status: "queued",
       thread_id: threadId,
     }),
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: ({ setActiveRun }) => {
       updateActiveRun = setActiveRun;
       return () => {};
     },
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -2679,54 +1807,18 @@ test("useChat.cancelRun completion is fenced after a committed thread switch bef
     runEffects: false,
     runLayoutEffects: true,
   });
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: react,
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
     cancelRunRequest: async () =>
       new Promise((resolve) => {
         resolveCancelRequest = resolve;
       }),
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
+    queryClient: noChannels,
     useChatEvents: (eventState) => {
       latestEventState = eventState;
       return () => {};
     },
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadError: null,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
   const renderChat = (threadId) => {
@@ -2773,30 +1865,15 @@ test("useChat.send: connect-like prompts submit to the model", async () => {
   let createThreadCalled = false;
   let sentContent = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
+  const context: vm.Context = chatContext({
     createThreadRequest: async () => {
       createThreadCalled = true;
       return { thread: { thread_id: "thread-created" } };
     },
-    globalThis: {},
     queryClient: {
       fetchQuery: async ({ queryFn }) => queryFn(),
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async ({ content, threadId }) => {
       sentContent = content;
       return {
@@ -2806,21 +1883,7 @@ test("useChat.send: connect-like prompts submit to the model", async () => {
         thread_id: threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -2836,30 +1899,15 @@ test("useChat.send: routine setup prompts mentioning Slack submit to the model",
   let createThreadCalled = false;
   let sentContent = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
+  const context: vm.Context = chatContext({
     createThreadRequest: async () => {
       createThreadCalled = true;
       return { thread: { thread_id: "thread-created" } };
     },
-    globalThis: {},
     queryClient: {
       fetchQuery: async ({ queryFn }) => queryFn(),
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async ({ content, threadId }) => {
       sentContent = content;
       return {
@@ -2869,21 +1917,7 @@ test("useChat.send: routine setup prompts mentioning Slack submit to the model",
         thread_id: threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -2936,14 +1970,8 @@ test("useChat: a channel-connected event refreshes the connection caches without
   });
 
   try {
-    const context: vm.Context = {
-      AbortController,
-      Date,
-      Error,
-      Map,
-      Math,
-      Set,
-      React: createReactStub({
+    const context: vm.Context = chatContext({
+    React: createReactStub({
         runEffects: true,
         setCalls: stateUpdates,
         initialByIndex: new Map<number, DynamicTestValue>([
@@ -2959,41 +1987,14 @@ test("useChat: a channel-connected event refreshes the connection caches without
           ],
         ]),
       }),
-      addPending,
-      toRenderAttachment,
-      toWireAttachment,
-      cancelRunRequest: async () => {},
-      clearInterval,
-      clearTimeout,
-      createThreadRequest: async () => {
-        throw new Error("thread should already exist");
-      },
-      globalThis: {},
-      queryClient: {
+    queryClient: {
         getQueryData: () => ({ threads: [{ thread_id: threadId }] }),
         invalidateQueries: (arg) => invalidated.push(arg?.queryKey?.[0]),
       },
-      recordAcceptedMessageRef,
-      removePending,
-      resolveGateRequest: async () => {},
-      sendMessage: async () => {
+    sendMessage: async () => {
         throw new Error("a channel-connected event must not resume chats");
       },
-      setInterval,
-      setTimeout,
-      submitManualToken: async () => {},
-      useChatEvents: () => () => {},
-      useHistory: () => ({
-        messages: [],
-        hasMore: false,
-        nextCursor: null,
-        isLoading: false,
-        loadHistory: () => {},
-        seedThreadMessages: () => {},
-        setMessages: () => {},
-      }),
-      useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-    };
+  });
 
     runUseChatSource(context);
     context.globalThis.__testExports.useChat(threadId);
@@ -3035,13 +2036,7 @@ test("useChat: channel-connected event from extensions clears a mounted waiting 
   const storageValues = new Map();
   let connectionHandler = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    Set,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [
@@ -3058,15 +2053,6 @@ test("useChat: channel-connected event from extensions clears a mounted waiting 
       runEffects: true,
       setCalls: stateUpdates,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
     globalThis: {
       localStorage: {
         getItem: (key) => (storageValues.has(key) ? storageValues.get(key) : null),
@@ -3079,9 +2065,6 @@ test("useChat: channel-connected event from extensions clears a mounted waiting 
       }),
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async (body) => {
       sendBodies.push(body);
       return {
@@ -3091,25 +2074,11 @@ test("useChat: channel-connected event from extensions clears a mounted waiting 
         thread_id: body.threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     subscribeChannelConnected: (handler) => {
       connectionHandler = handler;
       return () => {};
     },
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: "idle" }),
-  };
+  });
 
   runUseChatSource(context);
   context.globalThis.__testExports.useChat(threadId);
@@ -3145,13 +2114,7 @@ test("useChat: channel-connected event from same chat does not duplicate the con
   const stateUpdates = [];
   let connectionHandler = null;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    Set,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [
@@ -3168,25 +2131,12 @@ test("useChat: channel-connected event from same chat does not duplicate the con
       runEffects: true,
       setCalls: stateUpdates,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
     queryClient: {
       getQueryData: () => ({
         threads: [{ thread_id: threadId, title: "Submitting chat" }],
       }),
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async (body) => {
       sendBodies.push(body);
       return {
@@ -3196,25 +2146,11 @@ test("useChat: channel-connected event from same chat does not duplicate the con
         thread_id: body.threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     subscribeChannelConnected: (handler) => {
       connectionHandler = handler;
       return () => {};
     },
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: "idle" }),
-  };
+  });
 
   runUseChatSource(context);
   context.globalThis.__testExports.useChat(threadId);
@@ -3256,50 +2192,16 @@ test("useChat: timeline Slack OAuth install guidance does not open a connection 
     },
   ];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ runEffects: true, setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
     queryClient: {
       getQueryData: () => ({
         threads: [{ thread_id: threadId, title: "Slack OAuth install thread" }],
       }),
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("send should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: "idle" }),
-  };
+    useHistory: historyStub({ messages: renderedMessages }),
+  });
 
   runUseChatSource(context);
   context.globalThis.__testExports.useChat(threadId);
@@ -3344,51 +2246,16 @@ test("useChat: Slack-read package install guidance does not render a connection 
     },
   ];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    Set,
+  const context: vm.Context = chatContext({
     React: createReactStub({ runEffects: true, setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
     queryClient: {
       getQueryData: () => ({
         threads: [{ thread_id: threadId, title: "Slack read no tool" }],
       }),
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("send should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: "idle" }),
-  };
+    useHistory: historyStub({ messages: renderedMessages }),
+  });
 
   runUseChatSource(context);
   const chat = context.globalThis.__testExports.useChat(threadId);
@@ -3412,23 +2279,8 @@ test("useChat: blank unconnected Slack chat does NOT auto-open a connection pane
   const threadId = "thread-blank-slack-connection";
   const stateUpdates = [];
   let extensionsFetched = false;
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    Set,
+  const context: vm.Context = chatContext({
     React: createReactStub({ runEffects: true, setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
     fetchExtensions: async () => {
       extensionsFetched = true;
       return {
@@ -3442,7 +2294,6 @@ test("useChat: blank unconnected Slack chat does NOT auto-open a connection pane
         ],
       };
     },
-    globalThis: {},
     queryClient: {
       fetchQuery: async ({ queryFn }) => queryFn(),
       getQueryData: () => ({
@@ -3450,27 +2301,7 @@ test("useChat: blank unconnected Slack chat does NOT auto-open a connection pane
       }),
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("send should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: "idle" }),
-  };
+  });
 
   runUseChatSource(context);
   context.globalThis.__testExports.useChat(threadId);
@@ -3807,55 +2638,22 @@ test("useChat: a channel-connected event from elsewhere clears the panel and ref
   });
 
   try {
-    const context: vm.Context = {
-      AbortController,
-      Date,
-      Error,
-      Map,
-      Math,
-      Set,
-      React: createReactStub({
+    const context: vm.Context = chatContext({
+    React: createReactStub({
         runEffects: true,
         setCalls: stateUpdates,
         initialByIndex: new Map<number, DynamicTestValue>([
           [5, { state: "connection_required", extensionName: "slack", threadId, sourceMessageId: "tool-x" }],
         ]),
       }),
-      addPending,
-      toRenderAttachment,
-      toWireAttachment,
-      cancelRunRequest: async () => {},
-      clearInterval,
-      clearTimeout,
-      createThreadRequest: async () => {
-        throw new Error("thread should already exist");
-      },
-      fetchExtensions: async () => ({ extensions: [] }),
-      globalThis: {},
-      queryClient: {
+    fetchExtensions: async () => ({ extensions: [] }),
+    queryClient: {
         fetchQuery: async ({ queryFn }) => queryFn(),
         getQueryData: () => ({ threads: [{ thread_id: threadId, title: "Slack chat" }] }),
         invalidateQueries: (arg) => invalidated.push(arg?.queryKey?.[0]),
       },
-      recordAcceptedMessageRef,
-      removePending,
-      resolveGateRequest: async () => {},
-      sendMessage: async () => ({ run_id: "run-continue" }),
-      setInterval,
-      setTimeout,
-      submitManualToken: async () => {},
-      useChatEvents: () => () => {},
-      useHistory: () => ({
-        messages: [],
-        hasMore: false,
-        nextCursor: null,
-        isLoading: false,
-        loadHistory: () => {},
-        seedThreadMessages: () => {},
-        setMessages: () => {},
-      }),
-      useSSE: () => ({ status: "idle" }),
-    };
+    sendMessage: async () => ({ run_id: "run-continue" }),
+  });
 
     runUseChatSource(context);
     context.globalThis.__testExports.useChat(threadId);
@@ -4565,14 +3363,8 @@ test("useChat.cancelRun: clears the pairing panel, forgets the waiter, and persi
     removeEventListener: () => {},
   });
   try {
-    const context: vm.Context = {
-      AbortController,
-      Date,
-      Error,
-      Map,
-      Math,
-      Set,
-      React: createReactStub({
+    const context: vm.Context = chatContext({
+    React: createReactStub({
         runEffects: true,
         setCalls: stateUpdates,
         initialByIndex: new Map<number, DynamicTestValue>([
@@ -4583,45 +3375,20 @@ test("useChat.cancelRun: clears the pairing panel, forgets the waiter, and persi
           ],
         ]),
       }),
-      addPending,
-      toRenderAttachment,
-      toWireAttachment,
-      cancelRunRequest: async (body) => {
+    cancelRunRequest: async (body) => {
         cancelCalls.push(body);
         return {};
       },
-      clearInterval,
-      clearTimeout,
-      createThreadRequest: async () => {
-        throw new Error("thread should already exist");
-      },
-      fetchExtensions: async () => ({ extensions: [] }),
-      globalThis: { localStorage },
-      queryClient: {
+    fetchExtensions: async () => ({ extensions: [] }),
+    globalThis: { localStorage },
+    queryClient: {
         fetchQuery: async ({ queryFn }) => queryFn(),
         getQueryData: () => ({ threads: [{ thread_id: threadId, title: "Slack chat" }] }),
         invalidateQueries: () => {},
       },
-      recordAcceptedMessageRef,
-      removePending,
-      resolveGateRequest: async () => {},
-      sendMessage: async () => ({ run_id: "run-continue" }),
-      setInterval,
-      setTimeout,
-      submitManualToken: async () => {},
-      useChatEvents: () => () => {},
-      useHistory: () => ({
-        messages: [],
-        messagesThreadId: threadId,
-        hasMore: false,
-        nextCursor: null,
-        isLoading: false,
-        loadHistory: () => {},
-        seedThreadMessages: () => {},
-        setMessages: () => {},
-      }),
-      useSSE: () => ({ status: "idle" }),
-    };
+    sendMessage: async () => ({ run_id: "run-continue" }),
+    useHistory: historyStub({ messagesThreadId: threadId }),
+  });
 
     runUseChatSource(context);
     const chat = context.globalThis.__testExports.useChat(threadId);
@@ -4665,39 +3432,12 @@ test("useChat.send: rejected_busy appends system notice, marks optimistic failed
   let renderedMessages: DynamicTestValue[] = [];
   const stateUpdates = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async () => ({
       outcome: "rejected_busy",
       notice: "Thread is busy, please try again.",
     }),
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
     useHistory: (_threadId, options) => ({
       messages: renderedMessages,
       hasMore: false,
@@ -4709,8 +3449,7 @@ test("useChat.send: rejected_busy appends system notice, marks optimistic failed
           typeof updater === "function" ? updater(renderedMessages) : updater;
       },
     }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -4740,38 +3479,11 @@ test("useChat.send: rejected_busy without notice still clears isProcessing", asy
   let renderedMessages: DynamicTestValue[] = [];
   const stateUpdates = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async () => ({
       outcome: "rejected_busy",
     }),
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
     useHistory: (_threadId, options) => ({
       messages: renderedMessages,
       hasMore: false,
@@ -4783,8 +3495,7 @@ test("useChat.send: rejected_busy without notice still clears isProcessing", asy
           typeof updater === "function" ? updater(renderedMessages) : updater;
       },
     }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
 
   runUseChatSource(context);
 
@@ -4814,31 +3525,14 @@ test("useChat.send: admits a follow-up while a run is active and renders it as a
   let renderedMessages: DynamicTestValue[] = [];
   let sendCalls = 0;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ initialByIndex: new Map<number, DynamicTestValue>([[3, true]]) }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
     queryClient: {
       fetchQuery: async () => {
         throw new Error("busy prompts should not fetch connectable channels");
       },
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       sendCalls += 1;
       return {
@@ -4847,23 +3541,13 @@ test("useChat.send: admits a follow-up while a run is active and renders it as a
         accepted_message_ref: "msg:queued-1",
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -4881,31 +3565,7 @@ test("useChat.send: admits a follow-up submit while a prior run is still active"
   let renderedMessages: DynamicTestValue[] = [];
   let sendCalls = 0;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
+  const context: vm.Context = chatContext({
     sendMessage: async ({ content }) => {
       sendCalls += 1;
       return {
@@ -4916,26 +3576,17 @@ test("useChat.send: admits a follow-up submit while a prior run is still active"
         content,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: (args) => {
       context.chatEventsArgs = args;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -4962,33 +3613,12 @@ test("useChat.send: created thread admits a follow-up send while its run is acti
   const seededByThread = new Map();
   const stateSlots = new Map();
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ stateSlots }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
     createThreadRequest: async () => {
       createThreadCalls += 1;
       return { thread: { thread_id: createdThreadId } };
     },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async ({ content, threadId }) => {
       sendCalls += 1;
       if (sendCalls === 1) {
@@ -5008,33 +3638,24 @@ test("useChat.send: created thread admits a follow-up send while its run is acti
         accepted_message_ref: "msg:created-2",
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: (args) => {
       context.chatEventsArgs = args;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (threadId, updater) => {
-        const prev = seededByThread.get(threadId) || [];
-        seededByThread.set(
-          threadId,
-          typeof updater === "function" ? updater(prev) : updater,
-        );
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (threadId, updater) => {
+      const prev = seededByThread.get(threadId) || [];
+      seededByThread.set(
+        threadId,
+        typeof updater === "function" ? updater(prev) : updater,
+      );
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -5072,32 +3693,10 @@ test("useChat.send: clears local busy when run settles before send response", as
   let sendCalls = 0;
   const seededByThread = new Map();
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
+  const context: vm.Context = chatContext({
     createThreadRequest: async () => ({
       thread: { thread_id: createdThreadId },
     }),
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async ({ content, threadId }) => {
       sendCalls += 1;
       const runId = `run-${sendCalls}`;
@@ -5114,33 +3713,24 @@ test("useChat.send: clears local busy when run settles before send response", as
         content,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: (args) => {
       context.chatEventsArgs = args;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (threadId, updater) => {
-        const prev = seededByThread.get(threadId) || [];
-        seededByThread.set(
-          threadId,
-          typeof updater === "function" ? updater(prev) : updater,
-        );
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (threadId, updater) => {
+      const prev = seededByThread.get(threadId) || [];
+      seededByThread.set(
+        threadId,
+        typeof updater === "function" ? updater(prev) : updater,
+      );
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -5160,32 +3750,7 @@ test("useChat.send: stream error clears same-thread local admission", async () =
   let renderedMessages: DynamicTestValue[] = [];
   let sendCalls = 0;
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
+  const context: vm.Context = chatContext({
     sendMessage: async ({ content, threadId }) => {
       sendCalls += 1;
       return {
@@ -5196,27 +3761,17 @@ test("useChat.send: stream error clears same-thread local admission", async () =
         content,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: (args) => {
       context.chatEventsArgs = args;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -5253,32 +3808,10 @@ test("useChat.send: a send to another thread is not blocked by an unsettled run 
   let renderedMessages: DynamicTestValue[] = [];
   const seededByThread = new Map();
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
+  const context: vm.Context = chatContext({
     createThreadRequest: async () => {
       throw new Error("threads already exist in this scenario");
     },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async ({ threadId }) => {
       sendCalls += 1;
       return {
@@ -5288,32 +3821,21 @@ test("useChat.send: a send to another thread is not blocked by an unsettled run 
         thread_id: threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    // onRunSettled is deliberately NEVER fired: the first run stays in flight
-    // exactly as it would after navigating away from the running thread.
     useChatEvents: (args) => {
       context.chatEventsArgs = args;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (threadId, updater) => {
-        const prev = seededByThread.get(threadId) || [];
-        seededByThread.set(threadId, typeof updater === "function" ? updater(prev) : updater);
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (threadId, updater) => {
+      const prev = seededByThread.get(threadId) || [];
+      seededByThread.set(threadId, typeof updater === "function" ? updater(prev) : updater);
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -5349,12 +3871,7 @@ function createResolveGateContext({
     invocationId: "invocation-1",
     toolName: "web-access.search",
   };
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({
       initialByIndex: new Map<number, DynamicTestValue>([
         [2, { runId: "run-1", threadId: "thread-1", status: "running" }],
@@ -5363,42 +3880,13 @@ function createResolveGateContext({
       ]),
       setCalls: stateUpdates,
     }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("createThread should not run");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => ({ channels: [] }),
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
+    queryClient: noChannels,
     resolveGateRequest: async () => resolveGateResponse,
-    sendMessage: async () => {
-      throw new Error("sendMessage should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: (args) => {
       context.chatEventsArgs = args;
       return () => {};
     },
-    useHistory: () => ({
-      messages: [],
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      setMessages: () => {},
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+  });
   return context;
 }
 
@@ -5524,33 +4012,12 @@ function createParallelSendContext({
     initialByIndex.set(3, isProcessing);
   }
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ initialByIndex, setCalls: stateUpdates }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
     createThreadRequest: async () => {
       createThreadCalls += 1;
       return { thread: { thread_id: createdThreadId } };
     },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async (body) => {
       sentBody = body;
       return {
@@ -5560,28 +4027,18 @@ function createParallelSendContext({
         thread_id: body.threadId,
       };
     },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: currentMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (seedThreadId, updater) => {
-        const previous = seededByThread.get(seedThreadId) || [];
-        const next = typeof updater === "function" ? updater(previous) : updater;
-        seededByThread.set(seedThreadId, next);
+    useHistory: liveHistory(
+      () => currentMessages,
+      (next) => {
+        currentMessages = next;
       },
-      setMessages: (updater) => {
-        currentMessages =
-          typeof updater === "function" ? updater(currentMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { seedThreadMessages: (seedThreadId, updater) => {
+      const previous = seededByThread.get(seedThreadId) || [];
+      const next = typeof updater === "function" ? updater(previous) : updater;
+      seededByThread.set(seedThreadId, next);
+    } },
+    ),
+  });
 
   return {
     context,
@@ -5685,38 +4142,13 @@ test("useChat.runCommand: shows the localized chat.commandFailed notice on a cli
   const threadId = "thread-1";
   let renderedMessages: DynamicTestValue[] = [];
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: createReactStub(),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    // The REAL helper — not a stand-in. runCommand's catch no longer routes
-    // through it (see the fix below), but binding the production
-    // implementation here means a future regression that reintroduces a call
-    // to it exercises real logic instead of a hand-rolled fake that could
-    // hardcode away the very failure this test exists to catch.
-    failureMessageForRequestError,
-    globalThis: {},
+  const context: vm.Context = chatContext({
     queryClient: {
       fetchQuery: async () => {
         throw new Error("commands should not fetch connectable channels");
       },
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       throw new Error("runCommand must not submit a turn");
     },
@@ -5725,29 +4157,14 @@ test("useChat.runCommand: shows the localized chat.commandFailed notice on a cli
       throw new TypeError("Failed to fetch");
     },
     renderCommandResultMarkdown: () => "unused on the failure path",
-    // No `useT` override: `runUseChatSource` defaults it to the shared
-    // module-level `t = testTranslator()`, which resolves
-    // "chat.commandFailed" to real English copy (`ENGLISH_FAILURE_COPY`
-    // above) rather than echoing the bare key back — so a regression that
-    // forgets to call `t(...)` at all (and just appends the raw key string)
-    // fails this assertion instead of accidentally matching it.
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: async () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { loadHistory: async () => {} },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -5778,32 +4195,14 @@ test("useChat.runCommand: fences the success notice to the thread it executed ag
   let renderedMessages: DynamicTestValue[] = [];
   const seededByThread = new Map();
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ refs }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
     queryClient: {
       fetchQuery: async () => {
         throw new Error("commands should not fetch connectable channels");
       },
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       throw new Error("runCommand must not submit a turn");
     },
@@ -5819,30 +4218,20 @@ test("useChat.runCommand: fences the success notice to the thread it executed ag
       };
     },
     renderCommandResultMarkdown: (response) => `**${response.result.title}**`,
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: async () => {},
-      seedThreadMessages: (seedThreadId, updater) => {
-        const previous = seededByThread.get(seedThreadId) || [];
-        seededByThread.set(
-          seedThreadId,
-          typeof updater === "function" ? updater(previous) : updater,
-        );
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { loadHistory: async () => {}, seedThreadMessages: (seedThreadId, updater) => {
+      const previous = seededByThread.get(seedThreadId) || [];
+      seededByThread.set(
+        seedThreadId,
+        typeof updater === "function" ? updater(previous) : updater,
+      );
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -5878,33 +4267,14 @@ test("useChat.runCommand: fences the failure notice to the thread it executed ag
   let renderedMessages: DynamicTestValue[] = [];
   const seededByThread = new Map();
 
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: createReactStub({ refs }),
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    failureMessageForRequestError,
-    globalThis: {},
     queryClient: {
       fetchQuery: async () => {
         throw new Error("commands should not fetch connectable channels");
       },
       invalidateQueries: () => {},
     },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
     sendMessage: async () => {
       throw new Error("runCommand must not submit a turn");
     },
@@ -5913,30 +4283,20 @@ test("useChat.runCommand: fences the failure notice to the thread it executed ag
       throw new TypeError("Failed to fetch");
     },
     renderCommandResultMarkdown: () => "unused on the failure path",
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: () => () => {},
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: async () => {},
-      seedThreadMessages: (seedThreadId, updater) => {
-        const previous = seededByThread.get(seedThreadId) || [];
-        seededByThread.set(
-          seedThreadId,
-          typeof updater === "function" ? updater(previous) : updater,
-        );
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+      { loadHistory: async () => {}, seedThreadMessages: (seedThreadId, updater) => {
+      const previous = seededByThread.get(seedThreadId) || [];
+      seededByThread.set(
+        seedThreadId,
+        typeof updater === "function" ? updater(previous) : updater,
+      );
+    } },
+    ),
+  });
 
   runUseChatSource(context);
 
@@ -5969,52 +4329,20 @@ test("useChat: opening another thread resets the run bookkeeping handed to useCh
   const react = createReactStub({ setCalls, runEffects: true });
   let capturedRunTrackingRef = null;
   let renderedMessages: DynamicTestValue[] = [];
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
+  const context: vm.Context = chatContext({
     React: react,
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearInterval,
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("thread should already exist");
-    },
-    globalThis: {},
     queryClient: { invalidateQueries: () => {} },
-    recordAcceptedMessageRef,
-    removePending,
-    resolveGateRequest: async () => {},
-    sendMessage: async () => {
-      throw new Error("send should not run");
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
     useChatEvents: (props) => {
       capturedRunTrackingRef = props.runTrackingRef;
       return () => {};
     },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadError: null,
-      loadHistory: () => {},
-      seedThreadMessages: () => {},
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
+    useHistory: liveHistory(
+      () => renderedMessages,
+      (next) => {
+        renderedMessages = next;
       },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
+    ),
+  });
 
   runUseChatSource(context);
 

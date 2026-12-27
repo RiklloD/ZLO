@@ -483,15 +483,8 @@ mod tests {
     use ironclaw_host_api::ids::{ProjectId, TenantId, ThreadId, UserId};
     use ironclaw_safety::{InjectionWarning, Severity};
     use ironclaw_threads::{
-        AcceptedInboundMessageReplay, AppendAssistantDraftRequest,
-        AppendCapabilityDisplayPreviewRequest, AppendToolResultReferenceRequest, ContextMessages,
-        ContextWindow, CreateSummaryArtifactRequest, InMemorySessionThreadService,
-        LatestThreadMessageRequest, ListThreadsForScopeRequest, ListThreadsForScopeResponse,
-        LoadContextMessagesRequest, LoadContextWindowRequest, RedactMessageRequest,
-        ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-        SummaryArtifact, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange,
-        ThreadMessageRangeRequest, ThreadMessageRecord, UpdateAssistantDraftRequest,
-        UpdateToolResultReferenceRequest,
+        InMemorySessionThreadService, ListThreadsForScopeRequest, SessionThreadError,
+        ThreadHistoryRequest,
     };
     use ironclaw_triggers::{
         InMemoryTriggerRepository, NoopTriggerFireSettlementObserver,
@@ -509,11 +502,10 @@ mod tests {
         TriggerFireAccessError,
     };
     use ironclaw_turns::{
-        AcceptedMessageRef, AdmissionRejection, AdmissionRejectionReason, CancelRunRequest,
-        CancelRunResponse, EventCursor, GetRunStateRequest, ReplyTargetBindingRef,
-        ResumeTurnRequest, ResumeTurnResponse, RunProfileId, RunProfileVersion, SourceBindingRef,
-        SubmitTurnRequest, SubmitTurnResponse, TurnActor, TurnCoordinator, TurnError, TurnId,
-        TurnRunId, TurnRunState, TurnScope, TurnStatus,
+        AcceptedMessageRef, AdmissionRejection, AdmissionRejectionReason, EventCursor,
+        ReplyTargetBindingRef, RunProfileId, RunProfileVersion, SourceBindingRef,
+        SubmitTurnRequest, SubmitTurnResponse, TurnActor, TurnError, TurnId, TurnRunId, TurnScope,
+        TurnStatus,
     };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -901,7 +893,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl TurnCoordinator for CountingTurnCoordinator {
+    impl ironclaw_turns::TurnCoordinatorDouble for CountingTurnCoordinator {
         async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
             Ok(TurnRunId::new())
         }
@@ -921,34 +913,6 @@ mod tests {
                 accepted_message_ref: request.accepted_message_ref,
             })
         }
-
-        async fn resume_turn(
-            &self,
-            _request: ResumeTurnRequest,
-        ) -> Result<ResumeTurnResponse, TurnError> {
-            unreachable!("trigger submitter tests do not resume turns")
-        }
-
-        async fn retry_turn(
-            &self,
-            _request: ironclaw_turns::RetryTurnRequest,
-        ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-            unreachable!("trigger submitter tests do not retry turns")
-        }
-
-        async fn cancel_run(
-            &self,
-            _request: CancelRunRequest,
-        ) -> Result<CancelRunResponse, TurnError> {
-            unreachable!("trigger submitter tests do not cancel runs")
-        }
-
-        async fn get_run_state(
-            &self,
-            _request: GetRunStateRequest,
-        ) -> Result<TurnRunState, TurnError> {
-            unreachable!("trigger submitter tests do not read run state")
-        }
     }
 
     struct InterceptingPromptThreadService {
@@ -964,12 +928,9 @@ mod tests {
     }
 
     #[async_trait]
-    impl SessionThreadService for InterceptingPromptThreadService {
-        async fn ensure_thread(
-            &self,
-            request: EnsureThreadRequest,
-        ) -> Result<SessionThreadRecord, SessionThreadError> {
-            self.inner.ensure_thread(request).await
+    impl ironclaw_threads::SessionThreadServiceDouble for InterceptingPromptThreadService {
+        fn inner(&self) -> Option<&dyn SessionThreadService> {
+            Some(&self.inner)
         }
 
         async fn accept_inbound_message(
@@ -979,134 +940,6 @@ mod tests {
             Err(SessionThreadError::Backend(
                 "prompt thread write failed".to_string(),
             ))
-        }
-
-        async fn replay_accepted_inbound_message(
-            &self,
-            _request: ReplayAcceptedInboundMessageRequest,
-        ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not replay canonical inbound messages")
-        }
-
-        async fn mark_message_submitted(
-            &self,
-            _scope: &ThreadScope,
-            _thread_id: &ThreadId,
-            _message_id: ThreadMessageId,
-            _turn_id: String,
-            _turn_run_id: String,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not mark messages submitted")
-        }
-
-        async fn mark_message_rejected_busy(
-            &self,
-            _scope: &ThreadScope,
-            _thread_id: &ThreadId,
-            _message_id: ThreadMessageId,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not reject messages")
-        }
-
-        async fn append_assistant_draft(
-            &self,
-            _request: AppendAssistantDraftRequest,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not append assistant drafts")
-        }
-
-        async fn append_tool_result_reference(
-            &self,
-            _request: AppendToolResultReferenceRequest,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not append tool results")
-        }
-
-        async fn append_capability_display_preview(
-            &self,
-            _request: AppendCapabilityDisplayPreviewRequest,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not append display previews")
-        }
-
-        async fn update_tool_result_reference(
-            &self,
-            _request: UpdateToolResultReferenceRequest,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not update tool results")
-        }
-
-        async fn update_assistant_draft(
-            &self,
-            _request: UpdateAssistantDraftRequest,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not update assistant drafts")
-        }
-
-        async fn finalize_assistant_message(
-            &self,
-            _scope: &ThreadScope,
-            _thread_id: &ThreadId,
-            _message_id: ThreadMessageId,
-            _content: MessageContent,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not finalize assistant messages")
-        }
-
-        async fn redact_message(
-            &self,
-            _request: RedactMessageRequest,
-        ) -> Result<ThreadMessageRecord, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not redact messages")
-        }
-
-        async fn load_context_window(
-            &self,
-            _request: LoadContextWindowRequest,
-        ) -> Result<ContextWindow, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not load context windows")
-        }
-
-        async fn load_context_messages(
-            &self,
-            _request: LoadContextMessagesRequest,
-        ) -> Result<ContextMessages, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not load context messages")
-        }
-
-        async fn list_thread_history(
-            &self,
-            request: ThreadHistoryRequest,
-        ) -> Result<ironclaw_threads::ThreadHistory, SessionThreadError> {
-            self.inner.list_thread_history(request).await
-        }
-
-        async fn list_thread_messages_range(
-            &self,
-            _request: ThreadMessageRangeRequest,
-        ) -> Result<ThreadMessageRange, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not list message ranges")
-        }
-
-        async fn latest_thread_message(
-            &self,
-            _request: LatestThreadMessageRequest,
-        ) -> Result<Option<ThreadMessageRecord>, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not read latest messages")
-        }
-
-        async fn create_summary_artifact(
-            &self,
-            _request: CreateSummaryArtifactRequest,
-        ) -> Result<SummaryArtifact, SessionThreadError> {
-            unimplemented!("trigger prompt recorder tests do not create summaries")
-        }
-
-        async fn list_threads_for_scope(
-            &self,
-            request: ListThreadsForScopeRequest,
-        ) -> Result<ListThreadsForScopeResponse, SessionThreadError> {
-            self.inner.list_threads_for_scope(request).await
         }
     }
 

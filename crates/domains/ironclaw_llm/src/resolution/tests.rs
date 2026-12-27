@@ -133,14 +133,18 @@ fn openai_codex_backend_with_missing_codex_auth_path_fails_fast() {
 
 #[test]
 fn codex_auth_env_route_preserves_catalog_unsupported_params() {
-    let _env_lock = ironclaw_common::env_helpers::lock_env();
-    let env = EnvGuard::clear(CHAIN_ENV_VARS);
-    let directory = tempfile::tempdir().expect("temporary catalog directory");
-    let providers_path = directory.path().join("providers.json");
-    let auth_path = directory.path().join("auth.json");
-    std::fs::write(
-        &providers_path,
-        r#"[{
+    for (case, input, input_2) in [
+        ("plain", "LLM_BACKEND", "openai_codex"),
+        ("implicit", "LLM_USE_CODEX_AUTH", "true"),
+    ] {
+        let _env_lock = ironclaw_common::env_helpers::lock_env();
+        let env = EnvGuard::clear(CHAIN_ENV_VARS);
+        let directory = tempfile::tempdir().expect("temporary catalog directory");
+        let providers_path = directory.path().join("providers.json");
+        let auth_path = directory.path().join("auth.json");
+        std::fs::write(
+            &providers_path,
+            r#"[{
                 "id": "openai_codex",
                 "aliases": ["openai-codex", "codex"],
                 "protocol": "openai_codex",
@@ -150,77 +154,32 @@ fn codex_auth_env_route_preserves_catalog_unsupported_params() {
                 "description": "OpenAI Codex test override",
                 "unsupported_params": ["prompt_cache_key"]
             }]"#,
-    )
-    .expect("write provider overlay");
-    std::fs::write(
+        )
+        .expect("write provider overlay");
+        std::fs::write(
             &auth_path,
             r#"{"auth_mode":"chatgpt","tokens":{"id_token":{},"access_token":"test-token","refresh_token":"test-refresh"}}"#,
         )
         .expect("write Codex auth fixture");
-    env.set("LLM_BACKEND", "openai_codex");
-    env.set(
-        "CODEX_AUTH_PATH",
-        auth_path.to_str().expect("UTF-8 auth path"),
-    );
+        env.set(input, input_2);
+        env.set(
+            "CODEX_AUTH_PATH",
+            auth_path.to_str().expect("UTF-8 auth path"),
+        );
 
-    let resolved = resolve_provider_config_from_env(Some(&providers_path))
-        .expect("Codex auth route should resolve")
-        .expect("Codex provider config");
-    let ResolvedProviderConfig::Registry(config) = resolved else {
-        panic!("Codex auth resolves to a registry-backed Responses provider");
-    };
+        let resolved = resolve_provider_config_from_env(Some(&providers_path))
+            .expect(case)
+            .expect("Codex provider config");
+        let ResolvedProviderConfig::Registry(config) = resolved else {
+            panic!("Codex auth resolves to a registry-backed Responses provider");
+        };
 
-    assert_eq!(
-        config.unsupported_params,
-        vec!["prompt_cache_key".to_string()],
-        "the Codex auth shortcut must retain the selected catalog kill switch",
-    );
-}
-
-#[test]
-fn implicit_codex_auth_env_route_preserves_catalog_unsupported_params() {
-    let _env_lock = ironclaw_common::env_helpers::lock_env();
-    let env = EnvGuard::clear(CHAIN_ENV_VARS);
-    let directory = tempfile::tempdir().expect("temporary catalog directory");
-    let providers_path = directory.path().join("providers.json");
-    let auth_path = directory.path().join("auth.json");
-    std::fs::write(
-        &providers_path,
-        r#"[{
-                "id": "openai_codex",
-                "aliases": ["openai-codex", "codex"],
-                "protocol": "openai_codex",
-                "api_key_required": false,
-                "model_env": "OPENAI_CODEX_MODEL",
-                "default_model": "gpt-5.5",
-                "description": "OpenAI Codex test override",
-                "unsupported_params": ["prompt_cache_key"]
-            }]"#,
-    )
-    .expect("write provider overlay");
-    std::fs::write(
-            &auth_path,
-            r#"{"auth_mode":"chatgpt","tokens":{"id_token":{},"access_token":"test-token","refresh_token":"test-refresh"}}"#,
-        )
-        .expect("write Codex auth fixture");
-    env.set("LLM_USE_CODEX_AUTH", "true");
-    env.set(
-        "CODEX_AUTH_PATH",
-        auth_path.to_str().expect("UTF-8 auth path"),
-    );
-
-    let resolved = resolve_provider_config_from_env(Some(&providers_path))
-        .expect("implicit Codex auth route should resolve")
-        .expect("Codex provider config");
-    let ResolvedProviderConfig::Registry(config) = resolved else {
-        panic!("Codex auth resolves to a registry-backed Responses provider");
-    };
-
-    assert_eq!(
-        config.unsupported_params,
-        vec!["prompt_cache_key".to_string()],
-        "the implicit Codex auth shortcut must retain the catalog kill switch",
-    );
+        assert_eq!(
+            config.unsupported_params,
+            vec!["prompt_cache_key".to_string()],
+            "{case}"
+        );
+    }
 }
 
 /// Regression for the Reborn onboarding bug (#4079 introduced the

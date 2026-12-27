@@ -14,10 +14,7 @@ use ironclaw_loop_host::{
 use ironclaw_threads::{
     AcceptInboundMessageRequest, EnsureThreadRequest, InMemorySessionThreadService, MessageContent,
 };
-use ironclaw_turns::{
-    CancelRunRequest, CancelRunResponse, ResumeTurnRequest, ResumeTurnResponse, RetryTurnRequest,
-    RetryTurnResponse, ThreadBusy,
-};
+use ironclaw_turns::{ResumeTurnResponse, ThreadBusy};
 
 use super::*;
 use crate::steering::{SteeringAdmission, SteeringAdmissionPorts, SteeringAdmissionRequest};
@@ -68,11 +65,7 @@ impl Coordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for Coordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        panic!("prepare_turn is not used")
-    }
-
+impl ironclaw_turns::TurnCoordinatorDouble for Coordinator {
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,
@@ -106,21 +99,6 @@ impl TurnCoordinator for Coordinator {
             .insert(request.idempotency_key.as_str().to_string(), run_id);
         self.set_active(Some(run_id));
         Ok(accepted(&state))
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn is not used")
-    }
-
-    async fn retry_turn(&self, _request: RetryTurnRequest) -> Result<RetryTurnResponse, TurnError> {
-        panic!("retry_turn is not used")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        panic!("cancel_run is not used")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
@@ -580,6 +558,44 @@ async fn a_late_admission_into_a_finished_run_is_staged_not_stranded() {
     assert_eq!(f.pass().await, DispatchPass::Idle);
     assert_eq!(f.coordinator.submits().len(), 1);
     assert_eq!(f.row(message_id).await.status, MessageStatus::Submitted);
+}
+
+/// The cancel reconciler closes a cancel-requested run's queue, so a steer
+/// must not be put behind it. Without a dispatcher there is nowhere to stage
+/// it either: it settles as not delivered, and never waits.
+#[tokio::test]
+async fn cancel_requested_run_without_a_dispatcher_settles_not_delivered() {
+    let f = Fixture::new().await;
+    let run = f.start_run();
+    let message_id = f.accept("too late to steer").await;
+    f.coordinator.finish(run, TurnStatus::CancelRequested);
+    let admission = crate::steering::admit_busy_steering(
+        f.coordinator.as_ref(),
+        SteeringAdmissionPorts {
+            input_enqueue: f.queue.as_ref(),
+            approvals: None,
+            auth: None,
+            dispatch: None,
+        },
+        f.threads.as_ref(),
+        SteeringAdmissionRequest {
+            turn_scope: f.turn_scope.clone(),
+            thread_scope: f.thread_scope.clone(),
+            message_id,
+            accepted_message_ref: AcceptedMessageRef::new(format!("msg:{message_id}")).unwrap(),
+            active_run_id: run,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(admission, SteeringAdmission::Rejected));
+    let queued = f
+        .queue
+        .next_after(run, LoopInputCursorToken::origin(), 8)
+        .await
+        .unwrap();
+    assert!(queued.inputs.is_empty());
+    assert_eq!(f.row(message_id).await.status, MessageStatus::RejectedBusy);
 }
 
 /// Review P1-7: the run parks on an approval DURING the enqueue; the decline

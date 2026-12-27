@@ -645,20 +645,13 @@ mod tests {
     }
 
     #[async_trait]
-    impl LlmProvider for StreamingOutcomeProvider {
+    impl crate::LlmProviderDouble for StreamingOutcomeProvider {
         fn model_name(&self) -> &str {
             "streaming-outcome"
         }
 
         fn cost_per_token(&self) -> (Decimal, Decimal) {
             (Decimal::ZERO, Decimal::ZERO)
-        }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            panic!("streaming test must not use complete()")
         }
 
         async fn complete_streaming(
@@ -687,13 +680,6 @@ mod tests {
                     reason: reason.to_string(),
                 }),
             }
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            panic!("tool path is not used by this test")
         }
 
         async fn complete_with_tools_streaming(
@@ -1804,27 +1790,13 @@ mod tests {
     }
 
     #[async_trait]
-    impl LlmProvider for StreamedToolCallProvider {
+    impl crate::LlmProviderDouble for StreamedToolCallProvider {
         fn model_name(&self) -> &str {
             "streamed-tool-call"
         }
 
         fn cost_per_token(&self) -> (Decimal, Decimal) {
             (Decimal::ZERO, Decimal::ZERO)
-        }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            panic!("tool streaming test must not use complete()")
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            panic!("tool streaming test must stream")
         }
 
         async fn complete_with_tools_streaming(

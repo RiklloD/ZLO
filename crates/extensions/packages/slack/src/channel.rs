@@ -711,6 +711,14 @@ mod tests {
             .await
     }
 
+    fn restricted_egress_response(status: u16, body: Vec<u8>) -> RestrictedEgressResponse {
+        RestrictedEgressResponse {
+            status,
+            body,
+            retry_after: None,
+        }
+    }
+
     #[tokio::test]
     async fn url_verification_challenge_becomes_an_immediate_response() {
         let outcome = inbound(br#"{"type":"url_verification","challenge":"challenge-token"}"#)
@@ -1526,19 +1534,11 @@ mod tests {
         }
 
         fn ok(body: &str) -> Result<RestrictedEgressResponse, RestrictedEgressError> {
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: body.as_bytes().to_vec(),
-            })
+            Ok(restricted_egress_response(200, body.as_bytes().to_vec()))
         }
 
         fn status(status: u16) -> Result<RestrictedEgressResponse, RestrictedEgressError> {
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status,
-                body: Vec::new(),
-            })
+            Ok(restricted_egress_response(status, Vec::new()))
         }
 
         fn requests(&self) -> Vec<RestrictedEgressRequest> {
@@ -1612,11 +1612,7 @@ mod tests {
             ScriptedEgress::ok(
                 r#"{"ok":true,"upload_url":"https://files.slack.com/upload/v1/ticket","file_id":"FNEW"}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"OK - 5".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"OK - 5".to_vec())),
             ScriptedEgress::ok(r#"{"ok":true,"files":[{"id":"FNEW","title":"report.txt"}]}"#),
         ]
     }
@@ -1627,11 +1623,7 @@ mod tests {
             ScriptedEgress::ok(
                 r#"{"ok":true,"file":{"id":"F123","name":"notes.txt","mimetype":"text/plain","size":5,"url_private_download":"https://files.slack.com/files-pri/T-F/download/notes.txt"}}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"hello".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"hello".to_vec())),
         ]);
 
         let outcome = SlackChannelAdapter
@@ -1839,11 +1831,7 @@ mod tests {
             ScriptedEgress::ok(
                 r#"{"ok":true,"file":{"id":"F123","mimetype":"text/plain","size":5,"url_private":"https://files.slack.com/files-pri/T-F/x"}}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"four".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"four".to_vec())),
         ]);
         let error = crate::attachment_transfer::fetch_attachment(&attachment(), &egress)
             .await
@@ -1934,14 +1922,10 @@ mod tests {
                     ScriptedEgress::ok(
                         r#"{"ok":true,"file":{"id":"F123","mimetype":"text/plain","url_private":"https://files.slack.com/files-pri/T-F/x"}}"#,
                     ),
-                    Ok(RestrictedEgressResponse {
-                        retry_after: None,
-                        status: 200,
-                        body: vec![
-                            0;
-                            crate::attachment_transfer::SLACK_MAX_TRANSFER_BYTES as usize + 1
-                        ],
-                    }),
+                    Ok(restricted_egress_response(
+                        200,
+                        vec![0; crate::attachment_transfer::SLACK_MAX_TRANSFER_BYTES as usize + 1],
+                    )),
                 ],
                 false,
                 "size limit",
@@ -1952,11 +1936,7 @@ mod tests {
                     ScriptedEgress::ok(
                         r#"{"ok":true,"file":{"id":"F123","name":"../secret","mimetype":"text/plain","size":5,"url_private":"https://files.slack.com/files-pri/T-F/x"}}"#,
                     ),
-                    Ok(RestrictedEgressResponse {
-                        retry_after: None,
-                        status: 200,
-                        body: b"hello".to_vec(),
-                    }),
+                    Ok(restricted_egress_response(200, b"hello".to_vec())),
                 ],
                 false,
                 "filename",
@@ -2005,11 +1985,7 @@ mod tests {
             ScriptedEgress::ok(
                 r#"{"ok":true,"file":{"id":"F123","mimetype":"text/plain","size":5,"url_private":"https://files.slack.com/files-pri/T-F/x"}}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"hello".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"hello".to_vec())),
         ]);
         let fetched = crate::attachment_transfer::fetch_attachment(&unnamed, &egress)
             .await
@@ -2023,11 +1999,7 @@ mod tests {
             ScriptedEgress::ok(
                 r#"{"ok":true,"upload_url":"https://files.slack.com/upload/v1/ticket","file_id":"FNEW"}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"OK - 5".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"OK - 5".to_vec())),
             ScriptedEgress::ok(r#"{"ok":true,"files":[{"id":"FNEW","title":"report.txt"}]}"#),
             ScriptedEgress::ok(
                 r#"{"ok":true,"file":{"id":"FNEW","name":"report.txt","mimetype":"text/plain","size":5,"ims":["D123"],"shares":{"private":{"D123":[{"ts":"1710000001.000001","thread_ts":"1710000000.000100"}]}}}}"#,
@@ -2085,11 +2057,7 @@ mod tests {
             ScriptedEgress::ok(
                 r#"{"ok":true,"upload_url":"https://files.slack.com/upload/v1/ticket","file_id":"FNEW"}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"OK - 5".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"OK - 5".to_vec())),
             ScriptedEgress::ok(r#"{"ok":true,"files":[{"id":"FNEW","title":"report.txt"}]}"#),
         ];
         // Slack accepted the batch in production but needed longer than the
@@ -2138,21 +2106,12 @@ mod tests {
             ScriptedEgress::ok(
                 r#"{"ok":true,"upload_url":"https://files.slack.com/upload/v1/ticket","file_id":"FNEW"}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"OK - 5".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"OK - 5".to_vec())),
             ScriptedEgress::ok(r#"{"ok":true,"files":[{"id":"FNEW","title":"report.txt"}]}"#),
         ];
         responses.extend(
-            (0..crate::attachment_transfer::SLACK_FILE_READBACK_MAX_ATTEMPTS).map(|_| {
-                Ok(RestrictedEgressResponse {
-                    retry_after: None,
-                    status: 503,
-                    body: Vec::new(),
-                })
-            }),
+            (0..crate::attachment_transfer::SLACK_FILE_READBACK_MAX_ATTEMPTS)
+                .map(|_| Ok(restricted_egress_response(503, Vec::new()))),
         );
         let egress = ScriptedEgress::new(responses);
 
@@ -2262,13 +2221,7 @@ mod tests {
                 r#"{"ok":true,"upload_url":"https://files.slack.com/upload/v1/ticket","file_id":"FNEW"}"#,
             )
         };
-        let uploaded = || {
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"OK - 5".to_vec(),
-            })
-        };
+        let uploaded = || Ok(restricted_egress_response(200, b"OK - 5".to_vec()));
         let cases = vec![
             (
                 vec![Err(RestrictedEgressError::PolicyDenied)],
@@ -2401,19 +2354,11 @@ mod tests {
             ScriptedEgress::ok(
                 r#"{"ok":true,"upload_url":"https://files.slack.com/upload/v1/one","file_id":"FONE"}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"OK - 5".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"OK - 5".to_vec())),
             ScriptedEgress::ok(
                 r#"{"ok":true,"upload_url":"https://files.slack.com/upload/v1/two","file_id":"FTWO"}"#,
             ),
-            Ok(RestrictedEgressResponse {
-                retry_after: None,
-                status: 200,
-                body: b"OK - 3".to_vec(),
-            }),
+            Ok(restricted_egress_response(200, b"OK - 3".to_vec())),
             ScriptedEgress::ok(r#"{"ok":true,"files":[{"id":"FONE"},{"id":"FTWO"}]}"#),
             ScriptedEgress::ok(
                 r#"{"ok":true,"file":{"id":"FONE","name":"report.txt","size":5,"ims":["D123"],"shares":{"private":{"D123":[{"thread_ts":"1710000000.000100"}]}}}}"#,

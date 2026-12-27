@@ -10,51 +10,25 @@
 //! `ironclaw_assistant`); this tier proves the HTTP contract.
 
 #![deny(clippy::let_underscore_must_use)]
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use crate::support::shared::{MEMBER, OPERATOR, TwoBearers, request};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::ConnectInfo;
-use axum::http::{HeaderValue, Method, Request, StatusCode, header};
-use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
+use axum::http::{HeaderValue, Method, Request, StatusCode};
+use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId};
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
 };
 use ironclaw_product_contracts::thread_repo::{
     THREAD_CONSOLE_CONTROL_COMMAND_ID, THREAD_CONSOLE_VIEW, THREAD_GIT_CHANGE_COMMAND_ID,
     THREAD_GIT_VIEW,
 };
-use ironclaw_webui::{WebuiAuthentication, WebuiAuthenticator, WebuiServeConfig, webui_v2_app};
+use ironclaw_webui::{WebuiServeConfig, webui_v2_app};
 use serde_json::{Value, json};
 use tower::ServiceExt;
-
-const OPERATOR: &str = "operator-token-0123456789";
-const MEMBER: &str = "member-token-0123456789";
-
-struct TwoBearers;
-
-#[async_trait]
-impl WebuiAuthenticator for TwoBearers {
-    async fn authenticate(&self, token: &str) -> Option<WebuiAuthentication> {
-        match token {
-            OPERATOR => Some(WebuiAuthentication::operator(
-                UserId::new("operator").expect("user"),
-            )),
-            MEMBER => Some(WebuiAuthentication::user(
-                UserId::new("member").expect("user"),
-            )),
-            _ => None,
-        }
-    }
-
-    fn mounts_operator_webui_config_routes(&self) -> bool {
-        true
-    }
-}
 
 /// Records every call with its caller and input; answers `{"ok": true}`.
 #[derive(Default)]
@@ -69,7 +43,7 @@ impl Recorder {
 }
 
 #[async_trait]
-impl ProductSurface for Recorder {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Recorder {
     async fn invoke(
         &self,
         caller: ProductSurfaceCaller,
@@ -99,14 +73,6 @@ impl ProductSurface for Recorder {
             next_cursor: None,
         })
     }
-
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
 }
 
 fn app(surface: Arc<Recorder>) -> Router {
@@ -118,25 +84,6 @@ fn app(surface: Arc<Recorder>) -> Router {
     .with_default_agent_id(AgentId::new("agent.test").expect("agent"))
     .with_default_project_id(ProjectId::new("project.test").expect("project"));
     webui_v2_app(surface, config).expect("app composes")
-}
-
-fn request(method: Method, uri: &str, bearer: Option<&str>, body: Option<Value>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(token) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    let body = match body {
-        Some(value) => {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
-            Body::from(value.to_string())
-        }
-        None => Body::empty(),
-    };
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
-    request
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {

@@ -4,361 +4,82 @@
 
 use super::*;
 
-const NEARAI_AUTH_CAPTURE_MAX_REQUEST_BYTES: usize = 50 * 1024 * 1024;
-const NEARAI_AUTH_CAPTURE_IO_TIMEOUT: Duration = Duration::from_secs(5);
-const NEARAI_AUTH_CAPTURE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-
-async fn write_nearai_auth_capture_bytes(
-    stream: &mut tokio::net::TcpStream,
-    response: &[u8],
-) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
-
-    match tokio::time::timeout(NEARAI_AUTH_CAPTURE_IO_TIMEOUT, stream.write_all(response)).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(format!("write auth capture response failed: {error}")),
-        Err(_) => Err(format!(
-            "write auth capture response timed out after {:?}",
-            NEARAI_AUTH_CAPTURE_IO_TIMEOUT
-        )),
-    }
-}
-
-async fn write_nearai_auth_capture_response(
-    stream: &mut tokio::net::TcpStream,
-    status: &str,
-    content_type: &str,
-    body: &str,
-) -> Result<(), String> {
-    let response = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    write_nearai_auth_capture_bytes(stream, response.as_bytes()).await
-}
-
+/// A NEAR AI stand-in that answers every request and reports the
+/// `Authorization` header of the first chat completion.
 async fn start_nearai_auth_capture_server() -> (String, tokio::sync::oneshot::Receiver<String>) {
-    use tokio::io::AsyncReadExt;
-    use tokio::net::TcpSocket;
+    use axum::{Json, http::header, response::IntoResponse};
 
-    let socket = TcpSocket::new_v4().expect("test server socket");
-    socket
-        .bind("127.0.0.1:0".parse().expect("test server address"))
-        .expect("test server binds");
-    let listener = socket.listen(1024).expect("test server listens");
-    let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
     let (auth_tx, auth_rx) = tokio::sync::oneshot::channel();
-
-    tokio::spawn(async move {
-        let mut auth_tx = Some(auth_tx);
-        'connections: loop {
-            let (mut stream, _) =
-                match tokio::time::timeout(NEARAI_AUTH_CAPTURE_IDLE_TIMEOUT, listener.accept())
-                    .await
-                {
-                    Ok(Ok(accepted)) => accepted,
-                    Ok(Err(error)) => panic!("accept test request: {error}"),
-                    Err(_) => break,
-                };
-            let mut buffer = Vec::new();
-            let mut header_end = None;
-            loop {
-                let mut chunk = [0_u8; 1024];
-                let read = match tokio::time::timeout(
-                    NEARAI_AUTH_CAPTURE_IO_TIMEOUT,
-                    stream.read(&mut chunk),
-                )
-                .await
-                {
-                    Ok(Ok(read)) => read,
-                    Ok(Err(error)) => panic!("read test request: {error}"),
-                    Err(_) => {
-                        write_nearai_auth_capture_response(
-                            &mut stream,
-                            "408 Request Timeout",
-                            "text/plain",
-                            "request read timed out",
-                        )
-                        .await
-                        .expect("write auth capture read timeout response");
-                        continue 'connections;
-                    }
-                };
-                if read == 0 {
-                    break;
-                }
-                if buffer.len().saturating_add(read) > NEARAI_AUTH_CAPTURE_MAX_REQUEST_BYTES {
-                    write_nearai_auth_capture_response(
-                        &mut stream,
-                        "413 Payload Too Large",
-                        "text/plain",
-                        "request too large",
-                    )
-                    .await
-                    .expect("write auth capture oversized request response");
-                    continue 'connections;
-                }
-                buffer.extend_from_slice(&chunk[..read]);
-                if let Some(index) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-                    header_end = Some(index + 4);
-                    break;
-                }
-            }
-
-            let Some(header_end) = header_end else {
-                write_nearai_auth_capture_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    "text/plain",
-                    "incomplete request headers",
-                )
-                .await
-                .expect("write auth capture incomplete headers response");
-                continue;
-            };
-            let headers = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
-            let content_length = match headers
-                .lines()
-                .filter_map(|line| line.split_once(':'))
-                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-            {
-                Some((_, value)) => match value.trim().parse::<usize>() {
-                    Ok(length) => length,
-                    Err(_) => {
-                        write_nearai_auth_capture_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "text/plain",
-                            "invalid content-length",
-                        )
-                        .await
-                        .expect("write auth capture invalid content-length response");
-                        continue;
-                    }
-                },
-                None => {
-                    write_nearai_auth_capture_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "text/plain",
-                        "missing content-length",
-                    )
-                    .await
-                    .expect("write auth capture missing content-length response");
-                    continue;
-                }
-            };
-            let Some(request_len) = header_end.checked_add(content_length) else {
-                write_nearai_auth_capture_response(
-                    &mut stream,
-                    "413 Payload Too Large",
-                    "text/plain",
-                    "request too large",
-                )
-                .await
-                .expect("write auth capture overflow response");
-                continue;
-            };
-            if request_len > NEARAI_AUTH_CAPTURE_MAX_REQUEST_BYTES {
-                write_nearai_auth_capture_response(
-                    &mut stream,
-                    "413 Payload Too Large",
-                    "text/plain",
-                    "request too large",
-                )
-                .await
-                .expect("write auth capture oversized content-length response");
-                continue;
-            }
-            while buffer.len() < request_len {
-                let mut chunk = [0_u8; 1024];
-                let read = match tokio::time::timeout(
-                    NEARAI_AUTH_CAPTURE_IO_TIMEOUT,
-                    stream.read(&mut chunk),
-                )
-                .await
-                {
-                    Ok(Ok(read)) => read,
-                    Ok(Err(error)) => panic!("read test body: {error}"),
-                    Err(_) => {
-                        write_nearai_auth_capture_response(
-                            &mut stream,
-                            "408 Request Timeout",
-                            "text/plain",
-                            "request body read timed out",
-                        )
-                        .await
-                        .expect("write auth capture body timeout response");
-                        continue 'connections;
-                    }
-                };
-                if read == 0 {
-                    write_nearai_auth_capture_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "text/plain",
-                        "incomplete request body",
-                    )
-                    .await
-                    .expect("write auth capture incomplete body response");
-                    continue 'connections;
-                }
-                let remaining = request_len - buffer.len();
-                buffer.extend_from_slice(&chunk[..read.min(remaining)]);
-            }
-
-            let body = &buffer[header_end..request_len];
-            let request_json = if body.is_empty() {
-                None
-            } else {
-                match serde_json::from_slice::<serde_json::Value>(body) {
-                    Ok(value) => Some(value),
-                    Err(_) => {
-                        write_nearai_auth_capture_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "text/plain",
-                            "invalid json body",
-                        )
-                        .await
-                        .expect("write auth capture invalid json response");
-                        continue;
-                    }
-                }
-            };
-            let wants_stream = request_json
-                .as_ref()
-                .and_then(|value| value.get("stream"))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            let request_line = headers.lines().next().unwrap_or_default();
-            let auth_header = headers
-                .lines()
-                .filter_map(|line| line.split_once(':'))
-                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-                .map(|(_, value)| value.trim())
-                .unwrap_or_default()
-                .to_string();
-            let is_chat_completion = request_line.contains("/v1/chat/completions");
-            if is_chat_completion && wants_stream {
-                let body = concat!(
-                    r#"data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
-                    "\n\n",
-                    "data: [DONE]\n\n"
-                );
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n{}",
-                    body
-                );
-                write_nearai_auth_capture_bytes(&mut stream, response.as_bytes())
-                    .await
-                    .expect("write test streaming response");
-            } else {
-                let body = if is_chat_completion {
-                    r#"{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#
-                } else {
-                    r#"{"data":[]}"#
-                };
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                write_nearai_auth_capture_bytes(&mut stream, response.as_bytes())
-                    .await
-                    .expect("write test response");
-            }
-
-            if is_chat_completion {
-                if let Some(auth_tx) = auth_tx.take() {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "oneshot send; dropped receiver is expected"
-                    )]
-                    let _ = auth_tx.send(auth_header);
-                }
-                break;
-            }
+    let auth_tx = Arc::new(std::sync::Mutex::new(Some(auth_tx)));
+    let router = axum::Router::new().fallback(move |request: axum::extract::Request| async move {
+        if !request.uri().path().ends_with("/v1/chat/completions") {
+            return Json(serde_json::json!({"data": []})).into_response();
         }
+        let authorization = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        if let Some(auth_tx) = auth_tx.lock().expect("sender lock").take() {
+            drop(auth_tx.send(authorization));
+        }
+        let body = axum::body::to_bytes(request.into_body(), usize::MAX)
+            .await
+            .expect("request body");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("JSON request body");
+        let usage =
+            serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2});
+        if body["stream"] == true {
+            let chunk = serde_json::json!({
+                "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": usage,
+            });
+            return (
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+            )
+                .into_response();
+        }
+        Json(serde_json::json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop",
+            }],
+            "usage": usage,
+        }))
+        .into_response()
     });
-
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test server binds");
+    let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
+    tokio::spawn(async move { axum::serve(listener, router).await });
     (base_url, auth_rx)
 }
 
-async fn send_nearai_auth_capture_raw_request(base_url: &str, request: String) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let address = base_url
-        .strip_prefix("http://")
-        .expect("capture server URL has http prefix");
-    let mut stream = tokio::net::TcpStream::connect(address)
-        .await
-        .expect("connect to capture server");
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .expect("write raw capture request");
-    stream.shutdown().await.expect("finish raw capture request");
-
-    let mut response = String::new();
-    stream
-        .read_to_string(&mut response)
-        .await
-        .expect("read raw capture response");
-    response
-}
-
-#[tokio::test]
-async fn nearai_auth_capture_server_rejects_incomplete_body() {
-    let (base_url, _auth_rx) = start_nearai_auth_capture_server().await;
-    let response = send_nearai_auth_capture_raw_request(
-        &base_url,
-        "POST /v1/chat/completions HTTP/1.1\r\nhost: localhost\r\ncontent-length: 32\r\n\r\n{\"stream\":true"
-            .to_string(),
-    )
-    .await;
-
-    assert!(
-        response.starts_with("HTTP/1.1 400 Bad Request"),
-        "expected incomplete body to be rejected, got: {response:?}"
-    );
-}
-
-#[tokio::test]
-async fn nearai_auth_capture_server_rejects_oversized_content_length() {
-    let (base_url, _auth_rx) = start_nearai_auth_capture_server().await;
-    let response = send_nearai_auth_capture_raw_request(
-        &base_url,
-        format!(
-            "POST /v1/chat/completions HTTP/1.1\r\nhost: localhost\r\ncontent-length: {}\r\n\r\n",
-            NEARAI_AUTH_CAPTURE_MAX_REQUEST_BYTES + 1
-        ),
-    )
-    .await;
-
-    assert!(
-        response.starts_with("HTTP/1.1 413 Payload Too Large"),
-        "expected oversized body to be rejected, got: {response:?}"
-    );
-}
-
-#[tokio::test]
-async fn nearai_auth_capture_server_rejects_missing_content_length() {
-    let (base_url, _auth_rx) = start_nearai_auth_capture_server().await;
-    let response = send_nearai_auth_capture_raw_request(
-        &base_url,
-        "POST /v1/chat/completions HTTP/1.1\r\nhost: localhost\r\n\r\n{}".to_string(),
-    )
-    .await;
-
-    assert!(
-        response.starts_with("HTTP/1.1 400 Bad Request"),
-        "expected missing content-length to be rejected, got: {response:?}"
-    );
-    assert!(
-        response.contains("missing content-length"),
-        "expected missing content-length diagnostic, got: {response:?}"
-    );
+fn llm_config(
+    session: ironclaw_llm::session::SessionConfig,
+    nearai: ironclaw_llm::config::NearAiConfig,
+) -> ironclaw_llm::LlmConfig {
+    ironclaw_llm::LlmConfig {
+        session,
+        nearai,
+        backend: "nearai".to_string(),
+        provider: None,
+        bedrock: None,
+        gemini_oauth: None,
+        openai_codex: None,
+        request_timeout_secs: 5,
+        cheap_model: None,
+        smart_routing_cascade: false,
+        max_retries: 0,
+        circuit_breaker_threshold: None,
+        circuit_breaker_recovery_secs: 30,
+        response_cache_enabled: false,
+        response_cache_ttl_secs: 3600,
+        response_cache_max_entries: 1000,
+    }
 }
 
 #[async_trait]
@@ -436,13 +157,12 @@ async fn root_llm_gateway_bootstraps_nearai_session_token_from_env() {
     let session_dir = tempfile::tempdir().expect("session tempdir");
     let (base_url, auth_rx) = start_nearai_auth_capture_server().await;
 
-    let config = ironclaw_llm::LlmConfig {
-        backend: "nearai".to_string(),
-        session: ironclaw_llm::SessionConfig {
+    let config = llm_config(
+        ironclaw_llm::SessionConfig {
             auth_base_url: base_url.clone(),
             session_path: session_dir.path().join("session.json"),
         },
-        nearai: ironclaw_llm::NearAiConfig {
+        ironclaw_llm::NearAiConfig {
             model: "test-model".to_string(),
             cheap_model: None,
             base_url,
@@ -452,20 +172,7 @@ async fn root_llm_gateway_bootstraps_nearai_session_token_from_env() {
             failover_cooldown_threshold: 3,
             unsupported_params: Vec::new(),
         },
-        provider: None,
-        bedrock: None,
-        gemini_oauth: None,
-        openai_codex: None,
-        request_timeout_secs: 5,
-        cheap_model: None,
-        smart_routing_cascade: false,
-        max_retries: 0,
-        circuit_breaker_threshold: None,
-        circuit_breaker_recovery_secs: 30,
-        response_cache_enabled: false,
-        response_cache_ttl_secs: 3600,
-        response_cache_max_entries: 1000,
-    };
+    );
     let session = ironclaw_llm::create_session_manager(config.session.clone()).await;
     let built = ironclaw_llm::build_static_provider_chain(&config, Arc::clone(&session))
         .await
@@ -498,13 +205,12 @@ async fn runtime_nearai_mcp_bootstraps_from_nearai_session_token() {
     let session_dir = tempfile::tempdir().expect("session tempdir");
     let standalone_root = root.path().join("standalone");
 
-    let config = ironclaw_llm::LlmConfig {
-        backend: "nearai".to_string(),
-        session: ironclaw_llm::SessionConfig {
+    let config = llm_config(
+        ironclaw_llm::SessionConfig {
             auth_base_url: "https://private.nearai.example".to_string(),
             session_path: session_dir.path().join("session.json"),
         },
-        nearai: ironclaw_llm::NearAiConfig {
+        ironclaw_llm::NearAiConfig {
             model: "test-model".to_string(),
             cheap_model: None,
             base_url: "https://private.nearai.example".to_string(),
@@ -514,20 +220,7 @@ async fn runtime_nearai_mcp_bootstraps_from_nearai_session_token() {
             failover_cooldown_threshold: 3,
             unsupported_params: Vec::new(),
         },
-        provider: None,
-        bedrock: None,
-        gemini_oauth: None,
-        openai_codex: None,
-        request_timeout_secs: 5,
-        cheap_model: None,
-        smart_routing_cascade: false,
-        max_retries: 0,
-        circuit_breaker_threshold: None,
-        circuit_breaker_recovery_secs: 30,
-        response_cache_enabled: false,
-        response_cache_ttl_secs: 3600,
-        response_cache_max_entries: 1000,
-    };
+    );
     let llm = ironclaw_operator::ResolvedRebornLlm::from_llm_config(config);
 
     let input = RebornRuntimeInput::from_build_input(
@@ -603,13 +296,12 @@ async fn runtime_nearai_mcp_bootstraps_from_stored_nearai_api_key() {
     .expect("stored key seeded");
     drop(services);
 
-    let config = ironclaw_llm::LlmConfig {
-        backend: "nearai".to_string(),
-        session: ironclaw_llm::SessionConfig {
+    let config = llm_config(
+        ironclaw_llm::SessionConfig {
             auth_base_url: "https://private.nearai.example".to_string(),
             session_path: session_dir.path().join("session.json"),
         },
-        nearai: ironclaw_llm::NearAiConfig {
+        ironclaw_llm::NearAiConfig {
             model: "test-model".to_string(),
             cheap_model: None,
             base_url: "https://cloud-api.nearai.example".to_string(),
@@ -619,20 +311,7 @@ async fn runtime_nearai_mcp_bootstraps_from_stored_nearai_api_key() {
             failover_cooldown_threshold: 3,
             unsupported_params: Vec::new(),
         },
-        provider: None,
-        bedrock: None,
-        gemini_oauth: None,
-        openai_codex: None,
-        request_timeout_secs: 5,
-        cheap_model: None,
-        smart_routing_cascade: false,
-        max_retries: 0,
-        circuit_breaker_threshold: None,
-        circuit_breaker_recovery_secs: 30,
-        response_cache_enabled: false,
-        response_cache_ttl_secs: 3600,
-        response_cache_max_entries: 1000,
-    };
+    );
     let llm = ironclaw_operator::ResolvedRebornLlm::from_llm_config(config);
 
     let input = RebornRuntimeInput::from_build_input(
@@ -748,13 +427,12 @@ async fn runtime_nearai_mcp_prebuild_api_key_is_not_replaced_by_stored_key() {
     .expect("stored key seeded");
     drop(services);
 
-    let config = ironclaw_llm::LlmConfig {
-        backend: "nearai".to_string(),
-        session: ironclaw_llm::SessionConfig {
+    let config = llm_config(
+        ironclaw_llm::SessionConfig {
             auth_base_url: "https://private.nearai.example".to_string(),
             session_path: session_dir.path().join("session.json"),
         },
-        nearai: ironclaw_llm::NearAiConfig {
+        ironclaw_llm::NearAiConfig {
             model: "test-model".to_string(),
             cheap_model: None,
             base_url: "https://cloud-api.nearai.example".to_string(),
@@ -764,20 +442,7 @@ async fn runtime_nearai_mcp_prebuild_api_key_is_not_replaced_by_stored_key() {
             failover_cooldown_threshold: 3,
             unsupported_params: Vec::new(),
         },
-        provider: None,
-        bedrock: None,
-        gemini_oauth: None,
-        openai_codex: None,
-        request_timeout_secs: 5,
-        cheap_model: None,
-        smart_routing_cascade: false,
-        max_retries: 0,
-        circuit_breaker_threshold: None,
-        circuit_breaker_recovery_secs: 30,
-        response_cache_enabled: false,
-        response_cache_ttl_secs: 3600,
-        response_cache_max_entries: 1000,
-    };
+    );
     let llm = ironclaw_operator::ResolvedRebornLlm::from_llm_config(config);
 
     let input = RebornRuntimeInput::from_build_input(

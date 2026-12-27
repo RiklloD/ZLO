@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 
 import { mergeNotificationChannelRows } from "../hooks/useNotificationChannels";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import {
+  allComponentProps,
+  allNativeProps,
+  collectScalars,
+} from "../../../lib/vm-component-harness";
 
 const COPY = {
   "automations.notificationChannels.eyebrow": "Notification channels",
@@ -49,80 +54,7 @@ const COPY = {
 };
 
 function sourceForTest() {
-  const source = readFileSync(
-    new URL("./notification-channels-panel.tsx", import.meta.url),
-    "utf8",
-  );
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { NotificationChannelsPanel, DevicePushBlock, SessionChannelRow };`;
-}
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function collectScalars(root) {
-  const scalars = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (const value of node.values) {
-      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-        scalars.push(value);
-      }
-    }
-  });
-  return scalars;
-}
-
-function componentProps(root, component) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (let index = 0; index < node.values.length; index += 1) {
-      if (node.values[index] !== component) continue;
-      const current = {};
-      for (let propIndex = index + 1; propIndex < node.values.length; propIndex += 1) {
-        const name = node.strings[propIndex]?.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-        if (name) current[name] = node.values[propIndex];
-      }
-      props.push(current);
-    }
-  });
-  return props;
-}
-
-function nativeProps(root, tagName) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.strings) || !node.strings.join("").includes(`<${tagName}`)) return;
-    const current = {};
-    node.strings.forEach((part, index) => {
-      const name = part.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-      if (name) current[name] = node.values[index];
-    });
-    props.push(current);
-  });
-  return props;
+  return `${moduleSourceForVm(new URL("./notification-channels-panel.tsx", import.meta.url))}\nglobalThis.__testExports = { NotificationChannelsPanel, DevicePushBlock, SessionChannelRow };`;
 }
 
 function t(key, params = {}) {
@@ -304,7 +236,7 @@ function createHarness(
 test("NotificationChannelsPanel shows a load error instead of claiming there are no channels", () => {
   const harness = createHarness({ error: new Error("catalog unavailable") });
   const rendered = harness.render();
-  const [notice] = componentProps(rendered, harness.InlineNotice);
+  const [notice] = allComponentProps(rendered, harness.InlineNotice);
   const scalars = collectScalars(rendered);
   assert.equal(notice.tone, "danger");
   assert.equal(notice.role, "alert");
@@ -321,7 +253,7 @@ test("NotificationChannelsPanel renders save failures through a danger alert not
     targets: [target("slack-alpha")],
     channels: [channel("slack-alpha")],
   });
-  const [notice] = componentProps(rendered, harness.InlineNotice);
+  const [notice] = allComponentProps(rendered, harness.InlineNotice);
 
   assert.ok(notice, "expected save failures to render InlineNotice");
   assert.equal(notice.tone, "danger");
@@ -354,7 +286,7 @@ test("NotificationChannelsPanel locks editing after a failed read so Save cannot
     channels: [],
   });
 
-  const checkboxes = nativeProps(rendered, "input");
+  const checkboxes = allNativeProps(rendered, "input");
   assert.equal(checkboxes.length, 2);
   for (const checkbox of checkboxes) {
     assert.equal(
@@ -371,7 +303,7 @@ test("NotificationChannelsPanel locks editing after a failed read so Save cannot
     targets: [target("slack-alpha"), target("slack-beta")],
     channels: [],
   });
-  const [saveButton] = componentProps(rendered, harness.Button);
+  const [saveButton] = allComponentProps(rendered, harness.Button);
   assert.equal(saveButton.disabled, true, "Save must stay disabled while the read is failed");
 
   saveButton.onClick();
@@ -397,7 +329,7 @@ test("NotificationChannelsPanel renders one checkbox row per channel, checked to
     channels: [channel("slack-alpha", { displayName: "Slack — #ops" })],
   });
 
-  const checkboxes = nativeProps(rendered, "input");
+  const checkboxes = allNativeProps(rendered, "input");
   assert.equal(checkboxes.length, 2);
   const alpha = checkboxes.find((box) => box.checked === true);
   assert.ok(alpha, "the stored channel's checkbox should be checked");
@@ -417,10 +349,10 @@ test("NotificationChannelsPanel stages a toggle without saving until Save is cli
     targets: [target("slack-alpha"), target("slack-beta")],
     channels: [channel("slack-alpha")],
   });
-  const [saveButton] = componentProps(rendered, harness.Button);
+  const [saveButton] = allComponentProps(rendered, harness.Button);
   assert.equal(saveButton.disabled, true, "no change yet, so Save starts disabled");
 
-  const checkboxes = nativeProps(rendered, "input");
+  const checkboxes = allNativeProps(rendered, "input");
   const betaCheckbox = checkboxes[1];
   betaCheckbox.onChange({ target: { checked: true } });
 
@@ -428,7 +360,7 @@ test("NotificationChannelsPanel stages a toggle without saving until Save is cli
     targets: [target("slack-alpha"), target("slack-beta")],
     channels: [channel("slack-alpha")],
   });
-  const [saveButtonAfterToggle] = componentProps(rendered, harness.Button);
+  const [saveButtonAfterToggle] = allComponentProps(rendered, harness.Button);
   assert.equal(saveButtonAfterToggle.disabled, false, "toggling stages a dirty, savable draft");
   assert.deepEqual(saved, [], "toggling alone must not call the mutation");
 });
@@ -445,14 +377,14 @@ test("NotificationChannelsPanel Save posts the full-replace target_ids array", (
     targets: [target("slack-alpha"), target("slack-beta")],
     channels: [channel("slack-alpha")],
   });
-  const checkboxes = nativeProps(rendered, "input");
+  const checkboxes = allNativeProps(rendered, "input");
   checkboxes[1].onChange({ target: { checked: true } });
 
   rendered = harness.render({
     targets: [target("slack-alpha"), target("slack-beta")],
     channels: [channel("slack-alpha")],
   });
-  const [saveButton] = componentProps(rendered, harness.Button);
+  const [saveButton] = allComponentProps(rendered, harness.Button);
   saveButton.onClick();
 
   assert.equal(saved.length, 1);
@@ -474,7 +406,7 @@ test("NotificationChannelsPanel shows the no-channel-selected helper text once e
     "helper text must not show while a channel is still selected",
   );
 
-  const [checkbox] = nativeProps(rendered, "input");
+  const [checkbox] = allNativeProps(rendered, "input");
   checkbox.onChange({ target: { checked: false } });
 
   rendered = harness.render({
@@ -509,7 +441,7 @@ test("NotificationChannelsPanel renders a stored-but-dead channel as an unavaila
     collectScalars(rendered).includes("Unavailable"),
     "the dead channel's row must carry the unavailable tone, not be dropped",
   );
-  const checkboxes = nativeProps(rendered, "input");
+  const checkboxes = allNativeProps(rendered, "input");
   assert.equal(checkboxes.length, 2, "the unavailable channel must still render a row");
   const deadCheckbox = checkboxes[1];
   assert.equal(deadCheckbox.checked, true, "a stored channel starts checked even if unavailable");
@@ -522,7 +454,7 @@ test("NotificationChannelsPanel renders a stored-but-dead channel as an unavaila
       channel("slack-gone", { status: "unavailable" }),
     ],
   });
-  const [saveButton] = componentProps(rendered, harness.Button);
+  const [saveButton] = allComponentProps(rendered, harness.Button);
   saveButton.onClick();
 
   assert.deepEqual(
@@ -550,7 +482,7 @@ test("NotificationChannelsPanel Save excludes a still-checked dead channel inste
       channel("slack-gone", { status: "unavailable" }),
     ],
   });
-  const checkboxes = nativeProps(rendered, "input");
+  const checkboxes = allNativeProps(rendered, "input");
   // Keep the dead channel checked; toggle a live one on.
   checkboxes[1].onChange({ target: { checked: true } });
 
@@ -561,7 +493,7 @@ test("NotificationChannelsPanel Save excludes a still-checked dead channel inste
       channel("slack-gone", { status: "unavailable" }),
     ],
   });
-  const [saveButton] = componentProps(rendered, harness.Button);
+  const [saveButton] = allComponentProps(rendered, harness.Button);
   saveButton.onClick();
 
   assert.equal(saved.length, 1);
@@ -578,7 +510,7 @@ test("NotificationChannelsPanel resyncs the draft when the stored set changes", 
     targets: [target("slack-alpha"), target("slack-beta")],
     channels: [channel("slack-alpha")],
   });
-  let checkboxes = nativeProps(rendered, "input");
+  let checkboxes = allNativeProps(rendered, "input");
   assert.equal(checkboxes[0].checked, true);
   assert.equal(checkboxes[1].checked, false);
 
@@ -595,7 +527,7 @@ test("NotificationChannelsPanel resyncs the draft when the stored set changes", 
     targets: [target("slack-alpha"), target("slack-beta")],
     channels: [channel("slack-beta")],
   });
-  checkboxes = nativeProps(rendered, "input");
+  checkboxes = allNativeProps(rendered, "input");
   assert.equal(
     checkboxes[0].checked,
     false,
@@ -634,7 +566,7 @@ test("NotificationChannelsPanel renders a resolved orphan channel's real display
   // JSX shim sweeps up the React `key` prop (`key={row.target_id}`, required
   // and correct) as a scalar too, so that check would be a false positive on
   // the harness, not the component.
-  const checkboxes = nativeProps(rendered, "input");
+  const checkboxes = allNativeProps(rendered, "input");
   assert.equal(checkboxes.length, 2);
   assert.equal(
     checkboxes[1].checked,
@@ -710,7 +642,7 @@ test("NotificationChannelsPanel mounts the session-channel row under the session
     channels: [],
   });
   assert.equal(
-    componentProps(withSessionChannel, harness.exports.SessionChannelRow).length,
+    allComponentProps(withSessionChannel, harness.exports.SessionChannelRow).length,
     1,
     "exactly one session-channel row for the session-channel target",
   );
@@ -720,7 +652,7 @@ test("NotificationChannelsPanel mounts the session-channel row under the session
     channels: [],
   });
   assert.equal(
-    componentProps(withoutSessionChannel, harness.exports.SessionChannelRow).length,
+    allComponentProps(withoutSessionChannel, harness.exports.SessionChannelRow).length,
     0,
     "no session-channel row without a matching target — the setup-status query never mounts for deployments without one",
   );
@@ -742,7 +674,7 @@ test("SessionChannelRow wires the device hook into the block", () => {
     onToggle: () => {},
     t,
   });
-  const [block] = componentProps(rendered, harness.exports.DevicePushBlock);
+  const [block] = allComponentProps(rendered, harness.exports.DevicePushBlock);
   assert.ok(block, "the row renders the device block");
   assert.equal(block.device, device, "the block receives the hook's device state");
 });
@@ -762,13 +694,13 @@ test("NotificationChannelsPanel toggles the session-channel target into the full
   // the vm harness renders as a node without invoking — so drive the panel's
   // toggle through the callback it hands that row (the same one the child's
   // checkbox onChange calls).
-  const [sessionRow] = componentProps(rendered, harness.exports.SessionChannelRow);
+  const [sessionRow] = allComponentProps(rendered, harness.exports.SessionChannelRow);
   assert.ok(sessionRow, "the panel renders the session-channel row");
   assert.equal(sessionRow.isSelected, false);
   sessionRow.onToggle(sessionRow.row.target_id);
 
   rendered = harness.render({ targets: [sessionChannelTarget()], channels: [] });
-  const [saveButton] = componentProps(rendered, harness.Button);
+  const [saveButton] = allComponentProps(rendered, harness.Button);
   assert.equal(saveButton.disabled, false, "a staged session-channel toggle enables Save");
   saveButton.onClick();
   assert.equal(saved.length, 1);
@@ -790,7 +722,7 @@ test("SessionChannelRow stays pending while account enrollment status loads", ()
     onToggle: () => {},
     t,
   });
-  const [checkbox] = nativeProps(rendered, "input");
+  const [checkbox] = allNativeProps(rendered, "input");
   const scalars = collectScalars(rendered);
 
   assert.equal(checkbox.disabled, true, "pending setup evidence cannot be selected yet");
@@ -814,7 +746,7 @@ test("SessionChannelRow cannot be selected when no browser is enrolled", () => {
     onToggle: () => {},
     t,
   });
-  const [checkbox] = nativeProps(rendered, "input");
+  const [checkbox] = allNativeProps(rendered, "input");
   assert.equal(
     checkbox.disabled,
     true,
@@ -840,7 +772,7 @@ test("SessionChannelRow keeps an already-selected channel deselectable with zero
     onToggle: () => {},
     t,
   });
-  const [checkbox] = nativeProps(rendered, "input");
+  const [checkbox] = allNativeProps(rendered, "input");
   assert.equal(checkbox.checked, true);
   assert.equal(
     checkbox.disabled,
@@ -863,7 +795,7 @@ test("SessionChannelRow is selectable and Ready once a browser is enrolled", () 
     onToggle: () => {},
     t,
   });
-  const [checkbox] = nativeProps(rendered, "input");
+  const [checkbox] = allNativeProps(rendered, "input");
   assert.equal(checkbox.disabled, false, "an enrolled browser makes the session channel selectable");
   assert.ok(
     collectScalars(rendered).includes("Ready"),
@@ -880,7 +812,7 @@ test("SessionChannelRow keeps the checkbox disabled while editing is locked, eve
     onToggle: () => {},
     t,
   });
-  const [checkbox] = nativeProps(rendered, "input");
+  const [checkbox] = allNativeProps(rendered, "input");
   assert.equal(
     checkbox.disabled,
     true,
@@ -957,7 +889,7 @@ test("DevicePushBlock enroll and unenroll buttons call the device hook", () => {
     }),
     t,
   });
-  const [enrollButton] = componentProps(notEnrolled, harness.Button);
+  const [enrollButton] = allComponentProps(notEnrolled, harness.Button);
   assert.ok(enrollButton, "the enroll button renders for a not-enrolled browser");
   assert.equal(enrollButton.disabled, false);
   enrollButton.onClick();
@@ -974,7 +906,7 @@ test("DevicePushBlock enroll and unenroll buttons call the device hook", () => {
     }),
     t,
   });
-  const [unenrollButton] = componentProps(enrolled, harness.Button);
+  const [unenrollButton] = allComponentProps(enrolled, harness.Button);
   assert.ok(unenrollButton, "the unenroll button renders for an enrolled browser");
   unenrollButton.onClick();
   assert.deepEqual(unenrollCalls, ["unenroll"]);
@@ -983,7 +915,7 @@ test("DevicePushBlock enroll and unenroll buttons call the device hook", () => {
     device: fakeDevice({ isBusy: true }),
     t,
   });
-  const [busyButton] = componentProps(busy, harness.Button);
+  const [busyButton] = allComponentProps(busy, harness.Button);
   assert.equal(busyButton.disabled, true, "actions lock while a request is in flight");
 });
 
@@ -1025,7 +957,7 @@ test("DevicePushBlock offers enable-for-this-account (never disable) for another
     }),
     t,
   });
-  const buttons = componentProps(rendered, harness.Button);
+  const buttons = allComponentProps(rendered, harness.Button);
   assert.equal(
     buttons.length,
     1,
@@ -1057,7 +989,7 @@ test("DevicePushBlock offers no actions for an unverified enrollment", () => {
     t,
   });
   assert.equal(
-    componentProps(rendered, harness.Button).length,
+    allComponentProps(rendered, harness.Button).length,
     0,
     "without account correlation neither enroll nor the destructive disable is offered",
   );
@@ -1091,7 +1023,7 @@ test("DevicePushBlock disables enroll while the VAPID key is missing", () => {
     device: fakeDevice({ vapidPublicKey: "" }),
     t,
   });
-  const [enrollButton] = componentProps(rendered, harness.Button);
+  const [enrollButton] = allComponentProps(rendered, harness.Button);
   assert.ok(enrollButton, "the enroll button still renders");
   assert.equal(
     enrollButton.disabled,

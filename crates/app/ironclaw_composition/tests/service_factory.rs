@@ -3,12 +3,12 @@
 // Decomposition of this suite travels with the composition god-crate shrink
 // (#6168); do not add unrelated cases here.
 #![deny(clippy::let_underscore_must_use)]
-use crate::postgres_support;
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::postgres_support::postgres_pool_or_skip;
+use crate::support::shared::EnvVarGuard;
 use chrono::Utc;
-use deadpool_postgres::tokio_postgres;
 use ironclaw_auth::{OAuthClientId, OAuthRedirectUri};
 use ironclaw_auth::{RebornManualTokenSetupRequest, RebornManualTokenSubmitRequest};
 use ironclaw_composition::RebornRuntimeProcessBinding;
@@ -53,7 +53,6 @@ use ironclaw_host_runtime::{
 use ironclaw_secrets::SecretMaterial;
 use ironclaw_trust::{AdminConfig, AdminEntry, HostTrustAssignment, HostTrustPolicy};
 use ironclaw_trust::{AuthorityCeiling, EffectiveTrustClass, TrustDecision, TrustProvenance};
-use postgres_support::assert_postgres_accepts_connections;
 use secrecy::SecretString;
 use serde_json::Value;
 use serde_json::json;
@@ -80,36 +79,6 @@ async fn build_runtime_for_test(
                 reason: other.to_string(),
             },
         })
-}
-
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
-        // SAFETY: tests serialize process-env mutation with
-        // SECRETS_MASTER_KEY_ENV_LOCK and restore the prior value on drop.
-        unsafe {
-            std::env::set_var(key, value);
-        }
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        // SAFETY: EnvVarGuard is only constructed while
-        // SECRETS_MASTER_KEY_ENV_LOCK is held by this test module.
-        unsafe {
-            match &self.previous {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
 }
 
 fn test_master_key() -> SecretMaterial {
@@ -514,73 +483,6 @@ async fn libsql_trigger_record_count(db: &libsql::Database) -> i64 {
         .expect("read trigger table count row")
         .expect("trigger table count row");
     row.get(0).expect("trigger count")
-}
-
-async fn postgres_pool_or_skip() -> Option<(
-    testcontainers_modules::testcontainers::ContainerAsync<
-        testcontainers_modules::postgres::Postgres,
-    >,
-    deadpool_postgres::Pool,
-    String,
-)> {
-    let (container, database_url) = start_postgres_container().await?;
-    assert_postgres_accepts_connections(&database_url).await;
-    let config: tokio_postgres::Config = database_url
-        .parse()
-        .expect("testcontainer database URL must parse");
-    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
-    let pool = deadpool_postgres::Pool::builder(manager)
-        .max_size(4)
-        .build()
-        .expect("Postgres pool must build");
-    Some((container, pool, database_url))
-}
-
-async fn start_postgres_container() -> Option<(
-    testcontainers_modules::testcontainers::ContainerAsync<
-        testcontainers_modules::postgres::Postgres,
-    >,
-    String,
-)> {
-    use testcontainers_modules::testcontainers::{ImageExt, runners::AsyncRunner};
-
-    let image = testcontainers_modules::postgres::Postgres::default()
-        .with_db_name("ironclaw_test")
-        .with_user("postgres")
-        .with_password("postgres")
-        .with_tag("16-alpine");
-
-    let container = match image.start().await {
-        Ok(container) => container,
-        Err(error) => {
-            eprintln!(
-                "skipping Postgres composition tests: docker/testcontainers unavailable ({error})"
-            );
-            return None;
-        }
-    };
-    let host = match container.get_host().await {
-        Ok(host) => host,
-        Err(error) => {
-            eprintln!(
-                "skipping Postgres composition tests: could not resolve container host ({error})"
-            );
-            return None;
-        }
-    };
-    let port = match container.get_host_port_ipv4(5432).await {
-        Ok(port) => port,
-        Err(error) => {
-            eprintln!(
-                "skipping Postgres composition tests: could not resolve container port ({error})"
-            );
-            return None;
-        }
-    };
-    Some((
-        container,
-        format!("postgres://postgres:postgres@{host}:{port}/ironclaw_test"),
-    ))
 }
 
 #[tokio::test]

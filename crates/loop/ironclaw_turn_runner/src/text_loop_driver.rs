@@ -390,61 +390,61 @@ mod tests {
     }
 
     #[test]
-    fn model_credit_exhaustion_maps_to_sanitized_failure_category() {
-        let mapped = map_host_error(
-            HostStage::Model,
-            AgentLoopHostError::new(
-                AgentLoopHostErrorKind::CredentialUnavailable,
-                "safe summary wording is display-only",
-            )
-            .with_reason_kind(MODEL_CREDITS_EXHAUSTED_REASON_KIND),
-        );
-
-        assert_eq!(
-            mapped,
-            AgentLoopDriverError::Failed {
-                reason_kind: MODEL_CREDITS_EXHAUSTED_CATEGORY.to_string(),
-                detail: Some("safe summary wording is display-only".to_string()),
-            }
-        );
-    }
-
-    #[test]
-    fn model_credential_unavailable_maps_to_sanitized_failure_category() {
-        let mapped = map_host_error(
-            HostStage::Model,
-            AgentLoopHostError::new(
-                AgentLoopHostErrorKind::CredentialUnavailable,
-                "model credentials are unavailable",
+    fn model_credit_exhaustion_maps_to_sanitized_failure_category_cases() {
+        for (case, input, input_2, reason_kind_2, detail) in [
+            (
+                "model credit exhaustion maps to sanitized failure category",
+                HostStage::Model,
+                AgentLoopHostError::new(
+                    AgentLoopHostErrorKind::CredentialUnavailable,
+                    "safe summary wording is display-only",
+                )
+                .with_reason_kind(MODEL_CREDITS_EXHAUSTED_REASON_KIND),
+                MODEL_CREDITS_EXHAUSTED_CATEGORY.to_string(),
+                Some("safe summary wording is display-only".to_string()),
             ),
-        );
-
-        assert_eq!(
-            mapped,
-            AgentLoopDriverError::Failed {
-                reason_kind: MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY.to_string(),
-                detail: Some("model credentials are unavailable".to_string()),
-            }
-        );
-    }
-
-    #[test]
-    fn model_budget_accounting_failure_preserves_distinct_failure_category() {
-        let mapped = map_host_error(
-            HostStage::Model,
-            AgentLoopHostError::new(
-                AgentLoopHostErrorKind::BudgetAccountingFailed,
-                "resource accounting storage is unavailable",
+            (
+                "model credential unavailable maps to sanitized failure category",
+                HostStage::Model,
+                AgentLoopHostError::new(
+                    AgentLoopHostErrorKind::CredentialUnavailable,
+                    "model credentials are unavailable",
+                ),
+                MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY.to_string(),
+                Some("model credentials are unavailable".to_string()),
             ),
-        );
+            (
+                "model budget accounting failure preserves distinct failure category",
+                HostStage::Model,
+                AgentLoopHostError::new(
+                    AgentLoopHostErrorKind::BudgetAccountingFailed,
+                    "resource accounting storage is unavailable",
+                ),
+                "budget_accounting_failed".to_string(),
+                Some("resource accounting storage is unavailable".to_string()),
+            ),
+            (
+                "non model stage with credential unavailable maps to model error",
+                HostStage::Prompt,
+                AgentLoopHostError::new(
+                    AgentLoopHostErrorKind::CredentialUnavailable,
+                    "model credentials are unavailable",
+                ),
+                LoopFailureKind::ModelError.as_str().to_string(),
+                None,
+            ),
+        ] {
+            let mapped = map_host_error(input, input_2);
 
-        assert_eq!(
-            mapped,
-            AgentLoopDriverError::Failed {
-                reason_kind: "budget_accounting_failed".to_string(),
-                detail: Some("resource accounting storage is unavailable".to_string()),
-            }
-        );
+            assert_eq!(
+                mapped,
+                AgentLoopDriverError::Failed {
+                    reason_kind: reason_kind_2,
+                    detail
+                },
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -525,25 +525,6 @@ mod tests {
                  would silently re-drive a call that cannot succeed"
             );
         }
-    }
-
-    #[test]
-    fn non_model_stage_with_credential_unavailable_maps_to_model_error() {
-        let mapped = map_host_error(
-            HostStage::Prompt,
-            AgentLoopHostError::new(
-                AgentLoopHostErrorKind::CredentialUnavailable,
-                "model credentials are unavailable",
-            ),
-        );
-
-        assert_eq!(
-            mapped,
-            AgentLoopDriverError::Failed {
-                reason_kind: LoopFailureKind::ModelError.as_str().to_string(),
-                detail: None,
-            }
-        );
     }
 
     fn assert_driver_error_hides_raw_payloads(error: &AgentLoopDriverError) {

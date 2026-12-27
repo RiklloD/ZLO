@@ -1014,6 +1014,20 @@ mod tests {
     // Score complexity: tier boundaries
     // -----------------------------------------------------------------------
 
+    fn completion_response(content: &str, output_tokens: u32) -> CompletionResponse {
+        CompletionResponse {
+            content: content.to_string(),
+            output_tokens,
+            served_by_model: None,
+            input_tokens: 10,
+            finish_reason: crate::FinishReason::Stop,
+            reasoning: None,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
+        }
+    }
+
     #[test]
     fn score_empty_prompt_is_flash() {
         let result = score_complexity("");
@@ -1417,49 +1431,33 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn pattern_override_greeting_is_simple() {
-        let primary = Arc::new(StubLlm::new("p").with_model_name("primary"));
-        let cheap = Arc::new(StubLlm::new("c").with_model_name("cheap"));
-        let provider = SmartRoutingProvider::new(primary, cheap, default_config());
+    fn pattern_override_cases() {
+        for (case, input, expected) in [
+            ("greeting is simple", "Hi", TaskComplexity::Simple),
+            (
+                "security audit is complex",
+                "Please do a security audit of this contract",
+                TaskComplexity::Complex,
+            ),
+            (
+                "production deploy is moderate",
+                "Deploy this to production",
+                TaskComplexity::Moderate,
+            ),
+            (
+                "time question is simple",
+                "What time is it?",
+                TaskComplexity::Simple,
+            ),
+        ] {
+            let primary = Arc::new(StubLlm::new("p").with_model_name("primary"));
+            let cheap = Arc::new(StubLlm::new("c").with_model_name("cheap"));
+            let provider = SmartRoutingProvider::new(primary, cheap, default_config());
 
-        let req = CompletionRequest::new(vec![ChatMessage::user("Hi")]);
-        let complexity = provider.classify(&req);
-        assert_eq!(complexity, TaskComplexity::Simple);
-    }
-
-    #[test]
-    fn pattern_override_security_audit_is_complex() {
-        let primary = Arc::new(StubLlm::new("p").with_model_name("primary"));
-        let cheap = Arc::new(StubLlm::new("c").with_model_name("cheap"));
-        let provider = SmartRoutingProvider::new(primary, cheap, default_config());
-
-        let req = CompletionRequest::new(vec![ChatMessage::user(
-            "Please do a security audit of this contract",
-        )]);
-        let complexity = provider.classify(&req);
-        assert_eq!(complexity, TaskComplexity::Complex);
-    }
-
-    #[test]
-    fn pattern_override_production_deploy_is_moderate() {
-        let primary = Arc::new(StubLlm::new("p").with_model_name("primary"));
-        let cheap = Arc::new(StubLlm::new("c").with_model_name("cheap"));
-        let provider = SmartRoutingProvider::new(primary, cheap, default_config());
-
-        let req = CompletionRequest::new(vec![ChatMessage::user("Deploy this to production")]);
-        let complexity = provider.classify(&req);
-        assert_eq!(complexity, TaskComplexity::Moderate);
-    }
-
-    #[test]
-    fn pattern_override_time_question_is_simple() {
-        let primary = Arc::new(StubLlm::new("p").with_model_name("primary"));
-        let cheap = Arc::new(StubLlm::new("c").with_model_name("cheap"));
-        let provider = SmartRoutingProvider::new(primary, cheap, default_config());
-
-        let req = CompletionRequest::new(vec![ChatMessage::user("What time is it?")]);
-        let complexity = provider.classify(&req);
-        assert_eq!(complexity, TaskComplexity::Simple);
+            let req = CompletionRequest::new(vec![ChatMessage::user(input)]);
+            let complexity = provider.classify(&req);
+            assert_eq!(complexity, expected, "{case}");
+        }
     }
 
     #[test]
@@ -1543,66 +1541,28 @@ mod tests {
 
     #[test]
     fn detects_uncertain_short_response() {
-        let response = CompletionResponse {
-            served_by_model: None,
-            content: "I'm not sure.".to_string(),
-            input_tokens: 10,
-            output_tokens: 5,
-            finish_reason: crate::FinishReason::Stop,
-            reasoning: None,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0,
-            usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
-        };
+        let response = completion_response("I'm not sure.", 5);
         assert!(SmartRoutingProvider::response_is_uncertain(&response));
     }
 
     #[test]
     fn detects_empty_response_as_uncertain() {
-        let response = CompletionResponse {
-            served_by_model: None,
-            content: "".to_string(),
-            input_tokens: 10,
-            output_tokens: 0,
-            finish_reason: crate::FinishReason::Stop,
-            reasoning: None,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0,
-            usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
-        };
+        let response = completion_response("", 0);
         assert!(SmartRoutingProvider::response_is_uncertain(&response));
     }
 
     #[test]
     fn short_confident_response_is_not_uncertain() {
-        let response = CompletionResponse {
-            served_by_model: None,
-            content: "Yes.".to_string(),
-            input_tokens: 10,
-            output_tokens: 1,
-            finish_reason: crate::FinishReason::Stop,
-            reasoning: None,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0,
-            usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
-        };
+        let response = completion_response("Yes.", 1);
         assert!(!SmartRoutingProvider::response_is_uncertain(&response));
     }
 
     #[test]
     fn confident_response_is_not_uncertain() {
-        let response = CompletionResponse {
-            served_by_model: None,
-            content: "The answer is 42. This is a well-known constant from the Hitchhiker's Guide."
-                .to_string(),
-            input_tokens: 10,
-            output_tokens: 20,
-            finish_reason: crate::FinishReason::Stop,
-            reasoning: None,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0,
-            usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
-        };
+        let response = completion_response(
+            "The answer is 42. This is a well-known constant from the Hitchhiker's Guide.",
+            20,
+        );
         assert!(!SmartRoutingProvider::response_is_uncertain(&response));
     }
 
@@ -1657,35 +1617,18 @@ mod tests {
         }
 
         fn response(&self) -> CompletionResponse {
-            CompletionResponse {
-                served_by_model: None,
-                content: self.response.to_string(),
-                input_tokens: 10,
-                output_tokens: 5,
-                finish_reason: crate::FinishReason::Stop,
-                reasoning: None,
-                cache_read_input_tokens: 0,
-                cache_creation_input_tokens: 0,
-                usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
-            }
+            completion_response(self.response, 5)
         }
     }
 
     #[async_trait]
-    impl LlmProvider for StreamingStubLlm {
+    impl crate::LlmProviderDouble for StreamingStubLlm {
         fn model_name(&self) -> &str {
             self.model_name
         }
 
         fn cost_per_token(&self) -> (Decimal, Decimal) {
             (Decimal::ZERO, Decimal::ZERO)
-        }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            panic!("streaming routing test must use complete_streaming()")
         }
 
         async fn complete_streaming(
@@ -1712,13 +1655,6 @@ mod tests {
                 });
             }
             Ok(self.response())
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            panic!("streaming routing test must not use complete_with_tools()")
         }
 
         async fn complete_with_tools_streaming(

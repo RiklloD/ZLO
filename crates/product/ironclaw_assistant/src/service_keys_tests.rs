@@ -21,21 +21,7 @@ const OFFLINE: &str = "sm_offline_key_never_shown";
 struct Inner;
 
 #[async_trait]
-impl ProductSurface for Inner {
-    async fn invoke(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceInvokeRequest,
-    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn query(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
     async fn stream_events(
         &self,
         _: ProductSurfaceCaller,

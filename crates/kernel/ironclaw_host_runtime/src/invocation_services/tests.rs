@@ -795,30 +795,29 @@ fn local_resolver_rejects_required_network_when_egress_service_is_absent() {
 }
 
 #[test]
-fn local_resolver_accepts_brokered_required_network_with_egress_service() {
-    let resolver = ConfiguredInvocationServicesResolver::new(
-        Arc::new(DiskFilesystem::new()),
-        Some(Arc::new(NoopRuntimeHttpEgress)),
-        Arc::new(NoopProcessPort),
-        None,
-    );
-    let plan = plan(
-        ProcessBackendKind::None,
-        false,
-        true,
-        NetworkMode::Brokered,
-        false,
-    );
+fn local_resolver_accepts_required_network_with_egress_service() {
+    for (case, input) in [
+        ("brokered", NetworkMode::Brokered),
+        ("direct", NetworkMode::Direct),
+    ] {
+        let resolver = ConfiguredInvocationServicesResolver::new(
+            Arc::new(DiskFilesystem::new()),
+            Some(Arc::new(NoopRuntimeHttpEgress)),
+            Arc::new(NoopProcessPort),
+            None,
+        );
+        let plan = plan(ProcessBackendKind::None, false, true, input, false);
 
-    let services = resolver
-        .resolve(InvocationServicesResolutionRequest {
-            plan: &plan,
-            scope: &ResourceScope::system(),
-            mounts: None,
-        })
-        .unwrap();
+        let services = resolver
+            .resolve(InvocationServicesResolutionRequest {
+                plan: &plan,
+                scope: &ResourceScope::system(),
+                mounts: None,
+            })
+            .unwrap();
 
-    assert!(services.runtime_http_egress.is_some());
+        assert!(services.runtime_http_egress.is_some(), "{case}");
+    }
 }
 
 #[test]
@@ -920,33 +919,6 @@ fn local_resolver_rejects_hosted_direct_required_network() {
             mode: NetworkMode::Direct
         }
     ));
-}
-
-#[test]
-fn local_resolver_accepts_direct_required_network_with_egress_service() {
-    let resolver = ConfiguredInvocationServicesResolver::new(
-        Arc::new(DiskFilesystem::new()),
-        Some(Arc::new(NoopRuntimeHttpEgress)),
-        Arc::new(NoopProcessPort),
-        None,
-    );
-    let plan = plan(
-        ProcessBackendKind::None,
-        false,
-        true,
-        NetworkMode::Direct,
-        false,
-    );
-
-    let services = resolver
-        .resolve(InvocationServicesResolutionRequest {
-            plan: &plan,
-            scope: &ResourceScope::system(),
-            mounts: None,
-        })
-        .unwrap();
-
-    assert!(services.runtime_http_egress.is_some());
 }
 
 #[test]

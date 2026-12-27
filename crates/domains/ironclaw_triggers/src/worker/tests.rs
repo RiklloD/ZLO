@@ -14,9 +14,8 @@ use ironclaw_host_api::{
 use super::*;
 use crate::{
     ActiveTriggerScanCursor, ClaimDueFireOutcome, ClaimDueFireRequest, ClaimManualFireRequest,
-    ClaimedTriggerFire, ClearActiveFireRequest, FireAcceptedRequest, FirePermanentFailedRequest,
-    FireReplayedRequest, FireRetryableFailedRequest, FireTerminalFailedRequest,
-    InMemoryTriggerRepository, TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID,
+    ClaimedTriggerFire, ClearActiveFireRequest, FireAcceptedRequest, FireReplayedRequest,
+    FireRetryableFailedRequest, InMemoryTriggerRepository, TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID,
     TRIGGER_TRUSTED_ADAPTER_KIND, TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE, TriggerError,
     TriggerFire, TriggerFireIdentity, TriggerId, TriggerInboundContentRef,
     TriggerMaterializedPrompt, TriggerPromptMaterializer, TriggerRecord, TriggerRepository,
@@ -78,6 +77,16 @@ fn sample_record(
         created_at: ts(1_704_067_000),
         computer_use_reads: Vec::new(),
     }
+}
+
+async fn stored(
+    repo: &Arc<impl TriggerRepository + ?Sized>,
+    trigger_id: TriggerId,
+) -> TriggerRecord {
+    repo.get_trigger(tenant("tenant-a"), trigger_id)
+        .await
+        .expect("load")
+        .expect("record present")
 }
 
 #[test]
@@ -314,11 +323,7 @@ async fn tick_processes_one_due_trigger_happy_path() {
     );
     assert_eq!(received_at, fire_slot);
 
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Ok));
     assert_eq!(persisted.last_fired_slot, Some(fire_slot));
     assert_eq!(persisted.active_fire_slot, Some(fire_slot));
@@ -459,11 +464,7 @@ async fn tick_persists_replayed_submit_with_original_run_ref() {
         report.results.last().map(|result| &result.outcome),
         Some(&TriggerPollerFireOutcome::Replayed { original_run_id })
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Ok));
     assert_eq!(persisted.last_fired_slot, Some(fire_slot));
     assert_eq!(persisted.active_fire_slot, Some(fire_slot));
@@ -768,11 +769,7 @@ async fn tick_clears_terminal_active_run() {
             run_id,
         }]
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.active_fire_slot, None);
     assert_eq!(persisted.active_run_ref, None);
     let runs = repo
@@ -930,11 +927,7 @@ async fn tick_keeps_blocked_active_run_locked_until_terminal() {
             active_run_ref: Some(run_id),
         })
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.active_fire_slot, Some(fire_slot));
     assert_eq!(persisted.active_run_ref, Some(run_id));
     assert_eq!(persisted.state, TriggerState::Scheduled);
@@ -1649,11 +1642,7 @@ async fn tick_keeps_missing_active_run_blocked() {
             run_id,
         }]
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.active_fire_slot, Some(fire_slot));
     assert_eq!(persisted.active_run_ref, Some(run_id));
 }
@@ -1703,11 +1692,7 @@ async fn tick_keeps_fresh_claim_only_active_fire_blocked() {
     assert_eq!(materializer.fires().len(), 0);
     assert_eq!(submitter.requests().len(), 0);
     assert_eq!(active_lookup.requests().len(), 0);
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.active_fire_slot, Some(fire_slot));
     assert_eq!(persisted.active_run_ref, None);
 }
@@ -1781,11 +1766,7 @@ async fn tick_recovers_stale_claim_only_active_fire_by_replaying_submit() {
         "claim-only recovery must replay the running scheduled row, not the manual same-slot row"
     );
     assert_eq!(active_lookup.requests().len(), 0);
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.active_fire_slot, Some(fire_slot));
     assert_eq!(persisted.active_run_ref, Some(replayed_run_id));
     assert_eq!(persisted.last_fired_slot, Some(fire_slot));
@@ -1908,11 +1889,7 @@ async fn tick_retryable_submit_failure_clears_active_and_keeps_slot_retryable() 
             reason: TriggerPollerFailureReason::Backend,
         })
     ));
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
     assert_eq!(persisted.next_run_at, fire_slot);
     assert_eq!(persisted.active_fire_slot, None);
@@ -1956,11 +1933,7 @@ async fn manual_fire_failure_clears_active_without_advancing_schedule() {
             reason: TriggerPollerFailureReason::InvalidMaterialization,
         }
     ));
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.next_run_at, scheduled_slot);
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
     assert_eq!(persisted.active_fire_slot, None);
@@ -2054,11 +2027,7 @@ async fn tick_submit_not_found_clears_active_and_keeps_slot_retryable() {
             reason: TriggerPollerFailureReason::NotFound,
         })
     ));
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
     assert_eq!(persisted.next_run_at, fire_slot);
     assert_eq!(persisted.active_fire_slot, None);
@@ -2207,87 +2176,61 @@ async fn tick_reports_due_record_error_and_continues_to_later_due_trigger() {
 }
 
 #[tokio::test]
-async fn tick_permanent_submit_failure_advances_next_slot() {
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
-    let fire_slot = ts(1_704_067_200);
-    let record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
-    let expected_next_run_at = record
-        .schedule
-        .next_slot_after(fire_slot)
-        .expect("next run")
-        .expect("future run");
-    repo.upsert_trigger(record).await.expect("insert");
-    let worker = worker(
-        repo.clone(),
-        Arc::new(RecordingMaterializer::success("content:trigger-fire")),
-        Arc::new(RecordingSubmitter::with_outcomes(vec![Err(
-            TriggerError::InvalidMaterialization {
+async fn tick_permanent_failure_advances_next_slot() {
+    for (case, input, outcomes) in [
+        (
+            "submit",
+            RecordingMaterializer::success("content:trigger-fire"),
+            vec![Err(TriggerError::InvalidMaterialization {
                 reason: "trusted submit permanent".to_string(),
-            },
-        )])),
-        Arc::new(RecordingActiveRunLookup::default()),
-    );
-
-    let report = worker.tick_once(fire_slot).await.expect("tick succeeds");
-
-    assert!(matches!(
-        report.results.last().map(|result| &result.outcome),
-        Some(TriggerPollerFireOutcome::PermanentFailed {
-            reason: TriggerPollerFailureReason::InvalidMaterialization,
-        })
-    ));
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
-    assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
-    assert_eq!(persisted.next_run_at, expected_next_run_at);
-    assert_eq!(persisted.active_fire_slot, None);
-    assert_eq!(persisted.active_run_ref, None);
-}
-
-#[tokio::test]
-async fn tick_permanent_materialization_failure_advances_next_slot() {
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
-    let fire_slot = ts(1_704_067_200);
-    let record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
-    let expected_next_run_at = record
-        .schedule
-        .next_slot_after(fire_slot)
-        .expect("next run")
-        .expect("future run");
-    repo.upsert_trigger(record).await.expect("insert");
-    let worker = worker(
-        repo.clone(),
-        Arc::new(RecordingMaterializer::failure(
-            TriggerError::InvalidMaterialization {
+            })],
+        ),
+        (
+            "materialization",
+            RecordingMaterializer::failure(TriggerError::InvalidMaterialization {
                 reason: "bad prompt content ref".to_string(),
-            },
-        )),
-        Arc::new(RecordingSubmitter::with_outcomes(Vec::new())),
-        Arc::new(RecordingActiveRunLookup::default()),
-    );
+            }),
+            Vec::new(),
+        ),
+    ] {
+        let repo = Arc::new(InMemoryTriggerRepository::default());
+        let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
+        let fire_slot = ts(1_704_067_200);
+        let record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
+        let expected_next_run_at = record
+            .schedule
+            .next_slot_after(fire_slot)
+            .expect("next run")
+            .expect("future run");
+        repo.upsert_trigger(record).await.expect("insert");
+        let worker = worker(
+            repo.clone(),
+            Arc::new(input),
+            Arc::new(RecordingSubmitter::with_outcomes(outcomes)),
+            Arc::new(RecordingActiveRunLookup::default()),
+        );
 
-    let report = worker.tick_once(fire_slot).await.expect("tick succeeds");
+        let report = worker.tick_once(fire_slot).await.expect("tick succeeds");
 
-    assert!(matches!(
-        report.results.last().map(|result| &result.outcome),
-        Some(TriggerPollerFireOutcome::PermanentFailed {
-            reason: TriggerPollerFailureReason::InvalidMaterialization,
-        })
-    ));
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
-    assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
-    assert_eq!(persisted.next_run_at, expected_next_run_at);
-    assert_eq!(persisted.active_fire_slot, None);
-    assert_eq!(persisted.active_run_ref, None);
+        assert!(
+            matches!(
+                report.results.last().map(|result| &result.outcome),
+                Some(TriggerPollerFireOutcome::PermanentFailed {
+                    reason: TriggerPollerFailureReason::InvalidMaterialization,
+                })
+            ),
+            "{case}"
+        );
+        let persisted = stored(&repo, trigger_id).await;
+        assert_eq!(
+            persisted.last_status,
+            Some(TriggerRunStatus::Error),
+            "{case}"
+        );
+        assert_eq!(persisted.next_run_at, expected_next_run_at, "{case}");
+        assert_eq!(persisted.active_fire_slot, None, "{case}");
+        assert_eq!(persisted.active_run_ref, None, "{case}");
+    }
 }
 
 /// PROPOSAL §6.4.2: the trusted-trigger prompt safety scan sits behind the
@@ -2351,11 +2294,7 @@ async fn tick_rejects_injection_prompt_before_any_trusted_submitter_is_reached()
         1,
         "the fire must still be evaluated and materialized; only the mint rejects"
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
     assert_eq!(persisted.next_run_at, expected_next_run_at);
     assert_eq!(persisted.active_fire_slot, None);
@@ -2435,11 +2374,7 @@ async fn tick_source_provider_none_persists_permanent_failure_with_next_slot() {
             reason: TriggerPollerFailureReason::SourceNoFire,
         })
     ));
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
     assert_eq!(persisted.next_run_at, expected_next_run_at);
     assert_eq!(persisted.active_fire_slot, None);
@@ -2474,11 +2409,7 @@ async fn tick_source_provider_not_found_persists_permanent_failure_with_next_slo
             reason: TriggerPollerFailureReason::NotFound,
         })
     ));
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
     assert_eq!(persisted.next_run_at, expected_next_run_at);
     assert_eq!(persisted.active_fire_slot, None);
@@ -2576,11 +2507,7 @@ async fn tick_permanent_failure_without_next_slot_completes_trigger() {
         ),
         "exhausted-cron permanent failure must be retryable (fail-closed)"
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     // Trigger remains Scheduled (not Completed) so it can be manually removed.
     assert_eq!(persisted.state, TriggerState::Scheduled);
     assert_eq!(persisted.last_status, Some(TriggerRunStatus::Error));
@@ -2717,11 +2644,7 @@ async fn tick_fire_once_trigger_submits_without_terminal_error() {
         "fire-once trigger must submit successfully"
     );
     // The trigger must have an active fire (not yet cleared by the run engine).
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(persisted.active_fire_slot, Some(fire_slot));
     assert_eq!(persisted.active_run_ref, Some(run_id));
     assert_eq!(
@@ -2765,11 +2688,7 @@ async fn tick_fire_once_trigger_becomes_completed_after_clear() {
         report.results.last().map(|r| &r.outcome),
         Some(&TriggerPollerFireOutcome::ClearedTerminalActive { run_id }),
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(
         persisted.state,
         TriggerState::Completed,
@@ -2817,11 +2736,7 @@ async fn tick_fire_once_blocked_active_run_is_left_pending() {
         ),
         "fire-once blocked run must produce SkippedAlreadyActive"
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     // Active lock must be retained so the gate remains answerable.
     assert_eq!(
         persisted.active_fire_slot,
@@ -2842,106 +2757,62 @@ async fn tick_fire_once_blocked_active_run_is_left_pending() {
 }
 
 #[tokio::test]
-async fn tick_fire_once_terminal_ok_active_run_clears_to_completed() {
-    // Regression guard: a fire-once trigger whose run reaches Terminal with Ok
-    // must be cleared and moved to Completed — the normal one-shot completion path.
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZY").expect("ulid");
-    let fire_slot = ymd_hms(2025, 1, 1, 8, 0, 0);
-    let run_id = TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5b").expect("run id");
-    let mut record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
-    record.schedule = TriggerSchedule::once(fire_slot, "UTC").expect("valid once");
-    record.active_fire_slot = Some(fire_slot);
-    record.active_run_ref = Some(run_id);
-    repo.upsert_trigger(record).await.expect("insert");
-    let worker = worker(
-        repo.clone(),
-        Arc::new(RecordingMaterializer::success("content:fire-once")),
-        Arc::new(RecordingSubmitter::with_outcomes(Vec::new())),
-        Arc::new(RecordingActiveRunLookup::with_state(
-            TriggerActiveRunState::Terminal {
-                status: TriggerRunHistoryStatus::Ok,
-            },
-        )),
-    );
+async fn tick_fire_once_terminal_active_run_clears_to_completed() {
+    for (case, input, status_2, expected) in [
+        (
+            "ok",
+            "01890f0f-9b6f-7a85-9e5b-9f21a93c4f5b",
+            TriggerRunHistoryStatus::Ok,
+            TriggerRunHistoryStatus::Ok,
+        ),
+        // Regression guard: a fire-once trigger whose run reaches Terminal with Error
+        // (ran and errored) must also be cleared and moved to Completed — the one-shot
+        // is exhausted regardless of the run's own error status.
+        (
+            "error",
+            "01890f0f-9b6f-7a85-9e5b-9f21a93c4f5c",
+            TriggerRunHistoryStatus::Error,
+            TriggerRunHistoryStatus::Error,
+        ),
+    ] {
+        // Regression guard: a fire-once trigger whose run reaches Terminal with Ok
+        // must be cleared and moved to Completed — the normal one-shot completion path.
+        let repo = Arc::new(InMemoryTriggerRepository::default());
+        let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZY").expect("ulid");
+        let fire_slot = ymd_hms(2025, 1, 1, 8, 0, 0);
+        let run_id = TurnRunId::parse(input).expect("run id");
+        let mut record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
+        record.schedule = TriggerSchedule::once(fire_slot, "UTC").expect("valid once");
+        record.active_fire_slot = Some(fire_slot);
+        record.active_run_ref = Some(run_id);
+        repo.upsert_trigger(record).await.expect("insert");
+        let worker = worker(
+            repo.clone(),
+            Arc::new(RecordingMaterializer::success("content:fire-once")),
+            Arc::new(RecordingSubmitter::with_outcomes(Vec::new())),
+            Arc::new(RecordingActiveRunLookup::with_state(
+                TriggerActiveRunState::Terminal { status: status_2 },
+            )),
+        );
 
-    let report = worker.tick_once(fire_slot).await.expect("tick succeeds");
+        let report = worker.tick_once(fire_slot).await.expect("tick succeeds");
 
-    assert_eq!(
-        report.results.last().map(|r| &r.outcome),
-        Some(&TriggerPollerFireOutcome::ClearedTerminalActive { run_id }),
-        "fire-once terminal-ok run must produce ClearedTerminalActive"
-    );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
-    assert_eq!(
-        persisted.state,
-        TriggerState::Completed,
-        "fire-once terminal-ok run must be Completed after clear"
-    );
-    assert_eq!(persisted.active_fire_slot, None);
-    assert_eq!(persisted.active_run_ref, None);
-    let runs = repo
-        .list_trigger_run_history(tenant("tenant-a"), trigger_id, 10)
-        .await
-        .expect("list run history");
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].status, TriggerRunHistoryStatus::Ok);
-}
-
-#[tokio::test]
-async fn tick_fire_once_terminal_error_active_run_clears_to_completed() {
-    // Regression guard: a fire-once trigger whose run reaches Terminal with Error
-    // (ran and errored) must also be cleared and moved to Completed — the one-shot
-    // is exhausted regardless of the run's own error status.
-    let repo = Arc::new(InMemoryTriggerRepository::default());
-    let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZY").expect("ulid");
-    let fire_slot = ymd_hms(2025, 1, 1, 8, 0, 0);
-    let run_id = TurnRunId::parse("01890f0f-9b6f-7a85-9e5b-9f21a93c4f5c").expect("run id");
-    let mut record = sample_record(trigger_id, tenant("tenant-a"), fire_slot);
-    record.schedule = TriggerSchedule::once(fire_slot, "UTC").expect("valid once");
-    record.active_fire_slot = Some(fire_slot);
-    record.active_run_ref = Some(run_id);
-    repo.upsert_trigger(record).await.expect("insert");
-    let worker = worker(
-        repo.clone(),
-        Arc::new(RecordingMaterializer::success("content:fire-once")),
-        Arc::new(RecordingSubmitter::with_outcomes(Vec::new())),
-        Arc::new(RecordingActiveRunLookup::with_state(
-            TriggerActiveRunState::Terminal {
-                status: TriggerRunHistoryStatus::Error,
-            },
-        )),
-    );
-
-    let report = worker.tick_once(fire_slot).await.expect("tick succeeds");
-
-    assert_eq!(
-        report.results.last().map(|r| &r.outcome),
-        Some(&TriggerPollerFireOutcome::ClearedTerminalActive { run_id }),
-        "fire-once terminal-error run must produce ClearedTerminalActive"
-    );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
-    assert_eq!(
-        persisted.state,
-        TriggerState::Completed,
-        "fire-once terminal-error run must be Completed after clear (one-shot exhausted)"
-    );
-    assert_eq!(persisted.active_fire_slot, None);
-    assert_eq!(persisted.active_run_ref, None);
-    let runs = repo
-        .list_trigger_run_history(tenant("tenant-a"), trigger_id, 10)
-        .await
-        .expect("list run history");
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].status, TriggerRunHistoryStatus::Error);
+        assert_eq!(
+            report.results.last().map(|r| &r.outcome),
+            Some(&TriggerPollerFireOutcome::ClearedTerminalActive { run_id }),
+            "{case}"
+        );
+        let persisted = stored(&repo, trigger_id).await;
+        assert_eq!(persisted.state, TriggerState::Completed, "{case}");
+        assert_eq!(persisted.active_fire_slot, None, "{case}");
+        assert_eq!(persisted.active_run_ref, None, "{case}");
+        let runs = repo
+            .list_trigger_run_history(tenant("tenant-a"), trigger_id, 10)
+            .await
+            .expect("list run history");
+        assert_eq!(runs.len(), 1, "{case}");
+        assert_eq!(runs[0].status, expected, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -2978,11 +2849,7 @@ async fn tick_recurring_blocked_active_run_stays_active() {
         }),
         "recurring blocked run must stay active"
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(
         persisted.state,
         TriggerState::Scheduled,
@@ -3030,11 +2897,7 @@ async fn tick_fire_once_permanent_submit_failure_completes_once_trigger() {
         ),
         "fire-once permanent submit failure must complete the once trigger, not remain retryable"
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(
         persisted.state,
         TriggerState::Completed,
@@ -3083,11 +2946,7 @@ async fn tick_fire_once_blocked_materialization_stays_retryable() {
         ),
         "blocked materialization must fail closed as retryable"
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(
         persisted.state,
         TriggerState::Scheduled,
@@ -3144,11 +3003,7 @@ async fn tick_fire_once_permanent_pre_submit_failures_complete_once_trigger() {
             ),
             "fire-once permanent pre-submit failure must complete the once trigger"
         );
-        let persisted = repo
-            .get_trigger(tenant("tenant-a"), trigger_id)
-            .await
-            .expect("load")
-            .expect("record present");
+        let persisted = stored(&repo, trigger_id).await;
         assert_eq!(persisted.state, TriggerState::Completed);
         assert_eq!(persisted.active_fire_slot, None);
         assert_eq!(persisted.active_run_ref, None);
@@ -3190,11 +3045,7 @@ async fn tick_recurring_trigger_reschedules_unchanged() {
         report.results.last().map(|r| &r.outcome),
         Some(&TriggerPollerFireOutcome::Submitted { run_id })
     );
-    let persisted = repo
-        .get_trigger(tenant("tenant-a"), trigger_id)
-        .await
-        .expect("load")
-        .expect("record present");
+    let persisted = stored(&repo, trigger_id).await;
     assert_eq!(
         persisted.next_run_at, expected_next_run_at,
         "recurring trigger must advance to the next scheduled slot"
@@ -3495,7 +3346,7 @@ impl TickConcurrencyRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for TickConcurrencyRepository {
+impl crate::TriggerRepositoryDouble for TickConcurrencyRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -3503,68 +3354,6 @@ impl TriggerRepository for TickConcurrencyRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("tick-concurrency repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
     }
 
     async fn list_due_triggers(
@@ -3599,61 +3388,12 @@ impl TriggerRepository for TickConcurrencyRepository {
     ) -> Result<Vec<TriggerRecord>, TriggerError> {
         Ok(Vec::new())
     }
-
-    async fn claim_due_fire(
-        &self,
-        _request: ClaimDueFireRequest,
-    ) -> Result<ClaimDueFireOutcome, TriggerError> {
-        unreachable!("tick-concurrency repository should not claim fires")
-    }
-
-    async fn mark_fire_accepted(
-        &self,
-        _request: FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository should not persist accepted fires")
-    }
-
-    async fn mark_fire_replayed(
-        &self,
-        _request: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository should not persist replayed fires")
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository should not persist terminal failures")
-    }
-
-    async fn clear_active_fire(
-        &self,
-        _request: ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("tick-concurrency repository should not clear active fires")
-    }
 }
 
 struct ActiveListErrorRepository;
 
 #[async_trait]
-impl TriggerRepository for ActiveListErrorRepository {
+impl crate::TriggerRepositoryDouble for ActiveListErrorRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -3661,76 +3401,6 @@ impl TriggerRepository for ActiveListErrorRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("active-list-error repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
-    }
-
-    async fn list_due_triggers(
-        &self,
-        _now: Timestamp,
-        _limit: usize,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error should abort before due scan")
     }
 
     async fn list_active_triggers_after(
@@ -3741,55 +3411,6 @@ impl TriggerRepository for ActiveListErrorRepository {
         Err(TriggerError::Backend {
             reason: "active list unavailable".to_string(),
         })
-    }
-
-    async fn claim_due_fire(
-        &self,
-        _request: ClaimDueFireRequest,
-    ) -> Result<ClaimDueFireOutcome, TriggerError> {
-        unreachable!("active-list-error repository should not claim fires")
-    }
-
-    async fn mark_fire_accepted(
-        &self,
-        _request: FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository should not persist accepted fires")
-    }
-
-    async fn mark_fire_replayed(
-        &self,
-        _request: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository should not persist replayed fires")
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository should not persist terminal failures")
-    }
-
-    async fn clear_active_fire(
-        &self,
-        _request: ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-list-error repository should not clear active fires")
     }
 }
 
@@ -3815,7 +3436,7 @@ impl ActiveWrapRefetchErrorRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for ActiveWrapRefetchErrorRepository {
+impl crate::TriggerRepositoryDouble for ActiveWrapRefetchErrorRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -3823,68 +3444,6 @@ impl TriggerRepository for ActiveWrapRefetchErrorRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("active-wrap-refetch-error repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
     }
 
     async fn list_due_triggers(
@@ -3914,55 +3473,6 @@ impl TriggerRepository for ActiveWrapRefetchErrorRepository {
             _ => unreachable!("unexpected active scan call"),
         }
     }
-
-    async fn claim_due_fire(
-        &self,
-        _request: ClaimDueFireRequest,
-    ) -> Result<ClaimDueFireOutcome, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository should not claim fires")
-    }
-
-    async fn mark_fire_accepted(
-        &self,
-        _request: FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository should not persist accepted fires")
-    }
-
-    async fn mark_fire_replayed(
-        &self,
-        _request: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository should not persist replayed fires")
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository should not persist terminal failures")
-    }
-
-    async fn clear_active_fire(
-        &self,
-        _request: ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-wrap-refetch-error repository should not clear active fires")
-    }
 }
 
 struct ActiveClearRaceRepository {
@@ -3970,7 +3480,7 @@ struct ActiveClearRaceRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for ActiveClearRaceRepository {
+impl crate::TriggerRepositoryDouble for ActiveClearRaceRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -3978,68 +3488,6 @@ impl TriggerRepository for ActiveClearRaceRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("active-clear-race repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
     }
 
     async fn list_due_triggers(
@@ -4059,48 +3507,6 @@ impl TriggerRepository for ActiveClearRaceRepository {
             return Ok(Vec::new());
         }
         Ok(vec![self.active_record.clone()])
-    }
-
-    async fn claim_due_fire(
-        &self,
-        _request: ClaimDueFireRequest,
-    ) -> Result<ClaimDueFireOutcome, TriggerError> {
-        unreachable!("active-clear-race repository should not claim fires")
-    }
-
-    async fn mark_fire_accepted(
-        &self,
-        _request: FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository should not persist accepted fires")
-    }
-
-    async fn mark_fire_replayed(
-        &self,
-        _request: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository should not persist replayed fires")
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-race repository should not persist terminal failures")
     }
 
     async fn clear_active_fire(
@@ -4137,7 +3543,7 @@ impl ActiveClearFailsOnceRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for ActiveClearFailsOnceRepository {
+impl crate::TriggerRepositoryDouble for ActiveClearFailsOnceRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -4145,68 +3551,6 @@ impl TriggerRepository for ActiveClearFailsOnceRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("active-clear-fails-once repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
     }
 
     async fn list_due_triggers(
@@ -4260,48 +3604,6 @@ impl TriggerRepository for ActiveClearFailsOnceRepository {
             .collect())
     }
 
-    async fn claim_due_fire(
-        &self,
-        _request: ClaimDueFireRequest,
-    ) -> Result<ClaimDueFireOutcome, TriggerError> {
-        unreachable!("active-clear-fails-once repository should not claim fires")
-    }
-
-    async fn mark_fire_accepted(
-        &self,
-        _request: FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository should not persist accepted fires")
-    }
-
-    async fn mark_fire_replayed(
-        &self,
-        _request: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository should not persist replayed fires")
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("active-clear-fails-once repository should not persist terminal failures")
-    }
-
     async fn clear_active_fire(
         &self,
         request: ClearActiveFireRequest,
@@ -4339,7 +3641,7 @@ struct AcceptedMissingRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for AcceptedMissingRepository {
+impl crate::TriggerRepositoryDouble for AcceptedMissingRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -4347,68 +3649,6 @@ impl TriggerRepository for AcceptedMissingRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("accepted-missing repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
     }
 
     async fn list_due_triggers(
@@ -4442,41 +3682,6 @@ impl TriggerRepository for AcceptedMissingRepository {
         _request: FireAcceptedRequest,
     ) -> Result<Option<TriggerRecord>, TriggerError> {
         Ok(None)
-    }
-
-    async fn mark_fire_replayed(
-        &self,
-        _request: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository should not persist replayed fires")
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository should not persist terminal failures")
-    }
-
-    async fn clear_active_fire(
-        &self,
-        _request: ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("accepted-missing repository should not clear active fires")
     }
 }
 
@@ -4486,7 +3691,7 @@ struct ReplayedMissingRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for ReplayedMissingRepository {
+impl crate::TriggerRepositoryDouble for ReplayedMissingRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -4494,68 +3699,6 @@ impl TriggerRepository for ReplayedMissingRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("replayed-missing repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
     }
 
     async fn list_due_triggers(
@@ -4584,46 +3727,11 @@ impl TriggerRepository for ReplayedMissingRepository {
         }))
     }
 
-    async fn mark_fire_accepted(
-        &self,
-        _request: FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository should not persist accepted fires")
-    }
-
     async fn mark_fire_replayed(
         &self,
         _request: FireReplayedRequest,
     ) -> Result<Option<TriggerRecord>, TriggerError> {
         Ok(None)
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository should not persist terminal failures")
-    }
-
-    async fn clear_active_fire(
-        &self,
-        _request: ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("replayed-missing repository should not clear active fires")
     }
 }
 
@@ -4634,7 +3742,7 @@ struct DueErrorThenSuccessRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for DueErrorThenSuccessRepository {
+impl crate::TriggerRepositoryDouble for DueErrorThenSuccessRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -4642,68 +3750,6 @@ impl TriggerRepository for DueErrorThenSuccessRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("due-error repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
     }
 
     async fn list_due_triggers(
@@ -4746,41 +3792,6 @@ impl TriggerRepository for DueErrorThenSuccessRepository {
     ) -> Result<Option<TriggerRecord>, TriggerError> {
         Ok(Some(self.success_record.clone()))
     }
-
-    async fn mark_fire_replayed(
-        &self,
-        _request: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository should not persist replayed fires")
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository should not persist terminal failures")
-    }
-
-    async fn clear_active_fire(
-        &self,
-        _request: ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("due-error repository should not clear active fires")
-    }
 }
 
 struct ClaimRaceRepository {
@@ -4798,7 +3809,7 @@ impl ClaimRaceRepository {
 }
 
 #[async_trait]
-impl TriggerRepository for ClaimRaceRepository {
+impl crate::TriggerRepositoryDouble for ClaimRaceRepository {
     async fn find_trigger_run_by_thread_id(
         &self,
         _tenant_id: TenantId,
@@ -4806,68 +3817,6 @@ impl TriggerRepository for ClaimRaceRepository {
     ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
         // Trigger-thread lookup is not exercised by this fake.
         Ok(None)
-    }
-
-    async fn upsert_trigger(&self, _record: TriggerRecord) -> Result<(), TriggerError> {
-        unreachable!("claim-race repository is read-only")
-    }
-
-    async fn get_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository does not load records")
-    }
-
-    async fn list_triggers(
-        &self,
-        _tenant_id: TenantId,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository does not list tenant records")
-    }
-
-    async fn list_scoped_triggers(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _limit: usize,
-        _excluded_states: &[TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository does not list scoped records")
-    }
-
-    async fn remove_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository does not remove records")
-    }
-
-    async fn remove_scoped_trigger(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not remove scoped records")
-    }
-
-    async fn set_scoped_trigger_state(
-        &self,
-        _tenant_id: TenantId,
-        _creator_user_id: UserId,
-        _agent_id: Option<AgentId>,
-        _project_id: Option<ProjectId>,
-        _trigger_id: TriggerId,
-        _state: TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("test repository does not set scoped trigger state")
     }
 
     async fn list_due_triggers(
@@ -4908,48 +3857,6 @@ impl TriggerRepository for ClaimRaceRepository {
             .expect("claim outcome lock")
             .take()
             .expect("claim outcome configured"))
-    }
-
-    async fn mark_fire_accepted(
-        &self,
-        _request: FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository should not persist accepted fires")
-    }
-
-    async fn mark_fire_replayed(
-        &self,
-        _request: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository should not persist replayed fires")
-    }
-
-    async fn mark_fire_retryable_failed(
-        &self,
-        _request: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository should not persist retryable failures")
-    }
-
-    async fn mark_fire_permanently_failed(
-        &self,
-        _request: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository should not persist permanent failures")
-    }
-
-    async fn mark_fire_terminally_failed(
-        &self,
-        _request: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository should not persist terminal failures")
-    }
-
-    async fn clear_active_fire(
-        &self,
-        _request: ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        unreachable!("claim-race repository should not clear active fires")
     }
 }
 

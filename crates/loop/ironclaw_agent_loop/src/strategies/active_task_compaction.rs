@@ -144,47 +144,23 @@ mod tests {
 
     fn active_task_message_index() -> Vec<MessageIndexEntry> {
         vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 3,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 4,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 5,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 6,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 7,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 8,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::User),
+            message_index_entry(2, IndexedMessageKind::Assistant),
+            message_index_entry(3, IndexedMessageKind::User),
+            message_index_entry(4, IndexedMessageKind::Assistant),
+            message_index_entry(5, IndexedMessageKind::User),
+            message_index_entry(6, IndexedMessageKind::Assistant),
+            message_index_entry(7, IndexedMessageKind::User),
+            message_index_entry(8, IndexedMessageKind::Assistant),
         ]
+    }
+
+    fn message_index_entry(sequence: u64, kind: IndexedMessageKind) -> MessageIndexEntry {
+        MessageIndexEntry {
+            sequence,
+            kind,
+            estimated_tokens: 10,
+        }
     }
 
     #[test]
@@ -214,16 +190,8 @@ mod tests {
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state.force_compact_on_next_iteration = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::Assistant),
+            message_index_entry(2, IndexedMessageKind::User),
         ]);
         let strategy = active_task_preserving_strategy(1);
 
@@ -294,97 +262,62 @@ mod tests {
     }
 
     #[test]
-    fn window_eviction_bypasses_active_task_tail_thresholds_at_safe_tool_result() {
-        let context = crate::test_support::test_run_context("active-task-window-eviction");
-        let mut state = LoopExecutionState::initial_for_run(&context);
-        state.compaction_state.force_compact_on_next_iteration = true;
-        state.compaction_state.force_compact_initiator = Some(CompactionInitiator::WindowEviction);
-        state.compaction_state.window_eviction =
-            Some(ironclaw_loop_contracts::LoopContextWindowTruncation {
-                omitted_through_sequence: 2,
-                omitted_through_kind:
-                    ironclaw_loop_contracts::LoopContextCompactionKind::ToolResult,
-            });
-        state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 129,
-                kind: IndexedMessageKind::ToolResult,
-                estimated_tokens: 10,
-            },
-        ]);
-        let strategy = ActiveTaskPreservingCompactionStrategy::from(DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(128_000, 20_000, 0),
-            preserve_tail_tokens: 8_000,
-            deadline_ms: 7,
-        });
+    fn window_eviction_cases() {
+        for (case, input, input_2, tokens_2) in [
+            (
+                "bypasses active task tail thresholds at safe tool result",
+                "active-task-window-eviction",
+                vec![
+                    message_index_entry(1, IndexedMessageKind::User),
+                    message_index_entry(129, IndexedMessageKind::ToolResult),
+                ],
+                20,
+            ),
+            (
+                "keeps latest steering user outside compacted prefix",
+                "active-task-window-steering",
+                vec![
+                    message_index_entry(1, IndexedMessageKind::User),
+                    message_index_entry(129, IndexedMessageKind::ToolResult),
+                    message_index_entry(130, IndexedMessageKind::User),
+                    message_index_entry(131, IndexedMessageKind::Assistant),
+                ],
+                40,
+            ),
+        ] {
+            let context = crate::test_support::test_run_context(input);
+            let mut state = LoopExecutionState::initial_for_run(&context);
+            state.compaction_state.force_compact_on_next_iteration = true;
+            state.compaction_state.force_compact_initiator =
+                Some(CompactionInitiator::WindowEviction);
+            state.compaction_state.window_eviction =
+                Some(ironclaw_loop_contracts::LoopContextWindowTruncation {
+                    omitted_through_sequence: 2,
+                    omitted_through_kind:
+                        ironclaw_loop_contracts::LoopContextCompactionKind::ToolResult,
+                });
+            state.compaction_prompt = CompactionPromptSnapshot::from_message_index(input_2);
+            let strategy =
+                ActiveTaskPreservingCompactionStrategy::from(DefaultCompactionStrategy {
+                    prompt_context_budget: PromptContextTokenBudget::new(128_000, 20_000, 0),
+                    preserve_tail_tokens: 8_000,
+                    deadline_ms: 7,
+                });
 
-        assert_eq!(
-            strategy.should_compact(&state, &context),
-            CompactionDecision::Trigger {
-                drop_through_seq: 129,
-                preserve_tail_tokens: 8_000,
-                deadline_ms: 7,
-                effectiveness_baseline:
-                    CompactionEffectivenessBaseline::PreCompactionPromptTokens { tokens: 20 },
-            }
-        );
-    }
-
-    #[test]
-    fn window_eviction_keeps_latest_steering_user_outside_compacted_prefix() {
-        let context = crate::test_support::test_run_context("active-task-window-steering");
-        let mut state = LoopExecutionState::initial_for_run(&context);
-        state.compaction_state.force_compact_on_next_iteration = true;
-        state.compaction_state.force_compact_initiator = Some(CompactionInitiator::WindowEviction);
-        state.compaction_state.window_eviction =
-            Some(ironclaw_loop_contracts::LoopContextWindowTruncation {
-                omitted_through_sequence: 2,
-                omitted_through_kind:
-                    ironclaw_loop_contracts::LoopContextCompactionKind::ToolResult,
-            });
-        state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 129,
-                kind: IndexedMessageKind::ToolResult,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 130,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 131,
-                kind: IndexedMessageKind::Assistant,
-                estimated_tokens: 10,
-            },
-        ]);
-        let strategy = ActiveTaskPreservingCompactionStrategy::from(DefaultCompactionStrategy {
-            prompt_context_budget: PromptContextTokenBudget::new(128_000, 20_000, 0),
-            preserve_tail_tokens: 8_000,
-            deadline_ms: 7,
-        });
-
-        assert_eq!(
-            strategy.should_compact(&state, &context),
-            CompactionDecision::Trigger {
-                drop_through_seq: 129,
-                preserve_tail_tokens: 8_000,
-                deadline_ms: 7,
-                effectiveness_baseline:
-                    CompactionEffectivenessBaseline::PreCompactionPromptTokens { tokens: 40 },
-            }
-        );
+            assert_eq!(
+                strategy.should_compact(&state, &context),
+                CompactionDecision::Trigger {
+                    drop_through_seq: 129,
+                    preserve_tail_tokens: 8_000,
+                    deadline_ms: 7,
+                    effectiveness_baseline:
+                        CompactionEffectivenessBaseline::PreCompactionPromptTokens {
+                            tokens: tokens_2
+                        }
+                },
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -393,16 +326,8 @@ mod tests {
         let mut state = LoopExecutionState::initial_for_run(&context);
         state.compaction_state.force_compact_on_next_iteration = true;
         state.compaction_prompt = CompactionPromptSnapshot::from_message_index(vec![
-            MessageIndexEntry {
-                sequence: 1,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
-            MessageIndexEntry {
-                sequence: 2,
-                kind: IndexedMessageKind::User,
-                estimated_tokens: 10,
-            },
+            message_index_entry(1, IndexedMessageKind::User),
+            message_index_entry(2, IndexedMessageKind::User),
         ]);
         let mut strategy = active_task_preserving_strategy(0);
         strategy.minimum_tail_messages = 0;

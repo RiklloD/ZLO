@@ -597,37 +597,42 @@ fn decode_attachments_decodes_metadata_kind_and_bytes() {
 }
 
 #[test]
-fn decode_attachments_rejects_unsupported_mime() {
-    let request = send_with_attachments(vec![ProductInboundAttachment {
-        mime_type: "image/svg+xml".to_string(),
-        filename: None,
-        data_base64: b64(b"<svg/>"),
-        path: None,
-    }]);
-    let err = request
-        .decode_attachments()
-        .expect_err("svg is unsupported");
-    assert_validation_error(
-        &err,
-        "attachments.mime_type",
-        ProductSurfaceValidationCode::InvalidValue,
-    );
-}
-
-#[test]
-fn decode_attachments_rejects_malformed_base64() {
-    let request = send_with_attachments(vec![ProductInboundAttachment {
-        mime_type: "application/pdf".to_string(),
-        filename: None,
-        data_base64: "not valid base64!!!".to_string(),
-        path: None,
-    }]);
-    let err = request.decode_attachments().expect_err("bad base64");
-    assert_validation_error(
-        &err,
-        "attachments.data_base64",
-        ProductSurfaceValidationCode::InvalidValue,
-    );
+fn decode_attachments_rejects_cases() {
+    for (case, mime_type_2, filename, data_base64, path, input) in [
+        (
+            "unsupported mime",
+            "image/svg+xml".to_string(),
+            None,
+            b64(b"<svg/>"),
+            None,
+            "attachments.mime_type",
+        ),
+        (
+            "malformed base64",
+            "application/pdf".to_string(),
+            None,
+            "not valid base64!!!".to_string(),
+            None,
+            "attachments.data_base64",
+        ),
+        (
+            "unresolved local path",
+            "application/pdf".to_string(),
+            Some("big.pdf".to_string()),
+            String::new(),
+            Some("/tmp/big.pdf".to_string()),
+            "attachments.path",
+        ),
+    ] {
+        let request = send_with_attachments(vec![ProductInboundAttachment {
+            mime_type: mime_type_2,
+            filename,
+            data_base64,
+            path,
+        }]);
+        let err = request.decode_attachments().expect_err(case);
+        assert_validation_error(&err, input, ProductSurfaceValidationCode::InvalidValue);
+    }
 }
 
 #[test]
@@ -673,22 +678,6 @@ fn decode_attachments_rejects_too_many() {
         .decode_attachments()
         .expect_err("too many attachments");
     assert_validation_error(&err, "attachments", ProductSurfaceValidationCode::TooLong);
-}
-
-#[test]
-fn decode_attachments_rejects_unresolved_local_path() {
-    let request = send_with_attachments(vec![ProductInboundAttachment {
-        mime_type: "application/pdf".to_string(),
-        filename: Some("big.pdf".to_string()),
-        data_base64: String::new(),
-        path: Some("/tmp/big.pdf".to_string()),
-    }]);
-    let err = request.decode_attachments().expect_err("path not resolved");
-    assert_validation_error(
-        &err,
-        "attachments.path",
-        ProductSurfaceValidationCode::InvalidValue,
-    );
 }
 
 #[test]

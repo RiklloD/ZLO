@@ -4,7 +4,6 @@
 //! can opt in by depending on this crate with `features = ["test-support"]`.
 
 pub mod embeddings;
-pub mod fault_injection;
 
 // ── Config builders ─────────────────────────────────────────────────────
 
@@ -81,7 +80,6 @@ pub async fn provider_chain_over_with_fallback(
     crate::apply_decorator_chain_with_fallback(primary, Some(fallback), config, session).await
 }
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use async_trait::async_trait;
@@ -124,9 +122,6 @@ pub struct StubLlm {
     call_count: AtomicU32,
     should_fail: AtomicBool,
     error_kind: StubErrorKind,
-    /// Optional fault injector for fine-grained failure control.
-    /// When set, takes precedence over the `should_fail` / `error_kind` fields.
-    fault_injector: Option<Arc<fault_injection::FaultInjector>>,
 }
 
 impl StubLlm {
@@ -138,7 +133,6 @@ impl StubLlm {
             call_count: AtomicU32::new(0),
             should_fail: AtomicBool::new(false),
             error_kind: StubErrorKind::Transient,
-            fault_injector: None,
         }
     }
 
@@ -150,7 +144,6 @@ impl StubLlm {
             call_count: AtomicU32::new(0),
             should_fail: AtomicBool::new(true),
             error_kind: StubErrorKind::Transient,
-            fault_injector: None,
         }
     }
 
@@ -162,7 +155,6 @@ impl StubLlm {
             call_count: AtomicU32::new(0),
             should_fail: AtomicBool::new(true),
             error_kind: StubErrorKind::NonTransient,
-            fault_injector: None,
         }
     }
 
@@ -177,37 +169,15 @@ impl StubLlm {
         self.call_count.load(Ordering::Relaxed)
     }
 
-    /// Attach a fault injector for fine-grained failure control.
-    ///
-    /// When set, the injector's `next_action()` is consulted on every call,
-    /// taking precedence over the `should_fail` / `error_kind` fields.
-    pub fn with_fault_injector(mut self, injector: Arc<fault_injection::FaultInjector>) -> Self {
-        self.fault_injector = Some(injector);
-        self
-    }
-
     /// Toggle whether calls should fail at runtime.
     pub fn set_failing(&self, fail: bool) {
         self.should_fail.store(fail, Ordering::Relaxed);
     }
 
-    /// Check the fault injector or should_fail flag, returning an error if
-    /// the call should fail, or None if it should succeed.
-    async fn check_faults(&self) -> Option<LlmError> {
-        if let Some(ref injector) = self.fault_injector {
-            match injector.next_action() {
-                fault_injection::FaultAction::Fail(fault) => {
-                    return Some(fault.to_llm_error(&self.model_name));
-                }
-                fault_injection::FaultAction::Delay(duration) => {
-                    tokio::time::sleep(duration).await;
-                }
-                fault_injection::FaultAction::Succeed => {}
-            }
-        } else if self.should_fail.load(Ordering::Relaxed) {
-            return Some(self.make_error());
-        }
-        None
+    fn injected_error(&self) -> Option<LlmError> {
+        self.should_fail
+            .load(Ordering::Relaxed)
+            .then(|| self.make_error())
     }
 
     fn make_error(&self) -> LlmError {
@@ -242,7 +212,7 @@ impl LlmProvider for StubLlm {
 
     async fn complete(&self, _request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
         self.call_count.fetch_add(1, Ordering::Relaxed);
-        if let Some(err) = self.check_faults().await {
+        if let Some(err) = self.injected_error() {
             return Err(err);
         }
         Ok(CompletionResponse {
@@ -263,7 +233,7 @@ impl LlmProvider for StubLlm {
         _request: ToolCompletionRequest,
     ) -> Result<ToolCompletionResponse, LlmError> {
         self.call_count.fetch_add(1, Ordering::Relaxed);
-        if let Some(err) = self.check_faults().await {
+        if let Some(err) = self.injected_error() {
             return Err(err);
         }
         Ok(ToolCompletionResponse {

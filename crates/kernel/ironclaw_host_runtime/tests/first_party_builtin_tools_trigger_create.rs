@@ -393,32 +393,59 @@ async fn builtin_trigger_create_surfaces_rollback_error_when_cleanup_fails() {
 }
 
 #[tokio::test]
-async fn builtin_trigger_create_rejects_sub_minute_schedule_before_persistence() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
+async fn builtin_trigger_create_cases() {
+    for (case, input, expected) in [
+        (
+            "rejects sub minute schedule before persistence",
+            json!({
+                "name": "Too fast",
+                "execution_contract": trigger_execution_contract("Run constantly"),
+                "schedule": { "kind": "cron", "expression": "* * * * * *", "timezone": "UTC" }
+            }),
+            FailureKind::InputEncode,
+        ),
+        (
+            "rejects malformed input before persistence",
+            json!({
+                "name": "Missing prompt",
+                "schedule": { "kind": "cron", "expression": "0 8 * * *", "timezone": "UTC" }
+            }),
+            FailureKind::InputEncode,
+        ),
+        (
+            "applies first party input size bound",
+            json!({
+                "name": "Large ignored field",
+                "execution_contract": trigger_execution_contract("Run work"),
+                "schedule": { "kind": "cron", "expression": "0 8 * * *", "timezone": "UTC" },
+                "padding": "x".repeat(1_048_576)
+            }),
+            FailureKind::Resource,
+        ),
+    ] {
+        let repository = Arc::new(InMemoryTriggerRepository::default());
+        let runtime = runtime_with_trigger_repository(repository.clone());
+        let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
 
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_CREATE_CAPABILITY_ID,
-        json!({
-            "name": "Too fast",
-            "execution_contract": trigger_execution_contract("Run constantly"),
-            "schedule": { "kind": "cron", "expression": "* * * * * *", "timezone": "UTC" }
-        }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
+        let error = invoke_with_context(
+            &runtime,
+            TRIGGER_CREATE_CAPABILITY_ID,
+            input,
+            context.clone(),
+        )
+        .await
+        .unwrap_err();
 
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+        assert_eq!(error, expected, "{case}");
+        assert!(
+            repository
+                .list_triggers(context.resource_scope.tenant_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{case}"
+        );
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -453,34 +480,6 @@ async fn builtin_trigger_create_rejects_schedule_with_no_future_slot_before_pers
         "cron expression with at least one future fire time",
         "schedule with no future slot",
     );
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn builtin_trigger_create_rejects_malformed_input_before_persistence() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
-
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_CREATE_CAPABILITY_ID,
-        json!({
-            "name": "Missing prompt",
-            "schedule": { "kind": "cron", "expression": "0 8 * * *", "timezone": "UTC" }
-        }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::InputEncode);
     assert!(
         repository
             .list_triggers(context.resource_scope.tenant_id)
@@ -531,33 +530,66 @@ async fn builtin_trigger_create_requires_explicit_result_delivery_before_persist
 }
 
 #[tokio::test]
-async fn builtin_trigger_create_rejects_invalid_timezone_before_persistence() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
+async fn builtin_trigger_create_rejects_before_persistence() {
+    for (case, input) in [
+        (
+            "invalid timezone",
+            json!({
+                "name": "Invalid timezone trigger",
+                "execution_contract": trigger_execution_contract("Run something"),
+                "schedule": { "kind": "cron", "expression": "0 9 * * *", "timezone": "Not/A/Timezone" }
+            }),
+        ),
+        (
+            "invalid schedule kind",
+            json!({
+                "name": "Invalid schedule kind trigger",
+                "execution_contract": trigger_execution_contract("Run work"),
+                "schedule": { "kind": "monthly", "expression": "0 8 1 * *", "timezone": "UTC" }
+            }),
+        ),
+        (
+            "missing schedule",
+            json!({
+                "name": "Missing schedule trigger",
+                "execution_contract": trigger_execution_contract("Run work")
+            }),
+        ),
+        // Negative path: a `once` schedule whose `at` falls in a DST ambiguous fold
+        // (America/New_York on 2026-11-01 01:30:00 is a known overlap) must be
+        // rejected before any trigger is written to the repository.
+        (
+            "invalid once schedule",
+            json!({
+                "name": "DST overlap reminder",
+                "execution_contract": trigger_execution_contract("This should be rejected"),
+                "schedule": { "kind": "once", "at": "2026-11-01T01:30:00", "timezone": "America/New_York" }
+            }),
+        ),
+    ] {
+        let repository = Arc::new(InMemoryTriggerRepository::default());
+        let runtime = runtime_with_trigger_repository(repository.clone());
+        let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
 
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_CREATE_CAPABILITY_ID,
-        json!({
-            "name": "Invalid timezone trigger",
-            "execution_contract": trigger_execution_contract("Run something"),
-            "schedule": { "kind": "cron", "expression": "0 9 * * *", "timezone": "Not/A/Timezone" }
-        }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
+        let error = invoke_with_context(
+            &runtime,
+            TRIGGER_CREATE_CAPABILITY_ID,
+            input,
+            context.clone(),
+        )
+        .await
+        .unwrap_err();
 
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty(),
-        "no trigger should be persisted when timezone is invalid"
-    );
+        assert_eq!(error, FailureKind::InputEncode, "{case}");
+        assert!(
+            repository
+                .list_triggers(context.resource_scope.tenant_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -665,95 +697,6 @@ async fn builtin_trigger_create_rejects_oversized_name_or_goal_before_persistenc
             .await
             .unwrap()
             .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn builtin_trigger_create_applies_first_party_input_size_bound() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
-
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_CREATE_CAPABILITY_ID,
-        json!({
-            "name": "Large ignored field",
-            "execution_contract": trigger_execution_contract("Run work"),
-            "schedule": { "kind": "cron", "expression": "0 8 * * *", "timezone": "UTC" },
-            "padding": "x".repeat(1_048_576)
-        }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::Resource);
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn builtin_trigger_create_rejects_invalid_schedule_kind_before_persistence() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
-
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_CREATE_CAPABILITY_ID,
-        json!({
-            "name": "Invalid schedule kind trigger",
-            "execution_contract": trigger_execution_contract("Run work"),
-            "schedule": { "kind": "monthly", "expression": "0 8 1 * *", "timezone": "UTC" }
-        }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty(),
-        "no trigger should be persisted when schedule kind is invalid"
-    );
-}
-
-#[tokio::test]
-async fn builtin_trigger_create_rejects_missing_schedule_before_persistence() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
-
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_CREATE_CAPABILITY_ID,
-        json!({
-            "name": "Missing schedule trigger",
-            "execution_contract": trigger_execution_contract("Run work")
-        }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty(),
-        "no trigger should be persisted when schedule is absent"
     );
 }
 
@@ -983,37 +926,4 @@ async fn builtin_trigger_create_accepts_once_schedule() {
         }
         TriggerSchedule::Cron { .. } => panic!("expected Once schedule variant"),
     }
-}
-
-/// Negative path: a `once` schedule whose `at` falls in a DST ambiguous fold
-/// (America/New_York on 2026-11-01 01:30:00 is a known overlap) must be
-/// rejected before any trigger is written to the repository.
-#[tokio::test]
-async fn builtin_trigger_create_rejects_invalid_once_schedule_before_persistence() {
-    let repository = Arc::new(InMemoryTriggerRepository::default());
-    let runtime = runtime_with_trigger_repository(repository.clone());
-    let context = execution_context([TRIGGER_CREATE_CAPABILITY_ID]);
-
-    let error = invoke_with_context(
-        &runtime,
-        TRIGGER_CREATE_CAPABILITY_ID,
-        json!({
-            "name": "DST overlap reminder",
-            "execution_contract": trigger_execution_contract("This should be rejected"),
-            "schedule": { "kind": "once", "at": "2026-11-01T01:30:00", "timezone": "America/New_York" }
-        }),
-        context.clone(),
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error, FailureKind::InputEncode);
-    assert!(
-        repository
-            .list_triggers(context.resource_scope.tenant_id)
-            .await
-            .unwrap()
-            .is_empty(),
-        "no trigger should be persisted when the once schedule is ambiguous (DST overlap)"
-    );
 }

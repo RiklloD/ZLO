@@ -7,276 +7,32 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::{AutomationProductService, ProductAgentBoundCaller};
-use async_trait::async_trait;
-use ironclaw_host_api::{
-    Timestamp,
-    ids::{AgentId, ProjectId, TenantId, ThreadId, UserId},
-};
+use ironclaw_host_api::ids::{ThreadId, UserId};
 use ironclaw_product_contracts::surface::ProductSurfaceErrorCode;
-use ironclaw_triggers::{
-    ActiveTriggerScanCursor, ClaimDueFireOutcome, ClaimDueFireRequest, ClearActiveFireRequest,
-    FireAcceptedRequest, FirePermanentFailedRequest, FireReplayedRequest,
-    FireRetryableFailedRequest, FireTerminalFailedRequest, InMemoryTriggerRepository, TriggerError,
-    TriggerId, TriggerRecord, TriggerRepository, TriggerRunRecord, TriggerSchedule,
-    TriggerSourceKind, TriggerState,
-};
-use ironclaw_turns::TurnRunId;
+use ironclaw_triggers::{InMemoryTriggerRepository, TriggerId, TriggerRecord, TriggerState};
 
-use super::service_over;
+use super::{ScriptedOutcome, ScriptedRepository, caller, seed_accepted_run, service_over};
 
-// ---------------------------------------------------------------------------
-// Shared test helpers
-// ---------------------------------------------------------------------------
-
-fn tenant() -> TenantId {
-    TenantId::new("tenant-alpha").expect("valid tenant")
+fn make_record(caller: &ProductAgentBoundCaller) -> TriggerRecord {
+    super::make_record(
+        TriggerId::new(),
+        caller,
+        TriggerState::Scheduled,
+        "Resolver test trigger",
+        "0 9 * * *",
+    )
 }
 
-fn caller() -> ProductAgentBoundCaller {
-    ProductAgentBoundCaller {
-        tenant_id: tenant(),
-        user_id: UserId::new("user-alpha").expect("valid user"),
-        agent_id: AgentId::new("agent-alpha").expect("valid agent"),
-        project_id: Some(ProjectId::new("project-alpha").expect("valid project")),
-    }
-}
-
-fn now() -> Timestamp {
-    chrono::Utc::now()
-}
-
-fn make_record(trigger_id: TriggerId, caller: &ProductAgentBoundCaller) -> TriggerRecord {
-    TriggerRecord {
-        trigger_id,
-        tenant_id: caller.tenant_id.clone(),
-        creator_user_id: caller.user_id.clone(),
-        agent_id: Some(caller.agent_id.clone()),
-        project_id: caller.project_id.clone(),
-        name: "Resolver test trigger".to_string(),
-        source: TriggerSourceKind::Schedule,
-        schedule: TriggerSchedule::Cron {
-            expression: "0 9 * * *".to_string(),
-            timezone: "UTC".to_string(),
-        },
-        prompt: "run the daily task".to_string(),
-        execution_spec: None,
-        delivery_target: None,
-        state: TriggerState::Scheduled,
-        next_run_at: now(),
-        last_run_at: None,
-        last_fired_slot: None,
-        last_status: None,
-        active_fire_slot: None,
-        active_run_ref: None,
-        created_at: now(),
-        computer_use_reads: Vec::new(),
-    }
-}
-
-/// Seeds a trigger into the repo and marks a fire as accepted with the given
-/// thread_id, returning the fired run_id.
-async fn seed_accepted_run(
-    repo: &InMemoryTriggerRepository,
-    trigger_id: TriggerId,
-    caller: &ProductAgentBoundCaller,
-    thread_id: ThreadId,
-) -> TurnRunId {
-    let record = make_record(trigger_id, caller);
-    repo.upsert_trigger(record.clone()).await.expect("upsert");
-    let fire_slot = record.next_run_at;
-    repo.claim_due_fire(ClaimDueFireRequest {
-        tenant_id: caller.tenant_id.clone(),
-        trigger_id,
-        fire_slot,
-        now: fire_slot,
+/// A repository whose thread lookup answers `outcome`.
+fn thread_lookup(outcome: ScriptedOutcome) -> Arc<ScriptedRepository> {
+    Arc::new(ScriptedRepository {
+        get: None,
+        scoped: ScriptedOutcome::FailBackend,
+        batch: ScriptedOutcome::FailBackend,
+        thread_lookup: Some(outcome),
+        limits: None,
     })
-    .await
-    .expect("claim due fire");
-    let run_id = TurnRunId::new();
-    repo.mark_fire_accepted(FireAcceptedRequest {
-        tenant_id: caller.tenant_id.clone(),
-        trigger_id,
-        fire_slot,
-        run_id,
-        thread_id,
-        submitted_at: fire_slot,
-    })
-    .await
-    .expect("mark fire accepted");
-    run_id
 }
-
-// ---------------------------------------------------------------------------
-// Minimal scripted repository for error/timeout paths
-// ---------------------------------------------------------------------------
-
-/// A single-method scripted mock that fails or hangs on `find_trigger_run_by_thread_id`.
-enum HangOrFail {
-    Fail,
-    Hang,
-}
-
-struct FailingThreadLookupRepository(HangOrFail);
-
-#[async_trait]
-impl TriggerRepository for FailingThreadLookupRepository {
-    async fn upsert_trigger(&self, _: TriggerRecord) -> Result<(), TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn get_trigger(
-        &self,
-        _: TenantId,
-        _: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn list_triggers(&self, _: TenantId) -> Result<Vec<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn list_scoped_triggers(
-        &self,
-        _: TenantId,
-        _: UserId,
-        _: Option<AgentId>,
-        _: Option<ProjectId>,
-        _: usize,
-        _: &[ironclaw_triggers::TriggerState],
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn remove_trigger(
-        &self,
-        _: TenantId,
-        _: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn remove_scoped_trigger(
-        &self,
-        _: TenantId,
-        _: UserId,
-        _: Option<AgentId>,
-        _: Option<ProjectId>,
-        _: TriggerId,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn set_scoped_trigger_state(
-        &self,
-        _: TenantId,
-        _: UserId,
-        _: Option<AgentId>,
-        _: Option<ProjectId>,
-        _: TriggerId,
-        _: ironclaw_triggers::TriggerState,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn list_due_triggers(
-        &self,
-        _: Timestamp,
-        _: usize,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn list_active_triggers_after(
-        &self,
-        _: Option<ActiveTriggerScanCursor>,
-        _: usize,
-    ) -> Result<Vec<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn claim_due_fire(
-        &self,
-        _: ClaimDueFireRequest,
-    ) -> Result<ClaimDueFireOutcome, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn mark_fire_accepted(
-        &self,
-        _: FireAcceptedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn mark_fire_replayed(
-        &self,
-        _: FireReplayedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn mark_fire_retryable_failed(
-        &self,
-        _: FireRetryableFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn mark_fire_permanently_failed(
-        &self,
-        _: FirePermanentFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn mark_fire_terminally_failed(
-        &self,
-        _: FireTerminalFailedRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn clear_active_fire(
-        &self,
-        _: ClearActiveFireRequest,
-    ) -> Result<Option<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
-    async fn find_trigger_run_by_thread_id(
-        &self,
-        _: TenantId,
-        _: &ThreadId,
-    ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError> {
-        match self.0 {
-            HangOrFail::Fail => Err(TriggerError::Backend {
-                reason: "injected backend error".to_string(),
-            }),
-            HangOrFail::Hang => std::future::pending().await,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn resolve_run_thread_scope_returns_matching_trigger_scope_via_direct_lookup() {
@@ -285,10 +41,9 @@ async fn resolve_run_thread_scope_returns_matching_trigger_scope_via_direct_look
     // to verify the full chain from service → repository → returned scope.
     let repo = Arc::new(InMemoryTriggerRepository::default());
     let c = caller();
-    let trigger_id = TriggerId::new();
-    let record = make_record(trigger_id, &c);
+    let record = make_record(&c);
     let thread_id = ThreadId::new("01890f0f-test-7000-8000-000000000001").expect("valid thread id");
-    seed_accepted_run(&repo, trigger_id, &c, thread_id.clone()).await;
+    seed_accepted_run(&repo, record.clone(), thread_id.clone()).await;
 
     let service = service_over(repo);
     let resolved = service
@@ -316,10 +71,9 @@ async fn resolve_run_thread_scope_returns_none_for_run_belonging_to_different_cr
         agent_id: c.agent_id.clone(),
         project_id: c.project_id.clone(),
     };
-    let trigger_id = TriggerId::new();
     // The trigger belongs to user-beta (other_caller).
     let thread_id = ThreadId::new("01890f0f-test-7000-8000-000000000099").expect("valid thread id");
-    seed_accepted_run(&repo, trigger_id, &other_caller, thread_id.clone()).await;
+    seed_accepted_run(&repo, make_record(&other_caller), thread_id.clone()).await;
 
     // The caller (user-alpha) asks about a thread that belongs to user-beta's
     // trigger.  Must get None, not the scope of user-beta's trigger.
@@ -351,7 +105,7 @@ async fn resolve_run_thread_scope_returns_none_for_unknown_thread_id() {
 
 #[tokio::test]
 async fn resolve_run_thread_scope_backend_error_maps_to_unavailable() {
-    let service = service_over(Arc::new(FailingThreadLookupRepository(HangOrFail::Fail)));
+    let service = service_over(thread_lookup(ScriptedOutcome::FailBackend));
     let thread_id = ThreadId::new("01890f0f-test-7000-8000-000000000001").expect("valid thread id");
     let error = service
         .resolve_run_thread_scope(caller(), &thread_id)
@@ -376,39 +130,10 @@ async fn resolve_run_thread_scope_returns_none_for_trigger_with_no_agent_id() {
     let repo = Arc::new(InMemoryTriggerRepository::default());
     let c = caller();
 
-    // Seed a trigger whose agent_id is None — simulating a trigger that was
-    // stored without an explicit agent binding.
-    let trigger_id = TriggerId::new();
-    let mut null_agent_record = make_record(trigger_id, &c);
+    let mut null_agent_record = make_record(&c);
     null_agent_record.agent_id = None;
-    repo.upsert_trigger(null_agent_record.clone())
-        .await
-        .expect("upsert null-agent trigger");
-
-    // Manually claim and mark the fire accepted so a run row with a thread_id
-    // exists — the resolver's thread lookup must actually find the run row
-    // before the visibility predicate gates it.
-    let fire_slot = null_agent_record.next_run_at;
-    repo.claim_due_fire(ClaimDueFireRequest {
-        tenant_id: c.tenant_id.clone(),
-        trigger_id,
-        fire_slot,
-        now: fire_slot,
-    })
-    .await
-    .expect("claim due fire");
-    let run_id = TurnRunId::new();
     let thread_id = ThreadId::new("01890f0f-test-7000-8000-000000null01").expect("valid thread id");
-    repo.mark_fire_accepted(FireAcceptedRequest {
-        tenant_id: c.tenant_id.clone(),
-        trigger_id,
-        fire_slot,
-        run_id,
-        thread_id: thread_id.clone(),
-        submitted_at: fire_slot,
-    })
-    .await
-    .expect("mark fire accepted");
+    seed_accepted_run(&repo, null_agent_record, thread_id.clone()).await;
 
     // The resolver must return None: even though the run row exists and the
     // caller's tenant/user/project match, the NULL trigger agent_id does not
@@ -428,7 +153,7 @@ async fn resolve_run_thread_scope_returns_none_for_trigger_with_no_agent_id() {
 #[tokio::test]
 async fn resolve_run_thread_scope_timeout_maps_to_unavailable() {
     let service = super::service_with_backend_timeout(
-        Arc::new(FailingThreadLookupRepository(HangOrFail::Hang)),
+        thread_lookup(ScriptedOutcome::Hang),
         super::missing_lookup(),
         Duration::from_millis(10),
     );

@@ -51,6 +51,7 @@
 
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
 use super::reborn_support::reply::RebornScriptedReply;
+use super::{install_thread, remove_thread, search_thread};
 use ironclaw_auth::OAuthProviderIdentity;
 use ironclaw_composition::test_support::ChannelConnectionTestBundle;
 use ironclaw_host_api::ids::UserId;
@@ -241,17 +242,7 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     }
 
     // ── Phase 1: install auto-publishes tools, but does NOT connect ─────
-    let lifecycle = g
-        .thread("slack-lifecycle-install")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "slack"}),
-            ),
-            RebornScriptedReply::text("slack ready"),
-        ])
-        .build()
-        .await?;
+    let lifecycle = install_thread(g, "slack-lifecycle-install", "slack", "slack ready").await?;
     // Install reconciliation's credential gate and dispatch-time staging select a slack
     // account under the capability dispatch scope.
     lifecycle
@@ -329,17 +320,7 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     caller.assert_reply_contains("searched slack").await?;
 
     // ── Phase 4: disconnect = extension_remove runs the REAL cleanup ────────
-    let remover = g
-        .thread("slack-lifecycle-remove")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_remove",
-                json!({"extension_id": "slack"}),
-            ),
-            RebornScriptedReply::text("slack removed"),
-        ])
-        .build()
-        .await?;
+    let remover = remove_thread(g, "slack-lifecycle-remove", "slack", "slack removed").await?;
     remover.submit_turn("remove slack").await?;
     remover
         .assert_tool_invoked("builtin.extension_remove")
@@ -359,14 +340,13 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     }
     // …and the lifecycle phase seen by extension_search (fresh viewer thread
     // so earlier `"phase":"active"` results can't satisfy the negative check).
-    let viewer = g
-        .thread("slack-lifecycle-viewer-after-remove")
-        .script([
-            RebornScriptedReply::tool_call("builtin.extension_search", json!({"query": "slack"})),
-            RebornScriptedReply::text("searched catalog"),
-        ])
-        .build()
-        .await?;
+    let viewer = search_thread(
+        g,
+        "slack-lifecycle-viewer-after-remove",
+        "slack",
+        "searched catalog",
+    )
+    .await?;
     viewer.submit_turn("search slack after removal").await?;
     if viewer
         .assert_tool_result_contains(r#""installation_phase":"active""#)
@@ -404,17 +384,7 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     // (fail-closed while slack is removed), so — unlike the retired
     // per-vendor lane, which could bind while uninstalled — the reconnect
     // runs after reinstall + reconfigure.
-    let restorer = g
-        .thread("slack-lifecycle-restore")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "slack"}),
-            ),
-            RebornScriptedReply::text("slack restored"),
-        ])
-        .build()
-        .await?;
+    let restorer = install_thread(g, "slack-lifecycle-restore", "slack", "slack restored").await?;
     // Removal revoked the caller's personal slack credential; a reconnect
     // mints a fresh account, exactly like a fresh OAuth grant.
     restorer

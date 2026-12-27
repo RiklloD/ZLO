@@ -13,20 +13,20 @@ use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::product_wire::RebornSubmitTurnResponse;
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
-    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceInvokeResponse, ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
 };
 use serde_json::json;
 
 use super::surface::{OrchestratedProductSurface, scope_of};
 use crate::reborn_services::SUBMIT_TURN_COMMAND_ID;
+use ironclaw_product_contracts::surface::ProductSurface;
 
 /// IronClaw's own surface, answering each submit with a preset outcome.
 struct Answering(Mutex<Option<RebornSubmitTurnResponse>>);
 
 #[async_trait]
-impl ProductSurface for Answering {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Answering {
     async fn invoke(
         &self,
         _: ProductSurfaceCaller,
@@ -38,13 +38,6 @@ impl ProductSurface for Answering {
             }),
             None => Err(ProductSurfaceError::not_found()),
         }
-    }
-    async fn query(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
     async fn stream_events(
         &self,

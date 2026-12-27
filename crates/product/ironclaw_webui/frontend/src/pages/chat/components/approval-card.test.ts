@@ -1,29 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 import "../../../test/vm-tsx-setup";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import { findComponent } from "../../../lib/vm-component-harness";
 
 function approvalCardSourceForTest() {
-  const source = readFileSync(new URL("./approval-card.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(
-      line.replace("export function ApprovalCard", "function ApprovalCard"),
-    );
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { ApprovalCard };`;
+  return `${moduleSourceForVm(new URL("./approval-card.tsx", import.meta.url))}\nglobalThis.__testExports = { ApprovalCard };`;
 }
 
 function renderApprovalCard({
@@ -145,17 +130,6 @@ function collectStrings(node, output = []) {
   collectStrings(node.strings, output);
   collectStrings(node.values, output);
   return output;
-}
-
-function findComponent(node, component) {
-  if (!node || typeof node !== "object") return null;
-  if (!Array.isArray(node.values)) return null;
-  if (node.values.includes(component)) return node;
-  for (const value of node.values) {
-    const found = findComponent(value, component);
-    if (found) return found;
-  }
-  return null;
 }
 
 function findPrimaryOnClick(node) {

@@ -533,6 +533,67 @@ pub trait AuthFlowManager: Send + Sync {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`AuthFlowManager`]; see [`ironclaw_host_api::test_double`].
+    AuthFlowManagerDouble for AuthFlowManager {
+        async fn create_flow(&self, request: NewAuthFlow) -> Result<AuthFlowRecord, AuthProductError>;
+        async fn get_flow(
+            &self,
+            scope: &AuthProductScope,
+            flow_id: AuthFlowId
+        ) -> Result<Option<AuthFlowRecord>, AuthProductError>;
+        async fn claim_oauth_callback(
+            &self,
+            scope: &AuthProductScope,
+            request: OAuthCallbackClaimRequest
+        ) -> Result<AuthFlowRecord, AuthProductError>;
+        async fn complete_oauth_callback(
+            &self,
+            scope: &AuthProductScope,
+            input: OAuthCallbackInput
+        ) -> Result<AuthFlowRecord, AuthProductError>;
+        async fn complete_credential_selection(
+            &self,
+            scope: &AuthProductScope,
+            input: CredentialSelectionInput
+        ) -> Result<AuthFlowRecord, AuthProductError>;
+        async fn complete_manual_token(
+            &self,
+            scope: &AuthProductScope,
+            input: ManualTokenCompletionInput
+        ) -> Result<AuthFlowRecord, AuthProductError>;
+        async fn cancel_manual_token(
+            &self,
+            scope: &AuthProductScope,
+            interaction_id: AuthInteractionId
+        ) -> Result<Option<AuthFlowRecord>, AuthProductError>;
+        async fn fail_oauth_callback(
+            &self,
+            scope: &AuthProductScope,
+            input: OAuthCallbackFailureInput
+        ) -> Result<AuthFlowRecord, AuthProductError>;
+        async fn mark_continuation_dispatched(
+            &self,
+            scope: &AuthProductScope,
+            flow_id: AuthFlowId,
+            emitted_at: Timestamp
+        ) -> Result<AuthFlowRecord, AuthProductError>;
+        async fn cancel_flow(
+            &self,
+            scope: &AuthProductScope,
+            flow_id: AuthFlowId
+        ) -> Result<AuthFlowRecord, AuthProductError>;
+        async fn fail_completed_continuation(
+            &self,
+            scope: &AuthProductScope,
+            flow_id: AuthFlowId,
+            error: AuthErrorCode
+        ) -> Result<AuthFlowRecord, AuthProductError>;
+        defaults {}
+    }
+}
+
 /// Whether a continuation belongs to the setup surface — the class a new setup
 /// start supersedes. `SetupOnly` is the plain web connect button;
 /// `LifecycleActivation` is the extension card's connect button, which

@@ -14,8 +14,7 @@ use ironclaw_orchestrator::profiles::{ProfileOwner, parse_profile_slug};
 use ironclaw_product_contracts::profiles::{ApprovalMode, ProfileSettings, ProfileSupermemory};
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceError, ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse,
-    ProductSurfaceQueryPage, ProductSurfaceQueryRequest, ProductSurfaceStreamRequest,
-    ProductSurfaceStreamResponse,
+    ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
 };
 use ironclaw_product_contracts::task_models::{
     TASK_MODELS_GET_COMMAND_ID, TASK_MODELS_SET_COMMAND_ID,
@@ -43,7 +42,7 @@ struct Inner {
 }
 
 #[async_trait]
-impl ProductSurface for Inner {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
     async fn invoke(
         &self,
         caller: ProductSurfaceCaller,
@@ -82,14 +81,6 @@ impl ProductSurface for Inner {
             });
         }
         Err(ProductSurfaceError::service_unavailable(false))
-    }
-
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

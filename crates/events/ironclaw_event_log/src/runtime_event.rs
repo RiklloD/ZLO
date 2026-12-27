@@ -367,22 +367,7 @@ pub fn runtime_event_from_trusted_json_slice(
 
 impl RuntimeEvent {
     pub fn dispatch_requested(scope: ResourceScope, capability_id: CapabilityId) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::DispatchRequested,
-            scope,
-            capability_id,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: None,
-            error_kind: None,
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+        Self::base(RuntimeEventKind::DispatchRequested, scope, capability_id)
     }
 
     pub fn runtime_selected(
@@ -391,22 +376,11 @@ impl RuntimeEvent {
         provider: ExtensionId,
         runtime: RuntimeKind,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::RuntimeSelected,
-            scope,
-            capability_id,
+        Self {
             provider: Some(provider),
             runtime: Some(runtime),
-            process_id: None,
-            output_bytes: None,
-            error_kind: None,
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::RuntimeSelected, scope, capability_id)
+        }
     }
 
     pub fn dispatch_succeeded(
@@ -416,22 +390,12 @@ impl RuntimeEvent {
         runtime: RuntimeKind,
         output_bytes: u64,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::DispatchSucceeded,
-            scope,
-            capability_id,
+        Self {
             provider: Some(provider),
             runtime: Some(runtime),
-            process_id: None,
             output_bytes: Some(output_bytes),
-            error_kind: None,
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::DispatchSucceeded, scope, capability_id)
+        }
     }
 
     pub fn dispatch_failed(
@@ -441,30 +405,20 @@ impl RuntimeEvent {
         runtime: Option<RuntimeKind>,
         error_kind: impl Into<String>,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::DispatchFailed,
-            scope,
-            capability_id,
+        Self {
             provider,
             runtime,
-            process_id: None,
-            output_bytes: None,
             error_kind: Some(sanitize_error_kind(error_kind)),
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::DispatchFailed, scope, capability_id)
+        }
     }
 
     pub fn model_started(scope: ResourceScope, capability_id: CapabilityId) -> Self {
-        Self::new_metadata_only(RuntimeEventKind::ModelStarted, scope, capability_id)
+        Self::base(RuntimeEventKind::ModelStarted, scope, capability_id)
     }
 
     pub fn model_completed(scope: ResourceScope, capability_id: CapabilityId) -> Self {
-        Self::new_metadata_only(RuntimeEventKind::ModelCompleted, scope, capability_id)
+        Self::base(RuntimeEventKind::ModelCompleted, scope, capability_id)
     }
 
     pub fn model_completed_with_duration(
@@ -482,22 +436,10 @@ impl RuntimeEvent {
         capability_id: CapabilityId,
         error_kind: impl Into<String>,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::ModelFailed,
-            scope,
-            capability_id,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: None,
+        Self {
             error_kind: Some(sanitize_error_kind(error_kind)),
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::ModelFailed, scope, capability_id)
+        }
     }
 
     pub fn model_failed_with_duration(
@@ -512,7 +454,7 @@ impl RuntimeEvent {
     }
 
     pub fn assistant_reply_finalized(scope: ResourceScope, capability_id: CapabilityId) -> Self {
-        Self::new_metadata_only(
+        Self::base(
             RuntimeEventKind::AssistantReplyFinalized,
             scope,
             capability_id,
@@ -520,11 +462,11 @@ impl RuntimeEvent {
     }
 
     pub fn loop_completed(scope: ResourceScope, capability_id: CapabilityId) -> Self {
-        Self::new_metadata_only(RuntimeEventKind::LoopCompleted, scope, capability_id)
+        Self::base(RuntimeEventKind::LoopCompleted, scope, capability_id)
     }
 
     pub fn loop_cancelled(scope: ResourceScope, capability_id: CapabilityId) -> Self {
-        Self::new_metadata_only(RuntimeEventKind::LoopCancelled, scope, capability_id)
+        Self::base(RuntimeEventKind::LoopCancelled, scope, capability_id)
     }
 
     pub fn loop_failed(
@@ -532,45 +474,10 @@ impl RuntimeEvent {
         capability_id: CapabilityId,
         error_kind: impl Into<String>,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::LoopFailed,
-            scope,
-            capability_id,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: None,
+        Self {
             error_kind: Some(sanitize_error_kind(error_kind)),
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
-    }
-
-    fn new_metadata_only(
-        kind: RuntimeEventKind,
-        scope: ResourceScope,
-        capability_id: CapabilityId,
-    ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind,
-            scope,
-            capability_id,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: None,
-            error_kind: None,
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::LoopFailed, scope, capability_id)
+        }
     }
 
     pub fn process_started(
@@ -580,22 +487,12 @@ impl RuntimeEvent {
         runtime: RuntimeKind,
         process_id: ProcessId,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::ProcessStarted,
-            scope,
-            capability_id,
+        Self {
             provider: Some(provider),
             runtime: Some(runtime),
             process_id: Some(process_id),
-            output_bytes: None,
-            error_kind: None,
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::ProcessStarted, scope, capability_id)
+        }
     }
 
     pub fn process_completed(
@@ -605,22 +502,12 @@ impl RuntimeEvent {
         runtime: RuntimeKind,
         process_id: ProcessId,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::ProcessCompleted,
-            scope,
-            capability_id,
+        Self {
             provider: Some(provider),
             runtime: Some(runtime),
             process_id: Some(process_id),
-            output_bytes: None,
-            error_kind: None,
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::ProcessCompleted, scope, capability_id)
+        }
     }
 
     pub fn process_failed(
@@ -631,22 +518,13 @@ impl RuntimeEvent {
         process_id: ProcessId,
         error_kind: impl Into<String>,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::ProcessFailed,
-            scope,
-            capability_id,
+        Self {
             provider: Some(provider),
             runtime: Some(runtime),
             process_id: Some(process_id),
-            output_bytes: None,
             error_kind: Some(sanitize_error_kind(error_kind)),
-            hook_id: None,
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::ProcessFailed, scope, capability_id)
+        }
     }
 
     pub fn process_killed(
@@ -656,45 +534,36 @@ impl RuntimeEvent {
         runtime: RuntimeKind,
         process_id: ProcessId,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::ProcessKilled,
-            scope,
-            capability_id,
+        Self {
             provider: Some(provider),
             runtime: Some(runtime),
             process_id: Some(process_id),
+            ..Self::base(RuntimeEventKind::ProcessKilled, scope, capability_id)
+        }
+    }
+
+    /// An event with every optional field unset.
+    fn base(kind: RuntimeEventKind, scope: ResourceScope, capability_id: CapabilityId) -> Self {
+        Self {
+            event_id: RuntimeEventId::new(),
+            timestamp: Utc::now(),
+            kind,
+            scope,
+            parent_invocation_id: None,
+            capability_id,
+            provider: None,
+            runtime: None,
+            process_id: None,
             output_bytes: None,
+            duration_ms: None,
             error_kind: None,
+            error_summary: None,
             hook_id: None,
             hook_point: None,
             hook_trust_class: None,
             hook_decision: None,
             hook_failure_category: None,
             hook_failure_disposition: None,
-        })
-    }
-
-    fn new(payload: RuntimeEventPayload) -> Self {
-        Self {
-            event_id: RuntimeEventId::new(),
-            timestamp: Utc::now(),
-            kind: payload.kind,
-            scope: payload.scope,
-            parent_invocation_id: None,
-            capability_id: payload.capability_id,
-            provider: payload.provider,
-            runtime: payload.runtime,
-            process_id: payload.process_id,
-            output_bytes: payload.output_bytes,
-            duration_ms: None,
-            error_kind: payload.error_kind,
-            error_summary: None,
-            hook_id: payload.hook_id,
-            hook_point: payload.hook_point,
-            hook_trust_class: payload.hook_trust_class,
-            hook_decision: payload.hook_decision,
-            hook_failure_category: payload.hook_failure_category,
-            hook_failure_disposition: payload.hook_failure_disposition,
             recovery_stage: None,
             recovery_class: None,
             recovery_disposition: None,
@@ -752,8 +621,7 @@ impl RuntimeEvent {
         class: impl Into<String>,
         disposition: impl Into<String>,
     ) -> Self {
-        let mut event =
-            Self::new_metadata_only(RuntimeEventKind::FailureRecovered, scope, capability_id);
+        let mut event = Self::base(RuntimeEventKind::FailureRecovered, scope, capability_id);
         event.event_id = event_id;
         event.recovery_stage = Some(sanitize_telemetry_label(stage));
         event.recovery_class = Some(sanitize_telemetry_label(class));
@@ -775,22 +643,13 @@ impl RuntimeEvent {
         trust_class: impl Into<String>,
         owning_extension: Option<ExtensionId>,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::HookDispatched,
-            scope,
-            capability_id,
+        Self {
             provider: owning_extension,
-            runtime: None,
-            process_id: None,
-            output_bytes: None,
-            error_kind: None,
             hook_id: Some(sanitize_hook_id(hook_id)),
             hook_point: Some(sanitize_hook_label(point)),
             hook_trust_class: Some(sanitize_hook_label(trust_class)),
-            hook_decision: None,
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::HookDispatched, scope, capability_id)
+        }
     }
 
     /// Construct a [`RuntimeEventKind::HookDecisionEmitted`] event.
@@ -805,22 +664,12 @@ impl RuntimeEvent {
         decision: impl Into<String>,
         owning_extension: Option<ExtensionId>,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::HookDecisionEmitted,
-            scope,
-            capability_id,
+        Self {
             provider: owning_extension,
-            runtime: None,
-            process_id: None,
-            output_bytes: None,
-            error_kind: None,
             hook_id: Some(sanitize_hook_id(hook_id)),
-            hook_point: None,
-            hook_trust_class: None,
             hook_decision: Some(sanitize_hook_label(decision)),
-            hook_failure_category: None,
-            hook_failure_disposition: None,
-        })
+            ..Self::base(RuntimeEventKind::HookDecisionEmitted, scope, capability_id)
+        }
     }
 
     /// Construct a [`RuntimeEventKind::HookFailed`] event.
@@ -832,40 +681,14 @@ impl RuntimeEvent {
         disposition: impl Into<String>,
         owning_extension: Option<ExtensionId>,
     ) -> Self {
-        Self::new(RuntimeEventPayload {
-            kind: RuntimeEventKind::HookFailed,
-            scope,
-            capability_id,
+        Self {
             provider: owning_extension,
-            runtime: None,
-            process_id: None,
-            output_bytes: None,
-            error_kind: None,
             hook_id: Some(sanitize_hook_id(hook_id)),
-            hook_point: None,
-            hook_trust_class: None,
-            hook_decision: None,
             hook_failure_category: Some(sanitize_hook_label(category)),
             hook_failure_disposition: Some(sanitize_hook_label(disposition)),
-        })
+            ..Self::base(RuntimeEventKind::HookFailed, scope, capability_id)
+        }
     }
-}
-
-struct RuntimeEventPayload {
-    kind: RuntimeEventKind,
-    scope: ResourceScope,
-    capability_id: CapabilityId,
-    provider: Option<ExtensionId>,
-    runtime: Option<RuntimeKind>,
-    process_id: Option<ProcessId>,
-    output_bytes: Option<u64>,
-    error_kind: Option<String>,
-    hook_id: Option<String>,
-    hook_point: Option<String>,
-    hook_trust_class: Option<String>,
-    hook_decision: Option<String>,
-    hook_failure_category: Option<String>,
-    hook_failure_disposition: Option<String>,
 }
 
 /// Stable token written to `RuntimeEvent.error_kind` whenever a caller-supplied

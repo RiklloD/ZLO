@@ -10,8 +10,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use ironclaw_filesystem::{
-    BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat, FilesystemError, Filter,
-    InMemoryBackend, IndexSpec, LibSqlRootFilesystem, Page, RecordKind, RecordVersion,
+    DirEntry, FilesystemError, Filter, InMemoryBackend, LibSqlRootFilesystem, Page, RecordKind,
     RootFilesystem, VersionedEntry,
 };
 use ironclaw_host_api::{
@@ -70,18 +69,9 @@ impl Counting {
 }
 
 #[async_trait]
-impl RootFilesystem for Counting {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
+impl ironclaw_filesystem::RootFilesystemDouble for Counting {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
 
     async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
@@ -115,22 +105,6 @@ impl RootFilesystem for Counting {
         let found = self.inner.list_dir(path).await?;
         self.count(found.len(), []);
         Ok(found)
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
     }
 }
 

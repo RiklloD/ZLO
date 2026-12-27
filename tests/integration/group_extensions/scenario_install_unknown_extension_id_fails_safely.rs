@@ -18,23 +18,18 @@
 //! interpolated into that diagnostic, which would disclose catalog details and
 //! create an untrusted-text provenance obligation that this path does not need.
 
+use super::install_thread;
 use super::reborn_support::assertions::ToolErrorClass;
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
-use super::reborn_support::reply::RebornScriptedReply;
-use serde_json::json;
 
 pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
-    let h = g
-        .thread("ext-install-unknown-id")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "not-a-real-bundled-extension"}),
-            ),
-            RebornScriptedReply::text("could not install that extension"),
-        ])
-        .build()
-        .await?;
+    let h = install_thread(
+        g,
+        "ext-install-unknown-id",
+        "not-a-real-bundled-extension",
+        "could not install that extension",
+    )
+    .await?;
     h.submit_turn("install the not-a-real-bundled-extension extension")
         .await?;
     h.assert_tool_invoked("builtin.extension_install").await?;
@@ -63,17 +58,13 @@ const GENERIC_NOT_FOUND: &str = "available extension was not found";
 async fn model_chosen_extension_id_is_not_reflected_by_catalog_error(
     g: &RebornIntegrationGroup,
 ) -> HarnessResult<()> {
-    let h = g
-        .thread("ext-install-adversarial-id")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "api_key"}),
-            ),
-            RebornScriptedReply::text("no such extension"),
-        ])
-        .build()
-        .await?;
+    let h = install_thread(
+        g,
+        "ext-install-adversarial-id",
+        "api_key",
+        "no such extension",
+    )
+    .await?;
     h.submit_turn("install the api_key extension").await?;
     h.assert_tool_invoked("builtin.extension_install").await?;
 

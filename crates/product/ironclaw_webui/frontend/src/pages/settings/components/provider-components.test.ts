@@ -8,6 +8,12 @@ import {
   runVmModuleForTest,
   type VmComponentProps,
 } from "../../../test-support/vm-module-harness";
+import {
+  collectScalars,
+  componentProps,
+  valuesAfter,
+  visit,
+} from "../../../lib/vm-component-harness";
 
 const PROVIDER_GROUP_LABELS = [
   "llm.groupActive",
@@ -15,47 +21,12 @@ const PROVIDER_GROUP_LABELS = [
   "llm.groupSetup",
 ];
 
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
 function findComponentNodes(root, component) {
   const nodes = [];
   visit(root, (node) => {
     if (Array.isArray(node.values) && node.values.includes(component)) nodes.push(node);
   });
   return nodes;
-}
-
-function componentProps(node, component) {
-  const props: VmComponentProps = {};
-  const start = node.values.indexOf(component);
-  for (let index = start + 1; index < node.values.length; index += 1) {
-    const name = node.strings[index]?.match(/([A-Za-z][A-Za-z0-9]*)=\s*$/)?.[1];
-    if (name) props[name] = node.values[index];
-  }
-  return props;
-}
-
-function collectScalars(root) {
-  const scalars = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (const value of node.values) {
-      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-        scalars.push(value);
-      }
-    }
-  });
-  return scalars;
 }
 
 function collectTemplateText(root) {
@@ -68,24 +39,9 @@ function collectTemplateText(root) {
 }
 
 function valueAfter(rendered, fragment) {
-  const values = deepValuesAfter(rendered, fragment);
+  const values = valuesAfter(rendered, fragment);
   assert.notEqual(values.length, 0, `expected template fragment ${fragment}`);
   return values[0];
-}
-
-function valuesAfter(rendered, fragment) {
-  return deepValuesAfter(rendered, fragment);
-}
-
-function deepValuesAfter(root, fragment) {
-  const values = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.strings) || !Array.isArray(node.values)) return;
-    node.strings.forEach((part, index) => {
-      if (part.includes(fragment)) values.push(node.values[index]);
-    });
-  });
-  return values;
 }
 
 function builtinProvider(id, overrides = {}) {
@@ -454,7 +410,7 @@ test("ProviderManagement groups filtered providers through the render caller", (
   });
 
   assert.deepEqual(groupLabels(rendered), PROVIDER_GROUP_LABELS);
-  assert.deepEqual(deepValuesAfter(rendered, "data-provider-status="), [
+  assert.deepEqual(valuesAfter(rendered, "data-provider-status="), [
     "active",
     "ready",
     "setup",
@@ -501,7 +457,7 @@ test("ProviderManagement shows no ACTIVE group on a clean install (#4857)", () =
   });
 
   assert.deepEqual(groupLabels(rendered), ["llm.groupReady", "llm.groupSetup"]);
-  assert.ok(!deepValuesAfter(rendered, "data-provider-status=").includes("active"));
+  assert.ok(!valuesAfter(rendered, "data-provider-status=").includes("active"));
   assert.ok(cardProps.every((props) => props.activeProviderId === null));
 });
 
@@ -744,13 +700,13 @@ test("NearAiSetupMenu keeps NEAR onboarding SSO choices behind setup dropdown", 
   assert.ok(labels.includes("GitHub"));
   assert.ok(labels.includes("Google"));
 
-  deepValuesAfter(rendered, "onClick=")[1]();
+  valuesAfter(rendered, "onClick=")[1]();
   assert.deepEqual(harness.calls, [["configure", "nearai"]]);
   assert.equal(harness.state.open, false);
 
   firstButtonProps(harness.render()).onClick();
   rendered = harness.render();
-  deepValuesAfter(rendered, "onClick=")[3]();
+  valuesAfter(rendered, "onClick=")[3]();
   assert.deepEqual(harness.calls.at(-1), ["sso", "github"]);
 });
 

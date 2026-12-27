@@ -41,6 +41,28 @@ fn invocation() -> MemoryInvocation {
     }
 }
 
+fn memory_service_context_request(query: &str, max_snippets: usize) -> MemoryServiceContextRequest {
+    MemoryServiceContextRequest {
+        query: query.to_string(),
+        max_snippets,
+        context_profile_id: MemoryContextProfileId::new("default").unwrap(),
+    }
+}
+
+fn memory_service_write_request(target: &str, content: &str) -> MemoryServiceWriteRequest {
+    MemoryServiceWriteRequest {
+        target: target.to_string(),
+        content: content.to_string(),
+        append: false,
+        old_string: None,
+        new_string: None,
+        replace_all: false,
+        metadata: None,
+        timezone: None,
+        expected_content_hash: None,
+    }
+}
+
 #[tokio::test]
 async fn native_provider_reads_writes_lists_and_searches_through_memory_service() {
     let service = NativeMemoryService::from_filesystem(Arc::new(InMemoryBackend::new()), None);
@@ -49,17 +71,7 @@ async fn native_provider_reads_writes_lists_and_searches_through_memory_service(
     let write = service
         .write(
             invocation.clone(),
-            MemoryServiceWriteRequest {
-                target: "notes/alpha.md".to_string(),
-                content: "alpha native IronClaw memory marker".to_string(),
-                append: false,
-                old_string: None,
-                new_string: None,
-                replace_all: false,
-                metadata: None,
-                timezone: None,
-                expected_content_hash: None,
-            },
+            memory_service_write_request("notes/alpha.md", "alpha native IronClaw memory marker"),
         )
         .await
         .expect("write through IronClaw memory service");
@@ -208,14 +220,7 @@ async fn native_context_retrieve_filters_cross_scope_results_and_returns_raw_com
     }));
 
     let snippets = service
-        .read_long_term(
-            invocation(),
-            MemoryServiceContextRequest {
-                query: "planning".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_long_term(invocation(), memory_service_context_request("planning", 10))
         .await
         .expect("context retrieval through IronClaw memory service");
 
@@ -288,14 +293,7 @@ async fn native_context_retrieve_filters_out_of_scope_tenant_user_agent_and_proj
     }));
 
     let snippets = service
-        .read_long_term(
-            invocation(),
-            MemoryServiceContextRequest {
-                query: "planning".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_long_term(invocation(), memory_service_context_request("planning", 10))
         .await
         .expect("context retrieval through IronClaw memory service");
 
@@ -349,14 +347,7 @@ async fn native_context_retrieve_scopes_short_term_to_active_thread() {
     scoped.scope.thread_id = Some(ThreadId::new("thread-a").expect("valid thread"));
 
     let snippets = service
-        .read_short_term(
-            scoped,
-            MemoryServiceContextRequest {
-                query: "planning".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_short_term(scoped, memory_service_context_request("planning", 10))
         .await
         .expect("short-term context retrieval");
 
@@ -422,14 +413,7 @@ async fn native_short_term_retrieval_over_fetches_before_thread_lane_filter() {
         .expect("record_interaction seeds the thread doc");
 
     let snippets = service
-        .read_short_term(
-            scoped,
-            MemoryServiceContextRequest {
-                query: "planning".to_string(),
-                max_snippets: 1,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_short_term(scoped, memory_service_context_request("planning", 1))
         .await
         .expect("short-term context retrieval");
 
@@ -459,17 +443,7 @@ async fn native_write_rejects_reserved_thread_namespace() {
         let result = service
             .write(
                 invocation(),
-                MemoryServiceWriteRequest {
-                    target: target.to_string(),
-                    content: "smuggled into the reserved namespace".to_string(),
-                    append: false,
-                    old_string: None,
-                    new_string: None,
-                    replace_all: false,
-                    metadata: None,
-                    timezone: None,
-                    expected_content_hash: None,
-                },
+                memory_service_write_request(target, "smuggled into the reserved namespace"),
             )
             .await;
         assert!(
@@ -483,14 +457,7 @@ async fn native_write_rejects_reserved_thread_namespace() {
     let mut sneaky = invocation();
     sneaky.scope.thread_id = Some(ThreadId::new("sneaky").expect("valid thread"));
     let snippets = service
-        .read_short_term(
-            sneaky,
-            MemoryServiceContextRequest {
-                query: "smuggled".to_string(),
-                max_snippets: 5,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_short_term(sneaky, memory_service_context_request("smuggled", 5))
         .await
         .expect("retrieve after rejected write");
     assert!(
@@ -533,14 +500,7 @@ async fn native_read_short_term_without_thread_degrades_to_empty() {
     write_general_doc(&service, "notes/plan.md", "launch is on friday").await;
 
     let snippets = service
-        .read_short_term(
-            invocation(),
-            MemoryServiceContextRequest {
-                query: "launch".to_string(),
-                max_snippets: 5,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_short_term(invocation(), memory_service_context_request("launch", 5))
         .await
         .expect("threadless short-term lane degrades, not errors");
     assert!(
@@ -592,14 +552,7 @@ async fn native_context_retrieve_excludes_thread_scratch_from_long_term() {
     let mut scoped = invocation();
     scoped.scope.thread_id = Some(ThreadId::new("thread-a").expect("valid thread"));
     let snippets = service
-        .read_long_term(
-            scoped,
-            MemoryServiceContextRequest {
-                query: "planning".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_long_term(scoped, memory_service_context_request("planning", 10))
         .await
         .expect("long-term context retrieval");
 
@@ -645,14 +598,7 @@ async fn native_context_retrieve_filters_non_finite_scores_before_ordering() {
     }));
 
     let snippets = service
-        .read_long_term(
-            invocation(),
-            MemoryServiceContextRequest {
-                query: "score".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_long_term(invocation(), memory_service_context_request("score", 10))
         .await
         .expect("context retrieval through IronClaw memory service");
 
@@ -678,14 +624,7 @@ async fn native_context_retrieve_returns_raw_content_for_host_sanitization() {
     }));
 
     let snippets = service
-        .read_long_term(
-            invocation(),
-            MemoryServiceContextRequest {
-                query: "path".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_long_term(invocation(), memory_service_context_request("path", 10))
         .await
         .expect("context retrieval through IronClaw memory service");
 
@@ -732,14 +671,7 @@ async fn native_context_retrieve_orders_score_desc_then_path_asc() {
     }));
 
     let snippets = service
-        .read_long_term(
-            invocation(),
-            MemoryServiceContextRequest {
-                query: "snippet".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_long_term(invocation(), memory_service_context_request("snippet", 10))
         .await
         .expect("context retrieval through IronClaw memory service");
 
@@ -774,14 +706,7 @@ async fn native_context_retrieve_returns_candidates_without_aggregate_byte_budge
     let service = NativeMemoryService::new(Arc::new(MockSearchBackend { results }));
 
     let snippets = service
-        .read_long_term(
-            invocation(),
-            MemoryServiceContextRequest {
-                query: "budget".to_string(),
-                max_snippets: 20,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_long_term(invocation(), memory_service_context_request("budget", 20))
         .await
         .expect("context retrieval through IronClaw memory service");
 
@@ -859,11 +784,7 @@ async fn native_record_interaction_writes_thread_log_and_feeds_short_term_lane()
     let snippets = service
         .read_short_term(
             scoped,
-            MemoryServiceContextRequest {
-                query: "favorite planning color".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
+            memory_service_context_request("favorite planning color", 10),
         )
         .await
         .expect("short-term context retrieval after record");
@@ -1159,20 +1080,7 @@ async fn read_profile(service: &NativeMemoryService) -> Value {
 
 async fn write_general_doc(service: &NativeMemoryService, path: &str, content: &str) {
     service
-        .write(
-            invocation(),
-            MemoryServiceWriteRequest {
-                target: path.to_string(),
-                content: content.to_string(),
-                append: false,
-                old_string: None,
-                new_string: None,
-                replace_all: false,
-                metadata: None,
-                timezone: None,
-                expected_content_hash: None,
-            },
-        )
+        .write(invocation(), memory_service_write_request(path, content))
         .await
         .expect("general (long-term) doc writes");
 }
@@ -1181,17 +1089,7 @@ async fn write_raw_profile(service: &NativeMemoryService, content: &str) {
     service
         .write(
             invocation(),
-            MemoryServiceWriteRequest {
-                target: "context/profile.json".to_string(),
-                content: content.to_string(),
-                append: false,
-                old_string: None,
-                new_string: None,
-                replace_all: false,
-                metadata: None,
-                timezone: None,
-                expected_content_hash: None,
-            },
+            memory_service_write_request("context/profile.json", content),
         )
         .await
         .expect("raw profile document writes");
@@ -1230,11 +1128,7 @@ ironclaw_memory::memory_service_contract_full!(
 /// so anything the lane returns arrived through the curated prefix rather than
 /// through full-text search.
 fn unrelated_query_request(max_snippets: usize) -> MemoryServiceContextRequest {
-    MemoryServiceContextRequest {
-        query: "zzz unrelated vocabulary".to_string(),
-        max_snippets,
-        context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-    }
+    memory_service_context_request("zzz unrelated vocabulary", max_snippets)
 }
 
 async fn save_standing_fact(
@@ -1298,17 +1192,10 @@ async fn native_long_term_lane_keeps_search_hits_behind_the_standing_document() 
     service
         .write(
             invocation.clone(),
-            MemoryServiceWriteRequest {
-                target: "notes/launch".to_string(),
-                content: "the launch checklist lives in the shared drive".to_string(),
-                append: false,
-                old_string: None,
-                new_string: None,
-                replace_all: false,
-                metadata: None,
-                timezone: None,
-                expected_content_hash: None,
-            },
+            memory_service_write_request(
+                "notes/launch",
+                "the launch checklist lives in the shared drive",
+            ),
         )
         .await
         .expect("searchable write");
@@ -1316,11 +1203,7 @@ async fn native_long_term_lane_keeps_search_hits_behind_the_standing_document() 
     let snippets = service
         .read_long_term(
             invocation,
-            MemoryServiceContextRequest {
-                query: "launch checklist".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
+            memory_service_context_request("launch checklist", 10),
         )
         .await
         .expect("long-term lane retrieval");
@@ -1348,17 +1231,10 @@ async fn native_absent_standing_document_degrades_the_lane_to_search_only() {
     service
         .write(
             invocation.clone(),
-            MemoryServiceWriteRequest {
-                target: "notes/launch".to_string(),
-                content: "the launch checklist lives in the shared drive".to_string(),
-                append: false,
-                old_string: None,
-                new_string: None,
-                replace_all: false,
-                metadata: None,
-                timezone: None,
-                expected_content_hash: None,
-            },
+            memory_service_write_request(
+                "notes/launch",
+                "the launch checklist lives in the shared drive",
+            ),
         )
         .await
         .expect("searchable write");
@@ -1366,11 +1242,7 @@ async fn native_absent_standing_document_degrades_the_lane_to_search_only() {
     let snippets = service
         .read_long_term(
             invocation,
-            MemoryServiceContextRequest {
-                query: "launch checklist".to_string(),
-                max_snippets: 10,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
+            memory_service_context_request("launch checklist", 10),
         )
         .await
         .expect("an absent standing document must not fail the lane");
@@ -1501,31 +1373,14 @@ async fn native_long_term_lane_does_not_readmit_the_standing_document_as_a_searc
     service
         .write(
             invocation.clone(),
-            MemoryServiceWriteRequest {
-                target: "notes/kayak".to_string(),
-                content: "the kayak races start in autumn".to_string(),
-                append: false,
-                old_string: None,
-                new_string: None,
-                replace_all: false,
-                metadata: None,
-                timezone: None,
-                expected_content_hash: None,
-            },
+            memory_service_write_request("notes/kayak", "the kayak races start in autumn"),
         )
         .await
         .expect("searchable write");
 
     // "kayak" matches BOTH documents, and only two slots are available.
     let snippets = service
-        .read_long_term(
-            invocation,
-            MemoryServiceContextRequest {
-                query: "kayak".to_string(),
-                max_snippets: 2,
-                context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-            },
-        )
+        .read_long_term(invocation, memory_service_context_request("kayak", 2))
         .await
         .expect("long-term lane retrieval");
 

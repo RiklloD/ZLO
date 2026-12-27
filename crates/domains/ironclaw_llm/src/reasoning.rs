@@ -802,311 +802,263 @@ mod tests {
     // ---- Basic thinking tag stripping ----
 
     #[test]
-    fn test_strip_thinking_tags_basic() {
-        let input = "<thinking>Let me think about this...</thinking>Hello, user!";
-        assert_eq!(clean_response(input), "Hello, user!");
-    }
-
-    #[test]
-    fn test_strip_thinking_tags_multiple() {
-        let input =
-            "<thinking>First thought</thinking>Hello<thinking>Second thought</thinking> world!";
-        assert_eq!(clean_response(input), "Hello world!");
-    }
-
-    #[test]
-    fn test_strip_thinking_tags_multiline() {
-        let input = "<thinking>\nI need to consider:\n1. What the user wants\n2. How to respond\n</thinking>\nHere is my response to your question.";
-        assert_eq!(
-            clean_response(input),
-            "Here is my response to your question."
-        );
-    }
-
-    #[test]
-    fn test_strip_thinking_tags_no_tags() {
-        let input = "Just a normal response without thinking tags.";
-        assert_eq!(clean_response(input), input);
-    }
-
-    #[test]
-    fn test_strip_thinking_tags_unclosed() {
-        // Strict mode: unclosed tag discards trailing text
-        let input = "Hello <thinking>this never closes";
-        assert_eq!(clean_response(input), "Hello");
-    }
-
-    // ---- Different tag names ----
-
-    #[test]
-    fn test_strip_think_tags() {
-        let input = "<think>Let me reason about this...</think>The answer is 42.";
-        assert_eq!(clean_response(input), "The answer is 42.");
-    }
-
-    #[test]
-    fn test_strip_thought_tags() {
-        let input = "<thought>The user wants X.</thought>Sure, here you go.";
-        assert_eq!(clean_response(input), "Sure, here you go.");
-    }
-
-    #[test]
-    fn test_strip_thoughts_tags() {
-        let input = "<thoughts>Multiple thoughts...</thoughts>Result.";
-        assert_eq!(clean_response(input), "Result.");
-    }
-
-    #[test]
-    fn test_strip_reasoning_tags() {
-        let input = "<reasoning>Analyzing the request...</reasoning>\n\nHere's what I found.";
-        assert_eq!(clean_response(input), "Here's what I found.");
-    }
-
-    #[test]
-    fn test_strip_reflection_tags() {
-        let input = "<reflection>Am I answering correctly? Yes.</reflection>The capital is Paris.";
-        assert_eq!(clean_response(input), "The capital is Paris.");
-    }
-
-    #[test]
-    fn test_strip_scratchpad_tags() {
-        let input =
-            "<scratchpad>Step 1: check memory\nStep 2: respond</scratchpad>\n\nI found the answer.";
-        assert_eq!(clean_response(input), "I found the answer.");
-    }
-
-    #[test]
-    fn test_strip_inner_monologue_tags() {
-        let input = "<inner_monologue>Processing query...</inner_monologue>Done!";
-        assert_eq!(clean_response(input), "Done!");
-    }
-
-    #[test]
-    fn test_strip_antthinking_tags() {
-        let input = "<antthinking>Claude reasoning here</antthinking>Visible answer.";
-        assert_eq!(clean_response(input), "Visible answer.");
-    }
-
-    // ---- Regex flexibility: whitespace, case, attributes ----
-
-    #[test]
-    fn test_whitespace_in_tags() {
-        let input = "< think >reasoning</ think >Answer.";
-        assert_eq!(clean_response(input), "Answer.");
-    }
-
-    #[test]
-    fn test_case_insensitive_tags() {
-        let input = "<THINKING>Upper case reasoning</THINKING>Visible.";
-        assert_eq!(clean_response(input), "Visible.");
-    }
-
-    #[test]
-    fn test_mixed_case_tags() {
-        let input = "<Think>Mixed case</Think>Output.";
-        assert_eq!(clean_response(input), "Output.");
-    }
-
-    #[test]
-    fn test_tags_with_attributes() {
-        let input = "<thinking type=\"deep\" level=\"3\">reasoning</thinking>Answer.";
-        assert_eq!(clean_response(input), "Answer.");
-    }
-
-    // ---- Tool call tags ----
-
-    #[test]
-    fn test_strip_tool_call_tags() {
-        let input = "<tool_call>tool_list</tool_call>";
-        assert_eq!(clean_response(input), "");
-    }
-
-    #[test]
-    fn test_strip_tool_call_with_surrounding_text() {
-        let input = "Here is my answer.\n\n<tool_call>\n{\"name\": \"search\", \"arguments\": {}}\n</tool_call>";
-        assert_eq!(clean_response(input), "Here is my answer.");
-    }
-
-    #[test]
-    fn test_strip_function_call_tags() {
-        let input = "Response text<function_call>{\"name\": \"foo\"}</function_call>";
-        assert_eq!(clean_response(input), "Response text");
-    }
-
-    #[test]
-    fn test_strip_tool_calls_plural() {
-        let input = "<tool_calls>[{\"id\": \"1\"}]</tool_calls>Actual response.";
-        assert_eq!(clean_response(input), "Actual response.");
-    }
-
-    #[test]
-    fn test_strip_xml_tag_with_attributes() {
-        let input = "<tool_call type=\"function\">search()</tool_call>Done.";
-        assert_eq!(clean_response(input), "Done.");
-    }
-
-    // ---- Pipe-delimited tags ----
-
-    #[test]
-    fn test_strip_pipe_delimited_tags() {
-        let input = "<|tool_call|>{\"name\": \"search\"}<|/tool_call|>Hello!";
-        assert_eq!(clean_response(input), "Hello!");
-    }
-
-    #[test]
-    fn test_strip_pipe_delimited_thinking() {
-        let input = "<|thinking|>reasoning here<|/thinking|>The answer is 42.";
-        assert_eq!(clean_response(input), "The answer is 42.");
-    }
-
-    #[test]
-    fn test_strip_pipe_delimited_think() {
-        let input = "<|think|>reasoning here<|/think|>The answer is 42.";
-        assert_eq!(clean_response(input), "The answer is 42.");
-    }
-
-    // ---- Mixed tags ----
-
-    #[test]
-    fn test_strip_multiple_internal_tags() {
-        let input = "<thinking>Let me think</thinking>Hello!\n<tool_call>some_tool</tool_call>";
-        assert_eq!(clean_response(input), "Hello!");
-    }
-
-    #[test]
-    fn test_strip_multiple_reasoning_tag_types() {
-        let input = "<think>Initial analysis</think>Intermediate.\n<reflection>Double-check</reflection>Final answer.";
-        assert_eq!(clean_response(input), "Intermediate.\nFinal answer.");
-    }
-
-    #[test]
-    fn test_clean_response_preserves_normal_content() {
-        let input = "The function tool_call_handler works great. No tags here!";
-        assert_eq!(clean_response(input), input);
-    }
-
-    #[test]
-    fn test_clean_response_thinking_tags_with_trailing_text() {
-        let input = "<thinking>Internal thought</thinking>Some text.\n\nHere's the answer.";
-        assert_eq!(clean_response(input), "Some text.\n\nHere's the answer.");
-    }
-
-    #[test]
-    fn test_clean_response_thinking_tags_reasoning_properly_tagged() {
-        let input = "<thinking>The user is asking about my name.</thinking>\n\nI'm IronClaw, a secure personal AI assistant.";
-        assert_eq!(
-            clean_response(input),
-            "I'm IronClaw, a secure personal AI assistant."
-        );
+    fn clean_response_keeps_only_the_visible_answer() {
+        for (case, input, expected) in [
+            (
+                "strip thinking tags basic",
+                "<thinking>Let me think about this...</thinking>Hello, user!",
+                "Hello, user!",
+            ),
+            (
+                "strip thinking tags multiple",
+                "<thinking>First thought</thinking>Hello<thinking>Second thought</thinking> world!",
+                "Hello world!",
+            ),
+            (
+                "strip thinking tags multiline",
+                "<thinking>\nI need to consider:\n1. What the user wants\n2. How to respond\n</thinking>\nHere is my response to your question.",
+                "Here is my response to your question.",
+            ),
+            (
+                "strip thinking tags no tags",
+                "Just a normal response without thinking tags.",
+                "Just a normal response without thinking tags.",
+            ),
+            // Strict mode: unclosed tag discards trailing text
+            (
+                "strip thinking tags unclosed",
+                "Hello <thinking>this never closes",
+                "Hello",
+            ),
+            (
+                "strip think tags",
+                "<think>Let me reason about this...</think>The answer is 42.",
+                "The answer is 42.",
+            ),
+            (
+                "strip thought tags",
+                "<thought>The user wants X.</thought>Sure, here you go.",
+                "Sure, here you go.",
+            ),
+            (
+                "strip thoughts tags",
+                "<thoughts>Multiple thoughts...</thoughts>Result.",
+                "Result.",
+            ),
+            (
+                "strip reasoning tags",
+                "<reasoning>Analyzing the request...</reasoning>\n\nHere's what I found.",
+                "Here's what I found.",
+            ),
+            (
+                "strip reflection tags",
+                "<reflection>Am I answering correctly? Yes.</reflection>The capital is Paris.",
+                "The capital is Paris.",
+            ),
+            (
+                "strip scratchpad tags",
+                "<scratchpad>Step 1: check memory\nStep 2: respond</scratchpad>\n\nI found the answer.",
+                "I found the answer.",
+            ),
+            (
+                "strip inner monologue tags",
+                "<inner_monologue>Processing query...</inner_monologue>Done!",
+                "Done!",
+            ),
+            (
+                "strip antthinking tags",
+                "<antthinking>Claude reasoning here</antthinking>Visible answer.",
+                "Visible answer.",
+            ),
+            (
+                "whitespace in tags",
+                "< think >reasoning</ think >Answer.",
+                "Answer.",
+            ),
+            (
+                "case insensitive tags",
+                "<THINKING>Upper case reasoning</THINKING>Visible.",
+                "Visible.",
+            ),
+            (
+                "mixed case tags",
+                "<Think>Mixed case</Think>Output.",
+                "Output.",
+            ),
+            (
+                "tags with attributes",
+                "<thinking type=\"deep\" level=\"3\">reasoning</thinking>Answer.",
+                "Answer.",
+            ),
+            (
+                "strip tool call tags",
+                "<tool_call>tool_list</tool_call>",
+                "",
+            ),
+            (
+                "strip tool call with surrounding text",
+                "Here is my answer.\n\n<tool_call>\n{\"name\": \"search\", \"arguments\": {}}\n</tool_call>",
+                "Here is my answer.",
+            ),
+            (
+                "strip function call tags",
+                "Response text<function_call>{\"name\": \"foo\"}</function_call>",
+                "Response text",
+            ),
+            (
+                "strip tool calls plural",
+                "<tool_calls>[{\"id\": \"1\"}]</tool_calls>Actual response.",
+                "Actual response.",
+            ),
+            (
+                "strip xml tag with attributes",
+                "<tool_call type=\"function\">search()</tool_call>Done.",
+                "Done.",
+            ),
+            (
+                "strip pipe delimited tags",
+                "<|tool_call|>{\"name\": \"search\"}<|/tool_call|>Hello!",
+                "Hello!",
+            ),
+            (
+                "strip pipe delimited thinking",
+                "<|thinking|>reasoning here<|/thinking|>The answer is 42.",
+                "The answer is 42.",
+            ),
+            (
+                "strip pipe delimited think",
+                "<|think|>reasoning here<|/think|>The answer is 42.",
+                "The answer is 42.",
+            ),
+            (
+                "strip multiple internal tags",
+                "<thinking>Let me think</thinking>Hello!\n<tool_call>some_tool</tool_call>",
+                "Hello!",
+            ),
+            (
+                "strip multiple reasoning tag types",
+                "<think>Initial analysis</think>Intermediate.\n<reflection>Double-check</reflection>Final answer.",
+                "Intermediate.\nFinal answer.",
+            ),
+            (
+                "clean response preserves normal content",
+                "The function tool_call_handler works great. No tags here!",
+                "The function tool_call_handler works great. No tags here!",
+            ),
+            (
+                "clean response thinking tags with trailing text",
+                "<thinking>Internal thought</thinking>Some text.\n\nHere's the answer.",
+                "Some text.\n\nHere's the answer.",
+            ),
+            (
+                "clean response thinking tags reasoning properly tagged",
+                "<thinking>The user is asking about my name.</thinking>\n\nI'm IronClaw, a secure personal AI assistant.",
+                "I'm IronClaw, a secure personal AI assistant.",
+            ),
+            (
+                "tags in fenced code block preserved",
+                "Here is an example:\n\n```\n<thinking>This is inside code</thinking>\n```\n\nDone.",
+                "Here is an example:\n\n```\n<thinking>This is inside code</thinking>\n```\n\nDone.",
+            ),
+            (
+                "tags in tilde fenced block preserved",
+                "Example:\n\n~~~\n<think>code example</think>\n~~~\n\nEnd.",
+                "Example:\n\n~~~\n<think>code example</think>\n~~~\n\nEnd.",
+            ),
+            (
+                "tags in inline backticks preserved",
+                "Use the `<thinking>` tag for reasoning.",
+                "Use the `<thinking>` tag for reasoning.",
+            ),
+            (
+                "code block with info string",
+                "```xml\n<thinking>xml example</thinking>\n```\nVisible.",
+                "```xml\n<thinking>xml example</thinking>\n```\nVisible.",
+            ),
+            (
+                "final tag basic",
+                "<think>reasoning</think><final>answer</final>",
+                "answer",
+            ),
+            (
+                "final tag strips untagged reasoning",
+                "Untagged reasoning.\n<final>answer</final>",
+                "answer",
+            ),
+            (
+                "final tag multiple blocks",
+                "<think>part 1</think><final>Hello </final><think>part 2</think><final>world!</final>",
+                "Hello world!",
+            ),
+            // Without <final>, thinking-stripped text returned as-is
+            (
+                "no final tag fallthrough",
+                "<think>reasoning</think>Just the answer.",
+                "Just the answer.",
+            ),
+            (
+                "no tags at all",
+                "Just a normal response",
+                "Just a normal response",
+            ),
+            // <final> inside code block should not trigger extraction
+            (
+                "final tag in code preserved",
+                "Use `<final>` to mark output.\n\nHello.",
+                "Use `<final>` to mark output.\n\nHello.",
+            ),
+            (
+                "final tag unclosed includes trailing",
+                "<think>reasoning</think><final>answer continues",
+                "answer continues",
+            ),
+            (
+                "unicode content preserved",
+                "<thinking>日本語の推論</thinking>こんにちは世界！",
+                "こんにちは世界！",
+            ),
+            (
+                "unicode in final",
+                "<think>推論</think><final>答え：42</final>",
+                "答え：42",
+            ),
+            (
+                "collapse triple newlines",
+                "<thinking>removed</thinking>\n\n\nVisible.",
+                "Visible.",
+            ),
+            (
+                "trims whitespace",
+                "  <thinking>removed</thinking>  Hello, user!  \n",
+                "Hello, user!",
+            ),
+            (
+                "clean response strips flattened tool history lines",
+                "Done.\nPrevious tool event: demo__echo was invoked.\nPrevious tool result from demo__echo: hi\nTool result from demo__echo: hi",
+                "Done.",
+            ),
+            (
+                "clean response strips replay only flattened tool history to empty",
+                "Previous tool event: demo__echo was invoked.",
+                "",
+            ),
+            (
+                "clean response strips multiline replay only flattened tool history to empty",
+                "Previous tool event: demo__echo was invoked.\nTool result from demo__echo: ok",
+                "",
+            ),
+        ] {
+            assert_eq!(clean_response(input), expected, "{case}");
+        }
     }
 
     // ---- Code-awareness: tags inside code blocks are preserved ----
-
-    #[test]
-    fn test_tags_in_fenced_code_block_preserved() {
-        let input =
-            "Here is an example:\n\n```\n<thinking>This is inside code</thinking>\n```\n\nDone.";
-        assert_eq!(clean_response(input), input);
-    }
-
-    #[test]
-    fn test_tags_in_tilde_fenced_block_preserved() {
-        let input = "Example:\n\n~~~\n<think>code example</think>\n~~~\n\nEnd.";
-        assert_eq!(clean_response(input), input);
-    }
-
-    #[test]
-    fn test_tags_in_inline_backticks_preserved() {
-        let input = "Use the `<thinking>` tag for reasoning.";
-        assert_eq!(clean_response(input), input);
-    }
 
     #[test]
     fn test_mixed_real_and_code_tags() {
         let input = "<thinking>real reasoning</thinking>Use `<thinking>` tags.\n\n```\n<thinking>code example</thinking>\n```";
         let expected = "Use `<thinking>` tags.\n\n```\n<thinking>code example</thinking>\n```";
         assert_eq!(clean_response(input), expected);
-    }
-
-    #[test]
-    fn test_code_block_with_info_string() {
-        let input = "```xml\n<thinking>xml example</thinking>\n```\nVisible.";
-        assert_eq!(clean_response(input), input);
-    }
-
-    // ---- <final> tag extraction ----
-
-    #[test]
-    fn test_final_tag_basic() {
-        let input = "<think>reasoning</think><final>answer</final>";
-        assert_eq!(clean_response(input), "answer");
-    }
-
-    #[test]
-    fn test_final_tag_strips_untagged_reasoning() {
-        let input = "Untagged reasoning.\n<final>answer</final>";
-        assert_eq!(clean_response(input), "answer");
-    }
-
-    #[test]
-    fn test_final_tag_multiple_blocks() {
-        let input =
-            "<think>part 1</think><final>Hello </final><think>part 2</think><final>world!</final>";
-        assert_eq!(clean_response(input), "Hello world!");
-    }
-
-    #[test]
-    fn test_no_final_tag_fallthrough() {
-        // Without <final>, thinking-stripped text returned as-is
-        let input = "<think>reasoning</think>Just the answer.";
-        assert_eq!(clean_response(input), "Just the answer.");
-    }
-
-    #[test]
-    fn test_no_tags_at_all() {
-        let input = "Just a normal response";
-        assert_eq!(clean_response(input), input);
-    }
-
-    #[test]
-    fn test_final_tag_in_code_preserved() {
-        // <final> inside code block should not trigger extraction
-        let input = "Use `<final>` to mark output.\n\nHello.";
-        assert_eq!(clean_response(input), input);
-    }
-
-    #[test]
-    fn test_final_tag_unclosed_includes_trailing() {
-        let input = "<think>reasoning</think><final>answer continues";
-        assert_eq!(clean_response(input), "answer continues");
-    }
-
-    // ---- Unicode content ----
-
-    #[test]
-    fn test_unicode_content_preserved() {
-        let input = "<thinking>日本語の推論</thinking>こんにちは世界！";
-        assert_eq!(clean_response(input), "こんにちは世界！");
-    }
-
-    #[test]
-    fn test_unicode_in_final() {
-        let input = "<think>推論</think><final>答え：42</final>";
-        assert_eq!(clean_response(input), "答え：42");
-    }
-
-    // ---- Newline collapsing ----
-
-    #[test]
-    fn test_collapse_triple_newlines() {
-        let input = "<thinking>removed</thinking>\n\n\nVisible.";
-        assert_eq!(clean_response(input), "Visible.");
-    }
-
-    #[test]
-    fn test_trims_whitespace() {
-        let input = "  <thinking>removed</thinking>  Hello, user!  \n";
-        assert_eq!(clean_response(input), "Hello, user!");
     }
 
     // ---- Code region detection ----
@@ -1261,24 +1213,6 @@ mod tests {
         assert!(!cleaned.contains("\"query_type\""));
         assert!(cleaned.contains("Searching now."));
         assert!(cleaned.contains("I am waiting for results."));
-    }
-
-    #[test]
-    fn test_clean_response_strips_flattened_tool_history_lines() {
-        let input = "Done.\nPrevious tool event: demo__echo was invoked.\nPrevious tool result from demo__echo: hi\nTool result from demo__echo: hi";
-        assert_eq!(clean_response(input), "Done.");
-    }
-
-    #[test]
-    fn test_clean_response_strips_replay_only_flattened_tool_history_to_empty() {
-        let input = "Previous tool event: demo__echo was invoked.";
-        assert_eq!(clean_response(input), "");
-    }
-
-    #[test]
-    fn test_clean_response_strips_multiline_replay_only_flattened_tool_history_to_empty() {
-        let input = "Previous tool event: demo__echo was invoked.\nTool result from demo__echo: ok";
-        assert_eq!(clean_response(input), "");
     }
 
     // ---- Issue #789: OpenAI reasoning models negative test ----

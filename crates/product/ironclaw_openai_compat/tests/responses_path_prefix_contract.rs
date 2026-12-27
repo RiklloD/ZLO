@@ -17,19 +17,17 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
-use ironclaw_host_api::product_adapter::auth::{AuthRequirement, ProtocolAuthEvidence};
 use ironclaw_openai_compat::{
-    OpenAiCompatActorScope, OpenAiCompatAuthenticatedCaller, OpenAiCompatInternalRefs,
-    OpenAiCompatProductActionRef, OpenAiCompatProjectionRef, OpenAiCompatRouterState,
-    OpenAiCompatTurnRunRef, OpenAiResponseId, OpenAiResponseObject, OpenAiResponseOutputItem,
-    OpenAiResponseOutputItemStatus, OpenAiResponseProjection, OpenAiResponseReadRequest,
-    OpenAiResponseStatus, OpenAiResponseUsage, OpenAiResponseWaitRequest,
-    OpenAiResponsesMessageRole, OpenAiResponsesProjectionReader, OpenAiResponsesWorkflow,
-    openai_compat_router_with_state,
+    OpenAiCompatInternalRefs, OpenAiCompatProductActionRef, OpenAiCompatProjectionRef,
+    OpenAiCompatRouterState, OpenAiCompatTurnRunRef, OpenAiResponseId, OpenAiResponseObject,
+    OpenAiResponseOutputItem, OpenAiResponseOutputItemStatus, OpenAiResponseProjection,
+    OpenAiResponseReadRequest, OpenAiResponseStatus, OpenAiResponseUsage,
+    OpenAiResponseWaitRequest, OpenAiResponsesMessageRole, OpenAiResponsesProjectionReader,
+    OpenAiResponsesWorkflow, openai_compat_router_with_state,
 };
 use ironclaw_turns::TurnRunId;
 use serde_json::{Value, json};
+use support::shared::caller;
 use support::{FakeProductSurface, in_memory_openai_compat_ref_store};
 use tower::ServiceExt;
 
@@ -191,23 +189,6 @@ fn test_router() -> axum::Router {
         Arc::new(StaticResponsesReader),
     );
     openai_compat_router_with_state(OpenAiCompatRouterState::with_responses(Arc::new(service)))
-}
-
-fn caller() -> OpenAiCompatAuthenticatedCaller {
-    OpenAiCompatAuthenticatedCaller::new(
-        OpenAiCompatActorScope::new(
-            TenantId::new("tenant-a").expect("tenant"),
-            UserId::new("test-user").expect("user"),
-            Some(AgentId::new("agent-a").expect("agent")),
-            Some(ProjectId::new("project-a").expect("project")),
-        ),
-        ProtocolAuthEvidence::test_verified_for_tenant(
-            AuthRequirement::BearerToken,
-            "test-user",
-            TenantId::new("tenant-a").expect("tenant"),
-        ),
-    )
-    .expect("caller")
 }
 
 async fn assert_json_error(

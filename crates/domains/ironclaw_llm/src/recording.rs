@@ -1419,6 +1419,23 @@ mod tests {
     use super::*;
     use crate::testing::StubLlm;
 
+    fn http_exchange_request(url: &str) -> HttpExchangeRequest {
+        HttpExchangeRequest {
+            url: url.to_string(),
+            method: "GET".to_string(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    fn http_exchange_response(headers: Vec<(String, String)>, body: &str) -> HttpExchangeResponse {
+        HttpExchangeResponse {
+            headers,
+            body: body.to_string(),
+            status: 200,
+        }
+    }
+
     #[test]
     fn trace_response_cache_usage_is_optional_on_the_wire() {
         // A trace recorded before the cache fields existed still loads, with
@@ -1962,17 +1979,8 @@ mod tests {
         recorder
             .http_interceptor
             .after_response(
-                &HttpExchangeRequest {
-                    method: "GET".to_string(),
-                    url: "https://api.example.com/data".to_string(),
-                    headers: Vec::new(),
-                    body: None,
-                },
-                &HttpExchangeResponse {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: r#"{"ok": true}"#.to_string(),
-                },
+                &http_exchange_request("https://api.example.com/data"),
+                &http_exchange_response(Vec::new(), r#"{"ok": true}"#),
             )
             .await;
 
@@ -2039,17 +2047,16 @@ mod tests {
             ],
             body: None,
         };
-        let resp = HttpExchangeResponse {
-            status: 200,
-            headers: vec![
+        let resp = http_exchange_response(
+            vec![
                 (
                     "Set-Cookie".to_string(),
                     "session=xyz; HttpOnly".to_string(),
                 ),
                 ("Content-Type".to_string(), "application/json".to_string()),
             ],
-            body: r#"{"ok":true}"#.to_string(),
-        };
+            r#"{"ok":true}"#,
+        );
 
         interceptor.after_response(&req, &resp).await;
         let recorded = interceptor.take_exchanges().await;
@@ -2112,22 +2119,13 @@ mod tests {
     async fn recording_http_interceptor_passes_through_and_records() {
         let interceptor = RecordingHttpInterceptor::new();
 
-        let req = HttpExchangeRequest {
-            method: "GET".to_string(),
-            url: "https://example.com".to_string(),
-            headers: Vec::new(),
-            body: None,
-        };
+        let req = http_exchange_request("https://example.com");
 
         // before_request should return None (pass through)
         assert!(interceptor.before_request(&req).await.is_none());
 
         // after_response records the exchange
-        let resp = HttpExchangeResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: "ok".to_string(),
-        };
+        let resp = http_exchange_response(Vec::new(), "ok");
         interceptor.after_response(&req, &resp).await;
 
         let exchanges = interceptor.take_exchanges().await;
@@ -2138,27 +2136,13 @@ mod tests {
     #[tokio::test]
     async fn replaying_http_interceptor_returns_recorded_responses() {
         let exchanges = vec![HttpExchange {
-            request: HttpExchangeRequest {
-                method: "GET".to_string(),
-                url: "https://api.example.com/data".to_string(),
-                headers: Vec::new(),
-                body: None,
-            },
-            response: HttpExchangeResponse {
-                status: 200,
-                headers: Vec::new(),
-                body: r#"{"items": []}"#.to_string(),
-            },
+            request: http_exchange_request("https://api.example.com/data"),
+            response: http_exchange_response(Vec::new(), r#"{"items": []}"#),
         }];
         let interceptor = ReplayingHttpInterceptor::new(exchanges);
 
         // First request: returns recorded response
-        let req = HttpExchangeRequest {
-            method: "GET".to_string(),
-            url: "https://api.example.com/data".to_string(),
-            headers: Vec::new(),
-            body: None,
-        };
+        let req = http_exchange_request("https://api.example.com/data");
         let resp = interceptor.before_request(&req).await.unwrap();
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, r#"{"items": []}"#);
@@ -2172,12 +2156,7 @@ mod tests {
     async fn replaying_http_interceptor_matches_requests_by_key_not_order() {
         let exchanges = vec![
             HttpExchange {
-                request: HttpExchangeRequest {
-                    method: "GET".to_string(),
-                    url: "https://api.example.com/first".to_string(),
-                    headers: Vec::new(),
-                    body: None,
-                },
+                request: http_exchange_request("https://api.example.com/first"),
                 response: HttpExchangeResponse {
                     status: 201,
                     headers: Vec::new(),
@@ -2210,12 +2189,7 @@ mod tests {
         assert_eq!(second.status, 202);
         assert_eq!(second.body, "second");
 
-        let first_req = HttpExchangeRequest {
-            method: "GET".to_string(),
-            url: "https://api.example.com/first".to_string(),
-            headers: Vec::new(),
-            body: None,
-        };
+        let first_req = http_exchange_request("https://api.example.com/first");
         let first = interceptor.before_request(&first_req).await.unwrap();
         assert_eq!(first.status, 201);
         assert_eq!(first.body, "first");
@@ -2224,36 +2198,17 @@ mod tests {
     #[tokio::test]
     async fn replaying_http_interceptor_rejects_unmatched_request() {
         let exchanges = vec![HttpExchange {
-            request: HttpExchangeRequest {
-                method: "GET".to_string(),
-                url: "https://api.example.com/recorded".to_string(),
-                headers: Vec::new(),
-                body: None,
-            },
-            response: HttpExchangeResponse {
-                status: 200,
-                headers: Vec::new(),
-                body: "recorded".to_string(),
-            },
+            request: http_exchange_request("https://api.example.com/recorded"),
+            response: http_exchange_response(Vec::new(), "recorded"),
         }];
         let interceptor = ReplayingHttpInterceptor::new(exchanges);
 
-        let wrong_req = HttpExchangeRequest {
-            method: "GET".to_string(),
-            url: "https://api.example.com/other".to_string(),
-            headers: Vec::new(),
-            body: None,
-        };
+        let wrong_req = http_exchange_request("https://api.example.com/other");
         let wrong = interceptor.before_request(&wrong_req).await.unwrap();
         assert_eq!(wrong.status, 599);
         assert!(wrong.body.contains("no matching recorded HTTP exchange"));
 
-        let recorded_req = HttpExchangeRequest {
-            method: "GET".to_string(),
-            url: "https://api.example.com/recorded".to_string(),
-            headers: Vec::new(),
-            body: None,
-        };
+        let recorded_req = http_exchange_request("https://api.example.com/recorded");
         let recorded = interceptor.before_request(&recorded_req).await.unwrap();
         assert_eq!(
             recorded.status, 200,
@@ -2277,11 +2232,7 @@ mod tests {
                     headers: vec![("Accept".to_string(), "application/json".to_string())],
                     body: None,
                 },
-                response: HttpExchangeResponse {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: "{}".to_string(),
-                },
+                response: http_exchange_response(Vec::new(), "{}"),
             }],
             steps: vec![
                 TraceStep {
@@ -2588,11 +2539,7 @@ mod tests {
             headers: Vec::new(),
             body: Some(r#"{"password":"hunter2","user":"bob"}"#.to_string()),
         };
-        let resp = HttpExchangeResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: "ok".to_string(),
-        };
+        let resp = http_exchange_response(Vec::new(), "ok");
         interceptor.after_response(&req, &resp).await;
         let exchanges = interceptor.take_exchanges().await;
         let serialized = serde_json::to_string(&exchanges[0]).unwrap();
@@ -2619,11 +2566,10 @@ mod tests {
             headers: Vec::new(),
             body: None,
         };
-        let resp = HttpExchangeResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: r#"{"access_token":"atk_live_abcdef","refresh_token":"rtk_live_xyz","expires_in":3600,"token_type":"Bearer"}"#.to_string(),
-        };
+        let resp = http_exchange_response(
+            Vec::new(),
+            r#"{"access_token":"atk_live_abcdef","refresh_token":"rtk_live_xyz","expires_in":3600,"token_type":"Bearer"}"#,
+        );
         interceptor.after_response(&req, &resp).await;
         let recorded = interceptor.take_exchanges().await;
         let stored = &recorded[0];
@@ -2660,11 +2606,7 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let resp = HttpExchangeResponse {
-            status: 200,
-            headers: vec![],
-            body: r#"{"ok":true}"#.to_string(),
-        };
+        let resp = http_exchange_response(vec![], r#"{"ok":true}"#);
 
         interceptor.after_response(&req, &resp).await;
         let recorded = interceptor.take_exchanges().await;
@@ -2707,11 +2649,7 @@ mod tests {
                 headers: vec![],
                 body: None,
             },
-            response: HttpExchangeResponse {
-                status: 200,
-                headers: vec![],
-                body: r#"{"ok":true}"#.to_string(),
-            },
+            response: http_exchange_response(vec![], r#"{"ok":true}"#),
         }];
         let interceptor = ReplayingHttpInterceptor::new(exchanges);
 

@@ -49,6 +49,21 @@ fn live_projection_fixture(label: &str) -> LiveProjectionFixture {
 // stream must discard only that stale live floor while preserving the durable
 // cursor components; otherwise all new interim text is silently filtered until
 // a full page refresh clears the browser cache.
+fn loop_host_milestone(
+    scope: ironclaw_host_api::turn::TurnScope,
+    run_id: ironclaw_host_api::turn::TurnRunId,
+    kind: LoopHostMilestoneKind,
+) -> LoopHostMilestone {
+    LoopHostMilestone {
+        scope,
+        run_id,
+        kind,
+        actor: None,
+        turn_id: TurnId::new(),
+        loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
+    }
+}
+
 #[tokio::test]
 async fn product_event_stream_rebases_live_cursor_from_prior_process_epoch() {
     let tenant_id = TenantId::new("webui-live-restart-tenant").unwrap();
@@ -69,27 +84,20 @@ async fn product_event_stream_rebases_live_cursor_from_prior_process_epoch() {
         user_id.clone(),
     );
     let run_id = TurnRunId::new();
-    let reasoning = |body: &str| LoopHostMilestone {
-        scope: scope.clone(),
-        actor: None,
-        turn_id: TurnId::new(),
-        run_id,
-        loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-        kind: LoopHostMilestoneKind::ModelReasoningDelta {
-            safe_delta: body.to_string(),
-        },
+    let reasoning = |body: &str| {
+        loop_host_milestone(
+            scope.clone(),
+            run_id,
+            LoopHostMilestoneKind::ModelReasoningDelta {
+                safe_delta: body.to_string(),
+            },
+        )
     };
     sink_before_restart
         .publish_loop_milestone(reasoning("before restart"))
         .await
         .unwrap();
-    let before_restart = services_before_restart
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
+    let before_restart = drain(&services_before_restart, actor.clone(), scope.clone(), None)
         .await
         .unwrap();
     let cached_cursor = before_restart
@@ -125,13 +133,7 @@ async fn product_event_stream_rebases_live_cursor_from_prior_process_epoch() {
         .await
         .unwrap();
 
-    let resumed = services_after_restart
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(cached_cursor),
-        })
+    let resumed = drain(&services_after_restart, actor, scope, Some(cached_cursor))
         .await
         .unwrap();
     assert!(
@@ -166,16 +168,13 @@ async fn product_event_stream_drains_live_reasoning_projection_from_update_sourc
 
     fixture
         .sink
-        .publish_loop_milestone(LoopHostMilestone {
-            scope: scope.clone(),
-            actor: None,
-            turn_id: TurnId::new(),
-            run_id: TurnRunId::new(),
-            loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-            kind: LoopHostMilestoneKind::ModelReasoningDelta {
+        .publish_loop_milestone(loop_host_milestone(
+            scope.clone(),
+            TurnRunId::new(),
+            LoopHostMilestoneKind::ModelReasoningDelta {
                 safe_delta: thinking_body.to_string(),
             },
-        })
+        ))
         .await
         .unwrap();
 
@@ -218,30 +217,24 @@ async fn fresh_product_event_stream_compacts_buffered_assistant_text_to_latest_s
     ] {
         fixture
             .sink
-            .publish_loop_milestone(LoopHostMilestone {
-                scope: scope.clone(),
-                actor: None,
-                turn_id: TurnId::new(),
+            .publish_loop_milestone(loop_host_milestone(
+                scope.clone(),
                 run_id,
-                loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-                kind: LoopHostMilestoneKind::ModelTextDelta { safe_text },
-            })
+                LoopHostMilestoneKind::ModelTextDelta { safe_text },
+            ))
             .await
             .unwrap();
     }
     fixture
         .sink
-        .publish_loop_milestone(LoopHostMilestone {
-            scope: scope.clone(),
-            actor: None,
-            turn_id: TurnId::new(),
+        .publish_loop_milestone(loop_host_milestone(
+            scope.clone(),
             run_id,
-            loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-            kind: LoopHostMilestoneKind::CapabilityInvoked {
+            LoopHostMilestoneKind::CapabilityInvoked {
                 activity_id: CapabilityActivityId::new(),
                 capability_id: CapabilityId::new("builtin.test").unwrap(),
             },
-        })
+        ))
         .await
         .unwrap();
 
@@ -308,14 +301,7 @@ async fn a_finished_calls_text_is_republished_as_narration_ahead_of_the_capabili
         })
         .await
         .unwrap();
-    let milestone = |kind| LoopHostMilestone {
-        scope: scope.clone(),
-        actor: None,
-        turn_id: TurnId::new(),
-        run_id,
-        loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-        kind,
-    };
+    let milestone = |kind| loop_host_milestone(scope.clone(), run_id, kind);
     let model_completed = || LoopHostMilestoneKind::ModelCompleted {
         effective_model_profile_id: ironclaw_loop_contracts::ModelProfileId::new("test-model")
             .unwrap(),
@@ -524,14 +510,11 @@ async fn streamed_words_do_not_read_the_turn_journal_each_time() {
     let publish = async |text: String| {
         fixture
             .sink
-            .publish_loop_milestone(LoopHostMilestone {
-                scope: fixture.scope.clone(),
-                actor: None,
-                turn_id: TurnId::new(),
+            .publish_loop_milestone(loop_host_milestone(
+                fixture.scope.clone(),
                 run_id,
-                loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-                kind: LoopHostMilestoneKind::ModelTextDelta { safe_text: text },
-            })
+                LoopHostMilestoneKind::ModelTextDelta { safe_text: text },
+            ))
             .await
             .unwrap();
     };
@@ -579,14 +562,7 @@ async fn provider_cadence_text_updates_are_not_visibly_batched() {
         .await
         .unwrap();
 
-    let milestone = |kind| LoopHostMilestone {
-        scope: scope.clone(),
-        actor: None,
-        turn_id: TurnId::new(),
-        run_id,
-        loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-        kind,
-    };
+    let milestone = |kind| loop_host_milestone(scope.clone(), run_id, kind);
 
     // Read as they come: a subscriber that is behind gets only the newest.
     let mut text_bodies = Vec::new();
@@ -736,13 +712,7 @@ async fn skill_learned_bubble_delivers_when_sse_resumes_from_advanced_durable_cu
     // 1. Initial drain consumes the durable run-status snapshot and advances
     //    the runtime cursor — exactly what the SSE handler does while the run
     //    is executing.
-    let initial = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
+    let initial = drain(&services, actor.clone(), scope.clone(), None)
         .await
         .unwrap();
     let resume_cursor = initial
@@ -759,28 +729,19 @@ async fn skill_learned_bubble_delivers_when_sse_resumes_from_advanced_durable_cu
         services.live_projection_publisher(user_id.clone()),
         user_id.clone(),
     );
-    sink.publish_loop_milestone(LoopHostMilestone {
-        scope: scope.clone(),
-        actor: None,
-        turn_id: TurnId::new(),
-        run_id: TurnRunId::from_uuid(invocation_id.as_uuid()),
-        loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-        kind: LoopHostMilestoneKind::ModelReasoningDelta {
+    sink.publish_loop_milestone(loop_host_milestone(
+        scope.clone(),
+        TurnRunId::from_uuid(invocation_id.as_uuid()),
+        LoopHostMilestoneKind::ModelReasoningDelta {
             safe_delta: "checking whether this task taught a reusable workflow".to_string(),
         },
-    })
+    ))
     .await
     .unwrap();
 
     // 3. The still-open SSE stream resumes from the advanced durable cursor and
     //    receives the prior live reasoning item, advancing the live cursor.
-    let live_progress = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: Some(resume_cursor),
-        })
+    let live_progress = drain(&services, actor.clone(), scope.clone(), Some(resume_cursor))
         .await
         .unwrap();
     assert!(
@@ -815,13 +776,7 @@ async fn skill_learned_bubble_delivers_when_sse_resumes_from_advanced_durable_cu
         "Learned from the run; speeds up similar work next time.",
     );
 
-    let resumed = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(live_resume_cursor),
-        })
+    let resumed = drain(&services, actor, scope, Some(live_resume_cursor))
         .await
         .unwrap();
 
@@ -869,15 +824,14 @@ async fn live_publishers_from_same_services_share_monotonic_sequence() {
         .await
         .unwrap();
 
-    let reasoning = |body: &str| LoopHostMilestone {
-        scope: scope.clone(),
-        actor: None,
-        turn_id: TurnId::new(),
-        run_id,
-        loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-        kind: LoopHostMilestoneKind::ModelReasoningDelta {
-            safe_delta: body.to_string(),
-        },
+    let reasoning = |body: &str| {
+        loop_host_milestone(
+            scope.clone(),
+            run_id,
+            LoopHostMilestoneKind::ModelReasoningDelta {
+                safe_delta: body.to_string(),
+            },
+        )
     };
 
     // Publisher A (the fixture's) emits one live reasoning item.
@@ -918,15 +872,14 @@ async fn product_event_stream_preserves_live_reasoning_and_tool_start_order() {
     let run_id = TurnRunId::new();
     let capability_id = CapabilityId::new("builtin.http").unwrap();
     let activity_id = CapabilityActivityId::new();
-    let milestone_base = || LoopHostMilestone {
-        scope: scope.clone(),
-        actor: None,
-        turn_id: TurnId::new(),
-        run_id,
-        loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-        kind: LoopHostMilestoneKind::ModelReasoningDelta {
-            safe_delta: String::new(),
-        },
+    let milestone_base = || {
+        loop_host_milestone(
+            scope.clone(),
+            run_id,
+            LoopHostMilestoneKind::ModelReasoningDelta {
+                safe_delta: String::new(),
+            },
+        )
     };
 
     fixture
@@ -1016,13 +969,10 @@ async fn product_event_stream_projects_live_tool_failure() {
 
     fixture
         .sink
-        .publish_loop_milestone(LoopHostMilestone {
-            scope: scope.clone(),
-            actor: None,
-            turn_id: TurnId::new(),
+        .publish_loop_milestone(loop_host_milestone(
+            scope.clone(),
             run_id,
-            loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-            kind: LoopHostMilestoneKind::CapabilityFailed {
+            LoopHostMilestoneKind::CapabilityFailed {
                 activity_id,
                 capability_id: capability_id.clone(),
                 provider: None,
@@ -1033,7 +983,7 @@ async fn product_event_stream_projects_live_tool_failure() {
                         .expect("safe summary"),
                 ),
             },
-        })
+        ))
         .await
         .unwrap();
 
@@ -1093,13 +1043,10 @@ async fn product_event_stream_redacts_live_tool_failure_filename_detail() {
 
     fixture
         .sink
-        .publish_loop_milestone(LoopHostMilestone {
-            scope: scope.clone(),
-            actor: None,
-            turn_id: TurnId::new(),
+        .publish_loop_milestone(loop_host_milestone(
+            scope.clone(),
             run_id,
-            loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-            kind: LoopHostMilestoneKind::CapabilityFailed {
+            LoopHostMilestoneKind::CapabilityFailed {
                 activity_id,
                 capability_id: capability_id.clone(),
                 provider: None,
@@ -1109,7 +1056,7 @@ async fn product_event_stream_redacts_live_tool_failure_filename_detail() {
                     LoopSafeSummary::new("failed to read AGENTS.md").expect("safe summary"),
                 ),
             },
-        })
+        ))
         .await
         .unwrap();
 
@@ -1163,13 +1110,10 @@ async fn product_event_stream_preserves_redacted_loop_safe_failure_detail() {
 
     fixture
         .sink
-        .publish_loop_milestone(LoopHostMilestone {
-            scope: scope.clone(),
-            actor: None,
-            turn_id: TurnId::new(),
+        .publish_loop_milestone(loop_host_milestone(
+            scope.clone(),
             run_id,
-            loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-            kind: LoopHostMilestoneKind::CapabilityFailed {
+            LoopHostMilestoneKind::CapabilityFailed {
                 activity_id,
                 capability_id: capability_id.clone(),
                 provider: None,
@@ -1179,7 +1123,7 @@ async fn product_event_stream_preserves_redacted_loop_safe_failure_detail() {
                     "provider returned ghp_live_secret",
                 )),
             },
-        })
+        ))
         .await
         .unwrap();
 

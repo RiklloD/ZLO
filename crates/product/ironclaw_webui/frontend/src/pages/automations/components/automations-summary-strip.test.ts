@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import { allNativeProps } from "../../../lib/vm-component-harness";
 
 const COPY = {
   "automations.badge.danger": "danger",
@@ -24,47 +25,7 @@ const COPY = {
 };
 
 function sourceForTest() {
-  const source = readFileSync(new URL("./automations-summary-strip.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { AutomationsSummaryStrip };`;
-}
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function nativeProps(root, tagName) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.strings) || !node.strings.join("").includes(`<${tagName}`)) return;
-    const current = {};
-    node.strings.forEach((part, index) => {
-      const name = part.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-      if (name) current[name] = node.values[index];
-    });
-    props.push(current);
-  });
-  return props;
+  return `${moduleSourceForVm(new URL("./automations-summary-strip.tsx", import.meta.url))}\nglobalThis.__testExports = { AutomationsSummaryStrip };`;
 }
 
 function t(key, vars = {}) {
@@ -101,7 +62,7 @@ test("summary cards filter all, active, running, and nonzero failures", () => {
     onSelectFilter: (filter) => selected.push(filter),
   });
 
-  const buttons = nativeProps(rendered, "button");
+  const buttons = allNativeProps(rendered, "button");
   assert.equal(buttons.length, 4);
   assert.deepEqual(buttons.map((button) => button["aria-pressed"]), [false, false, true, false]);
   assert.deepEqual(buttons.map((button) => button.title), [
@@ -132,7 +93,7 @@ test("zero-failure summary card is not interactive", () => {
     onSelectFilter: (filter) => selected.push(filter),
   });
 
-  const buttons = nativeProps(rendered, "button");
+  const buttons = allNativeProps(rendered, "button");
   assert.equal(buttons.length, 3);
 
   for (const button of buttons) button.onClick();

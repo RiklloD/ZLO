@@ -720,60 +720,44 @@ fn test_extract_response_with_tool_use() {
 }
 
 #[test]
-fn test_extract_response_preserves_thinking_as_reasoning() {
-    let response = AnthropicResponse {
-        content: vec![
-            AnthropicResponseBlock::Thinking {
-                thinking: Some("Raw thinking".to_string()),
-                summary: Some("Summarized thinking".to_string()),
-                signature: Some("sig".to_string()),
+fn test_extract_response_thinking() {
+    for (case, input, summary, input_2) in [
+        (
+            "preserves thinking as reasoning",
+            "Raw thinking".to_string(),
+            Some("Summarized thinking".to_string()),
+            "Summarized thinking".to_string(),
+        ),
+        (
+            "uses thinking when summary absent",
+            "Raw thinking fallback".to_string(),
+            None,
+            "Raw thinking fallback".to_string(),
+        ),
+    ] {
+        let response = AnthropicResponse {
+            content: vec![
+                AnthropicResponseBlock::Thinking {
+                    thinking: Some(input),
+                    summary,
+                    signature: Some("sig".to_string()),
+                },
+                AnthropicResponseBlock::Text {
+                    text: "Done.".to_string(),
+                },
+            ],
+            stop_reason: Some("end_turn".to_string()),
+            usage: AnthropicUsage {
+                input_tokens: 20,
+                output_tokens: 15,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 0,
             },
-            AnthropicResponseBlock::Text {
-                text: "Done.".to_string(),
-            },
-        ],
-        stop_reason: Some("end_turn".to_string()),
-        usage: AnthropicUsage {
-            input_tokens: 20,
-            output_tokens: 15,
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: 0,
-        },
-    };
-    let extracted = extract_response_content(&response);
-    assert_eq!(extracted.content, Some("Done.".to_string()));
-    assert_eq!(extracted.reasoning, Some("Summarized thinking".to_string()));
-}
-
-#[test]
-fn test_extract_response_uses_thinking_when_summary_absent() {
-    let response = AnthropicResponse {
-        content: vec![
-            AnthropicResponseBlock::Thinking {
-                thinking: Some("Raw thinking fallback".to_string()),
-                summary: None,
-                signature: Some("sig".to_string()),
-            },
-            AnthropicResponseBlock::Text {
-                text: "Done.".to_string(),
-            },
-        ],
-        stop_reason: Some("end_turn".to_string()),
-        usage: AnthropicUsage {
-            input_tokens: 20,
-            output_tokens: 15,
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: 0,
-        },
-    };
-
-    let extracted = extract_response_content(&response);
-
-    assert_eq!(extracted.content, Some("Done.".to_string()));
-    assert_eq!(
-        extracted.reasoning,
-        Some("Raw thinking fallback".to_string())
-    );
+        };
+        let extracted = extract_response_content(&response);
+        assert_eq!(extracted.content, Some("Done.".to_string()), "{case}");
+        assert_eq!(extracted.reasoning, Some(input_2), "{case}");
+    }
 }
 
 /// Regression test for #1136: a refreshed OAuth token persists on the

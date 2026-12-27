@@ -22,15 +22,11 @@ use ironclaw_host_api::{
     path::{HostPath, MountAlias, VirtualPath},
 };
 use ironclaw_host_runtime::{
-    BUILTIN_FIRST_PARTY_PROVIDER, CancelRuntimeWorkOutcome, CancelRuntimeWorkRequest,
-    CapabilitySurfaceVersion as HostRuntimeCapabilitySurfaceVersion, HostRuntime, HostRuntimeError,
-    HostRuntimeHealth, HostRuntimeServices, HostRuntimeStatus, NATIVE_MEMORY_FIRST_PARTY_PROVIDER,
-    RuntimeApprovalResume, RuntimeAuthResume, RuntimeCapabilityOutcome, RuntimeInvocation,
-    RuntimeProcessPort, RuntimeStatusRequest, TriggerCreateHook,
-    VisibleCapabilityRequest as RuntimeVisibleCapabilityRequest,
-    VisibleCapabilitySurface as RuntimeVisibleCapabilitySurface, builtin_first_party_handlers,
-    builtin_first_party_handlers_with_trigger_create_hook, builtin_first_party_package,
-    native_memory_first_party_package,
+    BUILTIN_FIRST_PARTY_PROVIDER, CapabilitySurfaceVersion as HostRuntimeCapabilitySurfaceVersion,
+    HostRuntime, HostRuntimeError, HostRuntimeServices, NATIVE_MEMORY_FIRST_PARTY_PROVIDER,
+    RuntimeCapabilityOutcome, RuntimeInvocation, RuntimeProcessPort, TriggerCreateHook,
+    builtin_first_party_handlers, builtin_first_party_handlers_with_trigger_create_hook,
+    builtin_first_party_package, native_memory_first_party_package,
 };
 use ironclaw_network::{PolicyNetworkHttpEgress, ReqwestNetworkTransport};
 use ironclaw_resources::InMemoryResourceGovernor;
@@ -253,7 +249,11 @@ impl TriggerActiveRunLookupHostRuntime {
 }
 
 #[async_trait::async_trait]
-impl HostRuntime for TriggerActiveRunLookupHostRuntime {
+impl ironclaw_host_runtime::HostRuntimeDouble for TriggerActiveRunLookupHostRuntime {
+    fn inner(&self) -> Option<&dyn HostRuntime> {
+        Some(self.inner.as_ref())
+    }
+
     async fn invoke_capability(
         &self,
         request: RuntimeInvocation,
@@ -263,69 +263,6 @@ impl HostRuntime for TriggerActiveRunLookupHostRuntime {
         } else {
             self.inner.invoke_capability(request).await
         }
-    }
-
-    // `trigger_list` is `PermissionMode::Allow` (no gate, no spawn/resume/
-    // auth-resume path), so every other entry point forwards to `inner`
-    // unconditionally — mirrors `ParkingHostRuntime`'s forwarding shape.
-    async fn spawn_capability(
-        &self,
-        request: RuntimeInvocation,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.spawn_capability(request).await
-    }
-
-    async fn resume_capability(
-        &self,
-        request: RuntimeApprovalResume,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.resume_capability(request).await
-    }
-
-    async fn auth_resume_capability(
-        &self,
-        request: RuntimeAuthResume,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.auth_resume_capability(request).await
-    }
-
-    async fn decline_auth_capability(
-        &self,
-        request: ironclaw_host_runtime::RuntimeAuthDecline,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.decline_auth_capability(request).await
-    }
-
-    async fn resume_spawn_capability(
-        &self,
-        request: RuntimeApprovalResume,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.resume_spawn_capability(request).await
-    }
-
-    async fn visible_capabilities(
-        &self,
-        request: RuntimeVisibleCapabilityRequest,
-    ) -> Result<RuntimeVisibleCapabilitySurface, HostRuntimeError> {
-        self.inner.visible_capabilities(request).await
-    }
-
-    async fn cancel_work(
-        &self,
-        request: CancelRuntimeWorkRequest,
-    ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
-        self.inner.cancel_work(request).await
-    }
-
-    async fn runtime_status(
-        &self,
-        request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        self.inner.runtime_status(request).await
-    }
-
-    async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {
-        self.inner.health().await
     }
 }
 

@@ -16,16 +16,11 @@
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;
-use std::time::Duration;
 
-use async_trait::async_trait;
 use ironclaw_composition::{
     ExternalSubjectId, ProviderKind, RebornCompositionProfile, RebornRuntimeIdentity,
     RebornRuntimeInput, RebornRuntimeProcessBinding, ResolveExternalIdentity, SurfaceKind,
     build_reborn_runtime,
-};
-use ironclaw_host_api::process::{
-    CommandExecutionOutput, CommandExecutionRequest, RuntimeProcessError, SandboxCommandTransport,
 };
 use ironclaw_host_api::{
     ids::TenantId,
@@ -37,27 +32,9 @@ use ironclaw_host_api::{
 use ironclaw_host_runtime::UserSandboxProcessPort;
 
 use crate::first_party_support;
+use crate::support::shared::RecordingSandboxTransport;
 
 // ─── minimal sandbox transport stub (production requires a process binding) ───
-
-#[derive(Debug)]
-struct RecordingSandboxTransport;
-
-#[async_trait]
-impl SandboxCommandTransport for RecordingSandboxTransport {
-    async fn run_command(
-        &self,
-        _request: CommandExecutionRequest,
-    ) -> Result<CommandExecutionOutput, RuntimeProcessError> {
-        Ok(CommandExecutionOutput {
-            output: String::new(),
-            saved_output: None,
-            exit_code: 0,
-            sandboxed: true,
-            duration: Duration::ZERO,
-        })
-    }
-}
 
 /// A verified-email OAuth identity for `subject` under `tenant`. Email is held
 /// constant across tenants on purpose: the isolation assertion varies *only*

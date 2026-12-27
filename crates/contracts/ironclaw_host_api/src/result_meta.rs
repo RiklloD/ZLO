@@ -622,24 +622,7 @@ impl std::fmt::Display for ResumeToken {
     }
 }
 
-impl Serialize for ResumeToken {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for ResumeToken {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
+crate::ids::validated_string_serde!(ResumeToken);
 
 /// The preserved *originating* loop ref (`result:*` / `gate:*` / `process:*`) a
 /// kernel handle was minted for. The kernel record refs ([`GateRef`](crate::ids::GateRef),
@@ -706,24 +689,7 @@ impl std::fmt::Display for LoopRef {
     }
 }
 
-impl Serialize for LoopRef {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for LoopRef {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
+crate::ids::validated_string_serde!(LoopRef);
 
 /// The upper bound on model-visible input issues carried on an
 /// [`ModelFailureDiagnostic::InvalidInput`]. Matches the loop's

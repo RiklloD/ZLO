@@ -1334,7 +1334,7 @@ mod tool_call_forwarding_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::provider::{CompletionRequest, CompletionResponse, FinishReason, ToolCall};
+    use crate::provider::{FinishReason, ToolCall};
 
     /// Streams one tool call, then fails transiently once before succeeding.
     #[derive(Default)]
@@ -1343,27 +1343,13 @@ mod tool_call_forwarding_tests {
     }
 
     #[async_trait]
-    impl LlmProvider for StreamedToolCallThenFlaky {
+    impl crate::LlmProviderDouble for StreamedToolCallThenFlaky {
         fn model_name(&self) -> &str {
             "streamed-tool-call"
         }
 
         fn cost_per_token(&self) -> (Decimal, Decimal) {
             (Decimal::ZERO, Decimal::ZERO)
-        }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            panic!("tool streaming test must not use complete()")
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            panic!("tool streaming test must stream")
         }
 
         async fn complete_with_tools_streaming(

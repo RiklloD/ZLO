@@ -69,12 +69,11 @@ use ironclaw_turn_runner::subagent::await_edge::{
 };
 use ironclaw_turns::test_support::in_memory_agent_turn_runtime;
 use ironclaw_turns::{
-    AcceptedMessageRef, AgentTurnProcessRuntime, AgentTurnRuntimePort, CancelRunRequest,
-    CancelRunResponse, DefaultTurnCoordinator, EventCursor, GetRunStateRequest, IdempotencyKey,
-    ProcessLoopCheckpointStore, ReplyTargetBindingRef, ResumeTurnRequest, ResumeTurnResponse,
-    RunProfileId, RunProfileVersion, SourceBindingRef, SubmitTurnRequest, SubmitTurnResponse,
-    ThreadBusy, TurnCoordinator, TurnError, TurnId, TurnOriginKind, TurnRunId, TurnRunState,
-    TurnScope, TurnStatus,
+    AcceptedMessageRef, AgentTurnProcessRuntime, AgentTurnRuntimePort, DefaultTurnCoordinator,
+    EventCursor, GetRunStateRequest, IdempotencyKey, ProcessLoopCheckpointStore,
+    ReplyTargetBindingRef, ResumeTurnResponse, RunProfileId, RunProfileVersion, SourceBindingRef,
+    SubmitTurnRequest, SubmitTurnResponse, ThreadBusy, TurnCoordinator, TurnError, TurnId,
+    TurnOriginKind, TurnRunId, TurnRunState, TurnScope, TurnStatus,
 };
 
 /// Canonical run-start cursor (Copilot review: single source of truth instead
@@ -93,7 +92,7 @@ struct CapturingTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for CapturingTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for CapturingTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
     }
@@ -116,28 +115,6 @@ impl TurnCoordinator for CapturingTurnCoordinator {
             .lock()
             .expect("capturing coordinator lock poisoned") = Some(request);
         Ok(response)
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn is not used by inbound turn contract tests")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        panic!("retry_turn is not used by inbound turn contract tests")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        panic!("cancel_run is not used by inbound turn contract tests")
-    }
-
-    async fn get_run_state(&self, _request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
-        panic!("get_run_state is not used by inbound turn contract tests")
     }
 }
 
@@ -272,7 +249,7 @@ impl ScriptedTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for ScriptedTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for ScriptedTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
     }
@@ -300,24 +277,6 @@ impl TurnCoordinator for ScriptedTurnCoordinator {
                     accepted_message_ref: request.accepted_message_ref.clone(),
                 })
             })
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn is not used by inbound turn contract tests")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        panic!("retry_turn is not used by inbound turn contract tests")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        panic!("cancel_run is not used by inbound turn contract tests")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
@@ -1292,34 +1251,9 @@ struct AuthParkedTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for AuthParkedTurnCoordinator {
-    async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        self.inner.prepare_turn(scope).await
-    }
-
-    async fn submit_turn(
-        &self,
-        request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        self.inner.submit_turn(request).await
-    }
-
-    async fn resume_turn(
-        &self,
-        request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        self.inner.resume_turn(request).await
-    }
-
-    async fn retry_turn(
-        &self,
-        request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        self.inner.retry_turn(request).await
-    }
-
-    async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        self.inner.cancel_run(request).await
+impl ironclaw_turns::TurnCoordinatorDouble for AuthParkedTurnCoordinator {
+    fn inner(&self) -> Option<&dyn TurnCoordinator> {
+        Some(self.inner.as_ref())
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
@@ -2716,7 +2650,7 @@ mod session_lane {
     }
 
     #[async_trait]
-    impl TurnCoordinator for CountingCoordinator {
+    impl ironclaw_turns::TurnCoordinatorDouble for CountingCoordinator {
         async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
             Ok(TurnRunId::new())
         }
@@ -2740,27 +2674,6 @@ mod session_lane {
                 event_cursor: EventCursor::default(),
                 accepted_message_ref: request.accepted_message_ref.clone(),
             })
-        }
-
-        async fn resume_turn(
-            &self,
-            _request: ResumeTurnRequest,
-        ) -> Result<ResumeTurnResponse, TurnError> {
-            panic!("resume_turn is not used by session lane tests")
-        }
-
-        async fn retry_turn(
-            &self,
-            _request: ironclaw_turns::RetryTurnRequest,
-        ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-            panic!("retry_turn is not used by session lane tests")
-        }
-
-        async fn cancel_run(
-            &self,
-            _request: CancelRunRequest,
-        ) -> Result<CancelRunResponse, TurnError> {
-            panic!("cancel_run is not used by session lane tests")
         }
 
         async fn get_run_state(

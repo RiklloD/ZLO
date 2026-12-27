@@ -516,10 +516,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use async_trait::async_trait;
-    use ironclaw_filesystem::{
-        BackendCapabilities, ContentType, DirEntry, Entry, FileStat, Filter, InMemoryBackend,
-        IndexSpec, Page, ScopedFilesystem,
-    };
+    use ironclaw_filesystem::{ContentType, Entry, InMemoryBackend, ScopedFilesystem};
     use ironclaw_host_api::{
         ids::{AgentId, ProjectId, TenantId, ThreadId, UserId},
         mount::{MountGrant, MountPermissions, MountView},
@@ -596,9 +593,9 @@ mod tests {
     }
 
     #[async_trait]
-    impl RootFilesystem for VersionMismatchOnceBackend {
-        fn capabilities(&self) -> BackendCapabilities {
-            self.inner.capabilities()
+    impl ironclaw_filesystem::RootFilesystemDouble for VersionMismatchOnceBackend {
+        fn inner(&self) -> Option<&dyn RootFilesystem> {
+            Some(self.inner.as_ref())
         }
 
         async fn put(
@@ -617,39 +614,6 @@ mod tests {
                 });
             }
             self.inner.put(path, entry, cas).await
-        }
-
-        async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-            self.inner.get(path).await
-        }
-
-        async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-            self.inner.list_dir(path).await
-        }
-
-        async fn query(
-            &self,
-            path: &VirtualPath,
-            filter: &Filter,
-            page: Page,
-        ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-            self.inner.query(path, filter, page).await
-        }
-
-        async fn ensure_index(
-            &self,
-            path: &VirtualPath,
-            spec: &IndexSpec,
-        ) -> Result<(), FilesystemError> {
-            self.inner.ensure_index(path, spec).await
-        }
-
-        async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-            self.inner.stat(path).await
-        }
-
-        async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-            self.inner.delete(path).await
         }
     }
 
@@ -681,9 +645,9 @@ mod tests {
     }
 
     #[async_trait]
-    impl RootFilesystem for ClearRacingBackend {
-        fn capabilities(&self) -> BackendCapabilities {
-            self.inner.capabilities()
+    impl ironclaw_filesystem::RootFilesystemDouble for ClearRacingBackend {
+        fn inner(&self) -> Option<&dyn RootFilesystem> {
+            Some(self.inner.as_ref())
         }
 
         async fn put(
@@ -709,39 +673,6 @@ mod tests {
                     .await?;
             }
             self.inner.put(path, entry, cas).await
-        }
-
-        async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-            self.inner.get(path).await
-        }
-
-        async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-            self.inner.list_dir(path).await
-        }
-
-        async fn query(
-            &self,
-            path: &VirtualPath,
-            filter: &Filter,
-            page: Page,
-        ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-            self.inner.query(path, filter, page).await
-        }
-
-        async fn ensure_index(
-            &self,
-            path: &VirtualPath,
-            spec: &IndexSpec,
-        ) -> Result<(), FilesystemError> {
-            self.inner.ensure_index(path, spec).await
-        }
-
-        async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-            self.inner.stat(path).await
-        }
-
-        async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-            self.inner.delete(path).await
         }
     }
 

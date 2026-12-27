@@ -396,16 +396,7 @@ mod tests {
         }
 
         #[async_trait]
-        impl TurnCoordinator for ActivateRecordingCoordinator {
-            async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-                panic!("prepare_turn is not used by this test")
-            }
-            async fn submit_turn(
-                &self,
-                _request: SubmitTurnRequest,
-            ) -> Result<SubmitTurnResponse, TurnError> {
-                panic!("submit_turn is not used by this test")
-            }
+        impl ironclaw_turns::TurnCoordinatorDouble for ActivateRecordingCoordinator {
             async fn activate(
                 &self,
                 request: ActivateThreadRequest,
@@ -417,30 +408,6 @@ mod tests {
                 Err(TurnError::Unavailable {
                     reason: "inner reached".to_string(),
                 })
-            }
-            async fn resume_turn(
-                &self,
-                _request: ResumeTurnRequest,
-            ) -> Result<ResumeTurnResponse, TurnError> {
-                panic!("resume_turn is not used by this test")
-            }
-            async fn retry_turn(
-                &self,
-                _request: RetryTurnRequest,
-            ) -> Result<RetryTurnResponse, TurnError> {
-                panic!("retry_turn is not used by this test")
-            }
-            async fn cancel_run(
-                &self,
-                _request: CancelRunRequest,
-            ) -> Result<CancelRunResponse, TurnError> {
-                panic!("cancel_run is not used by this test")
-            }
-            async fn get_run_state(
-                &self,
-                _request: GetRunStateRequest,
-            ) -> Result<TurnRunState, TurnError> {
-                panic!("get_run_state is not used by this test")
             }
         }
 
@@ -493,32 +460,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl TurnCoordinator for ScriptedCancelCoordinator {
-        async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-            panic!("prepare_turn is not used by the reconcile decorator tests")
-        }
-
-        async fn submit_turn(
-            &self,
-            _request: SubmitTurnRequest,
-        ) -> Result<SubmitTurnResponse, TurnError> {
-            panic!("submit_turn is not used by the reconcile decorator tests")
-        }
-
-        async fn resume_turn(
-            &self,
-            _request: ResumeTurnRequest,
-        ) -> Result<ResumeTurnResponse, TurnError> {
-            panic!("resume_turn is not used by the reconcile decorator tests")
-        }
-
-        async fn retry_turn(
-            &self,
-            _request: RetryTurnRequest,
-        ) -> Result<RetryTurnResponse, TurnError> {
-            panic!("retry_turn is not used by the reconcile decorator tests")
-        }
-
+    impl ironclaw_turns::TurnCoordinatorDouble for ScriptedCancelCoordinator {
         async fn cancel_run(
             &self,
             _request: CancelRunRequest,
@@ -528,13 +470,6 @@ mod tests {
                 .expect("lock")
                 .take()
                 .expect("cancel scripted once")
-        }
-
-        async fn get_run_state(
-            &self,
-            _request: GetRunStateRequest,
-        ) -> Result<TurnRunState, TurnError> {
-            panic!("get_run_state is not used by the reconcile decorator tests")
         }
     }
 

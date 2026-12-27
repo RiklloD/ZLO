@@ -55,6 +55,21 @@ fn scope() -> ResourceScope {
     .expect("valid test scope")
 }
 
+fn begin_generation_request(
+    generation_id: crate::suggestions_store::GenerationId,
+) -> BeginGenerationRequest {
+    BeginGenerationRequest {
+        generation_id,
+        public_id: "public-generation-b".to_string(),
+        accept_key: "accept-generation-b".to_string(),
+        client_action_id: Some("new-action".to_string()),
+        prompt_schema_version: 1,
+        lease_owner: "owner-b".to_string(),
+        lease_expires_at: lease_expiry(),
+        now: now(),
+    }
+}
+
 #[test]
 fn document_path_is_stable_for_tenant_and_user_scope() {
     let scope = ResourceScope {
@@ -691,16 +706,7 @@ async fn new_generation_replaces_visible_cards_replays_and_conflicts_by_action_k
     let first = store
         .begin_generation(
             &scope(),
-            BeginGenerationRequest {
-                generation_id: generation_id("generation-b"),
-                public_id: "public-generation-b".to_string(),
-                accept_key: "accept-generation-b".to_string(),
-                client_action_id: Some("new-action".to_string()),
-                prompt_schema_version: 1,
-                lease_owner: "owner-b".to_string(),
-                lease_expires_at: lease_expiry(),
-                now: now(),
-            },
+            begin_generation_request(generation_id("generation-b")),
         )
         .await
         .expect("new generation begins");
@@ -944,19 +950,7 @@ async fn bind_generation_run_rejects_a_conflicting_run_id() {
     let store = store();
     let generation = generation_id("generation-b");
     store
-        .begin_generation(
-            &scope(),
-            BeginGenerationRequest {
-                generation_id: generation.clone(),
-                public_id: "public-generation-b".to_string(),
-                accept_key: "accept-generation-b".to_string(),
-                client_action_id: Some("new-action".to_string()),
-                prompt_schema_version: 1,
-                lease_owner: "owner-b".to_string(),
-                lease_expires_at: lease_expiry(),
-                now: now(),
-            },
-        )
+        .begin_generation(&scope(), begin_generation_request(generation.clone()))
         .await
         .expect("generation begins");
 
@@ -983,19 +977,7 @@ async fn submitted_generation_settles_by_public_and_typed_run_identity() {
     ready_store(&store).await;
     let generation = generation_id("generation-b");
     store
-        .begin_generation(
-            &scope(),
-            BeginGenerationRequest {
-                generation_id: generation.clone(),
-                public_id: "public-generation-b".to_string(),
-                accept_key: "accept-generation-b".to_string(),
-                client_action_id: Some("new-action".to_string()),
-                prompt_schema_version: 1,
-                lease_owner: "owner-b".to_string(),
-                lease_expires_at: lease_expiry(),
-                now: now(),
-            },
-        )
+        .begin_generation(&scope(), begin_generation_request(generation.clone()))
         .await
         .expect("generation begins");
     let run_id = TurnRunId::new();
@@ -1046,19 +1028,7 @@ async fn terminal_run_can_settle_before_request_binds_its_run_id() {
     ready_store(&store).await;
     let generation = generation_id("generation-b");
     store
-        .begin_generation(
-            &scope(),
-            BeginGenerationRequest {
-                generation_id: generation.clone(),
-                public_id: "public-generation-b".to_string(),
-                accept_key: "accept-generation-b".to_string(),
-                client_action_id: Some("new-action".to_string()),
-                prompt_schema_version: 1,
-                lease_owner: "owner-b".to_string(),
-                lease_expires_at: lease_expiry(),
-                now: now(),
-            },
-        )
+        .begin_generation(&scope(), begin_generation_request(generation.clone()))
         .await
         .expect("generation begins");
     let run_id = TurnRunId::new();
@@ -1087,19 +1057,7 @@ async fn submitted_generation_failure_retains_cards_and_requires_matching_run() 
     ready_store(&store).await;
     let generation = generation_id("generation-b");
     store
-        .begin_generation(
-            &scope(),
-            BeginGenerationRequest {
-                generation_id: generation.clone(),
-                public_id: "public-generation-b".to_string(),
-                accept_key: "accept-generation-b".to_string(),
-                client_action_id: Some("new-action".to_string()),
-                prompt_schema_version: 1,
-                lease_owner: "owner-b".to_string(),
-                lease_expires_at: lease_expiry(),
-                now: now(),
-            },
-        )
+        .begin_generation(&scope(), begin_generation_request(generation.clone()))
         .await
         .expect("generation begins");
     let run_id = TurnRunId::new();
@@ -1141,19 +1099,7 @@ async fn terminal_failure_can_settle_before_request_binds_its_run_id() {
     ready_store(&store).await;
     let generation = generation_id("generation-b");
     store
-        .begin_generation(
-            &scope(),
-            BeginGenerationRequest {
-                generation_id: generation,
-                public_id: "public-generation-b".to_string(),
-                accept_key: "accept-generation-b".to_string(),
-                client_action_id: Some("new-action".to_string()),
-                prompt_schema_version: 1,
-                lease_owner: "owner-b".to_string(),
-                lease_expires_at: lease_expiry(),
-                now: now(),
-            },
-        )
+        .begin_generation(&scope(), begin_generation_request(generation))
         .await
         .expect("generation begins");
 
@@ -1179,19 +1125,7 @@ async fn generation_failure_retains_cards_and_replays_terminal_action() {
     ready_store(&store).await;
     let generation = generation_id("generation-b");
     store
-        .begin_generation(
-            &scope(),
-            BeginGenerationRequest {
-                generation_id: generation.clone(),
-                public_id: "public-generation-b".to_string(),
-                accept_key: "accept-generation-b".to_string(),
-                client_action_id: Some("new-action".to_string()),
-                prompt_schema_version: 1,
-                lease_owner: "owner-b".to_string(),
-                lease_expires_at: lease_expiry(),
-                now: now(),
-            },
-        )
+        .begin_generation(&scope(), begin_generation_request(generation.clone()))
         .await
         .expect("generation begins");
     let failed = store

@@ -768,15 +768,7 @@ mod tests {
                 capability: shell_id,
                 grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
                 issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: effects.clone(),
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(effects.clone(), None),
             }],
         });
         let trust = TrustDecision {
@@ -797,16 +789,53 @@ mod tests {
         .await
     }
 
+    fn grant_constraints(
+        allowed_effects: Vec<EffectKind>,
+        max_invocations: Option<u64>,
+    ) -> GrantConstraints {
+        GrantConstraints {
+            allowed_effects,
+            max_invocations,
+            mounts: MountView::default(),
+            network: NetworkPolicy::default(),
+            secrets: Vec::new(),
+            resource_ceiling: None,
+            expires_at: None,
+        }
+    }
+
+    fn stub_settings_provider(
+        global_auto_approve: bool,
+        tool_always_allow: bool,
+    ) -> StubSettingsProvider {
+        StubSettingsProvider {
+            global_auto_approve,
+            tool_always_allow,
+            tool_override: None,
+        }
+    }
+
+    async fn decide(
+        authorizer: &Arc<impl TrustAwareCapabilityDispatchAuthorizer + ?Sized>,
+        ctx: &ExecutionContext,
+        descriptor: &CapabilityDescriptor,
+    ) -> Decision {
+        authorizer
+            .authorize_dispatch_with_trust(
+                ctx,
+                descriptor,
+                &ResourceEstimate::default(),
+                &test_trust_decision(),
+            )
+            .await
+    }
+
     #[tokio::test]
     async fn global_auto_approve_skips_gate_for_eligible_tool() {
         let decision = dispatch_decision(
             ApprovalPolicy::AskDestructive,
             vec![EffectKind::SpawnProcess],
-            StubSettingsProvider {
-                tool_override: None,
-                global_auto_approve: true,
-                tool_always_allow: false,
-            },
+            stub_settings_provider(true, false),
         )
         .await;
         assert!(
@@ -861,11 +890,7 @@ mod tests {
         let decision = dispatch_decision(
             ApprovalPolicy::AskDestructive,
             vec![EffectKind::Financial],
-            StubSettingsProvider {
-                tool_override: None,
-                global_auto_approve: true,
-                tool_always_allow: false,
-            },
+            stub_settings_provider(true, false),
         )
         .await;
         assert!(
@@ -914,15 +939,7 @@ mod tests {
                 capability: shell_id,
                 grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
                 issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: effects.clone(),
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(effects.clone(), None),
             }],
         });
         let trust = TrustDecision {
@@ -1073,41 +1090,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatch_with_destructive_effect_requires_approval() {
-        let authorizer = test_authorizer(ApprovalPolicy::AskDestructive);
+    async fn dispatch_with_destructive_effect_requires_approval_cases() {
+        for (case, issued_by, input) in [
+            (
+                "dispatch with destructive effect requires approval",
+                Principal::HostRuntime,
+                None,
+            ),
+            (
+                "other user issued persistent like grant does not allow reuse",
+                Principal::User(ironclaw_host_api::ids::UserId::new("other-user").unwrap()),
+                None,
+            ),
+            (
+                "other user issued approval grant does not allow resume",
+                Principal::User(ironclaw_host_api::ids::UserId::new("other-user").unwrap()),
+                Some(1),
+            ),
+        ] {
+            let authorizer = test_authorizer(ApprovalPolicy::AskDestructive);
 
-        let shell_id = CapabilityId::new("builtin.shell").unwrap();
-        let descriptor = test_descriptor_with_id(shell_id.clone(), vec![EffectKind::SpawnProcess]);
-        let ctx = test_context(CapabilitySet {
-            grants: vec![CapabilityGrant {
-                id: CapabilityGrantId::new(),
-                capability: shell_id,
-                grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
-            }],
-        });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+            let shell_id = CapabilityId::new("builtin.shell").unwrap();
+            let descriptor =
+                test_descriptor_with_id(shell_id.clone(), vec![EffectKind::SpawnProcess]);
+            let ctx = test_context(CapabilitySet {
+                grants: vec![CapabilityGrant {
+                    id: CapabilityGrantId::new(),
+                    capability: shell_id,
+                    grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
+                    issued_by,
+                    constraints: grant_constraints(vec![EffectKind::SpawnProcess], input),
+                }],
+            });
+            let decision = decide(&authorizer, &ctx, &descriptor).await;
 
-        assert!(
-            matches!(decision, Decision::RequireApproval { .. }),
-            "destructive dispatch should require approval, got {decision:?}"
-        );
+            assert!(
+                matches!(decision, Decision::RequireApproval { .. }),
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1123,15 +1144,10 @@ mod tests {
                 capability: echo_id,
                 grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
                 issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability, EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(
+                    vec![EffectKind::DispatchCapability, EffectKind::SpawnProcess],
+                    None,
+                ),
             }],
         });
         let decision = authorizer
@@ -1162,25 +1178,10 @@ mod tests {
                 capability: echo_id,
                 grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
                 issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], None),
             }],
         });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::RequireApproval { .. }),
@@ -1192,11 +1193,7 @@ mod tests {
     async fn settings_always_allow_skips_default_allow_dispatch_gate_without_loaded_grant() {
         let authorizer = test_authorizer_with_settings(
             ApprovalPolicy::AskDestructive,
-            StubSettingsProvider {
-                tool_override: None,
-                global_auto_approve: false,
-                tool_always_allow: true,
-            },
+            stub_settings_provider(false, true),
         );
 
         let echo_id = CapabilityId::new("builtin.echo").unwrap();
@@ -1208,25 +1205,10 @@ mod tests {
                 capability: echo_id,
                 grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
                 issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], None),
             }],
         });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::Allow { .. }),
@@ -1235,97 +1217,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn global_auto_approve_does_not_skip_manifest_ineligible_tool() {
-        let authorizer = test_authorizer_with_settings(
-            ApprovalPolicy::AskDestructive,
-            StubSettingsProvider {
-                tool_override: None,
-                global_auto_approve: true,
-                tool_always_allow: false,
-            },
-        );
+    async fn does_not_skip_manifest_ineligible_tool() {
+        for (case, input, input_2) in [
+            ("global auto approve", true, false),
+            ("settings persistent grant", false, true),
+        ] {
+            let authorizer = test_authorizer_with_settings(
+                ApprovalPolicy::AskDestructive,
+                stub_settings_provider(input, input_2),
+            );
 
-        let shell_id = CapabilityId::new("builtin.shell").unwrap();
-        let mut descriptor =
-            test_descriptor_with_id(shell_id.clone(), vec![EffectKind::SpawnProcess]);
-        descriptor.default_permission = PermissionMode::Deny;
-        let ctx = test_context(CapabilitySet {
-            grants: vec![CapabilityGrant {
-                id: CapabilityGrantId::new(),
-                capability: shell_id,
-                grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
-            }],
-        });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+            let shell_id = CapabilityId::new("builtin.shell").unwrap();
+            let mut descriptor =
+                test_descriptor_with_id(shell_id.clone(), vec![EffectKind::SpawnProcess]);
+            descriptor.default_permission = PermissionMode::Deny;
+            let ctx = test_context(CapabilitySet {
+                grants: vec![CapabilityGrant {
+                    id: CapabilityGrantId::new(),
+                    capability: shell_id,
+                    grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
+                    issued_by: Principal::HostRuntime,
+                    constraints: grant_constraints(vec![EffectKind::SpawnProcess], None),
+                }],
+            });
+            let decision = decide(&authorizer, &ctx, &descriptor).await;
 
-        assert!(
-            matches!(decision, Decision::RequireApproval { .. }),
-            "global auto-approve must not bypass a tool whose manifest no longer permits durable approval, got {decision:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn settings_persistent_grant_does_not_skip_manifest_ineligible_tool() {
-        let authorizer = test_authorizer_with_settings(
-            ApprovalPolicy::AskDestructive,
-            StubSettingsProvider {
-                tool_override: None,
-                global_auto_approve: false,
-                tool_always_allow: true,
-            },
-        );
-
-        let shell_id = CapabilityId::new("builtin.shell").unwrap();
-        let mut descriptor =
-            test_descriptor_with_id(shell_id.clone(), vec![EffectKind::SpawnProcess]);
-        descriptor.default_permission = PermissionMode::Deny;
-        let ctx = test_context(CapabilitySet {
-            grants: vec![CapabilityGrant {
-                id: CapabilityGrantId::new(),
-                capability: shell_id,
-                grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
-            }],
-        });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
-
-        assert!(
-            matches!(decision, Decision::RequireApproval { .. }),
-            "settings persistent grant must not bypass a tool whose manifest no longer permits durable approval, got {decision:?}"
-        );
+            assert!(
+                matches!(decision, Decision::RequireApproval { .. }),
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1342,25 +1263,10 @@ mod tests {
                 capability: echo_id,
                 grantee: Principal::Extension(provider),
                 issued_by: persistent_approval_grant_issuer(),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(vec![EffectKind::DispatchCapability], None),
             }],
         });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::RequireApproval { .. }),
@@ -1379,25 +1285,10 @@ mod tests {
                 capability: CapabilityId::new("builtin.shell").unwrap(),
                 grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
                 issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(vec![EffectKind::SpawnProcess], None),
             }],
         });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::RequireApproval { .. }),
@@ -1418,25 +1309,10 @@ mod tests {
                 capability: shell_id,
                 grantee: Principal::Extension(base_ctx.extension_id.clone()),
                 issued_by: Principal::User(base_ctx.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
+                constraints: grant_constraints(vec![EffectKind::SpawnProcess], Some(1)),
             }],
         });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::Allow { .. }),
@@ -1448,11 +1324,7 @@ mod tests {
     async fn persistent_approval_grant_allows_reuse() {
         let authorizer = test_authorizer_with_settings(
             ApprovalPolicy::AskDestructive,
-            StubSettingsProvider {
-                tool_override: None,
-                global_auto_approve: false,
-                tool_always_allow: true,
-            },
+            stub_settings_provider(false, true),
         );
 
         let shell_id = CapabilityId::new("builtin.shell").unwrap();
@@ -1464,25 +1336,10 @@ mod tests {
                 capability: shell_id,
                 grantee: Principal::Extension(base_ctx.extension_id.clone()),
                 issued_by: persistent_approval_grant_issuer(),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(vec![EffectKind::SpawnProcess], None),
             }],
         });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::Allow { .. }),
@@ -1503,69 +1360,14 @@ mod tests {
                 capability: shell_id,
                 grantee: Principal::Extension(base_ctx.extension_id.clone()),
                 issued_by: Principal::User(base_ctx.user_id.clone()),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
+                constraints: grant_constraints(vec![EffectKind::SpawnProcess], None),
             }],
         });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::RequireApproval { .. }),
             "standing user grant must not impersonate persistent approval replay, got {decision:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn other_user_issued_persistent_like_grant_does_not_allow_reuse() {
-        let authorizer = test_authorizer(ApprovalPolicy::AskDestructive);
-
-        let shell_id = CapabilityId::new("builtin.shell").unwrap();
-        let descriptor = test_descriptor_with_id(shell_id.clone(), vec![EffectKind::SpawnProcess]);
-        let ctx = test_context(CapabilitySet {
-            grants: vec![CapabilityGrant {
-                id: CapabilityGrantId::new(),
-                capability: shell_id,
-                grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
-                issued_by: Principal::User(
-                    ironclaw_host_api::ids::UserId::new("other-user").unwrap(),
-                ),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: None,
-                },
-            }],
-        });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
-
-        assert!(
-            matches!(decision, Decision::RequireApproval { .. }),
-            "different-user standing grant must not impersonate persistent approval replay, got {decision:?}"
         );
     }
 
@@ -1583,15 +1385,7 @@ mod tests {
                     capability: shell_id.clone(),
                     grantee: Principal::Extension(base_ctx.extension_id.clone()),
                     issued_by: Principal::HostRuntime,
-                    constraints: GrantConstraints {
-                        allowed_effects: vec![EffectKind::SpawnProcess],
-                        mounts: MountView::default(),
-                        network: NetworkPolicy::default(),
-                        secrets: Vec::new(),
-                        resource_ceiling: None,
-                        expires_at: None,
-                        max_invocations: None,
-                    },
+                    constraints: grant_constraints(vec![EffectKind::SpawnProcess], None),
                 },
                 CapabilityGrant {
                     id: CapabilityGrantId::new(),
@@ -1610,58 +1404,11 @@ mod tests {
                 },
             ],
         });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::RequireApproval { .. }),
             "expired persistent approval grant must not satisfy the standalone gate, got {decision:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn other_user_issued_approval_grant_does_not_allow_resume() {
-        let authorizer = test_authorizer(ApprovalPolicy::AskDestructive);
-
-        let shell_id = CapabilityId::new("builtin.shell").unwrap();
-        let descriptor = test_descriptor_with_id(shell_id.clone(), vec![EffectKind::SpawnProcess]);
-        let ctx = test_context(CapabilitySet {
-            grants: vec![CapabilityGrant {
-                id: CapabilityGrantId::new(),
-                capability: shell_id,
-                grantee: Principal::Extension(ExtensionId::new("builtin").unwrap()),
-                issued_by: Principal::User(
-                    ironclaw_host_api::ids::UserId::new("other-user").unwrap(),
-                ),
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::SpawnProcess],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            }],
-        });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
-
-        assert!(
-            matches!(decision, Decision::RequireApproval { .. }),
-            "different-user approval lease must not satisfy the standalone gate, got {decision:?}"
         );
     }
 
@@ -1671,14 +1418,7 @@ mod tests {
 
         let descriptor = test_descriptor(vec![EffectKind::DispatchCapability]);
         let ctx = test_context(CapabilitySet { grants: vec![] });
-        let decision = authorizer
-            .authorize_dispatch_with_trust(
-                &ctx,
-                &descriptor,
-                &ResourceEstimate::default(),
-                &test_trust_decision(),
-            )
-            .await;
+        let decision = decide(&authorizer, &ctx, &descriptor).await;
 
         assert!(
             matches!(decision, Decision::Deny { .. }),
@@ -1805,11 +1545,7 @@ mod tests {
                 bypass,
                 descriptor,
                 origin,
-                StubSettingsProvider {
-                    tool_override: None,
-                    global_auto_approve: false,
-                    tool_always_allow: false,
-                },
+                stub_settings_provider(false, false),
             )
             .await
         }
@@ -1830,15 +1566,7 @@ mod tests {
                     capability: descriptor.id.clone(),
                     grantee: Principal::Extension(descriptor.provider.clone()),
                     issued_by: Principal::HostRuntime,
-                    constraints: GrantConstraints {
-                        allowed_effects: descriptor.effects.clone(),
-                        mounts: MountView::default(),
-                        network: NetworkPolicy::default(),
-                        secrets: Vec::new(),
-                        resource_ceiling: None,
-                        expires_at: None,
-                        max_invocations: None,
-                    },
+                    constraints: grant_constraints(descriptor.effects.clone(), None),
                 }],
             });
             ctx.origin = origin;
@@ -1947,11 +1675,7 @@ mod tests {
                 PermissionMode::Allow,
                 Some(matrix),
             );
-            let bypassing_settings = || StubSettingsProvider {
-                tool_override: None,
-                global_auto_approve: true,
-                tool_always_allow: true,
-            };
+            let bypassing_settings = || stub_settings_provider(true, true);
             let gated = decide_with_settings(
                 ApprovalPolicy::AskDestructive,
                 MinimalApprovalBypass::Denied,
@@ -2013,11 +1737,7 @@ mod tests {
                 Some(InvocationOrigin::LoopRun(RunId::new())),
                 // Even auto-approve + always-allow (the yolo default posture) must
                 // not bypass the AskAlways hard floor.
-                StubSettingsProvider {
-                    tool_override: None,
-                    global_auto_approve: true,
-                    tool_always_allow: true,
-                },
+                stub_settings_provider(true, true),
             )
             .await;
             assert!(

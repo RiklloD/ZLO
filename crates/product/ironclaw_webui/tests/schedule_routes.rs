@@ -12,9 +12,8 @@ use axum::http::{Method, Request, StatusCode, header};
 use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_product_contracts::orchestration::ORCHESTRATOR_SCHEDULE_MUTATE_COMMAND_ID;
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
-    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceInvokeResponse,
 };
 use ironclaw_webui::webui_v2::{
     DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER, WebUiV2Capabilities, WebUiV2State, webui_v2_router,
@@ -28,7 +27,7 @@ struct Recording {
 }
 
 #[async_trait]
-impl ProductSurface for Recording {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Recording {
     async fn invoke(
         &self,
         _: ProductSurfaceCaller,
@@ -41,20 +40,6 @@ impl ProductSurface for Recording {
         Ok(ProductSurfaceInvokeResponse {
             output: json!({"ok": true}),
         })
-    }
-    async fn query(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

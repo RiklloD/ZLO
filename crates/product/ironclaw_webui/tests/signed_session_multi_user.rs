@@ -14,12 +14,11 @@
 
 #![deny(clippy::let_underscore_must_use)]
 use std::collections::VecDeque;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use crate::support::shared::{ticket_from_landing, with_peer};
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use ironclaw_assistant::RebornCreateThreadResponse;
@@ -182,12 +181,6 @@ fn profile(sub: &str, email: &str) -> OAuthUserProfile {
     }
 }
 
-fn with_peer(mut req: Request<Body>) -> Request<Body> {
-    req.extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
-    req
-}
-
 fn build_app(profiles: Vec<OAuthUserProfile>) -> (axum::Router, Arc<RecordingServices>) {
     let env_authenticator = Arc::new(
         EnvBearerAuthenticator::new(
@@ -230,17 +223,6 @@ fn state_from_location(location: &str) -> String {
         }
     }
     panic!("no state in {location}");
-}
-
-fn ticket_from_landing(landing: &str) -> String {
-    let query = landing.split_once('?').expect("query").1;
-    let query = query.split_once('#').map(|(q, _)| q).unwrap_or(query);
-    for pair in query.split('&') {
-        if let Some(value) = pair.strip_prefix("login_ticket=") {
-            return urlencoding::decode(value).expect("decode").into_owned();
-        }
-    }
-    panic!("no login_ticket in {landing}");
 }
 
 #[derive(Deserialize)]

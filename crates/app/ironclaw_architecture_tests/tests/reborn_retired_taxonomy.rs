@@ -27,6 +27,9 @@ mod ratchet_support;
 use std::path::Path;
 
 use ratchet_support::workspace_root;
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{MIN_SCANNED_FILES, is_sanctioned};
 
 /// Retired vocabulary. Every term here was deleted by the NEA-25 stack or the
 /// channel-delivery-tool stack; a hit outside the sanctioned paths is a
@@ -153,28 +156,12 @@ const SANCTIONED_PATHS: &[(&str, &[&str])] = &[
     ("reborn_retired_taxonomy.rs", &[]),
 ];
 
-/// Sanity floor for the scan. Far below the real count (~1500) and never
-/// expected to bind. An *unreadable* path now fails the walk outright, so what
-/// this floor is left guarding is the shape no I/O error can reveal: a `crates/`
-/// that exists and holds a fraction of the tree — the partial family move —
-/// where "no retired taxonomy found" is indistinguishable from "almost nothing
-/// was looked at" (CHECKLIST WS0, #6963).
-const MIN_SCANNED_FILES: usize = 500;
-
 /// Terms this path may name, or `None` when the path is not sanctioned at all.
 fn sanctioned_terms(path: &str) -> Option<&'static [&'static str]> {
     SANCTIONED_PATHS
         .iter()
         .find(|(fragment, _)| path.contains(fragment))
         .map(|(_, terms)| *terms)
-}
-
-fn is_sanctioned(sanctioned: Option<&'static [&'static str]>, term: &str) -> bool {
-    match sanctioned {
-        None => false,
-        Some([]) => true,
-        Some(terms) => terms.contains(&term),
-    }
 }
 
 /// A scan error is a gate failure, not a skip: an unreadable directory or file

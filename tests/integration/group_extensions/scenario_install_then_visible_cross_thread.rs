@@ -8,21 +8,12 @@
 
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
 use super::reborn_support::reply::RebornScriptedReply;
+use super::{install_thread, search_thread};
 use serde_json::json;
 
 pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     // ── Thread A: installer ─────────────────────────────────────────────────
-    let installer = g
-        .thread("ext-installer")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "github"}),
-            ),
-            RebornScriptedReply::text("installed"),
-        ])
-        .build()
-        .await?;
+    let installer = install_thread(g, "ext-installer", "github", "installed").await?;
     installer
         .seed_capability_credential_account("github", "itest github ready path", &[])
         .await?;
@@ -71,14 +62,7 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .await?;
 
     // ── Thread B: viewer (DIFFERENT conversation, SAME shared store) ─────────
-    let viewer = g
-        .thread("ext-viewer")
-        .script([
-            RebornScriptedReply::tool_call("builtin.extension_search", json!({"query": "github"})),
-            RebornScriptedReply::text("found"),
-        ])
-        .build()
-        .await?;
+    let viewer = search_thread(g, "ext-viewer", "github", "found").await?;
     viewer.submit_turn("search github").await?;
     viewer
         .assert_tool_invoked("builtin.extension_search")

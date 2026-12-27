@@ -118,6 +118,8 @@ tower = { workspace = true, features = ["util"] }
 # deliberately sanitized.
 tracing-subscriber = { workspace = true }
 
+ironclaw_extension_registry = { path = "../ironclaw_extension_registry", features = ["test-support"] }
+ironclaw_turns = { path = "../../kernel/ironclaw_turns", features = ["test-support"] }
 [[test]]
 name = "lifecycle_contract"
 required-features = ["test-support"]

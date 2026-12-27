@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import vm from "node:vm";
-import { componentSourceForTest } from "../../../lib/vm-component-harness";
+import { componentSourceForTest, findNode } from "../../../lib/vm-component-harness";
 import "../../../test/vm-tsx-setup";
 
 const CLIP_ID = "near-clip-test";
@@ -23,27 +23,6 @@ function loadNearProcessIndicator() {
     context,
   );
   return context.globalThis.__testExports.NearProcessIndicator;
-}
-
-function findNode(value, predicate, seen = new Set()) {
-  if (!value || typeof value !== "object" || seen.has(value)) return null;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const candidate of value) {
-      const match = findNode(candidate, predicate, seen);
-      if (match) return match;
-    }
-    return null;
-  }
-  if (predicate(value)) return value;
-  for (const key of ["children", "values"]) {
-    const candidates = Array.isArray(value[key]) ? value[key] : [];
-    for (const candidate of candidates) {
-      const match = findNode(candidate, predicate, seen);
-      if (match) return match;
-    }
-  }
-  return null;
 }
 
 const byClass = (name) => (node) => node.props?.className === name;

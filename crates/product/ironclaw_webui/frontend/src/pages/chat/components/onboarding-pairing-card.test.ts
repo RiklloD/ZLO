@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
@@ -8,43 +7,11 @@ import type {
   DynamicTestOptions,
   VmComponentProps,
 } from "../../../test-support/dynamic-test-types";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import { componentProps, findComponent } from "../../../lib/vm-component-harness";
 
 function sourceForTest() {
-  const source = readFileSync(new URL("./onboarding-pairing-card.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace("export function OnboardingPairingCard", "function OnboardingPairingCard"));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { OnboardingPairingCard };`;
-}
-
-function findComponent(node, component) {
-  if (!node || typeof node !== "object" || !Array.isArray(node.values)) return null;
-  if (node.values.includes(component)) return node;
-  for (const value of node.values) {
-    const found = findComponent(value, component);
-    if (found) return found;
-  }
-  return null;
-}
-
-function componentProps(node, component) {
-  const props: VmComponentProps = {};
-  const start = node.values.indexOf(component);
-  for (let index = start + 1; index < node.values.length; index += 1) {
-    const name = node.strings[index]?.match(/([A-Za-z][A-Za-z0-9]*)=\s*$/)?.[1];
-    if (name) props[name] = node.values[index];
-  }
-  return props;
+  return `${moduleSourceForVm(new URL("./onboarding-pairing-card.tsx", import.meta.url))}\nglobalThis.__testExports = { OnboardingPairingCard };`;
 }
 
 function tForTest(key, params: DynamicTestOptions = {}) {

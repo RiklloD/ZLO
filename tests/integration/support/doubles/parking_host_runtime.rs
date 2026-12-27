@@ -123,7 +123,11 @@ impl ParkingHostRuntime {
 }
 
 #[async_trait]
-impl HostRuntime for ParkingHostRuntime {
+impl ironclaw_host_runtime::HostRuntimeDouble for ParkingHostRuntime {
+    fn inner(&self) -> Option<&dyn HostRuntime> {
+        Some(self.inner.as_ref())
+    }
+
     async fn invoke_capability(
         &self,
         request: RuntimeInvocation,
@@ -140,61 +144,6 @@ impl HostRuntime for ParkingHostRuntime {
         self.gate.0.dispatch_count.fetch_add(1, Ordering::SeqCst);
         self.gate.park().await;
         self.inner.spawn_capability(request).await
-    }
-
-    async fn resume_capability(
-        &self,
-        request: RuntimeApprovalResume,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.resume_capability(request).await
-    }
-
-    async fn auth_resume_capability(
-        &self,
-        request: RuntimeAuthResume,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.auth_resume_capability(request).await
-    }
-
-    /// Forward without parking: the denied-gate terminalization is not a
-    /// capability dispatch (the default trait method fails closed).
-    async fn decline_auth_capability(
-        &self,
-        request: ironclaw_host_runtime::RuntimeAuthDecline,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.decline_auth_capability(request).await
-    }
-
-    async fn resume_spawn_capability(
-        &self,
-        request: RuntimeApprovalResume,
-    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
-        self.inner.resume_spawn_capability(request).await
-    }
-
-    async fn visible_capabilities(
-        &self,
-        request: RuntimeVisibleCapabilityRequest,
-    ) -> Result<RuntimeVisibleCapabilitySurface, HostRuntimeError> {
-        self.inner.visible_capabilities(request).await
-    }
-
-    async fn cancel_work(
-        &self,
-        request: CancelRuntimeWorkRequest,
-    ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
-        self.inner.cancel_work(request).await
-    }
-
-    async fn runtime_status(
-        &self,
-        request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        self.inner.runtime_status(request).await
-    }
-
-    async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {
-        self.inner.health().await
     }
 }
 

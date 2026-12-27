@@ -207,10 +207,7 @@ mod tests {
 
     use async_trait::async_trait;
     use ironclaw_host_api::ids::{TenantId, UserId};
-    use ironclaw_product_contracts::surface::{
-        ProductSurfaceErrorCode, ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse,
-        ProductSurfaceQueryPage, ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
-    };
+    use ironclaw_product_contracts::surface::{ProductSurfaceErrorCode, ProductSurfaceQueryPage};
     use ironclaw_product_contracts::workspace_views::ProjectFsEntry;
     use serde_json::json;
 
@@ -236,15 +233,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl ProductSurface for Tree {
-        async fn invoke(
-            &self,
-            _: ProductSurfaceCaller,
-            _: ProductSurfaceInvokeRequest,
-        ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-            Err(ProductSurfaceError::not_found())
-        }
-
+    impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Tree {
         async fn query(
             &self,
             caller: ProductSurfaceCaller,
@@ -273,14 +262,6 @@ mod tests {
                 items: vec![json!({ "entries": entries })],
                 next_cursor: None,
             })
-        }
-
-        async fn stream_events(
-            &self,
-            _: ProductSurfaceCaller,
-            _: ProductSurfaceStreamRequest,
-        ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-            Err(ProductSurfaceError::not_found())
         }
     }
 

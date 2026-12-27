@@ -908,55 +908,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn filesystem_source_downgrades_url_installed_user_bundle_metadata() {
-        let (root, source) = mounted_source();
-        write_root(
-            &root,
-            "/tenants/tenant-a/users/user-a/skills/remote-review/SKILL.md",
-            skill_md("remote-review", "Remote review"),
-        )
-        .await;
-        write_root(
-            &root,
-            "/tenants/tenant-a/users/user-a/skills/remote-review/.ironclaw-install.json",
-            br#"{"source":"installed_url","source_url":"https://example.test/SKILL.md"}"#.to_vec(),
-        )
-        .await;
+    async fn filesystem_source_metadata_cases() {
+        for (case, input) in [
+            (
+                "downgrades url installed user bundle",
+                br#"{"source":"installed_url","source_url":"https://example.test/SKILL.md"}"#
+                    .to_vec(),
+            ),
+            ("fails closed on malformed install", b"not json".to_vec()),
+        ] {
+            let (root, source) = mounted_source();
+            write_root(
+                &root,
+                "/tenants/tenant-a/users/user-a/skills/remote-review/SKILL.md",
+                skill_md("remote-review", "Remote review"),
+            )
+            .await;
+            write_root(
+                &root,
+                "/tenants/tenant-a/users/user-a/skills/remote-review/.ironclaw-install.json",
+                input,
+            )
+            .await;
 
-        let descriptors = source
-            .list_skill_bundles(&run_context().await)
-            .await
-            .unwrap();
+            let descriptors = source
+                .list_skill_bundles(&run_context().await)
+                .await
+                .unwrap();
 
-        assert_eq!(descriptors.len(), 1);
-        assert_eq!(descriptors[0].id().name(), "remote-review");
-        assert_eq!(descriptors[0].trust(), Some(&SkillTrust::Installed));
-    }
-
-    #[tokio::test]
-    async fn filesystem_source_fails_closed_on_malformed_install_metadata() {
-        let (root, source) = mounted_source();
-        write_root(
-            &root,
-            "/tenants/tenant-a/users/user-a/skills/remote-review/SKILL.md",
-            skill_md("remote-review", "Remote review"),
-        )
-        .await;
-        write_root(
-            &root,
-            "/tenants/tenant-a/users/user-a/skills/remote-review/.ironclaw-install.json",
-            "not json",
-        )
-        .await;
-
-        let descriptors = source
-            .list_skill_bundles(&run_context().await)
-            .await
-            .unwrap();
-
-        assert_eq!(descriptors.len(), 1);
-        assert_eq!(descriptors[0].id().name(), "remote-review");
-        assert_eq!(descriptors[0].trust(), Some(&SkillTrust::Installed));
+            assert_eq!(descriptors.len(), 1, "{case}");
+            assert_eq!(descriptors[0].id().name(), "remote-review", "{case}");
+            assert_eq!(
+                descriptors[0].trust(),
+                Some(&SkillTrust::Installed),
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test]

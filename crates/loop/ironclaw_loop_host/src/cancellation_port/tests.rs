@@ -7,13 +7,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, ThreadId, UserId};
-use ironclaw_loop_contracts::RunProfileResolver;
 use ironclaw_loop_contracts::{LoopCancelReasonKind, LoopCancellationPort};
 use ironclaw_turns::{
-    AcceptedMessageRef, AgentTurnRuntimePort, CancelRunRequest, CancelRunResponse, EventCursor,
-    GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse, RunProfileId, RunProfileVersion,
-    SubmitTurnRequest, SubmitTurnResponse, TurnActor, TurnAdmissionPolicy, TurnError, TurnId,
-    TurnRunId, TurnRunState, TurnRunWake, TurnRunWakeNotifier, TurnScope, TurnStatus,
+    AcceptedMessageRef, EventCursor, GetRunStateRequest, RunProfileId, RunProfileVersion,
+    TurnActor, TurnError, TurnId, TurnRunId, TurnRunState, TurnRunWake, TurnRunWakeNotifier,
+    TurnScope, TurnStatus,
 };
 
 use super::{
@@ -50,23 +48,7 @@ impl CountingAgentTurnRuntime {
 }
 
 #[async_trait]
-impl AgentTurnRuntimePort for CountingAgentTurnRuntime {
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-        _admission_policy: &dyn TurnAdmissionPolicy,
-        _run_profile_resolver: &dyn RunProfileResolver,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        panic!("submit_turn should not be called by cancellation factory tests")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn should not be called by cancellation factory tests")
-    }
-
+impl ironclaw_turns::AgentTurnRuntimeDouble for CountingAgentTurnRuntime {
     async fn retry_turn(
         &self,
         request: ironclaw_turns::RetryTurnRequest,
@@ -74,13 +56,6 @@ impl AgentTurnRuntimePort for CountingAgentTurnRuntime {
         Err(TurnError::RunNotRetryable {
             run_id: request.run_id,
         })
-    }
-
-    async fn request_cancel(
-        &self,
-        _request: CancelRunRequest,
-    ) -> Result<CancelRunResponse, TurnError> {
-        panic!("request_cancel should not be called by cancellation factory tests")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
@@ -92,23 +67,7 @@ impl AgentTurnRuntimePort for CountingAgentTurnRuntime {
 }
 
 #[async_trait]
-impl AgentTurnRuntimePort for StaticAgentTurnRuntime {
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-        _admission_policy: &dyn TurnAdmissionPolicy,
-        _run_profile_resolver: &dyn RunProfileResolver,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        panic!("submit_turn should not be called by cancellation factory tests")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn should not be called by cancellation factory tests")
-    }
-
+impl ironclaw_turns::AgentTurnRuntimeDouble for StaticAgentTurnRuntime {
     async fn retry_turn(
         &self,
         request: ironclaw_turns::RetryTurnRequest,
@@ -117,13 +76,6 @@ impl AgentTurnRuntimePort for StaticAgentTurnRuntime {
         Err(TurnError::RunNotRetryable {
             run_id: request.run_id,
         })
-    }
-
-    async fn request_cancel(
-        &self,
-        _request: CancelRunRequest,
-    ) -> Result<CancelRunResponse, TurnError> {
-        panic!("request_cancel should not be called by cancellation factory tests")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
@@ -405,23 +357,7 @@ impl MutableAgentTurnRuntime {
 }
 
 #[async_trait]
-impl AgentTurnRuntimePort for MutableAgentTurnRuntime {
-    async fn submit_turn(
-        &self,
-        _request: SubmitTurnRequest,
-        _admission_policy: &dyn TurnAdmissionPolicy,
-        _run_profile_resolver: &dyn RunProfileResolver,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        panic!("submit_turn should not be called by cancellation factory tests")
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn should not be called by cancellation factory tests")
-    }
-
+impl ironclaw_turns::AgentTurnRuntimeDouble for MutableAgentTurnRuntime {
     async fn retry_turn(
         &self,
         request: ironclaw_turns::RetryTurnRequest,
@@ -430,13 +366,6 @@ impl AgentTurnRuntimePort for MutableAgentTurnRuntime {
         Err(TurnError::RunNotRetryable {
             run_id: request.run_id,
         })
-    }
-
-    async fn request_cancel(
-        &self,
-        _request: CancelRunRequest,
-    ) -> Result<CancelRunResponse, TurnError> {
-        panic!("request_cancel should not be called by cancellation factory tests")
     }
 
     async fn get_run_state(&self, _request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {

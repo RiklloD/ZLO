@@ -363,36 +363,26 @@ mod tests {
     /// and turn recoverable input errors (notably `InputEncode`) into
     /// terminal run failures invisible to the model.
     #[test]
-    fn dispatch_input_encode_returns_no_invocation_state_transition() {
-        let error = CapabilityInvocationError::Dispatch {
-            kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::InputEncode),
-            provider_diagnostic: None,
-            safe_summary: None,
-            detail: None,
-        };
-        assert!(error.invocation_state_transition().is_none());
-    }
-
-    #[test]
-    fn dispatch_backend_returns_no_invocation_state_transition() {
-        let error = CapabilityInvocationError::Dispatch {
-            kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::Backend),
-            provider_diagnostic: None,
-            safe_summary: None,
-            detail: None,
-        };
-        assert!(error.invocation_state_transition().is_none());
-    }
-
-    #[test]
-    fn dispatch_unknown_capability_returns_no_invocation_state_transition() {
-        let error = CapabilityInvocationError::Dispatch {
-            kind: DispatchFailureKind::UnknownCapability,
-            provider_diagnostic: None,
-            safe_summary: None,
-            detail: None,
-        };
-        assert!(error.invocation_state_transition().is_none());
+    fn dispatch_returns_no_invocation_state_transition() {
+        for (case, kind_2) in [
+            (
+                "input encode",
+                DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::InputEncode),
+            ),
+            (
+                "backend",
+                DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::Backend),
+            ),
+            ("unknown capability", DispatchFailureKind::UnknownCapability),
+        ] {
+            let error = CapabilityInvocationError::Dispatch {
+                kind: kind_2,
+                provider_diagnostic: None,
+                safe_summary: None,
+                detail: None,
+            };
+            assert!(error.invocation_state_transition().is_none(), "{case}");
+        }
     }
 
     #[test]

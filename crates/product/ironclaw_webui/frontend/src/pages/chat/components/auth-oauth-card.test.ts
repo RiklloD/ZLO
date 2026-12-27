@@ -1,26 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import { findHandler } from "../../../lib/vm-component-harness";
 
 function authOauthCardSourceForTest() {
-  const source = readFileSync(new URL("./auth-oauth-card.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace("export function AuthOauthCard", "function AuthOauthCard"));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { AuthOauthCard };`;
+  return `${moduleSourceForVm(new URL("./auth-oauth-card.tsx", import.meta.url))}\nglobalThis.__testExports = { AuthOauthCard };`;
 }
 
 function renderCard({ gate, blockPopup = false }: DynamicTestOptions = {}) {
@@ -94,22 +81,6 @@ function defaultGate(overrides: DynamicTestOptions = {}) {
     runId: "run-1",
     ...overrides,
   };
-}
-
-// Walks the rendered html-template tree and returns the first captured
-// function whose source contains the marker (the openAuth click closure).
-function findHandler(node, bodyMarker, seen = new Set()) {
-  if (typeof node === "function") {
-    return String(node).includes(bodyMarker) ? node : null;
-  }
-  if (!node || typeof node !== "object" || seen.has(node)) return null;
-  seen.add(node);
-  const children = Array.isArray(node) ? node : Object.values(node);
-  for (const child of children) {
-    const found = findHandler(child, bodyMarker, seen);
-    if (found) return found;
-  }
-  return null;
 }
 
 test("AuthOauthCard renders a display name, never the raw provider id", () => {

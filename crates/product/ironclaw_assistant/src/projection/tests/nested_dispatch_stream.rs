@@ -116,15 +116,14 @@ async fn product_event_stream_snapshot_keeps_nested_dispatch_failure_out_of_run_
         event_log,
         ReplyTargetBindingRef::new("webui-nested-dispatch-reply").unwrap(),
     );
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        TurnActor::new(user_id),
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(contains_run_status(
         &events,
@@ -185,13 +184,7 @@ async fn product_event_stream_cursor_resume_keeps_late_nested_failure_out_of_run
         event_log_dyn,
         ReplyTargetBindingRef::new("webui-nested-resume-reply").unwrap(),
     );
-    let first = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: actor.clone(),
-            scope: scope.clone(),
-            after_cursor: None,
-        })
+    let first = drain(&services, actor.clone(), scope.clone(), None)
         .await
         .unwrap();
     let cursor = first
@@ -215,15 +208,7 @@ async fn product_event_stream_cursor_resume_keeps_late_nested_failure_out_of_run
         .await
         .unwrap();
 
-    let resumed = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor,
-            scope,
-            after_cursor: Some(cursor),
-        })
-        .await
-        .unwrap();
+    let resumed = drain(&services, actor, scope, Some(cursor)).await.unwrap();
 
     assert!(
         resumed.iter().any(|event| matches!(

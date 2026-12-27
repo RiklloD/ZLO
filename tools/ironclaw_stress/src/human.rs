@@ -1,7 +1,10 @@
 use ironclaw_stress::db_probe::{DbProbeDelta, DbProbeSnapshot, DbProbeSummary};
 use std::collections::BTreeMap;
 
-use crate::report_text::ReportText;
+use crate::report_text::{
+    ReportText, format_duration_ms, format_latency_us, format_optional_kb, format_optional_ms,
+    truncate,
+};
 use crate::{
     Args, RunSummary,
     process_metrics::{ProcessMetrics, aggregate_process_metrics},
@@ -936,14 +939,6 @@ fn aggregate_failure_causes(summaries: &[RunSummary]) -> BTreeMap<String, Failur
     failure_causes
 }
 
-fn format_duration_ms(ms: u128) -> String {
-    if ms >= 1_000 {
-        format!("{:.2}s", ms as f64 / 1_000.0)
-    } else {
-        format!("{ms}ms")
-    }
-}
-
 fn format_active_thread_count(active_thread_count: usize, users: usize) -> String {
     if active_thread_count == 0 {
         format!("per-user ({users})")
@@ -959,35 +954,10 @@ fn format_preset(preset: Option<crate::StressPreset>) -> String {
         .to_string()
 }
 
-fn format_latency_us(us: u128) -> String {
-    if us >= 1_000_000 {
-        format!("{:.2}s", us as f64 / 1_000_000.0)
-    } else if us >= 1_000 {
-        format!("{:.1}ms", us as f64 / 1_000.0)
-    } else {
-        format!("{us}us")
-    }
-}
-
 fn format_optional<T: std::fmt::Display>(value: Option<T>) -> String {
     value
         .map(|value| value.to_string())
         .unwrap_or_else(|| "-".to_string())
-}
-
-fn format_optional_ms(value: Option<u128>) -> String {
-    value
-        .map(format_duration_ms)
-        .unwrap_or_else(|| "-".to_string())
-}
-
-fn format_optional_kb(value: Option<u64>) -> String {
-    match value {
-        Some(value) if value >= 1024 * 1024 => format!("{:.2}GB", value as f64 / 1024.0 / 1024.0),
-        Some(value) if value >= 1024 => format!("{:.1}MB", value as f64 / 1024.0),
-        Some(value) => format!("{value}KB"),
-        None => "-".to_string(),
-    }
 }
 
 fn format_optional_bytes(value: Option<u64>) -> String {
@@ -1020,16 +990,4 @@ fn format_bytes_i128(value: i128) -> String {
     } else {
         format!("{value}B")
     }
-}
-
-fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-    let mut truncated = value
-        .chars()
-        .take(max_chars.saturating_sub(3))
-        .collect::<String>();
-    truncated.push_str("...");
-    truncated
 }

@@ -6,8 +6,9 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use crate::support::shared::read_body_string;
 use async_trait::async_trait;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use chrono::{Duration as ChronoDuration, Utc};
@@ -816,30 +817,50 @@ fn callback_request_with_options(
     request
 }
 
-async fn read_body_string(response: axum::response::Response) -> String {
-    let bytes = to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .expect("body bytes");
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 #[tokio::test]
-async fn product_auth_oauth_start_requires_bearer_auth() {
-    let (app, _) = build_app_with_product_auth();
+async fn product_auth_auth_cases() {
+    for (case, input, input_2, expected) in [
+        (
+            "oauth start requires bearer",
+            "/api/reborn/product-auth/oauth/start",
+            json!({}).to_string(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "manual token submit requires bearer",
+            "/api/reborn/product-auth/manual-token/submit",
+            manual_token_body("ghp_secret", json!({})).to_string(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "manual token submit oversized body rejects before",
+            "/api/reborn/product-auth/manual-token/submit",
+            "x".repeat(17 * 1024),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        (
+            "oauth start oversized body rejects before",
+            "/api/reborn/product-auth/oauth/start",
+            "x".repeat(17 * 1024),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        let (app, _) = build_app_with_product_auth();
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/reborn/product-auth/oauth/start")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({}).to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(input)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(input_2))
+                    .expect("request"),
+            )
+            .await
+            .expect("oneshot");
 
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), expected, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -910,27 +931,6 @@ async fn product_auth_google_oauth_start_rejects_invalid_expiry() {
         let body = read_body_string(response).await;
         assert!(body.contains("\"code\":\"invalid_request\""));
     }
-}
-
-#[tokio::test]
-async fn product_auth_manual_token_submit_requires_bearer_auth() {
-    let (app, _) = build_app_with_product_auth();
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/reborn/product-auth/manual-token/submit")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    manual_token_body("ghp_secret", json!({})).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -1038,24 +1038,6 @@ async fn product_auth_manual_token_submit_handles_setup_service_error() {
 }
 
 #[tokio::test]
-async fn product_auth_manual_token_submit_oversized_body_rejects_before_auth() {
-    let (app, _) = build_app_with_product_auth();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/reborn/product-auth/manual-token/submit")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("x".repeat(17 * 1024)))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-}
-
-#[tokio::test]
 async fn product_auth_manual_token_submit_has_per_caller_rate_limit() {
     let (app, _) = build_app_with_product_auth();
 
@@ -1128,24 +1110,6 @@ async fn product_auth_manual_token_submit_invalid_scope_fields_are_sanitized() {
         assert!(!body.contains("ghp_invalid_session_secret"));
         assert!(!body.contains("credential_ref"));
     }
-}
-
-#[tokio::test]
-async fn product_auth_oauth_start_oversized_body_rejects_before_auth() {
-    let (app, _) = build_app_with_product_auth();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/reborn/product-auth/oauth/start")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("x".repeat(17 * 1024)))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

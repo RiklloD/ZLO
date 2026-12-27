@@ -3,6 +3,20 @@
 
 use super::*;
 
+fn effective_runtime_policy() -> EffectiveRuntimePolicy {
+    EffectiveRuntimePolicy {
+        deployment: DeploymentMode::HostedMultiTenant,
+        requested_profile: RuntimeProfile::SecureDefault,
+        resolved_profile: RuntimeProfile::SecureDefault,
+        filesystem_backend: FilesystemBackendKind::ScopedVirtual,
+        process_backend: ProcessBackendKind::UserSandbox,
+        network_mode: NetworkMode::Deny,
+        secret_mode: SecretMode::BrokeredHandles,
+        approval_policy: ApprovalPolicy::AskAlways,
+        audit_mode: AuditMode::Standard,
+    }
+}
+
 /// Runtime-store unification (branch `unify-runtime-store-graph`): every build
 /// now composes the single unified runtime store graph, so the hook framework
 /// is wired for a production libsql build exactly as it is for standalone — the
@@ -33,17 +47,7 @@ async fn production_runtime_wires_enabled_hooks_through_unified_runtime() {
         .with_production_trust_policy(Arc::new(
             crate::builtin_first_party_trust_policy().expect("trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: DeploymentMode::HostedMultiTenant,
-            requested_profile: RuntimeProfile::SecureDefault,
-            resolved_profile: RuntimeProfile::SecureDefault,
-            filesystem_backend: FilesystemBackendKind::ScopedVirtual,
-            process_backend: ProcessBackendKind::UserSandbox,
-            network_mode: NetworkMode::Deny,
-            secret_mode: SecretMode::BrokeredHandles,
-            approval_policy: ApprovalPolicy::AskAlways,
-            audit_mode: AuditMode::Standard,
-        })
+        .with_runtime_policy(effective_runtime_policy())
         .with_runtime_process_binding(RebornRuntimeProcessBinding::user_sandbox(Arc::new(
             ironclaw_host_runtime::UserSandboxProcessPort::new(Arc::new(RecordingSandboxTransport)),
         ))),
@@ -94,17 +98,7 @@ async fn build_reborn_runtime_allows_validated_production_readiness() {
         .with_production_trust_policy(Arc::new(
             crate::builtin_first_party_trust_policy().expect("trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: DeploymentMode::HostedMultiTenant,
-            requested_profile: RuntimeProfile::SecureDefault,
-            resolved_profile: RuntimeProfile::SecureDefault,
-            filesystem_backend: FilesystemBackendKind::ScopedVirtual,
-            process_backend: ProcessBackendKind::UserSandbox,
-            network_mode: NetworkMode::Deny,
-            secret_mode: SecretMode::BrokeredHandles,
-            approval_policy: ApprovalPolicy::AskAlways,
-            audit_mode: AuditMode::Standard,
-        })
+        .with_runtime_policy(effective_runtime_policy())
         .with_runtime_process_binding(RebornRuntimeProcessBinding::user_sandbox(Arc::new(
             ironclaw_host_runtime::UserSandboxProcessPort::new(Arc::new(RecordingSandboxTransport)),
         ))),
@@ -164,17 +158,7 @@ async fn build_reborn_runtime_wires_trajectory_observer_through_unified_runtime(
         .with_production_trust_policy(Arc::new(
             crate::builtin_first_party_trust_policy().expect("trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: DeploymentMode::HostedMultiTenant,
-            requested_profile: RuntimeProfile::SecureDefault,
-            resolved_profile: RuntimeProfile::SecureDefault,
-            filesystem_backend: FilesystemBackendKind::ScopedVirtual,
-            process_backend: ProcessBackendKind::UserSandbox,
-            network_mode: NetworkMode::Deny,
-            secret_mode: SecretMode::BrokeredHandles,
-            approval_policy: ApprovalPolicy::AskAlways,
-            audit_mode: AuditMode::Standard,
-        })
+        .with_runtime_policy(effective_runtime_policy())
         .with_runtime_process_binding(RebornRuntimeProcessBinding::user_sandbox(Arc::new(
             ironclaw_host_runtime::UserSandboxProcessPort::new(Arc::new(RecordingSandboxTransport)),
         ))),
@@ -429,17 +413,7 @@ async fn production_runtime_records_turns_and_tool_calls_into_operator_metrics()
         .with_production_trust_policy(Arc::new(
             crate::builtin_first_party_trust_policy().expect("trust policy"),
         ))
-        .with_runtime_policy(EffectiveRuntimePolicy {
-            deployment: DeploymentMode::HostedMultiTenant,
-            requested_profile: RuntimeProfile::SecureDefault,
-            resolved_profile: RuntimeProfile::SecureDefault,
-            filesystem_backend: FilesystemBackendKind::ScopedVirtual,
-            process_backend: ProcessBackendKind::UserSandbox,
-            network_mode: NetworkMode::Deny,
-            secret_mode: SecretMode::BrokeredHandles,
-            approval_policy: ApprovalPolicy::AskAlways,
-            audit_mode: AuditMode::Standard,
-        })
+        .with_runtime_policy(effective_runtime_policy())
         .with_runtime_process_binding(RebornRuntimeProcessBinding::user_sandbox(Arc::new(
             ironclaw_host_runtime::UserSandboxProcessPort::new(Arc::new(RecordingSandboxTransport)),
         ))),

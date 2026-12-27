@@ -36,6 +36,31 @@ use ironclaw_loop_host::{
     LoopCapabilityPortFactory,
 };
 
+fn runtime_profiled_capability_port_factory(
+    inner: Arc<dyn LoopCapabilityPortFactory>,
+    global_denied: Vec<CapabilityId>,
+    scheduled_trigger_denied: Vec<CapabilityId>,
+) -> RuntimeProfiledCapabilityPortFactory {
+    RuntimeProfiledCapabilityPortFactory {
+        inner,
+        global_denied,
+        scheduled_trigger_denied,
+        surface_resolver: Arc::new(CountingSurfaceResolver {
+            calls: Arc::new(AtomicUsize::new(0)),
+        }),
+        spawn_decorator: Arc::new(NoopDecorator {
+            decorate_calls: Arc::new(AtomicUsize::new(0)),
+        }),
+        tool_disclosure_decorator: None,
+        unbound_denied: Vec::new(),
+        unattended_denied: Vec::new(),
+        declarations_thread_service: Arc::new(
+            ironclaw_threads::InMemorySessionThreadService::default(),
+        ),
+        tool_disclosure_profile_pins: HashMap::new(),
+    }
+}
+
 #[test]
 fn planned_runtime_wires_fifteen_second_heartbeat_and_three_failure_budget() {
     let scheduler_config = turn_run_scheduler_config(&DefaultPlannedRuntimeConfig::default());
@@ -371,27 +396,14 @@ async fn structured_trigger_allowlist_narrows_the_canonical_surface_policy() {
         label: "inner",
         log: Arc::new(Mutex::new(Vec::new())),
     });
-    let factory = RuntimeProfiledCapabilityPortFactory {
-        inner: Arc::new(RecordingSurfacePolicyFactory {
+    let factory = runtime_profiled_capability_port_factory(
+        Arc::new(RecordingSurfacePolicyFactory {
             port: inner,
             policies: Arc::clone(&policies),
         }),
-        surface_resolver: Arc::new(CountingSurfaceResolver {
-            calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        spawn_decorator: Arc::new(NoopDecorator {
-            decorate_calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        tool_disclosure_decorator: None,
-        global_denied: Vec::new(),
-        scheduled_trigger_denied: Vec::new(),
-        unbound_denied: Vec::new(),
-        unattended_denied: Vec::new(),
-        declarations_thread_service: Arc::new(
-            ironclaw_threads::InMemorySessionThreadService::default(),
-        ),
-        tool_disclosure_profile_pins: HashMap::new(),
-    };
+        Vec::new(),
+        Vec::new(),
+    );
     let mut context = test_run_context().await;
     let mut product_context = ProductTurnContext::new(
         TurnOriginKind::ScheduledTrigger,
@@ -425,30 +437,17 @@ async fn structured_trigger_allowlist_narrows_the_canonical_surface_policy() {
 #[tokio::test]
 async fn scheduled_trigger_runs_resolve_to_an_unattended_policy_with_their_declarations() {
     let policies = Arc::new(Mutex::new(Vec::new()));
-    let factory = RuntimeProfiledCapabilityPortFactory {
-        inner: Arc::new(RecordingSurfacePolicyFactory {
+    let factory = runtime_profiled_capability_port_factory(
+        Arc::new(RecordingSurfacePolicyFactory {
             port: Arc::new(InnerPort {
                 label: "inner",
                 log: Arc::new(Mutex::new(Vec::new())),
             }),
             policies: Arc::clone(&policies),
         }),
-        surface_resolver: Arc::new(CountingSurfaceResolver {
-            calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        spawn_decorator: Arc::new(NoopDecorator {
-            decorate_calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        tool_disclosure_decorator: None,
-        global_denied: Vec::new(),
-        scheduled_trigger_denied: Vec::new(),
-        unbound_denied: Vec::new(),
-        unattended_denied: Vec::new(),
-        declarations_thread_service: Arc::new(
-            ironclaw_threads::InMemorySessionThreadService::default(),
-        ),
-        tool_disclosure_profile_pins: HashMap::new(),
-    };
+        Vec::new(),
+        Vec::new(),
+    );
     let declared = CapabilityId::new("computer_use.engine.list_windows").expect("id");
     let fire = |execution_policy: Option<TurnExecutionPolicy>| async move {
         let mut context = scheduled_trigger_run_context().await;
@@ -604,24 +603,11 @@ async fn scheduled_trigger_surface_excludes_mutators_interactive_includes_them()
     let inner: Arc<dyn LoopCapabilityPort> = Arc::new(FixedSurfacePort {
         surface: full_trigger_and_spawn_surface(),
     });
-    let factory = RuntimeProfiledCapabilityPortFactory {
-        inner: Arc::new(StaticFactory { port: inner }),
-        surface_resolver: Arc::new(CountingSurfaceResolver {
-            calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        spawn_decorator: Arc::new(NoopDecorator {
-            decorate_calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        tool_disclosure_decorator: None,
+    let factory = runtime_profiled_capability_port_factory(
+        Arc::new(StaticFactory { port: inner }),
         global_denied,
-        scheduled_trigger_denied: scheduled_trigger_mutator_ids(),
-        unbound_denied: Vec::new(),
-        unattended_denied: Vec::new(),
-        declarations_thread_service: Arc::new(
-            ironclaw_threads::InMemorySessionThreadService::default(),
-        ),
-        tool_disclosure_profile_pins: HashMap::new(),
-    };
+        scheduled_trigger_mutator_ids(),
+    );
 
     let scheduled_ids =
         visible_capability_ids(&factory, &scheduled_trigger_run_context().await).await;
@@ -669,24 +655,11 @@ async fn scheduled_trigger_mutators_stay_denied_when_global_deny_list_is_emptied
     let inner: Arc<dyn LoopCapabilityPort> = Arc::new(FixedSurfacePort {
         surface: full_trigger_and_spawn_surface(),
     });
-    let factory = RuntimeProfiledCapabilityPortFactory {
-        inner: Arc::new(StaticFactory { port: inner }),
-        surface_resolver: Arc::new(CountingSurfaceResolver {
-            calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        spawn_decorator: Arc::new(NoopDecorator {
-            decorate_calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        tool_disclosure_decorator: None,
-        global_denied: Vec::new(),
-        scheduled_trigger_denied: scheduled_trigger_mutator_ids(),
-        unbound_denied: Vec::new(),
-        unattended_denied: Vec::new(),
-        declarations_thread_service: Arc::new(
-            ironclaw_threads::InMemorySessionThreadService::default(),
-        ),
-        tool_disclosure_profile_pins: HashMap::new(),
-    };
+    let factory = runtime_profiled_capability_port_factory(
+        Arc::new(StaticFactory { port: inner }),
+        Vec::new(),
+        scheduled_trigger_mutator_ids(),
+    );
 
     let scheduled_ids =
         visible_capability_ids(&factory, &scheduled_trigger_run_context().await).await;

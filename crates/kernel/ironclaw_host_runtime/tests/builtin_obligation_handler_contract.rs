@@ -1,12 +1,13 @@
 // arch-exempt: large_file, caller-level obligations regression fixture remains co-located with the contract suite, plan #5499
 #![deny(clippy::let_underscore_must_use)]
-use crate::support;
 
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
-use support::legacy_capability_fixture_to_v2;
 
 use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
 
+use crate::support::shared::{
+    ECHO_MANIFEST, ObligatingAuthorizer, capability_id, local_test_runtime_policy, parse_manifest,
+};
 use async_trait::async_trait;
 use ironclaw_authorization::TrustAwareCapabilityDispatchAuthorizer;
 use ironclaw_capabilities::{
@@ -15,9 +16,7 @@ use ironclaw_capabilities::{
     CapabilityObligationRequest,
 };
 use ironclaw_event_log::InMemoryAuditSink;
-use ironclaw_extension_registry::{
-    ExtensionManifest, ExtensionPackage, ExtensionRegistry, ManifestSource,
-};
+use ironclaw_extension_registry::{ExtensionPackage, ExtensionRegistry};
 use ironclaw_filesystem::InMemoryBackend;
 use ironclaw_host_api::dispatch_test_support::TestDispatcher;
 use ironclaw_host_api::result_meta::FailureKind;
@@ -25,10 +24,9 @@ use ironclaw_host_api::{
     Timestamp,
     action::{NetworkPolicy, NetworkScheme, NetworkTargetPattern},
     audit::AuditStage,
-    capability::{CapabilityDescriptor, CapabilitySet},
-    decision::{Decision, Obligation, Obligations},
+    capability::CapabilitySet,
+    decision::Obligation,
     dispatch::CapabilityDispatchResult,
-    host_port::HostPortCatalog,
     ids::{
         CapabilityId, CorrelationId, ExtensionId, InvocationId, ProjectId, ResourceReservationId,
         RunId, SecretHandle, TenantId, UserId,
@@ -52,22 +50,29 @@ use ironclaw_secrets::{
     SecretLease, SecretLeaseId, SecretMaterial, SecretMetadata, SecretStore, SecretStoreError,
     SecretStorePort,
 };
-use ironclaw_trust::TrustDecision;
 use serde_json::json;
-
-fn local_test_runtime_policy() -> ironclaw_host_api::runtime_policy::EffectiveRuntimePolicy {
-    ironclaw_runtime_policy::resolve(ironclaw_runtime_policy::ResolveRequest::new(
-        ironclaw_host_api::runtime_policy::DeploymentMode::LocalSingleUser,
-        ironclaw_host_api::runtime_policy::RuntimeProfile::LocalHost,
-    ))
-    .unwrap()
-}
 
 fn obligation_services(
     secret_store: Arc<SecretStore<InMemoryBackend>>,
     governor: Arc<InMemoryResourceGovernor>,
 ) -> BuiltinObligationServices {
     BuiltinObligationServices::new(Arc::new(InMemoryAuditSink::new()), secret_store, governor)
+}
+
+fn resource_ceiling_with(
+    max_usd: Option<rust_decimal::Decimal>,
+    max_output_tokens: Option<u64>,
+    max_wall_clock_ms: Option<u64>,
+    max_output_bytes: Option<u64>,
+) -> ResourceCeiling {
+    ResourceCeiling {
+        max_usd,
+        max_output_tokens,
+        max_wall_clock_ms,
+        max_output_bytes,
+        max_input_tokens: None,
+        sandbox: None,
+    }
 }
 
 #[tokio::test]
@@ -137,36 +142,52 @@ async fn builtin_obligation_handler_satisfy_fails_closed_on_post_dispatch_obliga
 }
 
 #[tokio::test]
-async fn builtin_obligation_handler_enforces_output_limit_after_dispatch() {
-    let handler = BuiltinObligationHandler::new();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default();
-    let obligations = vec![Obligation::EnforceOutputLimit { bytes: 8 }];
-    let dispatch = sample_dispatch(
-        &context.resource_scope,
-        &capability_id,
-        json!({"message": "this output is too large"}),
-    );
+async fn builtin_obligation_handler_output() {
+    for (case, input) in [
+        (
+            "enforces output limit after dispatch",
+            Obligation::EnforceOutputLimit { bytes: 8 },
+        ),
+        (
+            "reports resource ceiling output bytes as output failure",
+            Obligation::EnforceResourceCeiling {
+                ceiling: resource_ceiling_with(None, None, None, Some(8)),
+            },
+        ),
+    ] {
+        let handler = BuiltinObligationHandler::new();
+        let context = execution_context(CapabilitySet::default());
+        let capability_id = capability_id();
+        let estimate = ResourceEstimate::default();
+        let obligations = vec![input];
+        let dispatch = sample_dispatch(
+            &context.resource_scope,
+            &capability_id,
+            json!({"message": "this output is too large"}),
+        );
 
-    let err = handler
-        .complete_dispatch(CapabilityObligationCompletionRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-            dispatch: &dispatch,
-        })
-        .await
-        .unwrap_err();
+        let err = handler
+            .complete_dispatch(CapabilityObligationCompletionRequest {
+                phase: CapabilityObligationPhase::Invoke,
+                context: &context,
+                capability_id: &capability_id,
+                estimate: &estimate,
+                obligations: &obligations,
+                dispatch: &dispatch,
+            })
+            .await
+            .unwrap_err();
 
-    assert!(matches!(
-        err,
-        CapabilityObligationError::Failed {
-            kind: CapabilityObligationFailureKind::Output
-        }
-    ));
+        assert!(
+            matches!(
+                err,
+                CapabilityObligationError::Failed {
+                    kind: CapabilityObligationFailureKind::Output
+                }
+            ),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -201,234 +222,91 @@ async fn builtin_obligation_handler_allows_resource_ceiling_when_estimate_is_wit
 }
 
 #[tokio::test]
-async fn builtin_obligation_handler_rejects_resource_ceiling_above_host_estimate() {
-    let handler = BuiltinObligationHandler::new();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default().set_usd(3.into());
-    let obligations = vec![Obligation::EnforceResourceCeiling {
-        ceiling: ResourceCeiling {
-            max_usd: Some(2.into()),
-            max_input_tokens: None,
-            max_output_tokens: None,
-            max_wall_clock_ms: None,
-            max_output_bytes: None,
-            sandbox: None,
-        },
-    }];
+async fn builtin_obligation_handler_rejects() {
+    for (case, estimate_2, ceiling_2) in [
+        (
+            "resource ceiling above host estimate",
+            ResourceEstimate::default().set_usd(3.into()),
+            resource_ceiling_with(Some(2.into()), None, None, None),
+        ),
+        (
+            "unenforced sandbox quota fields",
+            ResourceEstimate::default(),
+            ResourceCeiling {
+                max_usd: None,
+                max_input_tokens: None,
+                max_output_tokens: None,
+                max_wall_clock_ms: None,
+                max_output_bytes: None,
+                sandbox: Some(SandboxQuota {
+                    memory_bytes: Some(1024),
+                    ..SandboxQuota::default()
+                }),
+            },
+        ),
+        (
+            "wall clock ceiling until runtime handoff exists",
+            ResourceEstimate::default().set_wall_clock_ms(500),
+            resource_ceiling_with(None, None, Some(1_000), None),
+        ),
+        (
+            "sandbox network ceiling until runtime handoff exists",
+            ResourceEstimate::default().set_network_egress_bytes(512),
+            ResourceCeiling {
+                max_usd: None,
+                max_input_tokens: None,
+                max_output_tokens: None,
+                max_wall_clock_ms: None,
+                max_output_bytes: None,
+                sandbox: Some(SandboxQuota {
+                    network_egress_bytes: Some(1024),
+                    ..SandboxQuota::default()
+                }),
+            },
+        ),
+        (
+            "sandbox process ceiling until runtime handoff exists",
+            ResourceEstimate::default().set_process_count(1),
+            ResourceCeiling {
+                max_usd: None,
+                max_input_tokens: None,
+                max_output_tokens: None,
+                max_wall_clock_ms: None,
+                max_output_bytes: None,
+                sandbox: Some(SandboxQuota {
+                    process_count: Some(1),
+                    ..SandboxQuota::default()
+                }),
+            },
+        ),
+    ] {
+        let handler = BuiltinObligationHandler::new();
+        let context = execution_context(CapabilitySet::default());
+        let capability_id = capability_id();
+        let estimate = estimate_2;
+        let obligations = vec![Obligation::EnforceResourceCeiling { ceiling: ceiling_2 }];
 
-    let err = handler
-        .prepare(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-        })
-        .await
-        .unwrap_err();
+        let err = handler
+            .prepare(CapabilityObligationRequest {
+                phase: CapabilityObligationPhase::Invoke,
+                context: &context,
+                capability_id: &capability_id,
+                estimate: &estimate,
+                obligations: &obligations,
+            })
+            .await
+            .unwrap_err();
 
-    assert!(matches!(
-        err,
-        CapabilityObligationError::Failed {
-            kind: CapabilityObligationFailureKind::Resource
-        }
-    ));
-}
-
-#[tokio::test]
-async fn builtin_obligation_handler_rejects_unenforced_sandbox_quota_fields() {
-    let handler = BuiltinObligationHandler::new();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default();
-    let obligations = vec![Obligation::EnforceResourceCeiling {
-        ceiling: ResourceCeiling {
-            max_usd: None,
-            max_input_tokens: None,
-            max_output_tokens: None,
-            max_wall_clock_ms: None,
-            max_output_bytes: None,
-            sandbox: Some(SandboxQuota {
-                memory_bytes: Some(1024),
-                ..SandboxQuota::default()
-            }),
-        },
-    }];
-
-    let err = handler
-        .prepare(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-        })
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        CapabilityObligationError::Failed {
-            kind: CapabilityObligationFailureKind::Resource
-        }
-    ));
-}
-
-#[tokio::test]
-async fn builtin_obligation_handler_rejects_wall_clock_ceiling_until_runtime_handoff_exists() {
-    let handler = BuiltinObligationHandler::new();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default().set_wall_clock_ms(500);
-    let obligations = vec![Obligation::EnforceResourceCeiling {
-        ceiling: ResourceCeiling {
-            max_usd: None,
-            max_input_tokens: None,
-            max_output_tokens: None,
-            max_wall_clock_ms: Some(1_000),
-            max_output_bytes: None,
-            sandbox: None,
-        },
-    }];
-
-    let err = handler
-        .prepare(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-        })
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        CapabilityObligationError::Failed {
-            kind: CapabilityObligationFailureKind::Resource
-        }
-    ));
-}
-
-#[tokio::test]
-async fn builtin_obligation_handler_rejects_sandbox_network_ceiling_until_runtime_handoff_exists() {
-    let handler = BuiltinObligationHandler::new();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default().set_network_egress_bytes(512);
-    let obligations = vec![Obligation::EnforceResourceCeiling {
-        ceiling: ResourceCeiling {
-            max_usd: None,
-            max_input_tokens: None,
-            max_output_tokens: None,
-            max_wall_clock_ms: None,
-            max_output_bytes: None,
-            sandbox: Some(SandboxQuota {
-                network_egress_bytes: Some(1024),
-                ..SandboxQuota::default()
-            }),
-        },
-    }];
-
-    let err = handler
-        .prepare(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-        })
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        CapabilityObligationError::Failed {
-            kind: CapabilityObligationFailureKind::Resource
-        }
-    ));
-}
-
-#[tokio::test]
-async fn builtin_obligation_handler_rejects_sandbox_process_ceiling_until_runtime_handoff_exists() {
-    let handler = BuiltinObligationHandler::new();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default().set_process_count(1);
-    let obligations = vec![Obligation::EnforceResourceCeiling {
-        ceiling: ResourceCeiling {
-            max_usd: None,
-            max_input_tokens: None,
-            max_output_tokens: None,
-            max_wall_clock_ms: None,
-            max_output_bytes: None,
-            sandbox: Some(SandboxQuota {
-                process_count: Some(1),
-                ..SandboxQuota::default()
-            }),
-        },
-    }];
-
-    let err = handler
-        .prepare(CapabilityObligationRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-        })
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        CapabilityObligationError::Failed {
-            kind: CapabilityObligationFailureKind::Resource
-        }
-    ));
-}
-
-#[tokio::test]
-async fn builtin_obligation_handler_reports_resource_ceiling_output_bytes_as_output_failure() {
-    let handler = BuiltinObligationHandler::new();
-    let context = execution_context(CapabilitySet::default());
-    let capability_id = capability_id();
-    let estimate = ResourceEstimate::default();
-    let obligations = vec![Obligation::EnforceResourceCeiling {
-        ceiling: ResourceCeiling {
-            max_usd: None,
-            max_input_tokens: None,
-            max_output_tokens: None,
-            max_wall_clock_ms: None,
-            max_output_bytes: Some(8),
-            sandbox: None,
-        },
-    }];
-    let dispatch = sample_dispatch(
-        &context.resource_scope,
-        &capability_id,
-        json!({"message": "this output is too large"}),
-    );
-
-    let err = handler
-        .complete_dispatch(CapabilityObligationCompletionRequest {
-            phase: CapabilityObligationPhase::Invoke,
-            context: &context,
-            capability_id: &capability_id,
-            estimate: &estimate,
-            obligations: &obligations,
-            dispatch: &dispatch,
-        })
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        CapabilityObligationError::Failed {
-            kind: CapabilityObligationFailureKind::Output
-        }
-    ));
+        assert!(
+            matches!(
+                err,
+                CapabilityObligationError::Failed {
+                    kind: CapabilityObligationFailureKind::Resource
+                }
+            ),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -438,14 +316,7 @@ async fn builtin_obligation_handler_resource_ceiling_output_bytes_uses_published
     let capability_id = capability_id();
     let estimate = ResourceEstimate::default();
     let obligations = vec![Obligation::EnforceResourceCeiling {
-        ceiling: ResourceCeiling {
-            max_usd: None,
-            max_input_tokens: None,
-            max_output_tokens: None,
-            max_wall_clock_ms: None,
-            max_output_bytes: Some(32),
-            sandbox: None,
-        },
+        ceiling: resource_ceiling_with(None, None, None, Some(32)),
     }];
     let mut dispatch =
         sample_dispatch(&context.resource_scope, &capability_id, json!({"ok": true}));
@@ -473,14 +344,7 @@ async fn builtin_obligation_handler_enforces_resource_ceiling_after_dispatch_usa
     let capability_id = capability_id();
     let estimate = ResourceEstimate::default().set_output_tokens(10);
     let obligations = vec![Obligation::EnforceResourceCeiling {
-        ceiling: ResourceCeiling {
-            max_usd: None,
-            max_input_tokens: None,
-            max_output_tokens: Some(10),
-            max_wall_clock_ms: None,
-            max_output_bytes: None,
-            sandbox: None,
-        },
+        ceiling: resource_ceiling_with(None, Some(10), None, None),
     }];
     let mut dispatch =
         sample_dispatch(&context.resource_scope, &capability_id, json!({"ok": true}));
@@ -915,14 +779,7 @@ async fn default_host_runtime_dispatches_when_resource_ceiling_is_satisfied() {
     let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> =
         Arc::new(ObligatingAuthorizer::new(vec![
             Obligation::EnforceResourceCeiling {
-                ceiling: ResourceCeiling {
-                    max_usd: Some(2.into()),
-                    max_input_tokens: None,
-                    max_output_tokens: None,
-                    max_wall_clock_ms: None,
-                    max_output_bytes: None,
-                    sandbox: None,
-                },
+                ceiling: resource_ceiling_with(Some(2.into()), None, None, None),
             },
         ]));
     let runtime = DefaultHostRuntime::new(
@@ -980,31 +837,6 @@ async fn default_host_runtime_installs_configured_obligation_handler() {
     assert_eq!(records[0].action.kind, "capability_invoke");
 }
 
-struct ObligatingAuthorizer {
-    obligations: Vec<Obligation>,
-}
-
-impl ObligatingAuthorizer {
-    fn new(obligations: Vec<Obligation>) -> Self {
-        Self { obligations }
-    }
-}
-
-#[async_trait]
-impl TrustAwareCapabilityDispatchAuthorizer for ObligatingAuthorizer {
-    async fn authorize_dispatch_with_trust(
-        &self,
-        _context: &ExecutionContext,
-        _descriptor: &CapabilityDescriptor,
-        _estimate: &ResourceEstimate,
-        _trust_decision: &TrustDecision,
-    ) -> Decision {
-        Decision::Allow {
-            obligations: Obligations::new(self.obligations.clone()).unwrap(),
-        }
-    }
-}
-
 fn dispatch_result() -> CapabilityDispatchResult {
     CapabilityDispatchResult {
         capability_id: capability_id(),
@@ -1055,14 +887,7 @@ fn mount_view(alias: &str, target: &str, permissions: MountPermissions) -> Mount
 }
 
 fn resource_ceiling() -> ResourceCeiling {
-    ResourceCeiling {
-        max_usd: Some(1.into()),
-        max_input_tokens: None,
-        max_output_tokens: None,
-        max_wall_clock_ms: None,
-        max_output_bytes: None,
-        sandbox: None,
-    }
+    resource_ceiling_with(Some(1.into()), None, None, None)
 }
 
 fn allowed_network_policy() -> NetworkPolicy {
@@ -1086,17 +911,6 @@ fn registry_with_echo_capability() -> ExtensionRegistry {
     let mut registry = ExtensionRegistry::new();
     registry.insert(package).unwrap();
     registry
-}
-
-fn parse_manifest(manifest: &str) -> ExtensionManifest {
-    let manifest = legacy_capability_fixture_to_v2(manifest);
-    ExtensionManifest::parse(
-        &manifest,
-        ManifestSource::InstalledLocal,
-        &HostPortCatalog::empty(),
-        &capability_provider_contracts(),
-    )
-    .unwrap()
 }
 
 fn execution_context(grants: CapabilitySet) -> ExecutionContext {
@@ -1131,10 +945,6 @@ fn execution_context(grants: CapabilitySet) -> ExecutionContext {
         mounts: MountView::default(),
         resource_scope,
     }
-}
-
-fn capability_id() -> CapabilityId {
-    CapabilityId::new("echo.say").unwrap()
 }
 
 #[derive(Debug)]
@@ -1627,34 +1437,4 @@ async fn inject_credential_account_once_maps_unknown_resolved_secret_to_auth_req
         credential_requirements[0].requester_extension.as_str(),
         "github"
     );
-}
-
-const ECHO_MANIFEST: &str = r#"
-id = "echo"
-name = "Echo"
-version = "0.1.0"
-description = "Echo test extension"
-trust = "third_party"
-
-[runtime]
-kind = "wasm"
-module = "echo.wasm"
-
-[[capabilities]]
-id = "echo.say"
-description = "Echoes input"
-effects = ["dispatch_capability"]
-default_permission = "allow"
-parameters_schema = {}
-"#;
-
-fn capability_provider_contracts() -> ironclaw_extension_registry::HostApiContractRegistry {
-    let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
-    contracts
-        .register(std::sync::Arc::new(
-            ironclaw_extension_registry::CapabilityProviderHostApiContract::new()
-                .expect("capability provider contract"),
-        ))
-        .expect("register capability provider contract");
-    contracts
 }

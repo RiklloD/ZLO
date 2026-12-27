@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import {
+  allComponentProps,
+  allNativeProps,
+  collectScalars,
+} from "../../../lib/vm-component-harness";
 
 const COPY = {
   "automations.detail.currentRun": "Current run",
@@ -28,77 +33,7 @@ const COPY = {
 };
 
 function sourceForTest() {
-  const source = readFileSync(new URL("./automation-detail-panel.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { AutomationDetailPanel };`;
-}
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function collectScalars(root) {
-  const scalars = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (const value of node.values) {
-      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-        scalars.push(value);
-      }
-    }
-  });
-  return scalars;
-}
-
-function componentProps(root, component) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (let index = 0; index < node.values.length; index += 1) {
-      if (node.values[index] !== component) continue;
-      const current = {};
-      for (let propIndex = index + 1; propIndex < node.values.length; propIndex += 1) {
-        const name = node.strings[propIndex]?.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-        if (name) current[name] = node.values[propIndex];
-      }
-      props.push(current);
-    }
-  });
-  return props;
-}
-
-function nativeProps(root, tagName) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.strings) || !node.strings.join("").includes(`<${tagName}`)) return;
-    const current = {};
-    node.strings.forEach((part, index) => {
-      const name = part.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-      if (name) current[name] = node.values[index];
-    });
-    props.push(current);
-  });
-  return props;
+  return `${moduleSourceForVm(new URL("./automation-detail-panel.tsx", import.meta.url))}\nglobalThis.__testExports = { AutomationDetailPanel };`;
 }
 
 function t(key) {
@@ -209,7 +144,7 @@ test("AutomationDetailPanel exposes stable lifecycle action selectors", () => {
   const harness = createHarness();
 
   let rendered = harness.render();
-  let actionButton = componentProps(rendered, harness.Button).find(
+  let actionButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["data-testid"] === "automation-action-button",
   );
   assert.ok(actionButton, "pause action button should render");
@@ -221,7 +156,7 @@ test("AutomationDetailPanel exposes stable lifecycle action selectors", () => {
   rendered = harness.render({
     automation: { ...automation(), state: "paused" },
   });
-  actionButton = componentProps(rendered, harness.Button).find(
+  actionButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["data-testid"] === "automation-action-button",
   );
   assert.ok(actionButton, "resume action button should render");
@@ -238,7 +173,7 @@ test("AutomationDetailPanel disables Run now unless the automation is runnable",
   let rendered = harness.render({
     onRunAutomation: (automationId) => calls.push(automationId),
   });
-  let runButton = componentProps(rendered, harness.Button).find(
+  let runButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["data-testid"] === "automation-run-now-button",
   );
   assert.ok(runButton, "run-now button should render");
@@ -252,7 +187,7 @@ test("AutomationDetailPanel disables Run now unless the automation is runnable",
     automation: { ...automation(), state: "scheduled" },
     onRunAutomation: (automationId) => calls.push(automationId),
   });
-  runButton = componentProps(rendered, harness.Button).find(
+  runButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["data-testid"] === "automation-run-now-button",
   );
   assert.equal(runButton.disabled, false, "scheduled automation must be runnable");
@@ -263,7 +198,7 @@ test("AutomationDetailPanel disables Run now unless the automation is runnable",
     automation: { ...automation(), has_active_fire: true },
     onRunAutomation: (automationId) => calls.push(automationId),
   });
-  runButton = componentProps(rendered, harness.Button).find(
+  runButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["data-testid"] === "automation-run-now-button",
   );
   assert.equal(runButton.disabled, true);
@@ -272,7 +207,7 @@ test("AutomationDetailPanel disables Run now unless the automation is runnable",
     automation: { ...automation(), has_running_run: true },
     onRunAutomation: (automationId) => calls.push(automationId),
   });
-  runButton = componentProps(rendered, harness.Button).find(
+  runButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["data-testid"] === "automation-run-now-button",
   );
   assert.equal(runButton.disabled, true, "visible running state must prevent duplicates");
@@ -281,7 +216,7 @@ test("AutomationDetailPanel disables Run now unless the automation is runnable",
     schedulerEnabled: false,
     onRunAutomation: (automationId) => calls.push(automationId),
   });
-  runButton = componentProps(rendered, harness.Button).find(
+  runButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["data-testid"] === "automation-run-now-button",
   );
   assert.equal(runButton.disabled, true);
@@ -291,7 +226,7 @@ test("AutomationDetailPanel disables Run now unless the automation is runnable",
       automation: { ...automation(), state },
       onRunAutomation: (automationId) => calls.push(automationId),
     });
-    runButton = componentProps(rendered, harness.Button).find(
+    runButton = allComponentProps(rendered, harness.Button).find(
       (button) => button["data-testid"] === "automation-run-now-button",
     );
     assert.equal(runButton.disabled, true, `${state} automation must not run`);
@@ -305,7 +240,7 @@ test("AutomationDetailPanel deletes only after confirming the shared dialog", ()
   let rendered = harness.render({
     onDeleteAutomation: (automationId) => deletions.push(automationId),
   });
-  const deleteButton = componentProps(rendered, harness.Button).find(
+  const deleteButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["data-testid"] === "automation-delete-button",
   );
   assert.ok(deleteButton, "delete button should render");
@@ -317,7 +252,7 @@ test("AutomationDetailPanel deletes only after confirming the shared dialog", ()
   rendered = harness.render({
     onDeleteAutomation: (automationId) => deletions.push(automationId),
   });
-  const [dialog] = componentProps(rendered, harness.ConfirmDialog);
+  const [dialog] = allComponentProps(rendered, harness.ConfirmDialog);
   assert.equal(dialog.open, true);
   assert.equal(dialog.title, "Delete: Daily status");
 
@@ -332,19 +267,19 @@ test("AutomationDetailPanel submits a trimmed rename from the inline editor", ()
   });
 
   let rendered = harness.render();
-  const editButton = componentProps(rendered, harness.Button).find(
+  const editButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["aria-label"] === "Rename: Daily status",
   );
   assert.ok(editButton, "rename edit button should render");
 
   editButton.onClick();
   rendered = harness.render();
-  const [input] = componentProps(rendered, harness.Input);
+  const [input] = allComponentProps(rendered, harness.Input);
   assert.equal(input.value, "Daily status");
 
   input.onInput({ currentTarget: { value: "  Renamed status  " } });
   rendered = harness.render();
-  const [form] = nativeProps(rendered, "form");
+  const [form] = allNativeProps(rendered, "form");
   let prevented = false;
   form.onSubmit({
     preventDefault: () => {
@@ -365,17 +300,17 @@ test("AutomationDetailPanel keeps the editor open and reports blank names", () =
   });
 
   let rendered = harness.render();
-  const editButton = componentProps(rendered, harness.Button).find(
+  const editButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["aria-label"] === "Rename: Daily status",
   );
   editButton.onClick();
 
   rendered = harness.render();
-  const [input] = componentProps(rendered, harness.Input);
+  const [input] = allComponentProps(rendered, harness.Input);
   input.onInput({ currentTarget: { value: "   " } });
 
   rendered = harness.render();
-  const [form] = nativeProps(rendered, "form");
+  const [form] = allNativeProps(rendered, "form");
   form.onSubmit({ preventDefault: () => {} });
 
   rendered = harness.render();
@@ -387,13 +322,13 @@ test("AutomationDetailPanel preserves rename drafts across same automation refre
   const harness = createHarness();
 
   let rendered = harness.render();
-  const editButton = componentProps(rendered, harness.Button).find(
+  const editButton = allComponentProps(rendered, harness.Button).find(
     (button) => button["aria-label"] === "Rename: Daily status",
   );
   editButton.onClick();
 
   rendered = harness.render();
-  let [input] = componentProps(rendered, harness.Input);
+  let [input] = allComponentProps(rendered, harness.Input);
   input.onInput({ currentTarget: { value: "Draft in progress" } });
 
   const refreshedAutomation = {
@@ -403,7 +338,7 @@ test("AutomationDetailPanel preserves rename drafts across same automation refre
   rendered = harness.render({ automation: refreshedAutomation });
   rendered = harness.render({ automation: refreshedAutomation });
 
-  [input] = componentProps(rendered, harness.Input);
+  [input] = allComponentProps(rendered, harness.Input);
   assert.equal(input.value, "Draft in progress");
 });
 

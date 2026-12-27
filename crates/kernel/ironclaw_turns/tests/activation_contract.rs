@@ -19,13 +19,14 @@ use ironclaw_processes::{
     ClaimProcessesRequest, ProcessKind, ProcessLeaseRequest, ProcessStateTransitionRequest,
     ProcessWorkerId,
 };
+use ironclaw_turns::TurnCoordinator;
 use ironclaw_turns::{
     AcceptedMessageRef, ActivateThreadRequest, ActivationProvenance, AdmissionRejection,
     AdmissionRejectionReason, AgentTurnRuntimePort, AgentTurnSpawnTreeRuntimePort,
     CancelRunRequest, CancelRunResponse, DefaultTurnCoordinator, GetRunStateRequest,
     IdempotencyKey, ResumeTurnRequest, ResumeTurnResponse, RetryTurnRequest, RetryTurnResponse,
     SYSTEM_WAKE_STREAK_CAP, SYSTEM_WAKE_WINDOW_OVERFETCH, SubmitTurnRequest, SubmitTurnResponse,
-    TurnActor, TurnCoordinator, TurnError, TurnRunId, TurnRunState, TurnScope,
+    TurnActor, TurnError, TurnRunState, TurnScope,
     test_support::{InMemoryAgentTurnProcessSystem, in_memory_agent_turn_process_system},
 };
 use std::sync::Arc;
@@ -298,39 +299,12 @@ async fn default_activate_impl_refuses_rather_than_submitting_untagged() {
     struct NonActivatingCoordinator;
 
     #[async_trait]
-    impl TurnCoordinator for NonActivatingCoordinator {
-        async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-            unreachable!("not exercised by this test")
-        }
+    impl ironclaw_turns::TurnCoordinatorDouble for NonActivatingCoordinator {
         async fn submit_turn(
             &self,
             _request: SubmitTurnRequest,
         ) -> Result<SubmitTurnResponse, TurnError> {
             panic!("the default activate() must not fall through to submit_turn");
-        }
-        async fn resume_turn(
-            &self,
-            _request: ResumeTurnRequest,
-        ) -> Result<ResumeTurnResponse, TurnError> {
-            unreachable!("not exercised by this test")
-        }
-        async fn retry_turn(
-            &self,
-            _request: RetryTurnRequest,
-        ) -> Result<RetryTurnResponse, TurnError> {
-            unreachable!("not exercised by this test")
-        }
-        async fn cancel_run(
-            &self,
-            _request: CancelRunRequest,
-        ) -> Result<CancelRunResponse, TurnError> {
-            unreachable!("not exercised by this test")
-        }
-        async fn get_run_state(
-            &self,
-            _request: GetRunStateRequest,
-        ) -> Result<TurnRunState, TurnError> {
-            unreachable!("not exercised by this test")
         }
     }
 

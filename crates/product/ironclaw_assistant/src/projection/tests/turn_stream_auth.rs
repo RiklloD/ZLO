@@ -152,13 +152,7 @@ async fn product_event_stream_enriches_auth_prompt_through_projection_stream() {
         expected_gate_ref: gate_ref.to_string(),
     }));
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -248,13 +242,7 @@ async fn product_event_stream_projects_pairing_prompt_connection_context() {
     )
     .with_auth_challenges(Arc::new(FakePairingAuthChallengeProvider));
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -374,13 +362,7 @@ async fn product_event_stream_uses_credential_requirement_for_manual_token_auth_
         }),
     );
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -468,13 +450,7 @@ async fn product_event_stream_keeps_retired_channel_pairing_requirement_generic(
         }),
     );
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -557,13 +533,7 @@ async fn product_event_stream_keeps_oauth_requirement_as_oauth_prompt_without_ur
         }),
     );
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 
@@ -628,13 +598,7 @@ async fn product_event_stream_surfaces_auth_challenge_lookup_failure() {
     )
     .with_auth_challenges(Arc::new(FailingAuthChallengeProvider));
 
-    let error = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let error = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .expect_err("auth challenge lookup failure should be surfaced");
 
@@ -739,13 +703,7 @@ async fn product_event_stream_creates_vendor_oauth_prompt_for_runtime_credential
     )
     .with_auth_challenges(Arc::new(VendorOAuthChallengeProvider));
 
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
+    let events = drain(&services, TurnActor::new(user_id), scope, None)
         .await
         .unwrap();
 

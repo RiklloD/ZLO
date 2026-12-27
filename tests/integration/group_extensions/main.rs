@@ -34,7 +34,78 @@ mod scenario_slack_channel_lifecycle_state_machine;
 mod scenario_slack_state_survives_reopen;
 mod scenario_uninstalled_tool_call_denied_until_active;
 
-use reborn_support::group::{RebornIntegrationGroup, ScenarioReport};
+use reborn_support::builder::RebornIntegrationHarness;
+use reborn_support::group::{HarnessResult, RebornIntegrationGroup, ScenarioReport};
+use reborn_support::reply::RebornScriptedReply;
+use serde_json::json;
+
+/// A thread whose script makes one lifecycle call, then answers `reply`.
+async fn lifecycle_thread(
+    g: &RebornIntegrationGroup,
+    conversation: &str,
+    capability: &str,
+    arguments: serde_json::Value,
+    reply: &str,
+) -> HarnessResult<RebornIntegrationHarness> {
+    g.thread(conversation)
+        .script([
+            RebornScriptedReply::tool_call(capability, arguments),
+            RebornScriptedReply::text(reply),
+        ])
+        .build()
+        .await
+}
+
+async fn install_thread(
+    g: &RebornIntegrationGroup,
+    conversation: &str,
+    extension: &str,
+    reply: &str,
+) -> HarnessResult<RebornIntegrationHarness> {
+    let arguments = json!({"extension_id": extension});
+    lifecycle_thread(
+        g,
+        conversation,
+        "builtin.extension_install",
+        arguments,
+        reply,
+    )
+    .await
+}
+
+async fn remove_thread(
+    g: &RebornIntegrationGroup,
+    conversation: &str,
+    extension: &str,
+    reply: &str,
+) -> HarnessResult<RebornIntegrationHarness> {
+    let arguments = json!({"extension_id": extension});
+    lifecycle_thread(
+        g,
+        conversation,
+        "builtin.extension_remove",
+        arguments,
+        reply,
+    )
+    .await
+}
+
+async fn search_thread(
+    g: &RebornIntegrationGroup,
+    conversation: &str,
+    query: &str,
+    reply: &str,
+) -> HarnessResult<RebornIntegrationHarness> {
+    let arguments = json!({"query": query});
+    lifecycle_thread(
+        g,
+        conversation,
+        "builtin.extension_search",
+        arguments,
+        reply,
+    )
+    .await
+}
 
 #[test]
 fn malformed_lifecycle_arguments_are_structured() {

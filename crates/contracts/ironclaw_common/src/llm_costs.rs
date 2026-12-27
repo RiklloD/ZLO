@@ -309,17 +309,24 @@ mod tests {
     }
 
     #[test]
-    fn test_local_model_free() {
-        let (input, output) = model_cost("llama3").unwrap();
-        assert_eq!(input, Decimal::ZERO);
-        assert_eq!(output, Decimal::ZERO);
-    }
-
-    #[test]
-    fn test_ollama_tagged_model_free() {
-        let (input, output) = model_cost("mistral:latest").unwrap();
-        assert_eq!(input, Decimal::ZERO);
-        assert_eq!(output, Decimal::ZERO);
+    fn test_free_cases() {
+        for (case, input_2) in [
+            ("local model free", "llama3"),
+            ("ollama tagged model free", "mistral:latest"),
+            // Models with `:free` suffix should report zero cost (#463)
+            (
+                "openrouter free suffix zero cost",
+                "stepfun/step-3.5-flash:free",
+            ),
+            // The "openrouter/free" router model should report zero cost (#463)
+            ("openrouter free router zero cost", "openrouter/free"),
+            // Edge case: bare "free" after prefix stripping
+            ("bare free zero cost", "free"),
+        ] {
+            let (input, output) = model_cost(input_2).unwrap();
+            assert_eq!(input, Decimal::ZERO, "{case}");
+            assert_eq!(output, Decimal::ZERO, "{case}");
+        }
     }
 
     #[test]
@@ -454,30 +461,6 @@ mod tests {
             model_cost("deepseek-v4-pro"),
             Some((Decimal::ZERO, Decimal::ZERO))
         );
-    }
-
-    #[test]
-    fn test_openrouter_free_suffix_zero_cost() {
-        // Models with `:free` suffix should report zero cost (#463)
-        let (input, output) = model_cost("stepfun/step-3.5-flash:free").unwrap();
-        assert_eq!(input, Decimal::ZERO);
-        assert_eq!(output, Decimal::ZERO);
-    }
-
-    #[test]
-    fn test_openrouter_free_router_zero_cost() {
-        // The "openrouter/free" router model should report zero cost (#463)
-        let (input, output) = model_cost("openrouter/free").unwrap();
-        assert_eq!(input, Decimal::ZERO);
-        assert_eq!(output, Decimal::ZERO);
-    }
-
-    #[test]
-    fn test_bare_free_zero_cost() {
-        // Edge case: bare "free" after prefix stripping
-        let (input, output) = model_cost("free").unwrap();
-        assert_eq!(input, Decimal::ZERO);
-        assert_eq!(output, Decimal::ZERO);
     }
 
     #[test]

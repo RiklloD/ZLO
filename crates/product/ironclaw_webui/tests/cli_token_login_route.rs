@@ -15,7 +15,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use chrono::Duration as ChronoDuration;
 use http_body_util::BodyExt;
-use ironclaw_host_api::ids::{TenantId, UserId};
+use ironclaw_host_api::ids::UserId;
 use ironclaw_webui::{
     CliTokenLoginConfig, EnvBearerAuthenticator, SessionAuthenticator, SignedTokenSessionStore,
     build_cli_token_login, signed_session_store,
@@ -25,13 +25,10 @@ use serde::Deserialize;
 use tower::ServiceExt;
 
 use crate::harness::{AccountState, StubAccounts};
+use crate::support::shared::tenant;
 
 const CLI_TOKEN: &str = "cli-secret-token";
 const OPERATOR_USER: &str = "operator";
-
-fn tenant() -> TenantId {
-    TenantId::new("tenant-a").expect("tenant")
-}
 
 fn build_router() -> (axum::Router, Arc<SignedTokenSessionStore>) {
     let session_store = signed_session_store(

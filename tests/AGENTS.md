@@ -406,7 +406,7 @@ channel-delivery journeys (two-lane model):
 | The user asks… | Evidence |
 |---|---|
 | "connect to <service>" and completes the auth flow | `reborn_qa_connect_flows.rs` (8) |
-| "every 30 minutes email me a summary…" and gets a routine | `reborn_qa_routines.rs` (7) |
+| "every 30 minutes email me a summary…" and gets a routine | `reborn_qa_routines.rs` (6) |
 | a question in a Slack DM / a keyword-prefixed message, and gets a Slack reply | `reborn_qa_channel_delivery.rs` (2) |
 | "use this Google Drive doc as your knowledge base" | `reborn_qa_doc_grounding.rs` (2) |
 | "does api.github.com return 200 / summarize this release page" | `reborn_qa_web_fetch.rs` (3) |

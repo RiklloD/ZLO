@@ -1,43 +1,34 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 
 function activityRunSourceForTest() {
-  const source = readFileSync(new URL("./activity-run.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace("export function ActivityRun", "function ActivityRun"));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { ActivityRun, ActivityItem };`;
+  return `${moduleSourceForVm(new URL("./activity-run.tsx", import.meta.url))}\nglobalThis.__testExports = { ActivityRun, ActivityItem };`;
 }
 
+const cardContext = (overrides: DynamicTestOptions = {}): vm.Context => ({
+  globalThis: {},
+  html: (strings, ...values) => ({ strings: Array.from(strings), values }),
+  React: {
+    useMemo: (factory) => factory(),
+    useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
+  },
+  useT: () => (key) => key,
+  ...overrides,
+});
+
 test("ActivityRun keeps running tool activity collapsed by default", () => {
-  const context: vm.Context = {
-    globalThis: {},
-    html: (strings, ...values) => ({ strings: Array.from(strings), values }),
+  const context: vm.Context = cardContext({
     Icon() {},
     MarkdownRenderer() {},
-    React: {
-      useMemo: (factory) => factory(),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
     summarizeActivity: () => ({
       label: "Activity - 1 tool, running",
       hasError: false,
     }),
-    useT: () => (key) => key,
     ToolActivity() {},
-  };
+  });
 
   vm.runInNewContext(activityRunSourceForTest(), context);
   const tree = context.globalThis.__testExports.ActivityRun({
@@ -56,23 +47,16 @@ test("ActivityRun keeps running tool activity collapsed by default", () => {
 });
 
 test("ActivityRun keeps declined tool activity collapsed", () => {
-  const context: vm.Context = {
-    globalThis: {},
-    html: (strings, ...values) => ({ strings: Array.from(strings), values }),
+  const context: vm.Context = cardContext({
     Icon() {},
     MarkdownRenderer() {},
-    React: {
-      useMemo: (factory) => factory(),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
     summarizeActivity: () => ({
       label: "Activity - 1 tool, 1 declined",
       hasError: false,
       hasDeclined: true,
     }),
-    useT: () => (key) => key,
     ToolActivity() {},
-  };
+  });
 
   vm.runInNewContext(activityRunSourceForTest(), context);
   const tree = context.globalThis.__testExports.ActivityRun({
@@ -91,22 +75,15 @@ test("ActivityRun keeps declined tool activity collapsed", () => {
 });
 
 test("ActivityRun keeps failed nested tool activity collapsed", () => {
-  const context: vm.Context = {
-    globalThis: {},
-    html: (strings, ...values) => ({ strings: Array.from(strings), values }),
+  const context: vm.Context = cardContext({
     Icon() {},
     MarkdownRenderer() {},
-    React: {
-      useMemo: (factory) => factory(),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
     summarizeActivity: () => ({
       label: "Activity - 1 tool, 1 failed",
       hasError: true,
     }),
-    useT: () => (key) => key,
     ToolActivity() {},
-  };
+  });
 
   vm.runInNewContext(activityRunSourceForTest(), context);
   const tree = context.globalThis.__testExports.ActivityRun({
@@ -130,22 +107,15 @@ test("ActivityRun keeps failed nested tool activity collapsed", () => {
 });
 
 test("ActivityRun keeps reasoning activity collapsed", () => {
-  const context: vm.Context = {
-    globalThis: {},
-    html: (strings, ...values) => ({ strings: Array.from(strings), values }),
+  const context: vm.Context = cardContext({
     Icon() {},
     MarkdownRenderer() {},
-    React: {
-      useMemo: (factory) => factory(),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
     summarizeActivity: () => ({
       label: "Activity",
       hasError: false,
     }),
-    useT: () => (key) => key,
     ToolActivity() {},
-  };
+  });
 
   vm.runInNewContext(activityRunSourceForTest(), context);
   const tree = context.globalThis.__testExports.ActivityRun({
@@ -182,24 +152,17 @@ function containsScalar(node, expected) {
 
 test("ActivityRun renders a narration phase as a settled note inside the run", () => {
   const rendered = [];
-  const context: vm.Context = {
-    globalThis: {},
-    html: (strings, ...values) => ({ strings: Array.from(strings), values }),
+  const context: vm.Context = cardContext({
     Icon(props) {
       rendered.push(`icon:${props.name}`);
     },
     MarkdownRenderer(props) {
       rendered.push(`markdown:${props.content}:streaming=${props.streaming}`);
     },
-    React: {
-      useMemo: (factory) => factory(),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
     summarizeActivity: () => ({ label: "Activity", hasError: false }),
-    useT: () => (key) => key,
     ToolActivity() {},
     messageBelongsToActiveRun: () => false,
-  };
+  });
 
   vm.runInNewContext(activityRunSourceForTest(), context);
   const item = context.globalThis.__testExports.ActivityItem({

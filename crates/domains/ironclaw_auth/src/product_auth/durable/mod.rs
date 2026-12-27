@@ -52,6 +52,35 @@ fn flow_requires_lifecycle_cleanup(flow: &AuthFlowRecord) -> bool {
 
 pub use provider::UnavailableAuthProviderClient;
 
+/// The subdirectories of `dir` whose names parse as an id. The account sweep
+/// must survive one bad subtree, so anything unreadable or unparseable is
+/// skipped (silent-ok).
+async fn directories<F: RootFilesystem + ?Sized, T, E>(
+    root: &Arc<F>,
+    dir: &str,
+    parse: impl Fn(String) -> Result<T, E>,
+) -> Vec<T> {
+    let listed = match VirtualPath::new(dir) {
+        Ok(path) => root.list_dir(&path).await,
+        Err(error) => {
+            tracing::debug!(dir, %error, "account sweep: not a valid virtual path; skipping");
+            return Vec::new();
+        }
+    };
+    match listed {
+        Ok(entries) => entries
+            .into_iter()
+            .filter(|entry| entry.file_type == FileType::Directory)
+            .filter_map(|entry| parse(entry.name).ok())
+            .collect(),
+        Err(FilesystemError::NotFound { .. } | FilesystemError::Unsupported { .. }) => Vec::new(),
+        Err(error) => {
+            tracing::debug!(dir, %error, "account sweep: failed to list directory; skipping");
+            Vec::new()
+        }
+    }
+}
+
 /// Durable production implementation of the product-auth ports.
 ///
 /// Records live under the caller's scoped `/secrets/product-auth` tree. Raw
@@ -641,222 +670,45 @@ where
             return Vec::new();
         };
 
-        // Walk /tenants → /tenants/<t>/users to discover (tenant, user) pairs.
-        let tenants_path = match VirtualPath::new("/tenants") {
-            Ok(p) => p,
-            Err(error) => {
-                tracing::debug!(%error, "account sweep: /tenants is not a valid virtual path");
-                return Vec::new();
-            }
-        };
-        let tenant_entries = match root.list_dir(&tenants_path).await {
-            Ok(entries) => entries,
-            Err(FilesystemError::NotFound { .. } | FilesystemError::Unsupported { .. }) => {
-                return Vec::new();
-            }
-            Err(error) => {
-                tracing::debug!(%error, "account sweep: failed to list /tenants");
-                return Vec::new();
-            }
-        };
-
         let mut candidates = Vec::new();
-        for tenant_entry in tenant_entries {
-            if tenant_entry.file_type != FileType::Directory {
-                continue;
-            }
-            let Ok(tenant_id) = TenantId::new(&tenant_entry.name) else {
-                continue; // silent-ok: unparseable tenant directory name; skip
-            };
-            let users_path_str = format!("/tenants/{}/users", tenant_entry.name);
-            let users_path = match VirtualPath::new(&users_path_str) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            let user_entries = match root.list_dir(&users_path).await {
-                Ok(entries) => entries,
-                Err(FilesystemError::NotFound { .. } | FilesystemError::Unsupported { .. }) => {
-                    continue;
-                }
-                Err(error) => {
-                    tracing::debug!(
-                        tenant = %tenant_entry.name,
-                        %error,
-                        "account sweep: failed to list users for tenant"
-                    );
-                    continue;
-                }
-            };
-            for user_entry in user_entries {
-                if user_entry.file_type != FileType::Directory {
-                    continue;
-                }
-                let Ok(user_id) = UserId::new(&user_entry.name) else {
-                    continue; // silent-ok: unparseable user directory name; skip
-                };
-
-                // Collect every owner scope for this (tenant, user):
-                //   1. plain (no agent, no project)
-                //   2. for each agent dir: agent-only
-                //   3. for each agent+project dir: agent+project
-                //   4. for each project dir (top-level): project-only
-                let mut owner_scopes: Vec<CredentialAccountOwnerScope> = Vec::new();
-
-                // 1. Plain user scope.
-                owner_scopes.push(CredentialAccountOwnerScope {
+        for tenant_id in directories(root, "/tenants", TenantId::new).await {
+            let users_dir = format!("/tenants/{tenant_id}/users");
+            for user_id in directories(root, &users_dir, UserId::new).await {
+                let owner_scope = |agent_id, project_id| CredentialAccountOwnerScope {
                     tenant_id: tenant_id.clone(),
                     user_id: user_id.clone(),
-                    agent_id: None,
-                    project_id: None,
+                    agent_id,
+                    project_id,
                     mission_id: None,
                     thread_id: None,
                     session_id: None,
-                });
-
-                // 2 + 3. Enumerate /tenants/<t>/users/<u>/secrets/agents/
-                let agents_dir = format!(
-                    "/tenants/{}/users/{}/secrets/agents",
-                    tenant_entry.name, user_entry.name
-                );
-                if let Ok(agents_path) = VirtualPath::new(&agents_dir) {
-                    match root.list_dir(&agents_path).await {
-                        Ok(agent_entries) => {
-                            for agent_entry in agent_entries {
-                                if agent_entry.file_type != FileType::Directory {
-                                    continue;
-                                }
-                                let Ok(agent_id) = AgentId::new(&agent_entry.name) else {
-                                    continue; // silent-ok: unparseable agent dir; skip
-                                };
-                                // 2. Agent-only scope.
-                                owner_scopes.push(CredentialAccountOwnerScope {
-                                    tenant_id: tenant_id.clone(),
-                                    user_id: user_id.clone(),
-                                    agent_id: Some(agent_id.clone()),
-                                    project_id: None,
-                                    mission_id: None,
-                                    thread_id: None,
-                                    session_id: None,
-                                });
-                                // 3. Agent+project scopes.
-                                let agent_projects_dir =
-                                    format!("{}/{}/projects", agents_dir, agent_entry.name);
-                                if let Ok(ap_path) = VirtualPath::new(&agent_projects_dir) {
-                                    match root.list_dir(&ap_path).await {
-                                        Ok(proj_entries) => {
-                                            for proj_entry in proj_entries {
-                                                if proj_entry.file_type != FileType::Directory {
-                                                    continue;
-                                                }
-                                                let Ok(project_id) =
-                                                    ProjectId::new(&proj_entry.name)
-                                                else {
-                                                    continue; // silent-ok: unparseable project dir; skip
-                                                };
-                                                owner_scopes.push(CredentialAccountOwnerScope {
-                                                    tenant_id: tenant_id.clone(),
-                                                    user_id: user_id.clone(),
-                                                    agent_id: Some(agent_id.clone()),
-                                                    project_id: Some(project_id),
-                                                    mission_id: None,
-                                                    thread_id: None,
-                                                    session_id: None,
-                                                });
-                                            }
-                                        }
-                                        Err(
-                                            FilesystemError::NotFound { .. }
-                                            | FilesystemError::Unsupported { .. },
-                                        ) => {}
-                                        Err(error) => {
-                                            tracing::debug!(
-                                                tenant = %tenant_entry.name,
-                                                user = %user_entry.name,
-                                                agent = %agent_entry.name,
-                                                %error,
-                                                "account sweep: failed to list agent/projects dir; skipping"
-                                                // silent-ok: one bad agent subtree must not abort the sweep
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Err(
-                            FilesystemError::NotFound { .. } | FilesystemError::Unsupported { .. },
-                        ) => {}
-                        Err(error) => {
-                            tracing::debug!(
-                                tenant = %tenant_entry.name,
-                                user = %user_entry.name,
-                                %error,
-                                "account sweep: failed to list agents dir; skipping"
-                                // silent-ok: one bad user subtree must not abort the sweep
-                            );
-                        }
+                };
+                let secrets_dir = format!("{users_dir}/{user_id}/secrets");
+                let mut owner_scopes = vec![owner_scope(None, None)];
+                let agents_dir = format!("{secrets_dir}/agents");
+                for agent_id in directories(root, &agents_dir, AgentId::new).await {
+                    owner_scopes.push(owner_scope(Some(agent_id.clone()), None));
+                    let projects_dir = format!("{agents_dir}/{agent_id}/projects");
+                    for project_id in directories(root, &projects_dir, ProjectId::new).await {
+                        owner_scopes.push(owner_scope(Some(agent_id.clone()), Some(project_id)));
                     }
                 }
-
-                // 4. Top-level project-only scopes.
-                // /tenants/<t>/users/<u>/secrets/projects/
-                let projects_dir = format!(
-                    "/tenants/{}/users/{}/secrets/projects",
-                    tenant_entry.name, user_entry.name
-                );
-                if let Ok(projects_path) = VirtualPath::new(&projects_dir) {
-                    match root.list_dir(&projects_path).await {
-                        Ok(proj_entries) => {
-                            for proj_entry in proj_entries {
-                                if proj_entry.file_type != FileType::Directory {
-                                    continue;
-                                }
-                                let Ok(project_id) = ProjectId::new(&proj_entry.name) else {
-                                    continue; // silent-ok: unparseable project dir; skip
-                                };
-                                owner_scopes.push(CredentialAccountOwnerScope {
-                                    tenant_id: tenant_id.clone(),
-                                    user_id: user_id.clone(),
-                                    agent_id: None,
-                                    project_id: Some(project_id),
-                                    mission_id: None,
-                                    thread_id: None,
-                                    session_id: None,
-                                });
-                            }
-                        }
-                        Err(
-                            FilesystemError::NotFound { .. } | FilesystemError::Unsupported { .. },
-                        ) => {}
-                        Err(error) => {
-                            tracing::debug!(
-                                tenant = %tenant_entry.name,
-                                user = %user_entry.name,
-                                %error,
-                                "account sweep: failed to list projects dir; skipping"
-                                // silent-ok: one bad user subtree must not abort the sweep
-                            );
-                        }
-                    }
+                let projects_dir = format!("{secrets_dir}/projects");
+                for project_id in directories(root, &projects_dir, ProjectId::new).await {
+                    owner_scopes.push(owner_scope(None, Some(project_id)));
                 }
 
-                // For each discovered owner scope, use the canonical reader to
-                // enumerate all surfaces + sessions; callers filter to
-                // keepalive candidates (Configured + has refresh secret).
                 for owner in owner_scopes {
-                    let records = match self.account_records_for_owner(&owner).await {
-                        Ok(r) => r,
-                        Err(error) => {
-                            tracing::debug!(
-                                tenant = %tenant_entry.name,
-                                user = %user_entry.name,
-                                %error,
-                                "account sweep: account_records_for_owner failed; skipping owner"
-                                // silent-ok: one bad owner subtree must not abort the sweep
-                            );
-                            continue;
-                        }
-                    };
-                    candidates.extend(records);
+                    match self.account_records_for_owner(&owner).await {
+                        Ok(records) => candidates.extend(records),
+                        // silent-ok: one bad owner subtree must not abort the sweep
+                        Err(error) => tracing::debug!(
+                            tenant = %tenant_id,
+                            user = %user_id,
+                            %error,
+                            "account sweep: account_records_for_owner failed; skipping owner"
+                        ),
+                    }
                 }
             }
         }

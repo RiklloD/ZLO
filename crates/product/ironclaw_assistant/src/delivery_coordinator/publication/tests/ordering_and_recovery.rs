@@ -107,6 +107,13 @@ impl ChannelDeliveryResolver for AnySinkResolver {
     }
 }
 
+fn delivery_retry_policy() -> DeliveryRetryPolicy {
+    DeliveryRetryPolicy {
+        max_attempts: 1,
+        backoff: Duration::ZERO,
+    }
+}
+
 #[tokio::test]
 async fn the_desired_revision_is_durable_before_every_provider_call() {
     let base = harness("desired-first", ReplyTransport::Stream, None);
@@ -125,10 +132,7 @@ async fn the_desired_revision_is_durable_before_every_provider_call() {
         }),
         Arc::new(FixedReplyContext(Some(b"vendor-ctx".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),
@@ -226,10 +230,7 @@ async fn provider_independent_preparation_runs_before_the_claim() {
         }),
         Arc::clone(&context) as Arc<dyn DeliveryReplyContextSource>,
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),
@@ -308,10 +309,7 @@ async fn a_sink_call_never_outlives_the_lease_that_covers_it() {
         }),
         Arc::new(FixedReplyContext(Some(b"vendor-ctx".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),
@@ -384,10 +382,7 @@ async fn the_boot_sweep_resumes_an_open_publication_without_any_journal_signal()
         }),
         Arc::new(FixedReplyContext(Some(b"stale-after-crash".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::new(ReplyProjection::new()),
@@ -463,10 +458,7 @@ async fn a_newer_dm_cannot_rethread_an_older_runs_reply() {
         }),
         Arc::clone(&context) as Arc<dyn DeliveryReplyContextSource>,
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),
@@ -570,10 +562,7 @@ async fn the_terminal_commit_is_acknowledged_only_after_recovery_ran() {
         }),
         Arc::new(FixedReplyContext(Some(b"vendor-ctx".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::new(ReplyProjection::new()),
@@ -655,10 +644,7 @@ async fn a_checkpointless_ambiguous_outcome_settles_unknown_without_a_retry() {
         }),
         Arc::new(FixedReplyContext(Some(b"vendor-ctx".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),
@@ -770,10 +756,7 @@ async fn a_recovery_required_terminal_commit_also_resumes_the_publication() {
         }),
         Arc::new(FixedReplyContext(Some(b"vendor-ctx".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::new(ReplyProjection::new()),
@@ -1145,10 +1128,7 @@ async fn awaiting_settlement_does_not_scan_the_store_while_a_local_worker_is_liv
         }),
         Arc::new(FixedReplyContext(Some(b"vendor-ctx".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),
@@ -1206,10 +1186,7 @@ async fn the_sink_timeout_is_bounded_by_the_remaining_lease_not_the_full_ttl() {
         }),
         Arc::new(FixedReplyContext(Some(b"vendor-ctx".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),
@@ -1284,10 +1261,7 @@ async fn a_lapsed_lease_skips_the_provider_call_instead_of_reading_a_zero_budget
         }),
         Arc::new(FixedReplyContext(Some(b"vendor-ctx".to_vec()))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),
@@ -1357,10 +1331,7 @@ async fn the_descriptor_persists_the_validated_reply_context_not_the_raw_bytes()
         }),
         Arc::new(FixedReplyContext(Some(oversized))),
         Arc::new(NoDeliveryRegistrations),
-        DeliveryRetryPolicy {
-            max_attempts: 1,
-            backoff: Duration::ZERO,
-        },
+        delivery_retry_policy(),
     ));
     assert!(coordinator.start_reply_publication(ReplyPublicationWiring {
         projection: Arc::clone(&base.projection),

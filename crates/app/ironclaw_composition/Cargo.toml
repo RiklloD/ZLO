@@ -180,6 +180,7 @@ tracing-test = { workspace = true, features = ["no-env-filter"] }
 
 
 
+ironclaw_threads = { path = "../../domains/ironclaw_threads", features = ["test-support"] }
 [[test]]
 name = "integration_suite"
 path = "tests/integration_suite.rs"

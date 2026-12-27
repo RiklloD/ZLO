@@ -1068,33 +1068,49 @@ async fn builtin_skill_install_url_path_rejects_github_blob_download_url_host_mi
 }
 
 #[tokio::test]
-async fn builtin_skill_install_url_path_rejects_malformed_github_paths_before_fetch() {
-    for url in [
-        "https://github.com/%24%7BINJECTION%7D/Pika-Skills",
-        "https://github.com/Pika-Labs/Pika-Skills/releases",
+async fn builtin_skill_install_url_path_rejects_before_fetch() {
+    for (case, input, input_2) in [
+        (
+            "malformed github paths",
+            "https://github.com/%24%7BINJECTION%7D/Pika-Skills",
+            "https://github.com/Pika-Labs/Pika-Skills/releases",
+        ),
+        ("whitespace url", "", "   "),
+        (
+            "credentials in url",
+            "https://user@raw.githubusercontent.com/Pika-Labs/Pika-Skills/main/SKILL.md",
+            "https://user:pass@raw.githubusercontent.com/Pika-Labs/Pika-Skills/main/SKILL.md",
+        ),
+        (
+            "disallowed hosts",
+            "https://169.254.169.254/latest/meta-data",
+            "https://internal.service.local/skills/SKILL.md",
+        ),
     ] {
-        let temp = tempfile::tempdir().unwrap();
-        let (filesystem, mounts) = mounted_skill_filesystem(temp.path());
-        let egress = Arc::new(RecordingRuntimeHttpEgress::with_body(
-            b"---\nname: fetched-helper\n---\nFetched prompt.\n".to_vec(),
-        ));
-        let runtime = runtime_with_filesystem_and_http_egress(filesystem, Arc::clone(&egress));
+        for url in [input, input_2] {
+            let temp = tempfile::tempdir().unwrap();
+            let (filesystem, mounts) = mounted_skill_filesystem(temp.path());
+            let egress = Arc::new(RecordingRuntimeHttpEgress::with_body(
+                b"---\nname: fetched-helper\n---\nFetched prompt.\n".to_vec(),
+            ));
+            let runtime = runtime_with_filesystem_and_http_egress(filesystem, Arc::clone(&egress));
 
-        let error = invoke_with_context(
-            &runtime,
-            SKILL_INSTALL_CAPABILITY_ID,
-            json!({"url": url}),
-            execution_context_with_mounts_and_network(
-                [SKILL_INSTALL_CAPABILITY_ID],
-                mounts,
-                http_test_policy(),
-            ),
-        )
-        .await
-        .unwrap_err();
+            let error = invoke_with_context(
+                &runtime,
+                SKILL_INSTALL_CAPABILITY_ID,
+                json!({"url": url}),
+                execution_context_with_mounts_and_network(
+                    [SKILL_INSTALL_CAPABILITY_ID],
+                    mounts,
+                    http_test_policy(),
+                ),
+            )
+            .await
+            .unwrap_err();
 
-        assert_eq!(error, FailureKind::InputEncode);
-        assert!(egress.requests().is_empty());
+            assert_eq!(error, FailureKind::InputEncode, "{case}");
+            assert!(egress.requests().is_empty(), "{case}");
+        }
     }
 }
 
@@ -1172,96 +1188,6 @@ async fn builtin_skill_install_url_path_rejects_empty_input_before_fetch() {
             &runtime,
             SKILL_INSTALL_CAPABILITY_ID,
             input,
-            execution_context_with_mounts_and_network(
-                [SKILL_INSTALL_CAPABILITY_ID],
-                mounts,
-                http_test_policy(),
-            ),
-        )
-        .await
-        .unwrap_err();
-
-        assert_eq!(error, FailureKind::InputEncode);
-        assert!(egress.requests().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn builtin_skill_install_url_path_rejects_whitespace_url_before_fetch() {
-    for url in ["", "   "] {
-        let temp = tempfile::tempdir().unwrap();
-        let (filesystem, mounts) = mounted_skill_filesystem(temp.path());
-        let egress = Arc::new(RecordingRuntimeHttpEgress::with_body(
-            b"---\nname: fetched-helper\n---\nFetched prompt.\n".to_vec(),
-        ));
-        let runtime = runtime_with_filesystem_and_http_egress(filesystem, Arc::clone(&egress));
-
-        let error = invoke_with_context(
-            &runtime,
-            SKILL_INSTALL_CAPABILITY_ID,
-            json!({"url": url}),
-            execution_context_with_mounts_and_network(
-                [SKILL_INSTALL_CAPABILITY_ID],
-                mounts,
-                http_test_policy(),
-            ),
-        )
-        .await
-        .unwrap_err();
-
-        assert_eq!(error, FailureKind::InputEncode);
-        assert!(egress.requests().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn builtin_skill_install_url_path_rejects_credentials_in_url_before_fetch() {
-    for url in [
-        "https://user@raw.githubusercontent.com/Pika-Labs/Pika-Skills/main/SKILL.md",
-        "https://user:pass@raw.githubusercontent.com/Pika-Labs/Pika-Skills/main/SKILL.md",
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let (filesystem, mounts) = mounted_skill_filesystem(temp.path());
-        let egress = Arc::new(RecordingRuntimeHttpEgress::with_body(
-            b"---\nname: fetched-helper\n---\nFetched prompt.\n".to_vec(),
-        ));
-        let runtime = runtime_with_filesystem_and_http_egress(filesystem, Arc::clone(&egress));
-
-        let error = invoke_with_context(
-            &runtime,
-            SKILL_INSTALL_CAPABILITY_ID,
-            json!({"url": url}),
-            execution_context_with_mounts_and_network(
-                [SKILL_INSTALL_CAPABILITY_ID],
-                mounts,
-                http_test_policy(),
-            ),
-        )
-        .await
-        .unwrap_err();
-
-        assert_eq!(error, FailureKind::InputEncode);
-        assert!(egress.requests().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn builtin_skill_install_url_path_rejects_disallowed_hosts_before_fetch() {
-    for url in [
-        "https://169.254.169.254/latest/meta-data",
-        "https://internal.service.local/skills/SKILL.md",
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let (filesystem, mounts) = mounted_skill_filesystem(temp.path());
-        let egress = Arc::new(RecordingRuntimeHttpEgress::with_body(
-            b"---\nname: fetched-helper\n---\nFetched prompt.\n".to_vec(),
-        ));
-        let runtime = runtime_with_filesystem_and_http_egress(filesystem, Arc::clone(&egress));
-
-        let error = invoke_with_context(
-            &runtime,
-            SKILL_INSTALL_CAPABILITY_ID,
-            json!({"url": url}),
             execution_context_with_mounts_and_network(
                 [SKILL_INSTALL_CAPABILITY_ID],
                 mounts,

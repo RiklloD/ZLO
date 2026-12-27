@@ -10,22 +10,11 @@
 //! `Arc<HostRuntimeCapabilityHarness>`, prove cross-thread removal persistence.
 
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
-use super::reborn_support::reply::RebornScriptedReply;
-use serde_json::json;
+use super::{install_thread, remove_thread, search_thread};
 
 pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     // ── Phase 1: install "notion" ────────────────────────────────────────────
-    let installer = g
-        .thread("ext-remove-phase-install")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "notion"}),
-            ),
-            RebornScriptedReply::text("installed"),
-        ])
-        .build()
-        .await?;
+    let installer = install_thread(g, "ext-remove-phase-install", "notion", "installed").await?;
     installer
         .seed_capability_credential_account("notion", "itest notion ready path", &[])
         .await?;
@@ -41,17 +30,7 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .await?;
 
     // ── Phase 2: remove "notion" (DIFFERENT conversation, SAME shared store) ─
-    let remover = g
-        .thread("ext-remove-phase-remove")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_remove",
-                json!({"extension_id": "notion"}),
-            ),
-            RebornScriptedReply::text("removed"),
-        ])
-        .build()
-        .await?;
+    let remover = remove_thread(g, "ext-remove-phase-remove", "notion", "removed").await?;
     remover.submit_turn("remove notion").await?;
     remover
         .assert_tool_invoked("builtin.extension_remove")
@@ -64,17 +43,8 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .await?;
 
     // ── Phase 3: retry removal after it is absent (another conversation) ────
-    let retry_remover = g
-        .thread("ext-remove-phase-retry")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_remove",
-                json!({"extension_id": "notion"}),
-            ),
-            RebornScriptedReply::text("already removed"),
-        ])
-        .build()
-        .await?;
+    let retry_remover =
+        remove_thread(g, "ext-remove-phase-retry", "notion", "already removed").await?;
     retry_remover.submit_turn("remove notion again").await?;
     retry_remover
         .assert_tool_invoked("builtin.extension_remove")
@@ -87,14 +57,7 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .await?;
 
     // ── Phase 4: cross-thread search — "notion" must NOT be installed ───────
-    let viewer = g
-        .thread("ext-remove-phase-viewer")
-        .script([
-            RebornScriptedReply::tool_call("builtin.extension_search", json!({"query": "notion"})),
-            RebornScriptedReply::text("searched"),
-        ])
-        .build()
-        .await?;
+    let viewer = search_thread(g, "ext-remove-phase-viewer", "notion", "searched").await?;
     viewer.submit_turn("search notion after removal").await?;
     viewer
         .assert_tool_invoked("builtin.extension_search")

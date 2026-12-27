@@ -315,41 +315,39 @@ mod tests {
     }
 
     #[test]
-    fn notification_channels_set_input_rejects_missing_target_ids() {
-        let err = parse_notification_channels_set_input(&serde_json::json!({}))
-            .expect_err("missing target_ids should fail");
+    fn notification_channels_set_input_rejects() {
+        for (case, input, expected) in [
+            (
+                "missing target ids",
+                &serde_json::json!({}),
+                "target_ids must be an array",
+            ),
+            (
+                "non string item",
+                &serde_json::json!({
+                    "target_ids": [42]
+                }),
+                "items must be strings",
+            ),
+            (
+                "malformed id",
+                &serde_json::json!({
+                    "target_ids": ["bad\nid"]
+                }),
+                "contains an invalid id",
+            ),
+            (
+                "unknown fields",
+                &serde_json::json!({
+                    "target_ids": [],
+                    "extra": true
+                }),
+                "unsupported field `extra`",
+            ),
+        ] {
+            let err = parse_notification_channels_set_input(input).expect_err(case);
 
-        assert!(err.to_string().contains("target_ids must be an array"));
-    }
-
-    #[test]
-    fn notification_channels_set_input_rejects_non_string_item() {
-        let err = parse_notification_channels_set_input(&serde_json::json!({
-            "target_ids": [42]
-        }))
-        .expect_err("non-string item should fail");
-
-        assert!(err.to_string().contains("items must be strings"));
-    }
-
-    #[test]
-    fn notification_channels_set_input_rejects_malformed_id() {
-        let err = parse_notification_channels_set_input(&serde_json::json!({
-            "target_ids": ["bad\nid"]
-        }))
-        .expect_err("malformed id should fail");
-
-        assert!(err.to_string().contains("contains an invalid id"));
-    }
-
-    #[test]
-    fn notification_channels_set_input_rejects_unknown_fields() {
-        let err = parse_notification_channels_set_input(&serde_json::json!({
-            "target_ids": [],
-            "extra": true
-        }))
-        .expect_err("unknown field should fail");
-
-        assert!(err.to_string().contains("unsupported field `extra`"));
+            assert!(err.to_string().contains(expected), "{case}");
+        }
     }
 }

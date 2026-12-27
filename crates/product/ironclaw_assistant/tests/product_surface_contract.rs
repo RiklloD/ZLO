@@ -75,9 +75,8 @@ use ironclaw_product_contracts::shared_admission::{
 };
 use ironclaw_threads::InMemorySessionThreadService;
 use ironclaw_turns::{
-    CancelRunRequest, CancelRunResponse, GetRunStateRequest, ReplyTargetBindingRef,
-    ResumeTurnRequest, ResumeTurnResponse, SourceBindingRef, SubmitTurnRequest, SubmitTurnResponse,
-    ThreadBusy, TurnCoordinator, TurnError, TurnRunState,
+    CancelRunResponse, GetRunStateRequest, ReplyTargetBindingRef, ResumeTurnResponse,
+    SourceBindingRef, SubmitTurnRequest, SubmitTurnResponse, ThreadBusy, TurnError, TurnRunState,
 };
 
 fn sample_envelope(event_suffix: &str) -> ProductInboundEnvelope {
@@ -158,7 +157,7 @@ impl RecordingTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for RecordingTurnCoordinator {
+impl ironclaw_turns::TurnCoordinatorDouble for RecordingTurnCoordinator {
     async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
         Ok(TurnRunId::new())
     }
@@ -185,24 +184,6 @@ impl TurnCoordinator for RecordingTurnCoordinator {
         };
         self.submissions.lock().expect("lock").push(request);
         Ok(response)
-    }
-
-    async fn resume_turn(
-        &self,
-        _request: ResumeTurnRequest,
-    ) -> Result<ResumeTurnResponse, TurnError> {
-        panic!("resume_turn is not used by product workflow contract tests")
-    }
-
-    async fn retry_turn(
-        &self,
-        _request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        panic!("retry_turn is not used by product workflow contract tests")
-    }
-
-    async fn cancel_run(&self, _request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        panic!("cancel_run is not used by product workflow contract tests")
     }
 
     async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
@@ -767,6 +748,19 @@ impl ProductBindingResolver for BindingRequiredThenSucceedingService {
     }
 }
 
+async fn pair(conversations: &InMemoryConversationServices, actor: &str, user: &str) {
+    conversations
+        .pair_external_actor(
+            TenantId::new("tenant:alpha").expect("tenant"),
+            ironclaw_conversations::AdapterKind::new("test_adapter").expect("adapter"),
+            ironclaw_conversations::AdapterInstallationId::new("install_alpha")
+                .expect("installation"),
+            ExternalActorRef::new("test", actor, None::<String>).expect("actor"),
+            UserId::new(user).expect("user"),
+        )
+        .await;
+}
+
 #[test]
 fn turn_submission_error_maps_to_stable_product_category() {
     let err: ProductAdapterError = ProductSurfaceFailure::TurnSubmissionFailed {
@@ -1201,16 +1195,7 @@ async fn auth_callback_and_denied_payloads_route_through_auth_interaction_servic
 #[tokio::test]
 async fn auth_deny_from_threaded_direct_prompt_uses_base_direct_binding() {
     let conversations = Arc::new(InMemoryConversationServices::default());
-    conversations
-        .pair_external_actor(
-            TenantId::new("tenant:alpha").expect("tenant"),
-            ironclaw_conversations::AdapterKind::new("test_adapter").expect("adapter"),
-            ironclaw_conversations::AdapterInstallationId::new("install_alpha")
-                .expect("installation"),
-            ExternalActorRef::new("test", "user1", None::<String>).expect("actor"),
-            UserId::new("user:alice").expect("user"),
-        )
-        .await;
+    pair(&conversations, "user1", "user:alice").await;
     let binding = product_binding_service(
         conversations,
         vec![(
@@ -3072,33 +3057,46 @@ async fn typed_cancel_control_action_uses_submit_door_without_command_text() {
 }
 
 #[tokio::test]
-async fn subscription_request_via_submit_inbound_rejects_before_mutating_ledger() {
-    let (workflow, inbound, ledger, binding_service) = build_workflow_with_binding();
-    let envelope = sample_envelope_with_payload(
-        "projection-subscribe-wrong-submit-door",
-        ProductInboundPayload::SubscriptionRequest(
-            ProjectionSubscriptionPayload::new(None, None).expect("valid subscription"),
+async fn via_submit_inbound_rejects_before_mutating_ledger() {
+    for (case, input, input_2) in [
+        (
+            "subscription request",
+            "projection-subscribe-wrong-submit-door",
+            ProductInboundPayload::SubscriptionRequest(
+                ProjectionSubscriptionPayload::new(None, None).expect("valid subscription"),
+            ),
         ),
-    );
+        (
+            "projection read",
+            "projection-read-wrong-entrypoint",
+            ProductInboundPayload::ProjectionRead(
+                ProjectionReadPayload::new(None, None, Some(25)).expect("valid read"),
+            ),
+        ),
+    ] {
+        let (workflow, inbound, ledger, binding_service) = build_workflow_with_binding();
+        let envelope = sample_envelope_with_payload(input, input_2);
 
-    let err = workflow.submit_inbound(envelope).await.expect_err(
-        "projection subscriptions use the subscribe projection door, not submit_inbound",
-    );
+        let err = workflow.submit_inbound(envelope).await.expect_err(case);
 
-    assert!(matches!(
-        err,
-        ProductAdapterError::SurfaceRejected {
-            kind: ProductSurfaceRejectionKind::InvalidRequest,
-            status_code: 400,
-            retryable: false,
-            ..
-        }
-    ));
-    assert_eq!(inbound.accepted_count(), 0);
-    assert_eq!(binding_service.resolve_count(), 0);
-    assert_eq!(ledger.settled_count(), 0);
-    assert_eq!(ledger.in_flight_count(), 0);
-    assert_eq!(ledger.released_count(), 0);
+        assert!(
+            matches!(
+                err,
+                ProductAdapterError::SurfaceRejected {
+                    kind: ProductSurfaceRejectionKind::InvalidRequest,
+                    status_code: 400,
+                    retryable: false,
+                    ..
+                }
+            ),
+            "{case}"
+        );
+        assert_eq!(inbound.accepted_count(), 0, "{case}");
+        assert_eq!(binding_service.resolve_count(), 0, "{case}");
+        assert_eq!(ledger.settled_count(), 0, "{case}");
+        assert_eq!(ledger.in_flight_count(), 0, "{case}");
+        assert_eq!(ledger.released_count(), 0, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -3119,37 +3117,6 @@ async fn submit_inbound_with_attachments_rejects_non_user_message_before_mutatin
         .submit_inbound_with_attachments(envelope, vec![attachment])
         .await
         .expect_err("inline attachments on a non-user-message payload must be rejected");
-
-    assert!(matches!(
-        err,
-        ProductAdapterError::SurfaceRejected {
-            kind: ProductSurfaceRejectionKind::InvalidRequest,
-            status_code: 400,
-            retryable: false,
-            ..
-        }
-    ));
-    assert_eq!(inbound.accepted_count(), 0);
-    assert_eq!(binding_service.resolve_count(), 0);
-    assert_eq!(ledger.settled_count(), 0);
-    assert_eq!(ledger.in_flight_count(), 0);
-    assert_eq!(ledger.released_count(), 0);
-}
-
-#[tokio::test]
-async fn projection_read_via_submit_inbound_rejects_before_mutating_ledger() {
-    let (workflow, inbound, ledger, binding_service) = build_workflow_with_binding();
-    let envelope = sample_envelope_with_payload(
-        "projection-read-wrong-entrypoint",
-        ProductInboundPayload::ProjectionRead(
-            ProjectionReadPayload::new(None, None, Some(25)).expect("valid read"),
-        ),
-    );
-
-    let err = workflow
-        .submit_inbound(envelope)
-        .await
-        .expect_err("projection reads use the read projection door, not submit_inbound");
 
     assert!(matches!(
         err,

@@ -5134,39 +5134,28 @@ mod tests {
     }
 
     #[test]
-    fn provider_tool_arguments_parse_error_summary_falls_back_for_unknown_metadata() {
-        let summary = provider_tool_arguments_parse_error_summary(
-            "raw_provider_secret api_key=sk-live-secret malformed payload",
-        );
+    fn provider_tool_arguments_parse_error_summary_cases() {
+        for (case, input, expected) in [
+            (
+                "falls back for unknown metadata",
+                "raw_provider_secret api_key=sk-live-secret malformed payload",
+                InvalidOutputReason::InvalidToolCallArguments.safe_summary(),
+            ),
+            (
+                "drops raw repair detail",
+                "failed to parse tool-call arguments JSON: trailing characters at line 1 column 3\nRaw malformed tool-call arguments (verbatim, 42 bytes):\n{\"api_key\":\"sk-live-secret\"",
+                "failed to parse tool-call arguments JSON: trailing characters at line 1 column 3",
+            ),
+            (
+                "rejects unsafe parser detail",
+                "failed to parse tool-call arguments JSON: expected `,` or `}` at line 1 column 2",
+                InvalidOutputReason::InvalidToolCallArguments.safe_summary(),
+            ),
+        ] {
+            let summary = provider_tool_arguments_parse_error_summary(input);
 
-        assert_eq!(
-            summary,
-            InvalidOutputReason::InvalidToolCallArguments.safe_summary()
-        );
-    }
-
-    #[test]
-    fn provider_tool_arguments_parse_error_summary_drops_raw_repair_detail() {
-        let summary = provider_tool_arguments_parse_error_summary(
-            "failed to parse tool-call arguments JSON: trailing characters at line 1 column 3\nRaw malformed tool-call arguments (verbatim, 42 bytes):\n{\"api_key\":\"sk-live-secret\"",
-        );
-
-        assert_eq!(
-            summary,
-            "failed to parse tool-call arguments JSON: trailing characters at line 1 column 3"
-        );
-    }
-
-    #[test]
-    fn provider_tool_arguments_parse_error_summary_rejects_unsafe_parser_detail() {
-        let summary = provider_tool_arguments_parse_error_summary(
-            "failed to parse tool-call arguments JSON: expected `,` or `}` at line 1 column 2",
-        );
-
-        assert_eq!(
-            summary,
-            InvalidOutputReason::InvalidToolCallArguments.safe_summary()
-        );
+            assert_eq!(summary, expected, "{case}");
+        }
     }
 
     #[test]

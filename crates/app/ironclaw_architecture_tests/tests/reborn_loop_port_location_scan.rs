@@ -30,10 +30,10 @@ use std::path::{Path, PathBuf};
 #[allow(dead_code)]
 mod ratchet_support;
 
-use ratchet_support::{
-    TypeDefOccurrence, collect_type_defs, nested_workspace_roots, owning_crate_name,
-    scan_type_defs, workspace_root,
-};
+use ratchet_support::{TypeDefOccurrence, collect_type_defs, scan_type_defs, workspace_root};
+#[path = "support/shared.rs"]
+mod shared;
+use shared::{owning_crate, render};
 
 /// Every `Loop*Port` trait in the workspace and the crate that owns its
 /// definition.
@@ -77,48 +77,6 @@ const KEYWORDS: &[&str] = &["trait "];
 /// adapter. Only the former is location-governed.
 fn is_loop_port(ident: &str) -> bool {
     ident.starts_with("Loop") && ident.ends_with("Port")
-}
-
-/// The crate directory owning `path`, resolved through the crate inventory;
-/// `None` for a file that no crate of THIS workspace owns.
-///
-/// Deliberately NOT "the first path component under `crates/`": that idiom
-/// answers the FAMILY name once a crate sits in `crates/<family>/...`
-/// (PROPOSAL section 5), so every ownership verdict below would compare a
-/// type's owner against a directory name and silently attribute it to the
-/// wrong crate. `owning_crate_name` is outermost-wins over the real inventory
-/// (CHECKLIST WS10).
-///
-/// The only files legitimately owned by nothing are the ones inside a
-/// directory that roots a SEPARATE workspace (the `wasm-src/` guest
-/// components). This workspace never builds them, so they were never in scope
-/// — the flat first-component idiom simply gave them a name that matched no
-/// owner rule. Anything else under `crates/` with no owner means the walk left
-/// the tree, and fails rather than being skipped.
-fn owning_crate(root: &Path, path: &Path) -> Option<String> {
-    let name = owning_crate_name(root, path);
-    if !name.is_empty() {
-        return Some(name);
-    }
-    let relative = path
-        .strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    assert!(
-        nested_workspace_roots(root)
-            .iter()
-            .any(|guest| relative.starts_with(&format!("{guest}/"))),
-        "{relative} sits under crates/ but is owned by no crate and by no nested workspace          root — the ownership walk left the tree (CHECKLIST WS10)"
-    );
-    None
-}
-
-fn render(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
 }
 
 #[test]

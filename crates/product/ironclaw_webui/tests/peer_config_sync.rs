@@ -20,7 +20,6 @@ use ironclaw_product_contracts::peer::{
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
 };
 use ironclaw_webui::{PeerRouteConfig, peer_route_mount};
 use serde_json::{Value, json};
@@ -32,7 +31,7 @@ struct Recording {
 }
 
 #[async_trait]
-impl ProductSurface for Recording {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Recording {
     async fn invoke(
         &self,
         _: ProductSurfaceCaller,
@@ -51,13 +50,6 @@ impl ProductSurface for Recording {
             items: vec![json!({})],
             next_cursor: None,
         })
-    }
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

@@ -1,13 +1,17 @@
 use super::*;
 
+fn stage_context<'a>(
+    planner: &'a dyn crate::planner::AgentLoopPlannerInternal,
+    host: &'a (dyn ironclaw_loop_contracts::AgentLoopDriverHost + Send + Sync),
+) -> StageContext<'a> {
+    StageContext { planner, host }
+}
+
 #[tokio::test]
 async fn explanation_prompt_bundle_error_degrades_to_original_failed_exit() {
     let host = MockHost::new(Vec::new()).with_failing_prompt_bundle();
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.iteration = family.planner().budget().iteration_limit(&state);
     assert!(
@@ -67,10 +71,7 @@ async fn prompt_stage_split_turn_retains_assistant_tool_call_with_its_result() {
         deadline_ms: 1,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -180,10 +181,7 @@ async fn prompt_stage_compacts_eviction_through_latest_safe_tool_result_once() {
         deadline_ms: 1,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
 
     let step = PromptStage
         .process(
@@ -246,10 +244,7 @@ async fn prompt_stage_does_not_retry_deferred_eviction_watermark_on_unchanged_pr
         deadline_ms: 1,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
 
     let first = PromptStage
         .process(
@@ -286,10 +281,7 @@ async fn prompt_stage_does_not_retry_deferred_eviction_watermark_on_unchanged_pr
 async fn prompt_stage_cancellation_after_prompt_bundle_returns_cancelled_exit() {
     let host = MockHost::new(Vec::new()).cancel_after_prompt_bundle(1);
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let state = LoopExecutionState::initial_for_run(host.run_context());
 
     let step = PromptStage
@@ -352,10 +344,7 @@ async fn model_context_overflow_never_receives_an_observation_retry() {
 async fn prompt_stage_host_unavailable_on_visible_capabilities_propagates_error() {
     let host = MockHost::new(Vec::new()).with_failing_visible_capabilities();
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let state = LoopExecutionState::initial_for_run(host.run_context());
 
     let result = PromptStage.process(ctx, PromptInput { state }).await;
@@ -376,10 +365,7 @@ async fn prompt_stage_host_unavailable_on_visible_capabilities_propagates_error(
 async fn prompt_stage_host_unavailable_on_build_prompt_bundle_propagates_error() {
     let host = MockHost::new(Vec::new()).with_failing_prompt_bundle();
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let state = LoopExecutionState::initial_for_run(host.run_context());
 
     let result = PromptStage.process(ctx, PromptInput { state }).await;
@@ -403,10 +389,7 @@ async fn prompt_stage_preserves_policy_denied_kind_from_prompt_bundle() {
     let host =
         MockHost::new(Vec::new()).with_prompt_bundle_failure(AgentLoopHostErrorKind::PolicyDenied);
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let state = LoopExecutionState::initial_for_run(host.run_context());
 
     let result = PromptStage.process(ctx, PromptInput { state }).await;
@@ -430,10 +413,7 @@ async fn prompt_stage_maps_cancelled_prompt_bundle_error_to_cancelled() {
     let host =
         MockHost::new(Vec::new()).with_prompt_bundle_failure(AgentLoopHostErrorKind::Cancelled);
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let state = LoopExecutionState::initial_for_run(host.run_context());
 
     let result = PromptStage.process(ctx, PromptInput { state }).await;
@@ -449,10 +429,7 @@ async fn prompt_stage_redacts_rejected_prompt_error_summary() {
         format!("prompt construction rejected token {secret}"),
     ));
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let state = LoopExecutionState::initial_for_run(host.run_context());
 
     let result = PromptStage.process(ctx, PromptInput { state }).await;
@@ -570,10 +547,7 @@ async fn prompt_stage_returns_skip_model_when_flag_set() {
     // A plain host with no model responses: the model should never be called.
     let host = MockHost::new(Vec::new());
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.post_capability_state.skip_model_this_iteration = true;
 

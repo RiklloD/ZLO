@@ -6,10 +6,9 @@ use crate::{
     CredentialAccountMutation, CredentialAccountProjection, CredentialAccountSelectionRequest,
     CredentialAccountStatus, CredentialRecoveryProjection, CredentialRecoveryRequest,
     CredentialRefreshReport, CredentialRefreshRequest, InMemoryAuthProductServices, NewAuthFlow,
-    NewCredentialAccount, OAuthCallbackClaimRequest, OAuthCallbackFailureInput, OAuthCallbackInput,
-    OAuthProviderCallbackRequest, OAuthProviderExchange, OAuthProviderRefresh,
-    OAuthProviderRefreshRequest, SecretCleanupReport, SecretCleanupRequest, SecretSubmitRequest,
-    SecretSubmitResult,
+    NewCredentialAccount, OAuthProviderCallbackRequest, OAuthProviderExchange,
+    OAuthProviderRefresh, OAuthProviderRefreshRequest, SecretCleanupReport, SecretCleanupRequest,
+    SecretSubmitRequest, SecretSubmitResult,
 };
 use ironclaw_host_api::turn::TurnRunId;
 
@@ -88,93 +87,7 @@ fn reborn_product_auth_ports_from_shared_with_provider_uses_separate_provider_cl
 }
 
 #[async_trait::async_trait]
-impl AuthFlowManager for SharedAuthTestDouble {
-    async fn create_flow(&self, _request: NewAuthFlow) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn get_flow(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-    ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn claim_oauth_callback(
-        &self,
-        _scope: &AuthProductScope,
-        _request: OAuthCallbackClaimRequest,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn complete_oauth_callback(
-        &self,
-        _scope: &AuthProductScope,
-        _input: OAuthCallbackInput,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn complete_credential_selection(
-        &self,
-        _scope: &AuthProductScope,
-        _input: crate::CredentialSelectionInput,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn complete_manual_token(
-        &self,
-        _scope: &AuthProductScope,
-        _input: crate::ManualTokenCompletionInput,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn cancel_manual_token(
-        &self,
-        _scope: &AuthProductScope,
-        _interaction_id: AuthInteractionId,
-    ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn fail_oauth_callback(
-        &self,
-        _scope: &AuthProductScope,
-        _input: OAuthCallbackFailureInput,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn cancel_flow(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn mark_continuation_dispatched(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-        _emitted_at: crate::Timestamp,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-
-    async fn fail_completed_continuation(
-        &self,
-        _scope: &AuthProductScope,
-        _flow_id: AuthFlowId,
-        _error: crate::AuthErrorCode,
-    ) -> Result<AuthFlowRecord, AuthProductError> {
-        unreachable!("constructor tests do not call auth-flow methods")
-    }
-}
+impl crate::AuthFlowManagerDouble for SharedAuthTestDouble {}
 
 #[async_trait::async_trait]
 impl AuthInteractionService for SharedAuthTestDouble {
@@ -492,87 +405,7 @@ async fn lifecycle_dispatch_fence_failure_stays_retryable() {
     }
 
     #[async_trait::async_trait]
-    impl AuthFlowManager for FenceFailingFlowManager {
-        async fn create_flow(
-            &self,
-            _request: NewAuthFlow,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("fence-failure test does not call create_flow")
-        }
-
-        async fn get_flow(
-            &self,
-            _scope: &AuthProductScope,
-            _flow_id: AuthFlowId,
-        ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-            unreachable!("fence-failure test does not call get_flow")
-        }
-
-        async fn claim_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _request: OAuthCallbackClaimRequest,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("fence-failure test does not call claim_oauth_callback")
-        }
-
-        async fn complete_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _input: OAuthCallbackInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("fence-failure test does not call complete_oauth_callback")
-        }
-
-        async fn complete_credential_selection(
-            &self,
-            _scope: &AuthProductScope,
-            _input: crate::CredentialSelectionInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("fence-failure test does not call complete_credential_selection")
-        }
-
-        async fn complete_manual_token(
-            &self,
-            _scope: &AuthProductScope,
-            _input: crate::ManualTokenCompletionInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("fence-failure test does not call complete_manual_token")
-        }
-
-        async fn cancel_manual_token(
-            &self,
-            _scope: &AuthProductScope,
-            _interaction_id: AuthInteractionId,
-        ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-            unreachable!("fence-failure test does not call cancel_manual_token")
-        }
-
-        async fn fail_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _input: OAuthCallbackFailureInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("fence-failure test does not call fail_oauth_callback")
-        }
-
-        async fn cancel_flow(
-            &self,
-            _scope: &AuthProductScope,
-            _flow_id: AuthFlowId,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("fence-failure test does not call cancel_flow")
-        }
-
-        async fn mark_continuation_dispatched(
-            &self,
-            _scope: &AuthProductScope,
-            _flow_id: AuthFlowId,
-            _emitted_at: Timestamp,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("fence-failure test does not call mark_continuation_dispatched")
-        }
-
+    impl crate::AuthFlowManagerDouble for FenceFailingFlowManager {
         async fn fail_completed_continuation(
             &self,
             _scope: &AuthProductScope,
@@ -709,87 +542,7 @@ async fn terminal_lifecycle_dispatch_failure_reports_terminalized_for_binding_ro
     }
 
     #[async_trait::async_trait]
-    impl AuthFlowManager for FencingFlowManager {
-        async fn create_flow(
-            &self,
-            _request: NewAuthFlow,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminalize test does not call create_flow")
-        }
-
-        async fn get_flow(
-            &self,
-            _scope: &AuthProductScope,
-            _flow_id: AuthFlowId,
-        ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-            unreachable!("terminalize test does not call get_flow")
-        }
-
-        async fn claim_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _request: OAuthCallbackClaimRequest,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminalize test does not call claim_oauth_callback")
-        }
-
-        async fn complete_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _input: OAuthCallbackInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminalize test does not call complete_oauth_callback")
-        }
-
-        async fn complete_credential_selection(
-            &self,
-            _scope: &AuthProductScope,
-            _input: crate::CredentialSelectionInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminalize test does not call complete_credential_selection")
-        }
-
-        async fn complete_manual_token(
-            &self,
-            _scope: &AuthProductScope,
-            _input: crate::ManualTokenCompletionInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminalize test does not call complete_manual_token")
-        }
-
-        async fn cancel_manual_token(
-            &self,
-            _scope: &AuthProductScope,
-            _interaction_id: AuthInteractionId,
-        ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-            unreachable!("terminalize test does not call cancel_manual_token")
-        }
-
-        async fn fail_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _input: OAuthCallbackFailureInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminalize test does not call fail_oauth_callback")
-        }
-
-        async fn cancel_flow(
-            &self,
-            _scope: &AuthProductScope,
-            _flow_id: AuthFlowId,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminalize test does not call cancel_flow")
-        }
-
-        async fn mark_continuation_dispatched(
-            &self,
-            _scope: &AuthProductScope,
-            _flow_id: AuthFlowId,
-            _emitted_at: Timestamp,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminalize test does not call mark_continuation_dispatched")
-        }
-
+    impl crate::AuthFlowManagerDouble for FencingFlowManager {
         async fn fail_completed_continuation(
             &self,
             _scope: &AuthProductScope,
@@ -1008,10 +761,7 @@ async fn cancel_blocked_auth_flow_is_noop_when_flow_absent() {
 /// still propagates as `Err` to confirm the normalization is not over-broad.
 #[tokio::test]
 async fn cancel_blocked_auth_flow_treats_terminal_race_as_ok() {
-    use crate::{
-        AuthFlowId, AuthFlowRecord, AuthProductError, AuthProductScope, OAuthCallbackClaimRequest,
-        OAuthCallbackFailureInput, OAuthCallbackInput, Timestamp,
-    };
+    use crate::{AuthFlowId, AuthFlowRecord, AuthProductError, AuthProductScope};
     use ironclaw_host_api::ids::UserId;
     use ironclaw_host_api::turn::TurnScope;
 
@@ -1037,20 +787,9 @@ async fn cancel_blocked_auth_flow_treats_terminal_race_as_ok() {
     }
 
     #[async_trait::async_trait]
-    impl AuthFlowManager for TerminalRaceFlowManager {
-        async fn create_flow(
-            &self,
-            request: NewAuthFlow,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            self.inner.create_flow(request).await
-        }
-
-        async fn get_flow(
-            &self,
-            scope: &AuthProductScope,
-            flow_id: AuthFlowId,
-        ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-            self.inner.get_flow(scope, flow_id).await
+    impl crate::AuthFlowManagerDouble for TerminalRaceFlowManager {
+        fn inner(&self) -> Option<&dyn AuthFlowManager> {
+            Some(self.inner.as_ref())
         }
 
         async fn cancel_flow(
@@ -1065,72 +804,6 @@ async fn cancel_blocked_auth_flow_treats_terminal_race_as_ok() {
                 .take()
                 .expect("cancel_flow called more than once on TerminalRaceFlowManager");
             Err(err)
-        }
-
-        async fn claim_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _request: OAuthCallbackClaimRequest,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminal-race test does not call claim_oauth_callback")
-        }
-
-        async fn complete_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _input: OAuthCallbackInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminal-race test does not call complete_oauth_callback")
-        }
-
-        async fn complete_credential_selection(
-            &self,
-            _scope: &AuthProductScope,
-            _input: crate::CredentialSelectionInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminal-race test does not call complete_credential_selection")
-        }
-
-        async fn complete_manual_token(
-            &self,
-            _scope: &AuthProductScope,
-            _input: crate::ManualTokenCompletionInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminal-race test does not call complete_manual_token")
-        }
-
-        async fn cancel_manual_token(
-            &self,
-            _scope: &AuthProductScope,
-            _interaction_id: AuthInteractionId,
-        ) -> Result<Option<AuthFlowRecord>, AuthProductError> {
-            unreachable!("terminal-race test does not call cancel_manual_token")
-        }
-
-        async fn fail_oauth_callback(
-            &self,
-            _scope: &AuthProductScope,
-            _input: OAuthCallbackFailureInput,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminal-race test does not call fail_oauth_callback")
-        }
-
-        async fn mark_continuation_dispatched(
-            &self,
-            _scope: &AuthProductScope,
-            _flow_id: AuthFlowId,
-            _emitted_at: Timestamp,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminal-race test does not call mark_continuation_dispatched")
-        }
-
-        async fn fail_completed_continuation(
-            &self,
-            _scope: &AuthProductScope,
-            _flow_id: AuthFlowId,
-            _error: crate::AuthErrorCode,
-        ) -> Result<AuthFlowRecord, AuthProductError> {
-            unreachable!("terminal-race test does not call fail_completed_continuation")
         }
     }
 

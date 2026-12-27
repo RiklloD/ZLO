@@ -1,5 +1,12 @@
 use super::*;
 
+fn stage_context<'a>(
+    planner: &'a dyn crate::planner::AgentLoopPlannerInternal,
+    host: &'a (dyn ironclaw_loop_contracts::AgentLoopDriverHost + Send + Sync),
+) -> StageContext<'a> {
+    StageContext { planner, host }
+}
+
 #[tokio::test]
 async fn prompt_stage_circuit_breaker_disables_compaction_after_repeated_ineffective_runs() {
     use ironclaw_loop_contracts::PromptContextTokenBudget;
@@ -69,10 +76,7 @@ async fn prompt_stage_circuit_breaker_disables_compaction_after_repeated_ineffec
         preserve_tail_tokens: 60,
         deadline_ms: 1,
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
 
     for completed_compactions in 1..=CompactionStrategyState::INEFFECTIVE_COMPACTION_TRIP_LIMIT {
@@ -163,10 +167,7 @@ async fn prompt_stage_forced_compaction_bypasses_open_circuit_breaker() {
         preserve_tail_tokens: 60,
         deadline_ms: 1,
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.compaction_circuit_open = true;
     state.compaction_state.consecutive_ineffective_compactions =
@@ -231,10 +232,7 @@ async fn prompt_stage_deferred_compaction_returns_to_normal_prompt_path() {
         deadline_ms: 100,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -310,10 +308,7 @@ async fn prompt_stage_successful_compaction_clears_deferred_watermark() {
         deadline_ms: 1,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     let ParentLoopOutput::CapabilityCalls(mut calls) = provider_calls_response().output else {
         panic!()
@@ -401,10 +396,7 @@ async fn prompt_stage_cancellation_after_deferred_compaction_returns_cancelled_e
         deadline_ms: 100,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -434,10 +426,7 @@ async fn prompt_stage_compaction_index_maps_system_summary_and_other_kinds() {
         compaction_metadata(3, LoopContextCompactionKind::Other, 6),
     ]);
     let family = crate::families::default();
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let state = LoopExecutionState::initial_for_run(host.run_context());
 
     let step = PromptStage
@@ -497,10 +486,7 @@ async fn prompt_stage_compaction_inference_timeout_returns_to_normal_prompt_path
         deadline_ms: 1,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -559,10 +545,7 @@ async fn prompt_stage_compaction_security_rejection_returns_to_normal_prompt_pat
         deadline_ms: 100,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -626,10 +609,7 @@ async fn compaction_failure_cancellation_skips_explanation_and_returns_cancelled
         deadline_ms: 100,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -688,10 +668,7 @@ async fn prompt_stage_compaction_cancelled_returns_cancelled_exit() {
         deadline_ms: 100,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -737,10 +714,7 @@ async fn prompt_stage_cancellation_during_compaction_aborts_prompt_planning() {
         deadline_ms: 500,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -773,10 +747,7 @@ async fn prompt_stage_compaction_aborts_immediately_when_cancellation_already_se
         deadline_ms: 5_000,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 
@@ -810,10 +781,7 @@ async fn prompt_stage_cancellation_after_compaction_success_skips_final_bundle_r
         deadline_ms: 100,
         ..Default::default()
     });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
+    let ctx = stage_context(family.planner(), &host);
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
     state.compaction_state.force_compact_on_next_iteration = true;
 

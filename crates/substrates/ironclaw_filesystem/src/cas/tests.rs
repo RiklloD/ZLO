@@ -151,22 +151,13 @@ impl CasWithoutDeleteBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for CasWithoutDeleteBackend {
+impl crate::RootFilesystemDouble for CasWithoutDeleteBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
+    }
+
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities::in_memory_full().without(Capability::Delete)
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
     }
 
     async fn delete_if_version(
@@ -176,14 +167,6 @@ impl RootFilesystem for CasWithoutDeleteBackend {
     ) -> Result<(), FilesystemError> {
         self.delete_called.store(true, Ordering::SeqCst);
         self.inner.delete_if_version(path, expected_version).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
     }
 }
 
@@ -246,7 +229,11 @@ impl NonCasBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for NonCasBackend {
+impl crate::RootFilesystemDouble for NonCasBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
+    }
+
     fn capabilities(&self) -> BackendCapabilities {
         // Known shape, no CAS tier → pre-flight gate must reject.
         BackendCapabilities::bytes_only()
@@ -260,18 +247,6 @@ impl RootFilesystem for NonCasBackend {
     ) -> Result<RecordVersion, FilesystemError> {
         // Blind overwrite: ignore the caller's CAS expectation entirely.
         self.inner.put(path, entry, CasExpectation::Any).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
     }
 }
 
@@ -310,7 +285,11 @@ impl OneMismatchThenSuccessBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for OneMismatchThenSuccessBackend {
+impl crate::RootFilesystemDouble for OneMismatchThenSuccessBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
+    }
+
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities::in_memory_full()
     }
@@ -335,18 +314,6 @@ impl RootFilesystem for OneMismatchThenSuccessBackend {
             });
         }
         self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
     }
 }
 
@@ -408,7 +375,7 @@ impl RootFilesystem for AlwaysMismatchBackend {
 struct HangingBackend;
 
 #[async_trait]
-impl RootFilesystem for HangingBackend {
+impl crate::RootFilesystemDouble for HangingBackend {
     fn capabilities(&self) -> BackendCapabilities {
         // Advertise full CAS capability so the pre-flight gate passes and the
         // helper enters the loop — where `get` then hangs forever.
@@ -421,23 +388,6 @@ impl RootFilesystem for HangingBackend {
         // causes the `tokio::time::timeout(FILESYSTEM_APPLY_TIMEOUT, …)`
         // wrapper in `cas_update` to fire.
         std::future::pending().await
-    }
-
-    async fn put(
-        &self,
-        _path: &VirtualPath,
-        _entry: Entry,
-        _cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        unimplemented!("HangingBackend::put is unreachable in this test")
-    }
-
-    async fn list_dir(&self, _path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        unimplemented!("HangingBackend::list_dir is unreachable in this test")
-    }
-
-    async fn stat(&self, _path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        unimplemented!("HangingBackend::stat is unreachable in this test")
     }
 }
 
@@ -806,7 +756,7 @@ impl UnsupportedWriteBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for UnsupportedWriteBackend {
+impl crate::RootFilesystemDouble for UnsupportedWriteBackend {
     fn capabilities(&self) -> BackendCapabilities {
         // Default/empty shape — identical to `BackendCapabilities::empty()`.
         // `capabilities_known()` compares against `BackendCapabilities::default()`
@@ -838,14 +788,6 @@ impl RootFilesystem for UnsupportedWriteBackend {
             path: path.clone(),
             operation: FilesystemOperation::WriteFile,
         })
-    }
-
-    async fn list_dir(&self, _path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        unimplemented!("UnsupportedWriteBackend::list_dir is unreachable in this test")
-    }
-
-    async fn stat(&self, _path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        unimplemented!("UnsupportedWriteBackend::stat is unreachable in this test")
     }
 }
 
@@ -892,7 +834,7 @@ async fn unsupported_write_file_maps_to_cas_unsupported() {
 struct MalformedBodyBackend;
 
 #[async_trait]
-impl RootFilesystem for MalformedBodyBackend {
+impl crate::RootFilesystemDouble for MalformedBodyBackend {
     fn capabilities(&self) -> BackendCapabilities {
         // Full CAS-capable shape — pre-flight gate passes and the loop enters.
         BackendCapabilities::in_memory_full()
@@ -907,23 +849,6 @@ impl RootFilesystem for MalformedBodyBackend {
             entry: Entry::bytes(b"not-valid-json".to_vec()),
             version: RecordVersion::from_backend(1),
         }))
-    }
-
-    async fn put(
-        &self,
-        _path: &VirtualPath,
-        _entry: Entry,
-        _cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        unimplemented!("MalformedBodyBackend::put is unreachable in this test")
-    }
-
-    async fn list_dir(&self, _path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        unimplemented!("MalformedBodyBackend::list_dir is unreachable in this test")
-    }
-
-    async fn stat(&self, _path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        unimplemented!("MalformedBodyBackend::stat is unreachable in this test")
     }
 }
 
@@ -947,7 +872,7 @@ impl PutTrackingBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for PutTrackingBackend {
+impl crate::RootFilesystemDouble for PutTrackingBackend {
     fn capabilities(&self) -> BackendCapabilities {
         // Full CAS-capable shape — pre-flight gate passes and the loop enters.
         BackendCapabilities::in_memory_full()
@@ -970,65 +895,42 @@ impl RootFilesystem for PutTrackingBackend {
         self.put_called.store(true, Ordering::SeqCst);
         Ok(RecordVersion::from_backend(1))
     }
-
-    async fn list_dir(&self, _path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        unimplemented!("PutTrackingBackend::list_dir is unreachable in this test")
-    }
-
-    async fn stat(&self, _path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        unimplemented!("PutTrackingBackend::stat is unreachable in this test")
-    }
 }
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
-async fn backend_put_error_maps_to_backend() {
-    let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()).with_fault(
-        Fault::on(FilesystemOperation::WriteFile).backend("simulated generic backend failure"),
-    ));
-    let fs = Arc::new(scoped(backend));
-    let scope = ResourceScope::system();
+async fn backend_error_maps_to_backend() {
+    for (case, input, input_2) in [
+        (
+            "put",
+            FilesystemOperation::WriteFile,
+            "simulated generic backend failure",
+        ),
+        (
+            "get",
+            FilesystemOperation::ReadFile,
+            "simulated backend read failure",
+        ),
+    ] {
+        let backend = Arc::new(
+            FaultInjecting::new(InMemoryBackend::new())
+                .with_fault(Fault::on(input).backend(input_2)),
+        );
+        let fs = Arc::new(scoped(backend));
+        let scope = ResourceScope::system();
 
-    let result: Result<u64, CasUpdateError<TestError>> = cas_update(
-        fs.as_ref(),
-        &scope,
-        &counter_path(),
-        decode_counter,
-        encode_counter,
-        increment,
-    )
-    .await;
+        let result: Result<u64, CasUpdateError<TestError>> = cas_update(
+            fs.as_ref(),
+            &scope,
+            &counter_path(),
+            decode_counter,
+            encode_counter,
+            increment,
+        )
+        .await;
 
-    assert!(
-        matches!(result, Err(CasUpdateError::Backend(_))),
-        "a non-VersionMismatch, non-Unsupported(WriteFile) put error must surface as \
-         CasUpdateError::Backend, got {result:?}"
-    );
-}
-
-#[cfg(feature = "test-support")]
-#[tokio::test]
-async fn backend_get_error_maps_to_backend() {
-    let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()).with_fault(
-        Fault::on(FilesystemOperation::ReadFile).backend("simulated backend read failure"),
-    ));
-    let fs = Arc::new(scoped(backend));
-    let scope = ResourceScope::system();
-
-    let result: Result<u64, CasUpdateError<TestError>> = cas_update(
-        fs.as_ref(),
-        &scope,
-        &counter_path(),
-        decode_counter,
-        encode_counter,
-        increment,
-    )
-    .await;
-
-    assert!(
-        matches!(result, Err(CasUpdateError::Backend(_))),
-        "a backend error from get must surface as CasUpdateError::Backend, got {result:?}"
-    );
+        assert!(matches!(result, Err(CasUpdateError::Backend(_))), "{case}");
+    }
 }
 
 #[tokio::test]

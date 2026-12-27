@@ -116,6 +116,8 @@ wat = { workspace = true }
 wit-component = { workspace = true }
 wit-parser = { workspace = true }
 
+ironclaw_resources = { path = "../ironclaw_resources", features = ["test-support"] }
+ironclaw_triggers = { path = "../../domains/ironclaw_triggers", features = ["test-support"] }
 [[test]]
 name = "integration_suite"
 path = "tests/integration_suite.rs"

@@ -30,7 +30,7 @@ ironclaw_extension_registry = { path = "../../extensions/ironclaw_extension_regi
 # governor through `GovernorRuntimeBudget`, so a denial they assert on is a
 # denial the kernel actually produced rather than one a lane-local fake made
 # up. Do not re-add this under `[dependencies]`.
-ironclaw_resources = { path = "../../kernel/ironclaw_resources" }
+ironclaw_resources = { path = "../../kernel/ironclaw_resources", features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 

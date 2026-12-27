@@ -4,21 +4,16 @@
 //! exists.
 
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
-use super::reborn_support::reply::RebornScriptedReply;
-use serde_json::json;
+use super::{install_thread, search_thread};
 
 pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
-    let installer = g
-        .thread("ext-install-active-phase")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "web-access"}),
-            ),
-            RebornScriptedReply::text("installed and ready"),
-        ])
-        .build()
-        .await?;
+    let installer = install_thread(
+        g,
+        "ext-install-active-phase",
+        "web-access",
+        "installed and ready",
+    )
+    .await?;
     installer.submit_turn("install web-access").await?;
     installer
         .assert_tool_invoked("builtin.extension_install")
@@ -33,17 +28,13 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
         .assert_tool_result_contains(r#""web-access.search""#)
         .await?;
 
-    let viewer = g
-        .thread("ext-install-active-phase-viewer")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_search",
-                json!({"query": "web-access"}),
-            ),
-            RebornScriptedReply::text("searched"),
-        ])
-        .build()
-        .await?;
+    let viewer = search_thread(
+        g,
+        "ext-install-active-phase-viewer",
+        "web-access",
+        "searched",
+    )
+    .await?;
     viewer
         .submit_turn("search web-access after install")
         .await?;

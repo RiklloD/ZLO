@@ -446,34 +446,9 @@ impl FailCompleteRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for FailCompleteRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
+impl ironclaw_processes::ProcessInvocationStateDouble for FailCompleteRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(&self.inner)
     }
 
     async fn complete(
@@ -484,30 +459,6 @@ impl ProcessInvocationStatePort for FailCompleteRunStateStore {
         Err(ProcessInvocationError::Backend(
             "complete transition unavailable".to_string(),
         ))
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.fail(scope, invocation_id, error_kind).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.get(scope, invocation_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.records_for_scope(scope).await
     }
 }
 

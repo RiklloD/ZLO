@@ -7,8 +7,8 @@ use ironclaw_host_api::{
     ids::{CapabilityId, InvocationId, ProjectId, ResourceReservationId, TenantId, UserId},
     path::VirtualPath,
     resource::{
-        ReservationStatus, ResourceEstimate, ResourceReceipt, ResourceReservation, ResourceScope,
-        ResourceUsage, RuntimeResourceErrorKind,
+        ReservationStatus, ResourceEstimate, ResourceReceipt, ResourceScope,
+        RuntimeResourceErrorKind,
     },
 };
 use ironclaw_resources::*;
@@ -518,43 +518,9 @@ impl ReleaseFailingGovernor {
     }
 }
 
-impl ResourceGovernor for ReleaseFailingGovernor {
-    fn set_limit(
-        &self,
-        account: ResourceAccount,
-        limits: ResourceLimits,
-    ) -> Result<(), ResourceError> {
-        self.inner.set_limit(account, limits)
-    }
-
-    fn reserve_with_outcome(
-        &self,
-        scope: ResourceScope,
-        estimate: ResourceEstimate,
-    ) -> Result<ironclaw_resources::ReservationOutcome, ResourceError> {
-        self.inner.reserve_with_outcome(scope, estimate)
-    }
-
-    fn reserve_with_id_and_outcome(
-        &self,
-        scope: ResourceScope,
-        estimate: ResourceEstimate,
-        reservation_id: ResourceReservationId,
-    ) -> Result<ironclaw_resources::ReservationOutcome, ResourceError> {
-        self.inner
-            .reserve_with_id_and_outcome(scope, estimate, reservation_id)
-    }
-
-    fn reconcile(
-        &self,
-        reservation_id: ResourceReservationId,
-        actual: ResourceUsage,
-    ) -> Result<ResourceReceipt, ResourceError> {
-        self.inner.reconcile(reservation_id, actual)
-    }
-
-    fn validate_reservation(&self, reservation: &ResourceReservation) -> Result<(), ResourceError> {
-        self.inner.validate_reservation(reservation)
+impl ironclaw_resources::ResourceGovernorDouble for ReleaseFailingGovernor {
+    fn inner(&self) -> Option<&dyn ResourceGovernor> {
+        Some(&self.inner)
     }
 
     fn release(
@@ -562,13 +528,6 @@ impl ResourceGovernor for ReleaseFailingGovernor {
         reservation_id: ResourceReservationId,
     ) -> Result<ResourceReceipt, ResourceError> {
         Err(ResourceError::UnknownReservation { id: reservation_id })
-    }
-
-    fn account_snapshot(
-        &self,
-        account: &ResourceAccount,
-    ) -> Result<Option<ironclaw_resources::AccountSnapshot>, ResourceError> {
-        self.inner.account_snapshot(account)
     }
 }
 

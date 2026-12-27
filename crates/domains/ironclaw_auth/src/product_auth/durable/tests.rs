@@ -147,6 +147,73 @@ async fn create_manual_token_flow(
     interaction_id
 }
 
+fn new_credential_account(
+    scope: AuthProductScope,
+    access_secret: Option<SecretHandle>,
+) -> NewCredentialAccount {
+    new_credential_account_with(scope, vec![], access_secret, vec![])
+}
+
+fn manual_token_setup_request(
+    scope: AuthProductScope,
+    update_binding: Option<crate::CredentialAccountUpdateBinding>,
+) -> ManualTokenSetupRequest {
+    ManualTokenSetupRequest {
+        scope,
+        update_binding,
+        provider: google_provider(),
+        label: account_label(),
+        continuation: AuthContinuationRef::SetupOnly,
+        expires_at: Utc::now() + Duration::minutes(5),
+    }
+}
+
+fn new_auth_flow(
+    scope: AuthProductScope,
+    opaque_state_hash: Option<OpaqueStateHash>,
+    pkce_verifier_hash: Option<crate::PkceVerifierHash>,
+    expires_at: crate::Timestamp,
+) -> NewAuthFlow {
+    NewAuthFlow {
+        scope,
+        opaque_state_hash,
+        pkce_verifier_hash,
+        expires_at,
+        requested_scopes: Vec::new(),
+        id: None,
+        kind: AuthFlowKind::IntegrationCredential,
+        provider: google_provider(),
+        requester_extension: None,
+        challenge: AuthChallenge::OAuthUrl {
+            authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
+                .unwrap(),
+            expires_at: Utc::now() + Duration::minutes(5),
+        },
+        continuation: AuthContinuationRef::SetupOnly,
+        update_binding: None,
+    }
+}
+
+fn new_credential_account_with(
+    scope: AuthProductScope,
+    granted_extensions: Vec<ExtensionId>,
+    access_secret: Option<SecretHandle>,
+    scopes: Vec<ProviderScope>,
+) -> NewCredentialAccount {
+    NewCredentialAccount {
+        scope,
+        granted_extensions,
+        access_secret,
+        scopes,
+        provider: google_provider(),
+        label: account_label(),
+        status: CredentialAccountStatus::Configured,
+        ownership: CredentialOwnership::UserReusable,
+        owner_extension: None,
+        refresh_secret: None,
+    }
+}
+
 #[tokio::test]
 async fn filesystem_accounts_survive_service_recreation() {
     let filesystem = test_filesystem();
@@ -203,18 +270,12 @@ async fn filesystem_runtime_account_selection_matches_setup_invocation_account()
     let access_secret = SecretHandle::new("google-access").unwrap();
 
     let created = service
-        .create_account(NewCredentialAccount {
-            scope: setup_scope,
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(access_secret.clone()),
-            refresh_secret: None,
-            scopes: vec![ProviderScope::new("gmail.readonly").unwrap()],
-        })
+        .create_account(new_credential_account_with(
+            setup_scope,
+            Vec::new(),
+            Some(access_secret.clone()),
+            vec![ProviderScope::new("gmail.readonly").unwrap()],
+        ))
         .await
         .unwrap();
 
@@ -249,18 +310,12 @@ async fn filesystem_runtime_account_selection_matches_new_thread_reusable_accoun
     let access_secret = SecretHandle::new("google-access").unwrap();
 
     let created = service
-        .create_account(NewCredentialAccount {
-            scope: setup_scope,
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(access_secret.clone()),
-            refresh_secret: None,
-            scopes: vec![ProviderScope::new("gmail.readonly").unwrap()],
-        })
+        .create_account(new_credential_account_with(
+            setup_scope,
+            Vec::new(),
+            Some(access_secret.clone()),
+            vec![ProviderScope::new("gmail.readonly").unwrap()],
+        ))
         .await
         .unwrap();
 
@@ -292,14 +347,7 @@ async fn filesystem_manual_token_submit_stores_secret_and_dedupes_replay() {
     let service = test_service(filesystem, secret_store);
 
     let challenge = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired { interaction_id, .. } = challenge else {
@@ -357,14 +405,7 @@ async fn filesystem_manual_token_submit_rotates_existing_reusable_account() {
     let service = test_service(filesystem, secret_store);
 
     let first_challenge = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired {
@@ -393,14 +434,7 @@ async fn filesystem_manual_token_submit_rotates_existing_reusable_account() {
     let first_handle = first_account.access_secret.expect("first secret handle");
 
     let second_challenge = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired {
@@ -573,18 +607,10 @@ async fn filesystem_manual_token_completion_rejects_invalid_completed_account() 
     let mut foreign_scope = scope.clone();
     foreign_scope.resource.user_id = UserId::new("bob").unwrap();
     let foreign = service
-        .create_account(NewCredentialAccount {
-            scope: foreign_scope,
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("foreign-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            foreign_scope,
+            Some(SecretHandle::new("foreign-access").unwrap()),
+        ))
         .await
         .unwrap();
     let cross_scope = service
@@ -772,18 +798,12 @@ async fn filesystem_account_record_source_projects_session_scoped_accounts_for_r
     setup_scope.session_id = Some(AuthSessionId::new("session-auth-account").unwrap());
     let service = FilesystemAuthProductServices::new(filesystem, secret_store);
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: setup_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(SecretHandle::new("session-scoped-access").unwrap()),
-            refresh_secret: None,
-            scopes: Vec::new(),
-        })
+        .create_account(new_credential_account_with(
+            setup_scope.clone(),
+            Vec::new(),
+            Some(SecretHandle::new("session-scoped-access").unwrap()),
+            Vec::new(),
+        ))
         .await
         .unwrap();
     let mut runtime_resource = setup_scope.resource.clone();
@@ -807,18 +827,12 @@ async fn filesystem_account_record_source_rejects_malformed_scan_records() {
     let scope = test_scope();
     let service = test_service(Arc::clone(&filesystem), secret_store);
     service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(SecretHandle::new("valid-account-access").unwrap()),
-            refresh_secret: None,
-            scopes: Vec::new(),
-        })
+        .create_account(new_credential_account_with(
+            scope.clone(),
+            Vec::new(),
+            Some(SecretHandle::new("valid-account-access").unwrap()),
+            Vec::new(),
+        ))
         .await
         .unwrap();
 
@@ -869,20 +883,12 @@ async fn filesystem_runtime_account_selection_tolerates_many_session_account_roo
         let mut account_scope = setup_scope.clone();
         account_scope.session_id = Some(AuthSessionId::new(format!("session-{index:03}")).unwrap());
         service
-            .create_account(NewCredentialAccount {
-                scope: account_scope,
-                provider: google_provider(),
-                label: account_label(),
-                status: CredentialAccountStatus::Configured,
-                ownership: CredentialOwnership::UserReusable,
-                owner_extension: None,
-                granted_extensions: Vec::new(),
-                access_secret: Some(
-                    SecretHandle::new(format!("many-session-access-{index}")).unwrap(),
-                ),
-                refresh_secret: None,
-                scopes: vec![ProviderScope::new("drive.readonly").unwrap()],
-            })
+            .create_account(new_credential_account_with(
+                account_scope,
+                Vec::new(),
+                Some(SecretHandle::new(format!("many-session-access-{index}")).unwrap()),
+                vec![ProviderScope::new("drive.readonly").unwrap()],
+            ))
             .await
             .unwrap();
     }
@@ -916,20 +922,12 @@ async fn filesystem_runtime_account_selection_tolerates_many_account_records_per
 
     for index in 0..70 {
         service
-            .create_account(NewCredentialAccount {
-                scope: setup_scope.clone(),
-                provider: google_provider(),
-                label: account_label(),
-                status: CredentialAccountStatus::Configured,
-                ownership: CredentialOwnership::UserReusable,
-                owner_extension: None,
-                granted_extensions: Vec::new(),
-                access_secret: Some(
-                    SecretHandle::new(format!("many-account-access-{index}")).unwrap(),
-                ),
-                refresh_secret: None,
-                scopes: vec![ProviderScope::new("drive.readonly").unwrap()],
-            })
+            .create_account(new_credential_account_with(
+                setup_scope.clone(),
+                Vec::new(),
+                Some(SecretHandle::new(format!("many-account-access-{index}")).unwrap()),
+                vec![ProviderScope::new("drive.readonly").unwrap()],
+            ))
             .await
             .unwrap();
     }
@@ -1074,14 +1072,7 @@ async fn filesystem_manual_token_submit_allows_only_one_concurrent_consumer() {
     let service = Arc::new(test_service(filesystem, secret_store));
 
     let challenge = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired { interaction_id, .. } = challenge else {
@@ -1155,24 +1146,12 @@ async fn filesystem_oauth_continuation_marker_is_idempotent() {
     let service = test_service(Arc::clone(&filesystem), Arc::clone(&secret_store));
 
     let flow = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("s")),
-            pkce_verifier_hash: Some(pkce_hash("p")),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .create_flow(new_auth_flow(
+            scope.clone(),
+            Some(state_hash("s")),
+            Some(pkce_hash("p")),
+            Utc::now() + Duration::minutes(5),
+        ))
         .await
         .unwrap();
 
@@ -1238,7 +1217,7 @@ async fn filesystem_manual_token_rotation_removes_previous_secret() {
     // Tests the update_binding path in create_or_update_manual_token_account:
     // after a successful token rotation the OLD access secret must be purged
     // from SecretStore so it does not accumulate orphaned material.
-    use crate::{CredentialAccountUpdateBinding, ManualTokenSetupRequest, SecretSubmitRequest};
+    use crate::{CredentialAccountUpdateBinding, SecretSubmitRequest};
 
     let filesystem = test_filesystem();
     let concrete_secret_store = Arc::new(SecretStore::ephemeral());
@@ -1248,14 +1227,7 @@ async fn filesystem_manual_token_rotation_removes_previous_secret() {
 
     // --- First submit: create the account via the no-binding path. ---
     let challenge1 = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired {
@@ -1301,19 +1273,15 @@ async fn filesystem_manual_token_rotation_removes_previous_secret() {
 
     // --- Second submit: rotate via update_binding to the same account. ---
     let challenge2 = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: Some(CredentialAccountUpdateBinding {
+        .request_secret_input(manual_token_setup_request(
+            scope.clone(),
+            Some(CredentialAccountUpdateBinding {
                 account_id,
                 ownership: CredentialOwnership::UserReusable,
                 owner_extension: None,
                 granted_extensions: vec![],
             }),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        ))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired {
@@ -1371,7 +1339,7 @@ async fn filesystem_manual_token_reconnect_updates_bound_account_across_a_differ
     // in must UPDATE the bound account at owner granularity. The apply step used
     // `validate_account_update_target` (full `scope_matches`), so setup accepted
     // the binding but submit rejected it with CrossScopeDenied and would re-fork.
-    use crate::{CredentialAccountUpdateBinding, ManualTokenSetupRequest, SecretSubmitRequest};
+    use crate::{CredentialAccountUpdateBinding, SecretSubmitRequest};
 
     let filesystem = test_filesystem();
     let secret_store: Arc<dyn SecretStorePort> = Arc::new(SecretStore::ephemeral());
@@ -1381,14 +1349,7 @@ async fn filesystem_manual_token_reconnect_updates_bound_account_across_a_differ
     let mut create_scope = test_scope();
     create_scope.resource.thread_id = Some(ThreadId::new("thread-a").unwrap());
     let challenge1 = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: create_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(create_scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired {
@@ -1414,19 +1375,15 @@ async fn filesystem_manual_token_reconnect_updates_bound_account_across_a_differ
     let mut reauth_scope = test_scope();
     reauth_scope.resource.thread_id = Some(ThreadId::new("thread-b").unwrap());
     let challenge2 = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: reauth_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: Some(CredentialAccountUpdateBinding {
+        .request_secret_input(manual_token_setup_request(
+            reauth_scope.clone(),
+            Some(CredentialAccountUpdateBinding {
                 account_id,
                 ownership: CredentialOwnership::UserReusable,
                 owner_extension: None,
                 granted_extensions: vec![],
             }),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        ))
         .await
         .expect("reconnect challenge across a different thread");
     let AuthChallenge::ManualTokenRequired {
@@ -1577,18 +1534,7 @@ async fn filesystem_bump_link_revision_refuses_an_account_whose_ownership_is_not
     let session = SecretHandle::new("linked-session").unwrap();
 
     let reusable = service
-        .create_account(crate::NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(session.clone()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(scope.clone(), Some(session.clone())))
         .await
         .unwrap();
     let error = service
@@ -1758,18 +1704,10 @@ async fn filesystem_cleanup_matches_owner_granularity_and_provider_selector() {
 
     // Exactly how the OAuth callback mints a personal credential (flows.rs).
     let account = service
-        .create_account(crate::NewCredentialAccount {
-            scope: flow_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(access.clone()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            flow_scope.clone(),
+            Some(access.clone()),
+        ))
         .await
         .unwrap();
 
@@ -1962,24 +1900,12 @@ async fn filesystem_oauth_reauth_purges_previous_provider_secrets() {
 
     // ── Step 1: initial OAuth flow creates a new account ─────────────────────
     let flow1 = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("state1")),
-            pkce_verifier_hash: Some(pkce_hash("pkce1")),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .create_flow(new_auth_flow(
+            scope.clone(),
+            Some(state_hash("state1")),
+            Some(pkce_hash("pkce1")),
+            Utc::now() + Duration::minutes(5),
+        ))
         .await
         .unwrap();
 
@@ -2205,24 +2131,12 @@ async fn filesystem_oauth_reauth_updates_bound_account_across_fresh_invocation()
 
     // ── Step 1: initial flow creates the account under `setup_scope`. ─────────
     let flow1 = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: setup_scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("state1")),
-            pkce_verifier_hash: Some(pkce_hash("pkce1")),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .create_flow(new_auth_flow(
+            setup_scope.clone(),
+            Some(state_hash("state1")),
+            Some(pkce_hash("pkce1")),
+            Utc::now() + Duration::minutes(5),
+        ))
         .await
         .unwrap();
     service
@@ -2376,14 +2290,7 @@ async fn filesystem_manual_token_submit_cleans_up_secret_when_account_write_fail
 
     // Request an interaction so we know its ID (and can derive the account path).
     let challenge = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired { interaction_id, .. } = challenge else {
@@ -2458,18 +2365,12 @@ async fn filesystem_cleanup_removes_grant_from_non_owner_account() {
 
     // Create user-reusable account with a grant to ext_id (not owner).
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![ext_id.clone()],
-            access_secret: None,
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account_with(
+            scope.clone(),
+            vec![ext_id.clone()],
+            None,
+            vec![],
+        ))
         .await
         .unwrap();
 
@@ -2531,18 +2432,7 @@ async fn filesystem_select_unique_configured_account_single_and_multi() {
     assert_eq!(err, AuthProductError::CredentialMissing);
 
     let a1 = service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: None,
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(scope.clone(), None))
         .await
         .unwrap();
 
@@ -2591,18 +2481,7 @@ async fn filesystem_select_configured_account_validates_provider_and_rejects_mis
     let service = test_service(filesystem, secret_store);
 
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: None,
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(scope.clone(), None))
         .await
         .unwrap();
 
@@ -2650,24 +2529,12 @@ async fn filesystem_fail_oauth_callback_marks_flow_failed() {
     let service = test_service(filesystem, secret_store);
 
     let flow = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("fail-s")),
-            pkce_verifier_hash: Some(pkce_hash("fail-p")),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .create_flow(new_auth_flow(
+            scope.clone(),
+            Some(state_hash("fail-s")),
+            Some(pkce_hash("fail-p")),
+            Utc::now() + Duration::minutes(5),
+        ))
         .await
         .unwrap();
 
@@ -2745,18 +2612,7 @@ async fn filesystem_update_status_and_cross_scope_rejection() {
     let service = test_service(filesystem, secret_store);
 
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: None,
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(scope.clone(), None))
         .await
         .unwrap();
 
@@ -2805,18 +2661,7 @@ async fn filesystem_project_credential_recovery_returns_setup_required_when_empt
 
     // One configured account → configured.
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: None,
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(scope.clone(), None))
         .await
         .unwrap();
 
@@ -2845,18 +2690,10 @@ async fn filesystem_credential_setup_service_update_path() {
     let service = test_service(filesystem, secret_store);
 
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("old-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            scope.clone(),
+            Some(SecretHandle::new("old-access").unwrap()),
+        ))
         .await
         .unwrap();
 
@@ -2864,18 +2701,7 @@ async fn filesystem_credential_setup_service_update_path() {
     let updated = service
         .create_or_update_account(CredentialAccountMutation::Update(CredentialAccountUpdate {
             account_id: account.id,
-            account: NewCredentialAccount {
-                scope: scope.clone(),
-                provider: google_provider(),
-                label: account_label(),
-                status: CredentialAccountStatus::Configured,
-                ownership: CredentialOwnership::UserReusable,
-                owner_extension: None,
-                granted_extensions: vec![],
-                access_secret: Some(new_handle.clone()),
-                refresh_secret: None,
-                scopes: vec![],
-            },
+            account: new_credential_account(scope.clone(), Some(new_handle.clone())),
         }))
         .await
         .unwrap();
@@ -2891,18 +2717,7 @@ async fn filesystem_get_account_cross_scope_returns_cross_scope_denied() {
     let service = test_service(Arc::clone(&filesystem), Arc::clone(&secret_store));
 
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: None,
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(scope.clone(), None))
         .await
         .unwrap();
 
@@ -2926,14 +2741,7 @@ async fn filesystem_validate_secret_rejects_control_characters() {
     let service = test_service(filesystem, secret_store);
 
     let challenge = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired { interaction_id, .. } = challenge else {
@@ -2988,24 +2796,12 @@ async fn filesystem_expired_flow_status_persisted_before_returning_error() {
     let service = test_service(filesystem, secret_store);
 
     let flow = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("exp-s")),
-            pkce_verifier_hash: Some(pkce_hash("exp-p")),
-            expires_at: Utc::now() - Duration::seconds(1),
-        })
+        .create_flow(new_auth_flow(
+            scope.clone(),
+            Some(state_hash("exp-s")),
+            Some(pkce_hash("exp-p")),
+            Utc::now() - Duration::seconds(1),
+        ))
         .await
         .unwrap();
 
@@ -3063,24 +2859,12 @@ async fn filesystem_expired_flow_status_persisted_before_returning_error() {
     // complete_oauth_callback on a fresh expired flow (never claimed) must also
     // persist the Expired status before returning error.
     let flow2 = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("exp2-s")),
-            pkce_verifier_hash: Some(pkce_hash("exp2-p")),
-            expires_at: Utc::now() - Duration::seconds(1),
-        })
+        .create_flow(new_auth_flow(
+            scope.clone(),
+            Some(state_hash("exp2-s")),
+            Some(pkce_hash("exp2-p")),
+            Utc::now() - Duration::seconds(1),
+        ))
         .await
         .unwrap();
 
@@ -3125,24 +2909,12 @@ async fn filesystem_oauth_cas_conflict_branch_purges_previous_secrets() {
     let service = test_service(Arc::clone(&filesystem), Arc::clone(&secret_store));
 
     let flow = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("cas-s")),
-            pkce_verifier_hash: Some(pkce_hash("cas-p")),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .create_flow(new_auth_flow(
+            scope.clone(),
+            Some(state_hash("cas-s")),
+            Some(pkce_hash("cas-p")),
+            Utc::now() + Duration::minutes(5),
+        ))
         .await
         .unwrap();
 
@@ -3532,14 +3304,7 @@ async fn filesystem_manual_token_consume_only_after_successful_account_write() {
     let service = test_service(Arc::clone(&filesystem), Arc::clone(&secret_store));
 
     let challenge = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
+        .request_secret_input(manual_token_setup_request(scope.clone(), None))
         .await
         .unwrap();
     let AuthChallenge::ManualTokenRequired { interaction_id, .. } = challenge else {
@@ -3685,18 +3450,10 @@ async fn filesystem_complete_manual_token_succeeds_across_different_invocation_i
 
     // Create the credential account under invocation A.
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: account_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("reauth-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            account_scope.clone(),
+            Some(SecretHandle::new("reauth-access").unwrap()),
+        ))
         .await
         .unwrap();
 
@@ -3761,18 +3518,10 @@ async fn filesystem_complete_manual_token_still_rejects_genuinely_foreign_owner(
 
     // Create an account owned by bob.
     let bob_account = service
-        .create_account(NewCredentialAccount {
-            scope: bob_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("bob-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            bob_scope.clone(),
+            Some(SecretHandle::new("bob-access").unwrap()),
+        ))
         .await
         .unwrap();
 
@@ -3830,18 +3579,10 @@ async fn filesystem_complete_manual_token_rejects_different_session_id() {
 
     // Create the credential account under session S1.
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: account_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("s1-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            account_scope.clone(),
+            Some(SecretHandle::new("s1-access").unwrap()),
+        ))
         .await
         .unwrap();
 
@@ -3902,18 +3643,10 @@ async fn filesystem_complete_manual_token_rejects_different_auth_surface() {
 
     // Create the credential account under Web surface.
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: web_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("web-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            web_scope.clone(),
+            Some(SecretHandle::new("web-access").unwrap()),
+        ))
         .await
         .unwrap();
 
@@ -3972,18 +3705,10 @@ async fn filesystem_complete_credential_selection_succeeds_across_different_invo
 
     // Create the credential account under invocation A.
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: account_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("sel-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            account_scope.clone(),
+            Some(SecretHandle::new("sel-access").unwrap()),
+        ))
         .await
         .unwrap();
 
@@ -4069,18 +3794,10 @@ async fn filesystem_complete_credential_selection_rejects_genuinely_foreign_owne
 
     // Create a Configured account owned by bob.
     let bob_account = service
-        .create_account(NewCredentialAccount {
-            scope: bob_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("bob-sel-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            bob_scope.clone(),
+            Some(SecretHandle::new("bob-sel-access").unwrap()),
+        ))
         .await
         .unwrap();
 
@@ -4167,18 +3884,10 @@ async fn filesystem_complete_credential_selection_rejects_different_session_id()
 
     // Create the credential account under session S1.
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: account_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("sel-s1-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            account_scope.clone(),
+            Some(SecretHandle::new("sel-s1-access").unwrap()),
+        ))
         .await
         .unwrap();
 
@@ -4261,18 +3970,10 @@ async fn filesystem_complete_credential_selection_rejects_different_auth_surface
 
     // Create the credential account under Web surface.
     let account = service
-        .create_account(NewCredentialAccount {
-            scope: web_scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: Some(SecretHandle::new("sel-web-access").unwrap()),
-            refresh_secret: None,
-            scopes: vec![],
-        })
+        .create_account(new_credential_account(
+            web_scope.clone(),
+            Some(SecretHandle::new("sel-web-access").unwrap()),
+        ))
         .await
         .unwrap();
 

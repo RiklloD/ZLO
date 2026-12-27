@@ -35,6 +35,30 @@ use serde_json::json;
 mod support;
 use support::*;
 
+fn lease_approval() -> LeaseApproval {
+    LeaseApproval {
+        issued_by: Principal::HostRuntime,
+        constraints: GrantConstraints {
+            allowed_effects: vec![EffectKind::DispatchCapability],
+            mounts: MountView::default(),
+            network: NetworkPolicy::default(),
+            secrets: Vec::new(),
+            resource_ceiling: None,
+            expires_at: None,
+            max_invocations: Some(1),
+        },
+    }
+}
+
+async fn approval_request_id(
+    run_state: &impl ProcessInvocationStatePort,
+    scope: &ResourceScope,
+    invocation_id: InvocationId,
+) -> ApprovalRequestId {
+    let record = run_state.get(scope, invocation_id).await.unwrap().unwrap();
+    record.approval_request_id.unwrap()
+}
+
 #[tokio::test]
 async fn capability_host_blocks_for_approval_without_dispatch() {
     let registry = registry_with_echo_capability();
@@ -144,13 +168,7 @@ output_schema_ref = "schemas/shell.output.v1.json"
         err,
         CapabilityInvocationError::AuthorizationRequiresApproval { .. }
     ));
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     let approval = approval_requests
         .get(&scope, approval_id)
         .await
@@ -198,13 +216,7 @@ async fn capability_host_leaves_run_blocked_when_resume_is_attempted_before_appr
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
 
     let resume_authorizer = GrantAuthorizer::new();
     let resume_host = capability_host(&registry, &dispatcher, &resume_authorizer)
@@ -438,13 +450,7 @@ async fn capability_host_returns_resume_business_error_when_run_state_fail_trans
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
 
     let resume_authorizer = GrantAuthorizer::new();
     let resume_host = capability_host(&registry, &dispatcher, &resume_authorizer)
@@ -502,7 +508,10 @@ async fn capability_host_does_not_orphan_approval_when_run_block_fails() {
             .unwrap()
             .is_empty()
     );
-    let run = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
+    let run = ProcessInvocationStatePort::get(&run_state, &scope, invocation_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(run.status, ProcessInvocationStatus::Failed);
     assert_eq!(run.error_kind.as_deref(), Some("ApprovalBlock"));
 
@@ -665,30 +674,9 @@ async fn capability_host_resumes_approved_invocation_and_consumes_matching_lease
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     let lease = ApprovalResolver::new(&approval_requests, &leases)
-        .approve_dispatch(
-            &scope,
-            approval_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, approval_id, lease_approval())
         .await
         .unwrap();
 
@@ -727,7 +715,10 @@ async fn capability_host_resumes_approved_invocation_and_consumes_matching_lease
         ProcessInvocationStatus::BlockedApproval
     );
     assert_eq!(
-        leases.get(&scope, lease.grant.id).await.unwrap().status,
+        CapabilityLeaseStorePort::get(&leases, &scope, lease.grant.id)
+            .await
+            .unwrap()
+            .status,
         CapabilityLeaseStatus::Active
     );
 
@@ -754,7 +745,9 @@ async fn capability_host_resumes_approved_invocation_and_consumes_matching_lease
     );
     let run = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
     assert_eq!(run.status, ProcessInvocationStatus::Completed);
-    let consumed = leases.get(&scope, lease.grant.id).await.unwrap();
+    let consumed = CapabilityLeaseStorePort::get(&leases, &scope, lease.grant.id)
+        .await
+        .unwrap();
     assert_eq!(consumed.status, CapabilityLeaseStatus::Consumed);
 }
 
@@ -783,30 +776,9 @@ async fn capability_host_returns_dispatch_result_when_run_completion_fails_after
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     ApprovalResolver::new(&approval_requests, &leases)
-        .approve_dispatch(
-            &scope,
-            approval_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, approval_id, lease_approval())
         .await
         .unwrap();
 
@@ -848,30 +820,9 @@ async fn capability_host_denies_resume_when_trust_ceiling_omits_capability_effec
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     let lease = ApprovalResolver::new(&approval_requests, &leases)
-        .approve_dispatch(
-            &scope,
-            approval_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, approval_id, lease_approval())
         .await
         .unwrap();
 
@@ -902,7 +853,9 @@ async fn capability_host_denies_resume_when_trust_ceiling_omits_capability_effec
         }
     ));
     assert!(dispatcher.call_count() == 0);
-    let active = leases.get(&scope, lease.grant.id).await.unwrap();
+    let active = CapabilityLeaseStorePort::get(&leases, &scope, lease.grant.id)
+        .await
+        .unwrap();
     assert_eq!(active.status, CapabilityLeaseStatus::Active);
 }
 
@@ -939,30 +892,9 @@ async fn capability_host_revokes_claimed_lease_when_dispatch_fails_after_resume(
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     let lease = ApprovalResolver::new(&approval_requests, &leases)
-        .approve_dispatch(
-            &scope,
-            approval_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, approval_id, lease_approval())
         .await
         .unwrap();
 
@@ -993,7 +925,9 @@ async fn capability_host_revokes_claimed_lease_when_dispatch_fails_after_resume(
     // (`BlockedApproval`, set by the initial invoke).
     let run = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
     assert_eq!(run.status, ProcessInvocationStatus::BlockedApproval);
-    let revoked = leases.get(&scope, lease.grant.id).await.unwrap();
+    let revoked = CapabilityLeaseStorePort::get(&leases, &scope, lease.grant.id)
+        .await
+        .unwrap();
     assert_eq!(revoked.status, CapabilityLeaseStatus::Revoked);
 }
 
@@ -1022,30 +956,9 @@ async fn capability_host_returns_dispatch_result_when_lease_consume_fails_after_
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     let lease = ApprovalResolver::new(&approval_requests, &leases)
-        .approve_dispatch(
-            &scope,
-            approval_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, approval_id, lease_approval())
         .await
         .unwrap();
 
@@ -1066,9 +979,14 @@ async fn capability_host_returns_dispatch_result_when_lease_consume_fails_after_
         .unwrap();
 
     assert_eq!(result.output, json!({"ok": true}));
-    let run = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
+    let run = ProcessInvocationStatePort::get(&run_state, &scope, invocation_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(run.status, ProcessInvocationStatus::Completed);
-    let claimed = leases.get(&scope, lease.grant.id).await.unwrap();
+    let claimed = CapabilityLeaseStorePort::get(&leases, &scope, lease.grant.id)
+        .await
+        .unwrap();
     assert_eq!(claimed.status, CapabilityLeaseStatus::Claimed);
 }
 
@@ -1098,30 +1016,9 @@ async fn capability_host_does_not_overwrite_completed_run_when_concurrent_resume
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     ApprovalResolver::new(&approval_requests, &leases)
-        .approve_dispatch(
-            &scope,
-            approval_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, approval_id, lease_approval())
         .await
         .unwrap();
 
@@ -1146,7 +1043,10 @@ async fn capability_host_does_not_overwrite_completed_run_when_concurrent_resume
         second_result,
         Err(CapabilityInvocationError::Lease(_))
     ));
-    let run = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
+    let run = ProcessInvocationStatePort::get(&run_state, &scope, invocation_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(run.status, ProcessInvocationStatus::Completed);
 }
 
@@ -1175,13 +1075,7 @@ async fn capability_host_rejects_resume_with_mismatched_capability_id() {
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
 
     let resume_authorizer = GrantAuthorizer::new();
     let resume_host = capability_host(&registry, &dispatcher, &resume_authorizer)
@@ -1254,13 +1148,7 @@ async fn capability_host_resume_unknown_capability_fails_matching_blocked_run() 
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
 
     // Resume with the SAME capability_id, but against an empty registry so the
     // capability is unknown at resume time.
@@ -1311,13 +1199,7 @@ async fn capability_host_rejects_resume_with_mismatched_approval_request_id() {
         )
         .await
         .unwrap_err();
-    let real_approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let real_approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     let bogus_approval_id = ApprovalRequestId::new();
     assert_ne!(bogus_approval_id, real_approval_id);
 
@@ -1368,30 +1250,9 @@ async fn capability_host_rejects_resume_with_mutated_input_before_lease_claim_or
         )
         .await
         .unwrap_err();
-    let approval_id = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .approval_request_id
-        .unwrap();
+    let approval_id = approval_request_id(&run_state, &scope, invocation_id).await;
     let lease = ApprovalResolver::new(&approval_requests, &leases)
-        .approve_dispatch(
-            &scope,
-            approval_id,
-            LeaseApproval {
-                issued_by: Principal::HostRuntime,
-                constraints: GrantConstraints {
-                    allowed_effects: vec![EffectKind::DispatchCapability],
-                    mounts: MountView::default(),
-                    network: NetworkPolicy::default(),
-                    secrets: Vec::new(),
-                    resource_ceiling: None,
-                    expires_at: None,
-                    max_invocations: Some(1),
-                },
-            },
-        )
+        .approve_dispatch(&scope, approval_id, lease_approval())
         .await
         .unwrap();
 
@@ -1416,7 +1277,9 @@ async fn capability_host_rejects_resume_with_mutated_input_before_lease_claim_or
         CapabilityInvocationError::ApprovalFingerprintMismatch { .. }
     ));
     assert!(dispatcher.call_count() == 0);
-    let active = leases.get(&scope, lease.grant.id).await.unwrap();
+    let active = CapabilityLeaseStorePort::get(&leases, &scope, lease.grant.id)
+        .await
+        .unwrap();
     assert_eq!(active.status, CapabilityLeaseStatus::Active);
 }
 
@@ -1563,34 +1426,9 @@ impl FailCompleteRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for FailCompleteRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
+impl ironclaw_processes::ProcessInvocationStateDouble for FailCompleteRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(&self.inner)
     }
 
     async fn complete(
@@ -1601,30 +1439,6 @@ impl ProcessInvocationStatePort for FailCompleteRunStateStore {
         Err(ProcessInvocationError::Backend(
             "complete transition unavailable".to_string(),
         ))
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.fail(scope, invocation_id, error_kind).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.get(scope, invocation_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.records_for_scope(scope).await
     }
 }
 
@@ -1641,12 +1455,9 @@ impl FailBlockApprovalRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for FailBlockApprovalRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
+impl ironclaw_processes::ProcessInvocationStateDouble for FailBlockApprovalRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(&self.inner)
     }
 
     async fn block_approval(
@@ -1658,49 +1469,6 @@ impl ProcessInvocationStatePort for FailBlockApprovalRunStateStore {
         Err(ProcessInvocationError::Backend(
             "block approval unavailable".to_string(),
         ))
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
-    }
-
-    async fn complete(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.complete(scope, invocation_id).await
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.fail(scope, invocation_id, error_kind).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.get(scope, invocation_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.records_for_scope(scope).await
     }
 }
 
@@ -1796,34 +1564,9 @@ impl CompleteNotifyingRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for CompleteNotifyingRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
+impl ironclaw_processes::ProcessInvocationStateDouble for CompleteNotifyingRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(&self.inner)
     }
 
     async fn complete(
@@ -1834,30 +1577,6 @@ impl ProcessInvocationStatePort for CompleteNotifyingRunStateStore {
         let record = self.inner.complete(scope, invocation_id).await?;
         self.complete_notify.notify_waiters();
         Ok(record)
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.fail(scope, invocation_id, error_kind).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.get(scope, invocation_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.records_for_scope(scope).await
     }
 }
 
@@ -1874,42 +1593,9 @@ impl FailOnFailRunStateStore {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for FailOnFailRunStateStore {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner
-            .block_auth(scope, invocation_id, error_kind)
-            .await
-    }
-
-    async fn complete(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.inner.complete(scope, invocation_id).await
+impl ironclaw_processes::ProcessInvocationStateDouble for FailOnFailRunStateStore {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(&self.inner)
     }
 
     async fn fail(
@@ -1921,21 +1607,6 @@ impl ProcessInvocationStatePort for FailOnFailRunStateStore {
         Err(ProcessInvocationError::Backend(
             "fail transition unavailable".to_string(),
         ))
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.get(scope, invocation_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.inner.records_for_scope(scope).await
     }
 }
 
@@ -1963,25 +1634,9 @@ impl CoordinatedClaimConflictLeaseStore {
 }
 
 #[async_trait]
-impl CapabilityLeaseStorePort for CoordinatedClaimConflictLeaseStore {
-    async fn issue(&self, lease: CapabilityLease) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner.issue(lease).await
-    }
-
-    async fn revoke(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-    ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner.revoke(scope, lease_id).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-    ) -> Option<CapabilityLease> {
-        self.inner.get(scope, lease_id).await
+impl ironclaw_authorization::CapabilityLeaseStoreDouble for CoordinatedClaimConflictLeaseStore {
+    fn inner(&self) -> Option<&dyn CapabilityLeaseStorePort> {
+        Some(&self.inner)
     }
 
     async fn claim(
@@ -2005,41 +1660,6 @@ impl CapabilityLeaseStorePort for CoordinatedClaimConflictLeaseStore {
             })
         }
     }
-
-    async fn consume(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-    ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner.consume(scope, lease_id).await
-    }
-
-    async fn begin_dispatch_claimed(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-        invocation_fingerprint: &InvocationFingerprint,
-    ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner
-            .begin_dispatch_claimed(scope, lease_id, invocation_fingerprint)
-            .await
-    }
-
-    async fn abort_dispatch_claimed(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-    ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner.abort_dispatch_claimed(scope, lease_id).await
-    }
-
-    async fn leases_for_scope(&self, scope: &ResourceScope) -> Vec<CapabilityLease> {
-        self.inner.leases_for_scope(scope).await
-    }
-
-    async fn active_leases_for_context(&self, context: &ExecutionContext) -> Vec<CapabilityLease> {
-        self.inner.active_leases_for_context(context).await
-    }
 }
 
 // I/O-shaped (returns `CapabilityLeaseError::Persistence` on `consume`), but kept:
@@ -2062,36 +1682,9 @@ impl ConsumeFailingLeaseStore {
 }
 
 #[async_trait]
-impl CapabilityLeaseStorePort for ConsumeFailingLeaseStore {
-    async fn issue(&self, lease: CapabilityLease) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner.issue(lease).await
-    }
-
-    async fn revoke(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-    ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner.revoke(scope, lease_id).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-    ) -> Option<CapabilityLease> {
-        self.inner.get(scope, lease_id).await
-    }
-
-    async fn claim(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-        invocation_fingerprint: &InvocationFingerprint,
-    ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner
-            .claim(scope, lease_id, invocation_fingerprint)
-            .await
+impl ironclaw_authorization::CapabilityLeaseStoreDouble for ConsumeFailingLeaseStore {
+    fn inner(&self) -> Option<&dyn CapabilityLeaseStorePort> {
+        Some(&self.inner)
     }
 
     async fn consume(
@@ -2102,33 +1695,6 @@ impl CapabilityLeaseStorePort for ConsumeFailingLeaseStore {
         Err(CapabilityLeaseError::Persistence {
             reason: format!("consume failed for {lease_id}"),
         })
-    }
-
-    async fn begin_dispatch_claimed(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-        invocation_fingerprint: &InvocationFingerprint,
-    ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner
-            .begin_dispatch_claimed(scope, lease_id, invocation_fingerprint)
-            .await
-    }
-
-    async fn abort_dispatch_claimed(
-        &self,
-        scope: &ResourceScope,
-        lease_id: CapabilityGrantId,
-    ) -> Result<CapabilityLease, CapabilityLeaseError> {
-        self.inner.abort_dispatch_claimed(scope, lease_id).await
-    }
-
-    async fn leases_for_scope(&self, scope: &ResourceScope) -> Vec<CapabilityLease> {
-        self.inner.leases_for_scope(scope).await
-    }
-
-    async fn active_leases_for_context(&self, context: &ExecutionContext) -> Vec<CapabilityLease> {
-        self.inner.active_leases_for_context(context).await
     }
 }
 

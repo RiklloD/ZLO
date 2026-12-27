@@ -693,55 +693,44 @@ mod tests {
     }
 
     #[test]
-    fn malformed_api_key_env_fails_without_echoing_value() {
-        let pasted_secret = format!("{}{}", "s", "k-proj-1234567890abcdef1234567890");
-        let registry =
-            ProviderRegistry::new(vec![provider_with_required_key("alpha", &pasted_secret)]);
-        let selection = LlmSlotSelection {
-            provider_id: Some("alpha".to_string()),
-            ..Default::default()
-        };
+    fn env_fails_without_echoing_value() {
+        for (case, pasted_secret_2) in [
+            (
+                "malformed api key env",
+                format!("{}{}", "s", "k-proj-1234567890abcdef1234567890"),
+            ),
+            // `github_pat_...` is syntactically a valid env-var name, so the
+            // inline-secret guard must run before missing-env errors can echo it.
+            (
+                "secret shaped env name",
+                format!("{}{}", "github_", "pat_abcdef1234567890abcdef1234567890"),
+            ),
+        ] {
+            let pasted_secret = pasted_secret_2;
+            let registry =
+                ProviderRegistry::new(vec![provider_with_required_key("alpha", &pasted_secret)]);
+            let selection = LlmSlotSelection {
+                provider_id: Some("alpha".to_string()),
+                ..Default::default()
+            };
 
-        let err = resolve_against_registry(&selection, &registry).expect_err("must error");
-        assert!(matches!(
-            err,
-            RebornLlmCatalogError::CatalogFieldInvalid {
-                field: "api_key_env",
-                ..
-            }
-        ));
-        let rendered = err.to_string();
-        assert!(
-            !rendered.contains(&pasted_secret),
-            "error must not echo pasted secret: {rendered}"
-        );
-    }
-
-    #[test]
-    fn secret_shaped_env_name_fails_without_echoing_value() {
-        // `github_pat_...` is syntactically a valid env-var name, so the
-        // inline-secret guard must run before missing-env errors can echo it.
-        let pasted_secret = format!("{}{}", "github_", "pat_abcdef1234567890abcdef1234567890");
-        let registry =
-            ProviderRegistry::new(vec![provider_with_required_key("alpha", &pasted_secret)]);
-        let selection = LlmSlotSelection {
-            provider_id: Some("alpha".to_string()),
-            ..Default::default()
-        };
-
-        let err = resolve_against_registry(&selection, &registry).expect_err("must error");
-        assert!(matches!(
-            err,
-            RebornLlmCatalogError::CatalogFieldInvalid {
-                field: "api_key_env",
-                ..
-            }
-        ));
-        let rendered = err.to_string();
-        assert!(
-            !rendered.contains(&pasted_secret),
-            "error must not echo pasted secret: {rendered}"
-        );
+            let err = resolve_against_registry(&selection, &registry).expect_err("must error");
+            assert!(
+                matches!(
+                    err,
+                    RebornLlmCatalogError::CatalogFieldInvalid {
+                        field: "api_key_env",
+                        ..
+                    }
+                ),
+                "{case}"
+            );
+            let rendered = err.to_string();
+            assert!(
+                !rendered.contains(&pasted_secret),
+                "error must not echo pasted secret: {rendered}"
+            );
+        }
     }
 
     #[test]

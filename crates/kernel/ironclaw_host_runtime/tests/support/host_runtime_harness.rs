@@ -86,8 +86,7 @@ use ironclaw_network::{
 };
 use ironclaw_processes::{
     BackgroundFailureStage, BackgroundProcessManager, ProcessError, ProcessExecutionRequest,
-    ProcessExecutionResult, ProcessExecutor, ProcessInvocationError, ProcessInvocationRecord,
-    ProcessInvocationStart, ProcessInvocationStatePort, ProcessInvocationStatus,
+    ProcessExecutionResult, ProcessExecutor, ProcessInvocationStatePort, ProcessInvocationStatus,
     ProcessJournalStore, ProcessResultStore, ProcessResultStorePort, ProcessRuntimePort,
     ProcessServices, ProcessStart, ProcessStatus,
 };
@@ -287,64 +286,9 @@ impl RecordingInvocationApprovalStores {
 }
 
 #[async_trait]
-impl ProcessInvocationStatePort for RecordingInvocationApprovalStores {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs.block_auth(scope, invocation_id, error_kind).await
-    }
-
-    async fn complete(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs.complete(scope, invocation_id).await
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs.fail(scope, invocation_id, error_kind).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.runs.get(scope, invocation_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.runs.records_for_scope(scope).await
+impl ironclaw_processes::ProcessInvocationStateDouble for RecordingInvocationApprovalStores {
+    fn inner(&self) -> Option<&dyn ProcessInvocationStatePort> {
+        Some(&self.runs)
     }
 }
 

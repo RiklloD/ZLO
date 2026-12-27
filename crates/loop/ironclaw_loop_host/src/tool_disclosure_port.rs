@@ -1591,6 +1591,16 @@ fn invalid_invocation(summary: impl Into<String>) -> AgentLoopHostError {
 mod tests {
     use super::*;
 
+    fn spy_port(definitions: Vec<ProviderToolDefinition>) -> SpyPort {
+        SpyPort {
+            definitions,
+            surface_version: CapabilitySurfaceVersion::new("surface:test")
+                .expect("valid surface version"),
+            registered_calls: Mutex::new(Vec::new()),
+            invocations: Mutex::new(Vec::new()),
+        }
+    }
+
     #[test]
     fn arguments_satisfy_schema_gates_describe_first_on_nested_shape() {
         // trigger_create's `schedule` must be an object (oneOf cron/once); a weak
@@ -2276,13 +2286,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let first_run_context = run_context(TurnId::new()).await;
         let writer = Arc::new(CapturingWriter::default());
         let port = disclosure_port_with_writer(
@@ -2515,13 +2519,7 @@ mod tests {
                 "Extra operation",
             )
         }));
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let writer = Arc::new(CapturingWriter::default());
         let port = disclosure_port_with_writer(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
@@ -2605,13 +2603,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let first_run_context = run_context(TurnId::new()).await;
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
@@ -2720,13 +2712,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -2795,13 +2781,7 @@ mod tests {
             provider_definition("github.create_issue", "github_create_issue", "Create"),
             provider_definition("githubx.other", "githubx_other", "Lookalike prefix"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let mut context = run_context(TurnId::new()).await;
         let message_ref =
             ironclaw_turns::AcceptedMessageRef::new("msg:mention").expect("valid message ref");
@@ -2872,13 +2852,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -2948,13 +2922,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -3036,13 +3004,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -3100,13 +3062,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -3204,13 +3160,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -3261,13 +3211,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let first_run_context = run_context(TurnId::new()).await;
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
@@ -3394,13 +3338,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let first_run_context = run_context(TurnId::new()).await;
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
@@ -3525,13 +3463,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -3615,13 +3547,7 @@ mod tests {
             provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
             provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
         ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(definitions));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -3675,97 +3601,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_call_targeting_a_bridge_is_rejected_without_dispatch() {
-        // Recursion guard: tool_call(name = a bridge) must NOT re-enter the
-        // bridge or dispatch anything — it is a model-recoverable failure.
-        let inner = Arc::new(SpyPort {
-            definitions: vec![provider_definition(
+    async fn tool_call_targeting_is_rejected_without_dispatch() {
+        for (case, name) in [
+            ("a bridge", json!(TOOL_SEARCH_NAME)),
+            // Unknown-target guard: tool_call(name = not in catalog) must be a
+            // model-recoverable failure and must not dispatch to the inner port.
+            ("unknown tool", json!("does_not_exist")),
+        ] {
+            // Recursion guard: tool_call(name = a bridge) must NOT re-enter the
+            // bridge or dispatch anything — it is a model-recoverable failure.
+            let inner = Arc::new(spy_port(vec![provider_definition(
                 "fixture.read_file",
                 "read_file",
                 "Read a file",
-            )],
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
-        let port = disclosure_port(
-            Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
-            run_context(TurnId::new()).await,
-        );
+            )]));
+            let port = disclosure_port(
+                Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
+                run_context(TurnId::new()).await,
+            );
 
-        // Build the surface first, as the real loop always does before a call.
-        port.visible_capabilities(VisibleCapabilityRequest)
-            .await
-            .expect("surface builds turn state");
+            // Build the surface first, as the real loop always does before a call.
+            port.visible_capabilities(VisibleCapabilityRequest)
+                .await
+                .expect("surface builds turn state");
 
-        let candidate = port
-            .register_provider_tool_call(RegisterProviderToolCallRequest::new(provider_call(
-                TOOL_CALL_NAME,
-                json!({"name": TOOL_SEARCH_NAME, "arguments": {}}),
-            )))
-            .await
-            .expect("recursive tool_call registers on the bridge path");
-        assert!(
-            is_bridge_capability_id(&candidate.capability_id),
-            "recursive tool_call must stay on the bridge path, never resolve to a target"
-        );
-        let outcome = port
-            .invoke_capability(LoopRequest {
-                activity_id: candidate.activity_id,
-                surface_version: candidate.surface_version,
-                capability_id: candidate.capability_id,
-                input_ref: candidate.input_ref,
-                approval_resume: None,
-                auth_resume: None,
-            })
-            .await
-            .expect("bridge handles recursion");
-        assert!(
-            matches!(
-                outcome,
-                Resolution::Done(ref o)
-                    if matches!(
-                        o.verdict,
-                        ToolVerdict::RecoverableFailure {
-                            error_kind: FailureKind::InputEncode,
-                            ..
-                        }
-                    )
-            ),
-            "recursive tool_call must be a recoverable InvalidInput failure, not run death"
-        );
-        assert!(
-            inner
-                .registered_calls
-                .lock()
-                .expect("registered calls lock")
-                .is_empty(),
-            "recursion must not register any target call on the inner port"
-        );
-        assert!(
-            inner
-                .invocations
-                .lock()
-                .expect("invocations lock")
-                .is_empty(),
-            "recursion must not dispatch to the inner port"
-        );
+            let candidate =
+                port.register_provider_tool_call(RegisterProviderToolCallRequest::new(
+                    provider_call(TOOL_CALL_NAME, json!({"name": name, "arguments": {}})),
+                ))
+                .await
+                .expect(case);
+            assert!(is_bridge_capability_id(&candidate.capability_id), "{case}");
+            let outcome = port
+                .invoke_capability(LoopRequest {
+                    activity_id: candidate.activity_id,
+                    surface_version: candidate.surface_version,
+                    capability_id: candidate.capability_id,
+                    input_ref: candidate.input_ref,
+                    approval_resume: None,
+                    auth_resume: None,
+                })
+                .await
+                .expect(case);
+            assert!(
+                matches!(
+                    outcome,
+                    Resolution::Done(ref o)
+                        if matches!(
+                            o.verdict,
+                            ToolVerdict::RecoverableFailure {
+                                error_kind: FailureKind::InputEncode,
+                                ..
+                            }
+                        )
+                ),
+                "{case}"
+            );
+            assert!(
+                inner
+                    .registered_calls
+                    .lock()
+                    .expect("registered calls lock")
+                    .is_empty(),
+                "{case}"
+            );
+            assert!(
+                inner
+                    .invocations
+                    .lock()
+                    .expect("invocations lock")
+                    .is_empty(),
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test]
     async fn advertised_tool_describe_errors_are_recoverable_without_dispatch() {
-        let inner = Arc::new(SpyPort {
-            definitions: vec![provider_definition(
-                "fixture.read_file",
-                "read_file",
-                "Read a file",
-            )],
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(vec![provider_definition(
+            "fixture.read_file",
+            "read_file",
+            "Read a file",
+        )]));
         let port = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,
@@ -3836,104 +3753,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_call_targeting_unknown_tool_is_rejected_without_dispatch() {
-        // Unknown-target guard: tool_call(name = not in catalog) must be a
-        // model-recoverable failure and must not dispatch to the inner port.
-        let inner = Arc::new(SpyPort {
-            definitions: vec![provider_definition(
-                "fixture.read_file",
-                "read_file",
-                "Read a file",
-            )],
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
-        let port = disclosure_port(
-            Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
-            run_context(TurnId::new()).await,
-        );
-
-        // Build the surface first, as the real loop always does before a call.
-        port.visible_capabilities(VisibleCapabilityRequest)
-            .await
-            .expect("surface builds turn state");
-
-        let candidate = port
-            .register_provider_tool_call(RegisterProviderToolCallRequest::new(provider_call(
-                TOOL_CALL_NAME,
-                json!({"name": "does_not_exist", "arguments": {}}),
-            )))
-            .await
-            .expect("unknown-target tool_call registers on the bridge path");
-        assert!(
-            is_bridge_capability_id(&candidate.capability_id),
-            "unknown-target tool_call must stay on the bridge path"
-        );
-        let outcome = port
-            .invoke_capability(LoopRequest {
-                activity_id: candidate.activity_id,
-                surface_version: candidate.surface_version,
-                capability_id: candidate.capability_id,
-                input_ref: candidate.input_ref,
-                approval_resume: None,
-                auth_resume: None,
-            })
-            .await
-            .expect("bridge handles unknown target");
-        assert!(
-            matches!(
-                outcome,
-                Resolution::Done(ref o)
-                    if matches!(
-                        o.verdict,
-                        ToolVerdict::RecoverableFailure {
-                            error_kind: FailureKind::InputEncode,
-                            ..
-                        }
-                    )
-            ),
-            "unknown-target tool_call must be a recoverable InvalidInput failure"
-        );
-        assert!(
-            inner
-                .registered_calls
-                .lock()
-                .expect("registered calls lock")
-                .is_empty(),
-            "unknown target must not register any call on the inner port"
-        );
-        assert!(
-            inner
-                .invocations
-                .lock()
-                .expect("invocations lock")
-                .is_empty(),
-            "unknown target must not dispatch to the inner port"
-        );
-    }
-
-    #[tokio::test]
     async fn discovery_in_one_scope_never_changes_another_scopes_tools() {
-        let inner = Arc::new(SpyPort {
-            definitions: vec![
-                provider_definition("fixture.read_file", "read_file", "Read a file"),
-                provider_definition(
-                    "fixture.hidden",
-                    "hidden_tool",
-                    "Hidden workspace operation",
-                ),
-                provider_definition("fixture.extra_1", "extra_tool_1", "Extra operation"),
-                provider_definition("fixture.extra_2", "extra_tool_2", "Extra operation"),
-                provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
-                provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
-            ],
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(vec![
+            provider_definition("fixture.read_file", "read_file", "Read a file"),
+            provider_definition(
+                "fixture.hidden",
+                "hidden_tool",
+                "Hidden workspace operation",
+            ),
+            provider_definition("fixture.extra_1", "extra_tool_1", "Extra operation"),
+            provider_definition("fixture.extra_2", "extra_tool_2", "Extra operation"),
+            provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
+            provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
+        ]));
         let tenant_a_first_turn = disclosure_port(
             Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
             run_context_for(
@@ -4020,17 +3852,11 @@ mod tests {
 
     #[tokio::test]
     async fn tool_search_rejects_missing_non_string_or_blank_query() {
-        let inner = Arc::new(SpyPort {
-            definitions: vec![provider_definition(
-                "fixture.read_file",
-                "read_file",
-                "Read a file",
-            )],
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(spy_port(vec![provider_definition(
+            "fixture.read_file",
+            "read_file",
+            "Read a file",
+        )]));
         let port = disclosure_port(
             inner as Arc<dyn LoopCapabilityPort>,
             run_context(TurnId::new()).await,

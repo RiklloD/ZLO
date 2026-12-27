@@ -28,10 +28,14 @@ pub use activation_streak::{
     SYSTEM_WAKE_STREAK_CAP, SYSTEM_WAKE_WINDOW_OVERFETCH, system_wake_admitted,
 };
 pub use admission::TurnAdmissionClass;
+#[cfg(any(test, feature = "test-support"))]
+pub use agent_turn_runtime::AgentTurnRuntimeDouble;
 pub use agent_turn_runtime::{AgentTurnRuntimePort, AgentTurnSpawnTreeRuntimePort, TurnRunRecord};
 pub use checkpoint_state::{
     GetLoopCheckpointRequest, LoopCheckpointRecord, LoopCheckpointStore, PutLoopCheckpointRequest,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use coordinator::TurnCoordinatorDouble;
 pub use coordinator::{
     AllowAllTurnAdmissionPolicy, DefaultTurnCoordinator, NoopTurnRunWakeNotifier,
     TurnAdmissionPolicy, TurnCoordinator, TurnRunWake, TurnRunWakeNotifier, TurnRunWakeNotifyError,

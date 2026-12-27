@@ -81,16 +81,19 @@ output_schema_ref = "schemas/example/echo.output.v1.json"
     )
 }
 
-#[test]
-fn parses_minimum_valid_v2_manifest_for_installed_third_party_extension() {
-    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo");
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
+fn parse_local(toml: &str) -> Result<ExtensionManifestV2, ManifestV2Error> {
+    ExtensionManifestV2::parse(
+        toml,
         ManifestSource::InstalledLocal,
         &catalog(),
         &contracts(),
     )
-    .unwrap();
+}
+
+#[test]
+fn parses_minimum_valid_v2_manifest_for_installed_third_party_extension() {
+    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo");
+    let manifest = parse_local(&toml).unwrap();
 
     assert_eq!(manifest.schema_version, MANIFEST_SCHEMA_VERSION);
     assert_eq!(manifest.id, ExtensionId::new("acme-tools").unwrap());
@@ -118,26 +121,14 @@ fn rejects_capability_declaring_reserved_standard_namespace_schema_ref() {
         "input_schema_ref = \"schemas/example/echo.input.v1.json\"",
         "input_schema_ref = \"standard:messaging/send_message.input.v1\"",
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(err.to_string().contains("reserved"), "{err}");
 
     let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo").replace(
         "output_schema_ref = \"schemas/example/echo.output.v1.json\"",
         "output_schema_ref = \"standard:messaging/send_message.output.v1\"",
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(err.to_string().contains("reserved"), "{err}");
 }
 
@@ -151,13 +142,7 @@ fn parses_partial_origin_gate_matrix_with_omitted_origin_defaulting_to_forbidden
         r#"default_permission = "allow"
 origin_gate_matrix = { loop_run = "gated_unless_granted", product = "consent_sufficient" }"#,
     );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
 
     let matrix = manifest.capabilities[0]
         .origin_gate_matrix
@@ -182,13 +167,7 @@ runtime_credentials = [
 ]
 default_permission = "allow""#,
     );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
 
     let credential = &manifest.capabilities[0].runtime_credentials[0];
     assert_eq!(
@@ -227,13 +206,7 @@ runtime_credentials = [
 ]
 default_permission = "allow""#,
     );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
 
     assert_eq!(
         manifest.capabilities[0].runtime_credentials[0].source,
@@ -254,13 +227,7 @@ runtime_credentials = [
 ]
 default_permission = "allow""#,
     );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
 
     assert_eq!(
         manifest.capabilities[0].runtime_credentials[0].provider_scopes,
@@ -287,13 +254,7 @@ default_permission = "allow""#
             ),
         );
 
-        let err = ExtensionManifestV2::parse(
-            &toml,
-            ManifestSource::InstalledLocal,
-            &catalog(),
-            &contracts(),
-        )
-        .unwrap_err();
+        let err = parse_local(&toml).unwrap_err();
         assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
         assert!(
             err.to_string().contains("provider scope"),
@@ -303,48 +264,80 @@ default_permission = "allow""#
 }
 
 #[test]
-fn rejects_provider_scopes_for_non_product_auth_runtime_credentials() {
-    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo").replace(
-        r#"default_permission = "allow""#,
-        r#"effects = ["network", "use_secret"]
+fn rejects_provider_scopes_for_non_product_auth_runtime_credentials_cases() {
+    for (case, input, expected) in [
+        (
+            "provider scopes for non product auth runtime credentials",
+            r#"effects = ["network", "use_secret"]
 runtime_credentials = [
   { handle = "api_token", provider_scopes = ["https://www.googleapis.com/auth/drive"], audience = { scheme = "https", host_pattern = "api.example.com" }, target = { type = "header", name = "authorization" } },
 ]
 default_permission = "allow""#,
-    );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
-
-    assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    assert!(
-        err.to_string().contains("non product-auth"),
-        "expected non product-auth provider scope rejection, got {err:?}"
-    );
-}
-
-#[test]
-fn rejects_runtime_credentials_without_use_secret_effect() {
-    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo").replace(
-        r#"default_permission = "allow""#,
-        r#"runtime_credentials = [
+            "non product-auth",
+        ),
+        (
+            "runtime credentials without use secret effect",
+            r#"runtime_credentials = [
   { handle = "github_token", audience = { scheme = "https", host_pattern = "api.github.com" }, target = { type = "header", name = "authorization" } },
 ]
 default_permission = "allow""#,
-    );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
-    assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    assert!(err.to_string().contains("use_secret"), "{err:?}");
+            "use_secret",
+        ),
+        (
+            "network targets without network effect",
+            r#"effects = ["dispatch_capability"]
+network_targets = [
+  { scheme = "https", host_pattern = "api.example.com" },
+]
+default_permission = "allow""#,
+            "network_targets without network",
+        ),
+        (
+            "duplicate network targets",
+            r#"effects = ["dispatch_capability", "network"]
+network_targets = [
+  { scheme = "https", host_pattern = "api.example.com" },
+  { scheme = "https", host_pattern = "api.example.com" },
+]
+default_permission = "allow""#,
+            "duplicate network target",
+        ),
+        (
+            "runtime credentials with invalid target shape",
+            r#"effects = ["network", "use_secret"]
+runtime_credentials = [
+  { handle = "github_token", audience = { scheme = "https", host_pattern = "api.github.com" }, target = { type = "header", name = "bad header" } },
+]
+default_permission = "allow""#,
+            "invalid runtime credential target",
+        ),
+        (
+            "runtime credentials with invalid audience shape",
+            r#"effects = ["network", "use_secret"]
+runtime_credentials = [
+  { handle = "github_token", audience = { scheme = "https", host_pattern = "" }, target = { type = "header", name = "authorization" } },
+]
+default_permission = "allow""#,
+            "invalid runtime credential audience",
+        ),
+        (
+            "duplicate runtime credential handles",
+            r#"effects = ["network", "use_secret"]
+runtime_credentials = [
+  { handle = "github_token", audience = { scheme = "https", host_pattern = "api.github.com" }, target = { type = "header", name = "authorization" } },
+  { handle = "github_token", audience = { scheme = "https", host_pattern = "uploads.github.com" }, target = { type = "header", name = "authorization" } },
+]
+default_permission = "allow""#,
+            "duplicate runtime credential",
+        ),
+    ] {
+        let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo")
+            .replace(r#"default_permission = "allow""#, input);
+        let err = parse_local(&toml).unwrap_err();
+
+        assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
+        assert!(err.to_string().contains(expected), "{case}");
+    }
 }
 
 #[test]
@@ -359,13 +352,7 @@ network_targets = [
 ]
 default_permission = "allow""#,
     );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
 
     let cap = &manifest.capabilities[0];
     assert!(
@@ -379,105 +366,6 @@ default_permission = "allow""#,
             host_pattern: "api.example.com".to_string(),
             port: None,
         }]
-    );
-}
-
-#[test]
-fn rejects_network_targets_without_network_effect() {
-    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo").replace(
-        r#"default_permission = "allow""#,
-        r#"effects = ["dispatch_capability"]
-network_targets = [
-  { scheme = "https", host_pattern = "api.example.com" },
-]
-default_permission = "allow""#,
-    );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
-    assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    assert!(
-        err.to_string().contains("network_targets without network"),
-        "{err:?}"
-    );
-}
-
-#[test]
-fn rejects_duplicate_network_targets() {
-    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo").replace(
-        r#"default_permission = "allow""#,
-        r#"effects = ["dispatch_capability", "network"]
-network_targets = [
-  { scheme = "https", host_pattern = "api.example.com" },
-  { scheme = "https", host_pattern = "api.example.com" },
-]
-default_permission = "allow""#,
-    );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
-    assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    assert!(
-        err.to_string().contains("duplicate network target"),
-        "{err:?}"
-    );
-}
-
-#[test]
-fn rejects_runtime_credentials_with_invalid_target_shape() {
-    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo").replace(
-        r#"default_permission = "allow""#,
-        r#"effects = ["network", "use_secret"]
-runtime_credentials = [
-  { handle = "github_token", audience = { scheme = "https", host_pattern = "api.github.com" }, target = { type = "header", name = "bad header" } },
-]
-default_permission = "allow""#,
-    );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
-    assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    assert!(
-        err.to_string()
-            .contains("invalid runtime credential target"),
-        "{err:?}"
-    );
-}
-
-#[test]
-fn rejects_runtime_credentials_with_invalid_audience_shape() {
-    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo").replace(
-        r#"default_permission = "allow""#,
-        r#"effects = ["network", "use_secret"]
-runtime_credentials = [
-  { handle = "github_token", audience = { scheme = "https", host_pattern = "" }, target = { type = "header", name = "authorization" } },
-]
-default_permission = "allow""#,
-    );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
-    assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    assert!(
-        err.to_string()
-            .contains("invalid runtime credential audience"),
-        "{err:?}"
     );
 }
 
@@ -497,13 +385,7 @@ runtime_credentials = [
 default_permission = "allow""#
             ),
         );
-        let err = ExtensionManifestV2::parse(
-            &toml,
-            ManifestSource::InstalledLocal,
-            &catalog(),
-            &contracts(),
-        )
-        .unwrap_err();
+        let err = parse_local(&toml).unwrap_err();
         assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
         assert!(err.to_string().contains("https scheme"), "{err:?}");
     }
@@ -519,13 +401,7 @@ runtime_credentials = [
 ]
 default_permission = "allow""#,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(err.to_string().contains("invalid secret"), "{err:?}");
 }
 
@@ -541,13 +417,7 @@ runtime_credentials = [
 ]
 default_permission = "allow""#,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     // Unknown source.type fails the owning capability-provider section
     // fail-closed (serde unknown variant), never silently defaulting.
     assert!(
@@ -557,31 +427,6 @@ default_permission = "allow""#,
                 if reason.contains("unknown variant `oauth_token_v99`")
         ),
         "expected section rejection for unknown source type, got {err:?}"
-    );
-}
-
-#[test]
-fn rejects_duplicate_runtime_credential_handles() {
-    let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo").replace(
-        r#"default_permission = "allow""#,
-        r#"effects = ["network", "use_secret"]
-runtime_credentials = [
-  { handle = "github_token", audience = { scheme = "https", host_pattern = "api.github.com" }, target = { type = "header", name = "authorization" } },
-  { handle = "github_token", audience = { scheme = "https", host_pattern = "uploads.github.com" }, target = { type = "header", name = "authorization" } },
-]
-default_permission = "allow""#,
-    );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
-    assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
-    assert!(
-        err.to_string().contains("duplicate runtime credential"),
-        "{err:?}"
     );
 }
 
@@ -597,13 +442,7 @@ runtime_credentials = [
 default_permission = "allow""#,
     );
 
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
 
     assert!(matches!(err, ManifestV2Error::Invalid { .. }), "{err:?}");
     assert!(
@@ -642,13 +481,7 @@ visibility = "host_internal"
 input_schema_ref = "schemas/acme/echo.input.v1.json"
 output_schema_ref = "schemas/acme/echo.output.v1.json"
 "#;
-    let err = ExtensionManifestV2::parse(
-        toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(toml).unwrap_err();
     assert!(matches!(err, ManifestV2Error::Parse { .. }), "{err:?}");
 }
 
@@ -660,13 +493,7 @@ fn rejects_unknown_top_level_tables_as_unreferenced_operational_sections() {
 [surprise]
 enabled = true
 "#;
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(
             &err,
@@ -708,13 +535,7 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(
             err,
@@ -758,13 +579,7 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(
             err,
@@ -857,13 +672,7 @@ fn rejects_reserved_id_prefix_for_installed_source() {
 #[test]
 fn rejects_reserved_mcp_prefix_for_non_user_registered_source() {
     let toml = third_party_wasm_manifest("mcp-foo", "mcp-foo.echo");
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(err, ManifestV2Error::ReservedIdForInstalledSource { .. }),
         "{err:?}"
@@ -888,13 +697,7 @@ fn allows_reserved_mcp_prefix_for_user_registered_source() {
 #[test]
 fn rejects_capability_id_without_provider_prefix() {
     let toml = third_party_wasm_manifest("acme-tools", "other.echo");
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(err, ManifestV2Error::CapabilityIdNotPrefixed { .. }),
         "{err:?}"
@@ -933,13 +736,7 @@ required_host_ports = ["host.does.not.exist"]
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(err, ManifestV2Error::UnknownHostPort { .. }),
         "{err:?}"
@@ -984,13 +781,7 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
             schema = MANIFEST_SCHEMA_VERSION,
             bad = bad_ref,
         );
-        let err = ExtensionManifestV2::parse(
-            &toml,
-            ManifestSource::InstalledLocal,
-            &catalog(),
-            &contracts(),
-        )
-        .unwrap_err();
+        let err = parse_local(&toml).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -1032,13 +823,7 @@ visibility = "host_internal"
 input_schema_ref = "schemas/acme/echo.input.v1.json"
 output_schema_ref = "schemas/acme/echo.output.v1.json"
 "#;
-    let err = ExtensionManifestV2::parse(
-        toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(toml).unwrap_err();
     assert!(
         matches!(err, ManifestV2Error::SchemaVersion { .. }),
         "{err:?}"
@@ -1075,13 +860,7 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
     assert_eq!(manifest.requested_trust, RequestedTrustClass::Untrusted);
     assert_eq!(manifest.descriptor_trust_default, TrustClass::Sandbox);
 }
@@ -1121,13 +900,7 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
             version = if field == "version" { value } else { "0.1" },
             description = if field == "description" { value } else { "x" },
         );
-        let err = ExtensionManifestV2::parse(
-            &toml,
-            ManifestSource::InstalledLocal,
-            &catalog(),
-            &contracts(),
-        )
-        .unwrap_err();
+        let err = parse_local(&toml).unwrap_err();
         assert!(
             matches!(err, ManifestV2Error::Invalid { .. }),
             "{field}={value:?} should be rejected, got {err:?}"
@@ -1180,13 +953,7 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
             schema = MANIFEST_SCHEMA_VERSION,
             bad = bad.replace('\\', "\\\\"),
         );
-        let err = ExtensionManifestV2::parse(
-            &toml,
-            ManifestSource::InstalledLocal,
-            &catalog(),
-            &contracts(),
-        )
-        .unwrap_err();
+        let err = parse_local(&toml).unwrap_err();
         assert!(
             matches!(err, ManifestV2Error::InvalidWasmModuleRef { .. }),
             "wasm module {bad:?} should be rejected, got {err:?}"
@@ -1230,13 +997,8 @@ trust = "third_party"
         "[runtime]\nkind = \"mcp\"\ntransport = \"sse\"\nurl = \"https://example.com/mcp\"\n",
     ] {
         let toml = format!("{header}\n{runtime}\n{cap_block}");
-        ExtensionManifestV2::parse(
-            &toml,
-            ManifestSource::InstalledLocal,
-            &catalog(),
-            &contracts(),
-        )
-        .unwrap_or_else(|err| panic!("valid mcp runtime rejected: {err:?}\n{runtime}"));
+        parse_local(&toml)
+            .unwrap_or_else(|err| panic!("valid mcp runtime rejected: {err:?}\n{runtime}"));
     }
 
     // rejects: stdio with url; http without url; http with command; unknown transport; ftp url.
@@ -1250,13 +1012,7 @@ trust = "third_party"
         "[runtime]\nkind = \"mcp\"\ntransport = \"\"\n",
     ] {
         let toml = format!("{header}\n{runtime}\n{cap_block}");
-        let err = ExtensionManifestV2::parse(
-            &toml,
-            ManifestSource::InstalledLocal,
-            &catalog(),
-            &contracts(),
-        )
-        .unwrap_err();
+        let err = parse_local(&toml).unwrap_err();
         assert!(
             matches!(err, ManifestV2Error::InvalidMcpRuntime { .. }),
             "runtime should be rejected:\n{runtime}\n got {err:?}"
@@ -1296,13 +1052,7 @@ required_host_ports = ["host.events.audit", "host.events.audit"]
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(err, ManifestV2Error::DuplicateRequiredHostPort { .. }),
         "{err:?}"
@@ -1341,13 +1091,7 @@ sneaky = true
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(
             &err,
@@ -1397,13 +1141,7 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(err, ManifestV2Error::DuplicateCapability { .. }),
         "{err:?}"
@@ -1464,13 +1202,7 @@ prompt_doc_ref = "prompt/acme/reverse.md"
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
     assert_eq!(manifest.capabilities.len(), 2);
     assert_eq!(manifest.capabilities[0].id.as_str(), "acme-tools.echo");
     assert_eq!(manifest.capabilities[0].description, "echo");
@@ -1488,13 +1220,7 @@ fn rejects_manifest_exceeding_max_size() {
     while huge.len() <= MAX_MANIFEST_BYTES {
         huge.push_str("# filler line to defeat short-circuit eval\n");
     }
-    let err = ExtensionManifestV2::parse(
-        &huge,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&huge).unwrap_err();
     assert!(
         matches!(err, ManifestV2Error::ManifestTooLarge { bytes, max } if bytes == huge.len() && max == MAX_MANIFEST_BYTES),
         "{err:?}"
@@ -1533,13 +1259,7 @@ output_schema_ref = "schemas/acme/echo.output.v1.json"
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let err = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap_err();
+    let err = parse_local(&toml).unwrap_err();
     assert!(
         matches!(err, ManifestV2Error::DuplicateEffect { .. }),
         "{err:?}"
@@ -1993,13 +1713,7 @@ output_schema_ref = "schemas/example/read.output.v1.json"
 #[test]
 fn tool_only_manifest_projects_one_tool_surface_per_capability_and_nothing_else() {
     let toml = third_party_wasm_manifest("acme-tools", "acme-tools.echo");
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
 
     let surfaces = manifest.capability_surfaces();
     assert_eq!(surfaces.len(), 1, "{surfaces:?}");
@@ -2076,13 +1790,7 @@ output_schema_ref = "schemas/acme/legacy.output.v1.json"
 "#,
         schema = MANIFEST_SCHEMA_VERSION,
     );
-    let manifest = ExtensionManifestV2::parse(
-        &toml,
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
-    .unwrap();
+    let manifest = parse_local(&toml).unwrap();
 
     let auth_surfaces: Vec<_> = manifest
         .capability_surfaces()
@@ -2113,27 +1821,17 @@ fn extensions_sharing_one_provider_project_the_same_auth_provider() {
     // Gmail and Google Drive stay separate extensions but share the `google`
     // credential authority: the provider id is a credential-authority
     // namespace, distinct from every extension id that uses it.
-    let gmail = ExtensionManifestV2::parse(
-        &google_backed_manifest(
-            "gmail",
-            "gmail_account",
-            r#"["https://www.googleapis.com/auth/gmail.readonly"]"#,
-        ),
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
+    let gmail = parse_local(&google_backed_manifest(
+        "gmail",
+        "gmail_account",
+        r#"["https://www.googleapis.com/auth/gmail.readonly"]"#,
+    ))
     .unwrap();
-    let drive = ExtensionManifestV2::parse(
-        &google_backed_manifest(
-            "google-drive",
-            "google_runtime_token",
-            r#"["https://www.googleapis.com/auth/drive.readonly"]"#,
-        ),
-        ManifestSource::InstalledLocal,
-        &catalog(),
-        &contracts(),
-    )
+    let drive = parse_local(&google_backed_manifest(
+        "google-drive",
+        "google_runtime_token",
+        r#"["https://www.googleapis.com/auth/drive.readonly"]"#,
+    ))
     .unwrap();
 
     let provider_of = |manifest: &ExtensionManifestV2| {

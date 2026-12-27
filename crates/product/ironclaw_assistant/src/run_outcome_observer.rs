@@ -1556,21 +1556,38 @@ mod tests {
 
     async fn records(inbox: &dyn NotificationInboxStorePort) -> Vec<NotificationKind> {
         inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: false,
-            })
+            .list(list_notifications_request(10, false))
             .await
             .expect("list notifications")
             .notifications
             .into_iter()
             .map(|record| record.kind)
             .collect()
+    }
+
+    fn list_notifications_request(
+        limit: usize,
+        include_archived: bool,
+    ) -> ListNotificationsRequest {
+        ListNotificationsRequest {
+            limit,
+            include_archived,
+            recipient: NotificationRecipient {
+                tenant_id: tenant(),
+                user_id: user(),
+            },
+            cursor: None,
+        }
+    }
+
+    fn process_suspension(gate_ref: Option<TurnGateRef>) -> ProcessSuspension {
+        ProcessSuspension {
+            gate_ref,
+            kind: ProcessSuspensionKind::Authorization,
+            activity_id: None,
+            credential_requirements: Vec::new(),
+            detail: None,
+        }
     }
 
     #[tokio::test]
@@ -1588,13 +1605,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(gate_ref.clone()),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        suspended.state.suspension = Some(process_suspension(Some(gate_ref.clone())));
 
         observer
             .observe_process_commit(suspended.clone())
@@ -1606,15 +1617,7 @@ mod tests {
             .expect("replayed auth suspension is idempotent");
 
         let page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: false,
-            })
+            .list(list_notifications_request(10, false))
             .await
             .expect("list auth notification");
         assert_eq!(page.notifications.len(), 1);
@@ -1650,13 +1653,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        historical_suspension.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(gate_ref),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        historical_suspension.state.suspension = Some(process_suspension(Some(gate_ref)));
         let mut current = historical_suspension.state.clone();
         current.status = ProcessLifecycleStatus::Queued;
         current.suspension = None;
@@ -1696,13 +1693,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(gate_ref),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        suspended.state.suspension = Some(process_suspension(Some(gate_ref)));
         let observer = AuthNotificationBackfillProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
             Arc::new(CurrentProcessJournalSource::new(suspended.state.clone())),
@@ -1739,13 +1730,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(gate_ref),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        suspended.state.suspension = Some(process_suspension(Some(gate_ref)));
         let current = Arc::new(CurrentProcessJournalSource::new(suspended.state.clone()));
         let observer = RunOutcomeProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
@@ -1782,13 +1767,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(gate_ref),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        suspended.state.suspension = Some(process_suspension(Some(gate_ref)));
         let publisher = RunOutcomeProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
             Arc::new(InMemorySessionThreadService::default()) as Arc<dyn SessionThreadService>,
@@ -1814,15 +1793,7 @@ mod tests {
             .expect("stale publication reconciles against recovered state");
 
         let page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list resolved auth notification");
         assert_eq!(page.notifications[0].resolved_at, Some(committed_at));
@@ -1843,13 +1814,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(gate_ref),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        suspended.state.suspension = Some(process_suspension(Some(gate_ref)));
         observer
             .observe_process_commit(suspended.clone())
             .await
@@ -1869,15 +1834,7 @@ mod tests {
             .expect("durable observer replay resolves the notification");
 
         let page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list reconciled auth notification");
         assert_eq!(page.notifications.len(), 1);
@@ -1897,13 +1854,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        old_suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(old_gate),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        old_suspended.state.suspension = Some(process_suspension(Some(old_gate)));
         let publisher = RunOutcomeProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
             Arc::new(InMemorySessionThreadService::default()) as Arc<dyn SessionThreadService>,
@@ -1914,13 +1865,7 @@ mod tests {
             .expect("publish old gate");
 
         let mut current_suspended = old_suspended.clone();
-        current_suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(current_gate.clone()),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        current_suspended.state.suspension = Some(process_suspension(Some(current_gate.clone())));
         publisher
             .observe_process_commit(current_suspended.clone())
             .await
@@ -1943,15 +1888,7 @@ mod tests {
             .expect("reconcile old resume");
 
         let page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list auth notifications");
         let mut old_is_resolved = false;
@@ -1991,13 +1928,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(gate_ref),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        suspended.state.suspension = Some(process_suspension(Some(gate_ref)));
         observer
             .observe_process_commit(suspended)
             .await
@@ -2015,15 +1946,7 @@ mod tests {
             .await
             .expect("observe denied resume");
         let denied_page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list after denial");
         assert!(
@@ -2041,15 +1964,7 @@ mod tests {
             .await
             .expect("observe verified resume");
         let recovered_page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list after recovery");
         assert!(
@@ -2069,13 +1984,7 @@ mod tests {
             ProcessJournalKind::Suspended,
             "web_ui",
         );
-        suspended.state.suspension = Some(ProcessSuspension {
-            kind: ProcessSuspensionKind::Authorization,
-            gate_ref: Some(gate_ref),
-            activity_id: None,
-            credential_requirements: Vec::new(),
-            detail: None,
-        });
+        suspended.state.suspension = Some(process_suspension(Some(gate_ref)));
         let current = Arc::new(CurrentProcessJournalSource::new(suspended.state.clone()));
         let observer = RunOutcomeProcessCommitObserver::new(
             Arc::clone(&inbox) as Arc<dyn NotificationInboxStorePort>,
@@ -2106,15 +2015,7 @@ mod tests {
             .expect("same gate blocks again");
 
         let page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list re-blocked auth notification");
         assert_eq!(page.notifications.len(), 1);
@@ -2323,15 +2224,7 @@ mod tests {
             .expect("replay resource block");
 
         let page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list resource block");
         assert_eq!(page.notifications.len(), 1, "replay reuses one identity");
@@ -2363,15 +2256,7 @@ mod tests {
             .expect("reconcile recovered resource block");
 
         let recovered = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list recovered resource block");
         assert!(
@@ -2465,15 +2350,7 @@ mod tests {
             .await
             .expect("recovery racing the backfill is reconciled");
         let raced = race_inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list raced resource block");
         assert_eq!(raced.notifications.len(), 1);
@@ -2512,15 +2389,7 @@ mod tests {
             .await
             .expect_err("post-publish compensation is unavailable");
         let stranded = backing_inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list stranded resource block");
         assert!(stranded.notifications[0].resolved_at.is_none());
@@ -2537,15 +2406,7 @@ mod tests {
             .expect("stale-on-entry replay reconciles the previously published gate");
 
         let reconciled = backing_inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list reconciled resource block");
         assert!(
@@ -2587,15 +2448,7 @@ mod tests {
             .expect("replacement gate recovery is reconciled");
 
         let reconciled = notification_inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list replacement resource block");
         assert_eq!(reconciled.notifications.len(), 2);
@@ -2658,15 +2511,7 @@ mod tests {
             .expect("stale backfill converges on the current gate");
 
         let reconciled = notification_inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(10, true))
             .await
             .expect("list reconciled replacement gates");
         let current = reconciled
@@ -2746,15 +2591,7 @@ mod tests {
             .expect("completion notification");
 
         let page = inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: 10,
-                cursor: None,
-                include_archived: false,
-            })
+            .list(list_notifications_request(10, false))
             .await
             .expect("list completion notification");
         assert_eq!(page.notifications.len(), 1);
@@ -2876,15 +2713,7 @@ mod tests {
         let page = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 let page = inbox
-                    .list(ListNotificationsRequest {
-                        recipient: NotificationRecipient {
-                            tenant_id: tenant(),
-                            user_id: user(),
-                        },
-                        limit: 10,
-                        cursor: None,
-                        include_archived: false,
-                    })
+                    .list(list_notifications_request(10, false))
                     .await
                     .expect("list completion notification");
                 if !page.notifications.is_empty() {
@@ -3024,15 +2853,10 @@ mod tests {
 
     async fn list_all(inbox: &dyn NotificationInboxStorePort) -> Vec<NotificationRecord> {
         inbox
-            .list(ListNotificationsRequest {
-                recipient: NotificationRecipient {
-                    tenant_id: tenant(),
-                    user_id: user(),
-                },
-                limit: NOTIFICATION_PAGE_LIMIT_MAX,
-                cursor: None,
-                include_archived: true,
-            })
+            .list(list_notifications_request(
+                NOTIFICATION_PAGE_LIMIT_MAX,
+                true,
+            ))
             .await
             .expect("list inbox")
             .notifications

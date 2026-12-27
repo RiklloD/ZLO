@@ -118,5 +118,6 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync
 # scoped subscriber is the only way to assert the diagnostic actually survives.
 tracing-subscriber = { workspace = true }
 
+ironclaw_extension_registry = { path = "../ironclaw_extension_registry", features = ["test-support"] }
 [lints]
 workspace = true

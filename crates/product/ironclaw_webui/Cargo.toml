@@ -96,6 +96,7 @@ uuid = { workspace = true, features = ["v4"] }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts", features = ["test-support"] }
 # Test builds resolve an unset Trace Commons base to an isolated temp dir
 # (`ironclaw_trace_commons::location::base_dir`, `test-support`), so tests that
 # reach Trace Commons through the runtime never touch the developer's real

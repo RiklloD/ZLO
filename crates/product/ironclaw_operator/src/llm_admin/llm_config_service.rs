@@ -1968,8 +1968,8 @@ mod tests {
     use super::*;
     use ironclaw_config::{RebornHome, RebornProfile};
     use ironclaw_filesystem::{
-        BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat, FilesystemError,
-        InMemoryBackend, RecordVersion, RootFilesystem, ScopedFilesystem, VersionedEntry,
+        CasExpectation, Entry, FilesystemError, InMemoryBackend, RecordVersion, RootFilesystem,
+        ScopedFilesystem,
     };
     use ironclaw_host_api::{
         ids::{AgentId, ProjectId, TenantId, UserId},
@@ -2080,9 +2080,9 @@ mod tests {
     }
 
     #[async_trait]
-    impl RootFilesystem for FirstPolicyWriteBarrierBackend {
-        fn capabilities(&self) -> BackendCapabilities {
-            self.inner.capabilities()
+    impl ironclaw_filesystem::RootFilesystemDouble for FirstPolicyWriteBarrierBackend {
+        fn inner(&self) -> Option<&dyn RootFilesystem> {
+            Some(self.inner.as_ref())
         }
 
         async fn put(
@@ -2100,18 +2100,6 @@ mod tests {
                 self.release_write.notified().await;
             }
             self.inner.put(path, entry, cas).await
-        }
-
-        async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-            self.inner.get(path).await
-        }
-
-        async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-            self.inner.list_dir(path).await
-        }
-
-        async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-            self.inner.stat(path).await
         }
     }
 

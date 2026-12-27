@@ -783,6 +783,37 @@ mod tests {
 
     struct DenyingHook;
 
+    fn loop_request() -> LoopRequest {
+        LoopRequest {
+            activity_id: ironclaw_host_api::turn::CapabilityActivityId::new(),
+            surface_version: ironclaw_loop_contracts::CapabilitySurfaceVersion::new("snapshot:v1")
+                .expect("surface version literal is valid"),
+            capability_id: CapabilityId::new("cap.snapshot.fixture")
+                .expect("capability id literal is valid"),
+            input_ref: ironclaw_loop_contracts::CapabilityInputRef::new(
+                "input:cap.snapshot.fixture",
+            )
+            .expect("input ref literal is valid"),
+            approval_resume: None,
+            auth_resume: None,
+        }
+    }
+
+    fn hook_binding(hook_id: HookId) -> HookBinding {
+        HookBinding {
+            hook_id,
+            hook_version: HookVersion::ONE,
+            trust_class: HookTrustClass::Installed,
+            phase: HookPhase::Policy,
+            priority: HookPriority::DEFAULT,
+            point: HookPointSpec::BeforeCapability,
+            event_kind_filter: None,
+            owning_extension: None,
+            scope: HookBindingScope::Global,
+            poisoned: false,
+        }
+    }
+
     #[test]
     fn hooked_port_preserves_inner_ordered_batch_requirement() {
         let wrapped = HookedLoopCapabilityPort::new(
@@ -873,18 +904,7 @@ mod tests {
             &HookLocalId::new(local).expect("valid HookLocalId in test"),
             HookVersion::ONE,
         );
-        let binding = HookBinding {
-            hook_id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Policy,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::BeforeCapability,
-            event_kind_filter: None,
-            owning_extension: None,
-            scope: HookBindingScope::Global,
-            poisoned: false,
-        };
+        let binding = hook_binding(hook_id);
         let mut registry = HookRegistry::new();
         registry.insert(binding).expect("ok");
         let mut dispatcher = HookDispatcher::new(registry);
@@ -923,19 +943,7 @@ mod tests {
         "4d0ab78e009b32615c2766bd1c26921bd59ef81b5741a75387707f82f0344315";
 
     fn snapshot_fixture_invocation() -> LoopRequest {
-        LoopRequest {
-            activity_id: ironclaw_host_api::turn::CapabilityActivityId::new(),
-            surface_version: ironclaw_loop_contracts::CapabilitySurfaceVersion::new("snapshot:v1")
-                .expect("surface version literal is valid"),
-            capability_id: CapabilityId::new("cap.snapshot.fixture")
-                .expect("capability id literal is valid"),
-            input_ref: ironclaw_loop_contracts::CapabilityInputRef::new(
-                "input:cap.snapshot.fixture",
-            )
-            .expect("input ref literal is valid"),
-            approval_resume: None,
-            auth_resume: None,
-        }
+        loop_request()
     }
 
     fn digest_hex(digest: &[u8; 32]) -> String {
@@ -969,19 +977,7 @@ mod tests {
     /// without auditing every caller that keys on `arguments_digest`.**
     #[test]
     fn invocation_arguments_digest_is_stable_for_known_inputs() {
-        let invocation = LoopRequest {
-            activity_id: ironclaw_host_api::turn::CapabilityActivityId::new(),
-            surface_version: ironclaw_loop_contracts::CapabilitySurfaceVersion::new("snapshot:v1")
-                .expect("surface version literal is valid"),
-            capability_id: CapabilityId::new("cap.snapshot.fixture")
-                .expect("capability id literal is valid"),
-            input_ref: ironclaw_loop_contracts::CapabilityInputRef::new(
-                "input:cap.snapshot.fixture",
-            )
-            .expect("input ref literal is valid"),
-            approval_resume: None,
-            auth_resume: None,
-        };
+        let invocation = loop_request();
         let digest = invocation_arguments_digest(&invocation);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
@@ -1030,19 +1026,7 @@ mod tests {
             StdArc::new(HookDispatcher::new(HookRegistry::new())),
             TenantId::new("alpha").expect("ok"),
         );
-        let invocation = LoopRequest {
-            activity_id: ironclaw_host_api::turn::CapabilityActivityId::new(),
-            surface_version: ironclaw_loop_contracts::CapabilitySurfaceVersion::new("snapshot:v1")
-                .expect("surface version literal is valid"),
-            capability_id: CapabilityId::new("cap.snapshot.fixture")
-                .expect("capability id literal is valid"),
-            input_ref: ironclaw_loop_contracts::CapabilityInputRef::new(
-                "input:cap.snapshot.fixture",
-            )
-            .expect("input ref literal is valid"),
-            approval_resume: None,
-            auth_resume: None,
-        };
+        let invocation = loop_request();
         let ctx = port.hook_context(&invocation, None).await;
         let hex: String = ctx
             .arguments_digest
@@ -2115,32 +2099,10 @@ mod tests {
         );
         let mut registry = HookRegistry::new();
         registry
-            .insert(HookBinding {
-                hook_id: no_input_id,
-                hook_version: HookVersion::ONE,
-                trust_class: HookTrustClass::Installed,
-                phase: HookPhase::Policy,
-                priority: HookPriority::DEFAULT,
-                point: HookPointSpec::BeforeCapability,
-                owning_extension: None,
-                scope: HookBindingScope::Global,
-                event_kind_filter: None,
-                poisoned: false,
-            })
+            .insert(hook_binding(no_input_id))
             .expect("insert no_input");
         registry
-            .insert(HookBinding {
-                hook_id: needs_input_id,
-                hook_version: HookVersion::ONE,
-                trust_class: HookTrustClass::Installed,
-                phase: HookPhase::Policy,
-                priority: HookPriority::DEFAULT,
-                point: HookPointSpec::BeforeCapability,
-                owning_extension: None,
-                scope: HookBindingScope::Global,
-                event_kind_filter: None,
-                poisoned: false,
-            })
+            .insert(hook_binding(needs_input_id))
             .expect("insert needs_input");
         let mut dispatcher = HookDispatcher::new(registry);
         dispatcher.install_before_capability(
@@ -2234,18 +2196,7 @@ mod tests {
             &HookLocalId::new("selective-pause").expect("valid HookLocalId in test"),
             HookVersion::ONE,
         );
-        let gating_binding = HookBinding {
-            hook_id: gating_id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Policy,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::BeforeCapability,
-            owning_extension: None,
-            scope: HookBindingScope::Global,
-            event_kind_filter: None,
-            poisoned: false,
-        };
+        let gating_binding = hook_binding(gating_id);
 
         let observer_id = HookId::for_builtin("test::after_cap_mixed_susp", HookVersion::ONE);
         let observer_binding = HookBinding {

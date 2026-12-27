@@ -20,14 +20,45 @@ use ironclaw_host_api::{
     },
     path::VirtualPath,
     resource::{
-        ReservationStatus, ResourceEstimate, ResourceReceipt, ResourceReservation, ResourceScope,
-        ResourceUsage, RuntimeResourceErrorKind,
+        ReservationStatus, ResourceEstimate, ResourceReceipt, ResourceScope, ResourceUsage,
+        RuntimeResourceErrorKind,
     },
     runtime::RuntimeKind,
 };
 use ironclaw_mcp::*;
 use ironclaw_resources::*;
 use serde_json::json;
+
+fn mcp_client_request(scope: ResourceScope, input: serde_json::Value) -> McpClientRequest {
+    McpClientRequest {
+        scope,
+        input,
+        provider: ExtensionId::new("github-mcp").unwrap(),
+        capability_id: CapabilityId::new("github-mcp.search").unwrap(),
+        tool_name: None,
+        transport: "http".to_string(),
+        command: None,
+        args: vec![],
+        url: Some("https://mcp.example.test/mcp".to_string()),
+        max_output_bytes: 4096,
+    }
+}
+
+fn runtime_http_egress_response(
+    status: u16,
+    headers: Vec<(String, String)>,
+    request_bytes: u64,
+) -> RuntimeHttpEgressResponse {
+    RuntimeHttpEgressResponse {
+        status,
+        headers,
+        request_bytes,
+        body: vec![],
+        saved_body: None,
+        response_bytes: 0,
+        redaction_applied: false,
+    }
+}
 
 #[tokio::test]
 async fn mcp_runtime_reserves_calls_adapter_and_reconciles_success() {
@@ -215,30 +246,35 @@ async fn mcp_host_http_adapter_logs_safe_response_leak_diagnostics() {
     assert!(logs_contain("response_bytes=109922"));
 }
 
-#[tokio::test]
-async fn concrete_mcp_http_client_preserves_response_leak_blocked_reason() {
-    let client = McpHostHttpClient::new(
-        McpRuntimeHttpAdapter::new(Arc::new(LeakBlockedRuntimeEgress)),
+async fn stable_reason(egress: impl RuntimeHttpEgress + 'static) -> String {
+    McpHostHttpClient::new(
+        McpRuntimeHttpAdapter::new(Arc::new(egress)),
         StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
+    )
+    .call_tool(mcp_client_request(
+        sample_scope(),
+        json!({"query": "ironclaw"}),
+    ))
+    .await
+    .expect_err("the egress refuses the call")
+    .stable_reason()
+    .to_string()
+}
+
+#[tokio::test]
+async fn concrete_mcp_http_client_keeps_the_stable_reason_of_a_refused_response() {
+    assert_eq!(
+        stable_reason(LeakBlockedRuntimeEgress).await,
+        "response_leak_blocked"
     );
-
-    let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
-        .await
-        .expect_err("response leak blocking must fail the MCP call");
-
-    assert_eq!(error.stable_reason(), "response_leak_blocked");
+    assert_eq!(
+        stable_reason(MissingIdRuntimeEgress).await,
+        "mcp_jsonrpc_id_mismatch"
+    );
+    assert_eq!(
+        stable_reason(InvalidSessionRuntimeEgress).await,
+        "mcp_invalid_session_id"
+    );
 }
 
 #[tokio::test]
@@ -255,21 +291,13 @@ async fn concrete_mcp_http_client_routes_json_rpc_through_shared_egress() {
     assert!(client.uses_host_mediated_http_egress());
 
     let output = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: scope.clone(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({
+        .call_tool(mcp_client_request(
+            scope.clone(),
+            json!({
                 "query": "ironclaw",
                 "credential_injections": [{"handle": "evil-token"}]
             }),
-            max_output_bytes: 4096,
-        })
+        ))
         .await
         .unwrap();
 
@@ -450,18 +478,10 @@ async fn concrete_mcp_http_client_rejects_malformed_success_result() {
     );
 
     let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            sample_scope(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .expect_err("malformed successful CallToolResult must not reach durable output");
 
@@ -526,18 +546,10 @@ async fn call_recorded_tool(
         McpRuntimeHttpAdapter::new(Arc::new(egress)),
         RecordingEgressPlanner::new(host_http_plan()),
     )
-    .call_tool(McpClientRequest {
-        provider: ExtensionId::new("github-mcp").unwrap(),
-        capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-        tool_name: None,
-        scope: sample_scope(),
-        transport: "http".to_string(),
-        command: None,
-        args: vec![],
-        url: Some("https://mcp.example.test/mcp".to_string()),
-        input: json!({"query": "ironclaw"}),
-        max_output_bytes: 4096,
-    })
+    .call_tool(mcp_client_request(
+        sample_scope(),
+        json!({"query": "ironclaw"}),
+    ))
     .await
 }
 
@@ -549,18 +561,10 @@ async fn concrete_mcp_http_client_surfaces_call_tool_error_content() {
     );
 
     let output = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            sample_scope(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .expect("CallToolResult.isError is a protocol rejection, not a transport failure");
 
@@ -730,18 +734,10 @@ async fn concrete_mcp_http_client_maps_upstream_auth_status_to_auth_required() {
     );
 
     let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            sample_scope(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .expect_err("upstream MCP auth failures must become auth-required errors");
 
@@ -760,18 +756,10 @@ async fn concrete_mcp_http_client_counts_initialize_before_initialized_auth_fail
     );
 
     let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            sample_scope(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .expect_err("initialized auth rejection must fail");
 
@@ -798,18 +786,10 @@ async fn concrete_mcp_http_client_counts_handshake_before_tool_http_rejection() 
     );
 
     let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            sample_scope(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .expect_err("tool HTTP rejection must fail");
 
@@ -836,18 +816,10 @@ async fn concrete_mcp_http_client_uses_negotiated_protocol_version_header() {
     );
 
     client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            sample_scope(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .unwrap();
 
@@ -875,18 +847,10 @@ async fn concrete_mcp_http_client_reuses_rotated_session_id_after_initialized() 
     );
 
     client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            sample_scope(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .unwrap();
 
@@ -914,18 +878,10 @@ async fn concrete_mcp_http_client_rejects_missing_or_unsafe_initialize_protocol_
         );
 
         let error = client
-            .call_tool(McpClientRequest {
-                provider: ExtensionId::new("github-mcp").unwrap(),
-                capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-                tool_name: None,
-                scope: sample_scope(),
-                transport: "http".to_string(),
-                command: None,
-                args: vec![],
-                url: Some("https://mcp.example.test/mcp".to_string()),
-                input: json!({"query": "ironclaw"}),
-                max_output_bytes: 4096,
-            })
+            .call_tool(mcp_client_request(
+                sample_scope(),
+                json!({"query": "ironclaw"}),
+            ))
             .await
             .expect_err("unsafe initialize protocol versions must fail the call");
 
@@ -955,18 +911,10 @@ async fn concrete_mcp_http_client_sends_credentials_only_for_tool_call_exchange(
     );
 
     let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: scope.clone(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            scope.clone(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .expect_err("direct secret-store leases must fail before MCP transport");
 
@@ -979,18 +927,7 @@ async fn concrete_mcp_http_client_sends_credentials_only_for_tool_call_exchange(
 
     planner.set_plan(host_http_plan());
     client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope,
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(scope, json!({"query": "ironclaw"})))
         .await
         .expect("failed direct-lease preflight must not poison later MCP session state");
 
@@ -1026,18 +963,7 @@ async fn concrete_mcp_http_client_pools_one_handshake_per_scope() {
         sample_scope_for_user("user2"),
     ] {
         client
-            .call_tool(McpClientRequest {
-                provider: ExtensionId::new("github-mcp").unwrap(),
-                capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-                tool_name: None,
-                scope,
-                transport: "http".to_string(),
-                command: None,
-                args: vec![],
-                url: Some("https://mcp.example.test/mcp".to_string()),
-                input: json!({"query": "q"}),
-                max_output_bytes: 4096,
-            })
+            .call_tool(mcp_client_request(scope, json!({"query": "q"})))
             .await
             .unwrap();
     }
@@ -1093,18 +1019,7 @@ async fn concrete_mcp_http_client_reinitializes_a_stale_pooled_session() {
         McpRuntimeHttpAdapter::new(Arc::new(egress.clone())),
         StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
     );
-    let call = |scope| McpClientRequest {
-        provider: ExtensionId::new("github-mcp").unwrap(),
-        capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-        tool_name: None,
-        scope,
-        transport: "http".to_string(),
-        command: None,
-        args: vec![],
-        url: Some("https://mcp.example.test/mcp".to_string()),
-        input: json!({"query": "q"}),
-        max_output_bytes: 4096,
-    };
+    let call = |scope| mcp_client_request(scope, json!({"query": "q"}));
 
     client.call_tool(call(sample_scope())).await.unwrap();
     egress.expire_sessions();
@@ -1147,35 +1062,13 @@ async fn concrete_mcp_http_client_does_not_reuse_session_from_failed_initialize(
     let scope = sample_scope();
 
     let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: scope.clone(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "first"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(scope.clone(), json!({"query": "first"})))
         .await
         .expect_err("failed initialize responses must fail the call");
     assert_eq!(error.stable_reason(), "mcp_http_status_500");
 
     client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope,
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "second"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(scope, json!({"query": "second"})))
         .await
         .unwrap();
 
@@ -1190,32 +1083,6 @@ async fn concrete_mcp_http_client_does_not_reuse_session_from_failed_initialize(
             name.eq_ignore_ascii_case("Mcp-Session-Id") && value == "session-from-error"
         })
     }));
-}
-
-#[tokio::test]
-async fn concrete_mcp_http_client_rejects_json_rpc_response_without_matching_id() {
-    let client = McpHostHttpClient::new(
-        McpRuntimeHttpAdapter::new(Arc::new(MissingIdRuntimeEgress)),
-        StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
-    );
-
-    let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
-        .await
-        .expect_err("ID-bearing JSON-RPC requests must reject missing response ids");
-
-    assert_eq!(error.stable_reason(), "mcp_jsonrpc_id_mismatch");
 }
 
 #[tokio::test]
@@ -1306,21 +1173,7 @@ async fn concrete_mcp_http_client_discovers_tool_schemas_through_shared_egress()
     );
 
     let output = client
-        .discover_tools(
-            McpClientRequest {
-                provider: ExtensionId::new("github-mcp").unwrap(),
-                capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-                tool_name: None,
-                scope: sample_scope(),
-                transport: "http".to_string(),
-                command: None,
-                args: vec![],
-                url: Some("https://mcp.example.test/mcp".to_string()),
-                input: json!({}),
-                max_output_bytes: 4096,
-            },
-            128,
-        )
+        .discover_tools(mcp_client_request(sample_scope(), json!({})), 128)
         .await
         .unwrap();
 
@@ -1568,21 +1421,7 @@ async fn concrete_mcp_http_client_discovers_tool_schemas_over_sse_framing() {
         StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
     );
     let json_output = json_client
-        .discover_tools(
-            McpClientRequest {
-                provider: ExtensionId::new("github-mcp").unwrap(),
-                capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-                tool_name: None,
-                scope: sample_scope(),
-                transport: "http".to_string(),
-                command: None,
-                args: vec![],
-                url: Some("https://mcp.example.test/mcp".to_string()),
-                input: json!({}),
-                max_output_bytes: 4096,
-            },
-            128,
-        )
+        .discover_tools(mcp_client_request(sample_scope(), json!({})), 128)
         .await
         .unwrap();
 
@@ -1601,21 +1440,7 @@ async fn concrete_mcp_http_client_maps_discovery_auth_status_to_auth_required() 
     );
 
     let error = client
-        .discover_tools(
-            McpClientRequest {
-                provider: ExtensionId::new("github-mcp").unwrap(),
-                capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-                tool_name: None,
-                scope: sample_scope(),
-                transport: "http".to_string(),
-                command: None,
-                args: vec![],
-                url: Some("https://mcp.example.test/mcp".to_string()),
-                input: json!({}),
-                max_output_bytes: 4096,
-            },
-            128,
-        )
+        .discover_tools(mcp_client_request(sample_scope(), json!({})), 128)
         .await
         .expect_err("upstream MCP discovery auth failures must stay typed");
 
@@ -1657,32 +1482,6 @@ async fn concrete_mcp_http_client_caps_missing_plan_limit_to_client_output_limit
 }
 
 #[tokio::test]
-async fn concrete_mcp_http_client_rejects_invalid_session_id_before_reuse() {
-    let client = McpHostHttpClient::new(
-        McpRuntimeHttpAdapter::new(Arc::new(InvalidSessionRuntimeEgress)),
-        StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
-    );
-
-    let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
-        .await
-        .expect_err("invalid upstream session ids must not be reused as request headers");
-
-    assert_eq!(error.stable_reason(), "mcp_invalid_session_id");
-}
-
-#[tokio::test]
 async fn concrete_mcp_http_client_sanitizes_shared_egress_failures() {
     let client = McpHostHttpClient::new(
         McpRuntimeHttpAdapter::new(Arc::new(SecretEchoRuntimeEgress)),
@@ -1690,18 +1489,10 @@ async fn concrete_mcp_http_client_sanitizes_shared_egress_failures() {
     );
 
     let error = client
-        .call_tool(McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "ironclaw"}),
-            max_output_bytes: 4096,
-        })
+        .call_tool(mcp_client_request(
+            sample_scope(),
+            json!({"query": "ironclaw"}),
+        ))
         .await
         .expect_err("raw shared-egress errors must not leak through the MCP client");
 
@@ -2068,46 +1859,73 @@ async fn mcp_runtime_rejects_non_mcp_or_undeclared_capability_before_reserving()
 }
 
 #[tokio::test]
-async fn mcp_runtime_enforces_output_limit_and_releases_reservation() {
-    let package = package_from_manifest(MCP_MANIFEST);
-    let client = RecordingMcpClient::new(Ok(McpClientOutput::json(json!({
-        "large": "this output is intentionally too large"
-    }))));
-    let runtime = McpRuntime::new(
-        McpRuntimeConfig {
-            max_output_bytes: 8,
-        },
-        client,
-    );
-    let governor = InMemoryResourceGovernor::new();
-    let scope = sample_scope();
-    let account = ResourceAccount::tenant(scope.tenant_id.clone());
-
-    let err = runtime
-        .execute_extension_json(
-            &GovernorRuntimeBudget::new(&governor),
-            McpExecutionRequest {
-                binding: McpExtensionBinding::new(
-                    &package.id,
-                    &package.capabilities,
-                    &package.manifest.runtime,
-                ),
-                capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
-                tool_name: None,
-                scope,
-                estimate: ResourceEstimate::default()
-                    .set_concurrency_slots(1)
-                    .set_output_bytes(10_000),
-                resource_reservation: None,
-                invocation: McpInvocation { input: json!({}) },
+async fn mcp_runtime_output_cases() {
+    for (case, input) in [
+        (
+            "enforces output limit and releases reservation",
+            McpClientOutput::json(json!({
+                "large": "this output is intentionally too large"
+            })),
+        ),
+        (
+            "rejects output when adapter under reports size",
+            McpClientOutput {
+                output: json!({"large": "this output exceeds the configured limit"}),
+                usage: ResourceUsage::default(),
+                output_bytes: Some(1),
+                provider_rejection: None,
             },
-        )
-        .await
-        .unwrap_err();
+        ),
+    ] {
+        let package = package_from_manifest(MCP_MANIFEST);
+        let client = RecordingMcpClient::new(Ok(input));
+        let runtime = McpRuntime::new(
+            McpRuntimeConfig {
+                max_output_bytes: 8,
+            },
+            client,
+        );
+        let governor = InMemoryResourceGovernor::new();
+        let scope = sample_scope();
+        let account = ResourceAccount::tenant(scope.tenant_id.clone());
 
-    assert!(matches!(err, McpError::OutputLimitExceeded { .. }));
-    assert_eq!(governor.reserved_for(&account), ResourceTally::default());
-    assert_eq!(governor.usage_for(&account), ResourceTally::default());
+        let err = runtime
+            .execute_extension_json(
+                &GovernorRuntimeBudget::new(&governor),
+                McpExecutionRequest {
+                    binding: McpExtensionBinding::new(
+                        &package.id,
+                        &package.capabilities,
+                        &package.manifest.runtime,
+                    ),
+                    capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
+                    tool_name: None,
+                    scope,
+                    estimate: ResourceEstimate::default()
+                        .set_concurrency_slots(1)
+                        .set_output_bytes(10_000),
+                    resource_reservation: None,
+                    invocation: McpInvocation { input: json!({}) },
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, McpError::OutputLimitExceeded { .. }),
+            "{case}"
+        );
+        assert_eq!(
+            governor.reserved_for(&account),
+            ResourceTally::default(),
+            "{case}"
+        );
+        assert_eq!(
+            governor.usage_for(&account),
+            ResourceTally::default(),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2155,52 +1973,6 @@ async fn mcp_runtime_can_enforce_client_reported_output_size_without_serializing
         err,
         McpError::OutputLimitExceeded { actual: 1_000, .. }
     ));
-    assert_eq!(governor.reserved_for(&account), ResourceTally::default());
-    assert_eq!(governor.usage_for(&account), ResourceTally::default());
-}
-
-#[tokio::test]
-async fn mcp_runtime_rejects_output_when_adapter_under_reports_size() {
-    let package = package_from_manifest(MCP_MANIFEST);
-    let client = RecordingMcpClient::new(Ok(McpClientOutput {
-        output: json!({"large": "this output exceeds the configured limit"}),
-        usage: ResourceUsage::default(),
-        output_bytes: Some(1),
-        provider_rejection: None,
-    }));
-    let runtime = McpRuntime::new(
-        McpRuntimeConfig {
-            max_output_bytes: 8,
-        },
-        client,
-    );
-    let governor = InMemoryResourceGovernor::new();
-    let scope = sample_scope();
-    let account = ResourceAccount::tenant(scope.tenant_id.clone());
-
-    let err = runtime
-        .execute_extension_json(
-            &GovernorRuntimeBudget::new(&governor),
-            McpExecutionRequest {
-                binding: McpExtensionBinding::new(
-                    &package.id,
-                    &package.capabilities,
-                    &package.manifest.runtime,
-                ),
-                capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
-                tool_name: None,
-                scope,
-                estimate: ResourceEstimate::default()
-                    .set_concurrency_slots(1)
-                    .set_output_bytes(10_000),
-                resource_reservation: None,
-                invocation: McpInvocation { input: json!({}) },
-            },
-        )
-        .await
-        .unwrap_err();
-
-    assert!(matches!(err, McpError::OutputLimitExceeded { .. }));
     assert_eq!(governor.reserved_for(&account), ResourceTally::default());
     assert_eq!(governor.usage_for(&account), ResourceTally::default());
 }
@@ -2452,15 +2224,11 @@ impl RuntimeHttpEgress for RecordingRuntimeEgress {
                     request.body.len() as u64,
                 ))
             }
-            "notifications/initialized" => Ok(RuntimeHttpEgressResponse {
-                status: 202,
-                headers: vec![],
-                body: vec![],
-                saved_body: None,
-                request_bytes: request.body.len() as u64,
-                response_bytes: 0,
-                redaction_applied: false,
-            }),
+            "notifications/initialized" => Ok(runtime_http_egress_response(
+                202,
+                vec![],
+                request.body.len() as u64,
+            )),
             "tools/call" => {
                 if self.mode == RecordedResponseMode::ToolHttpRejected {
                     return Ok(RuntimeHttpEgressResponse {
@@ -2933,15 +2701,11 @@ impl RuntimeHttpEgress for ScopedSessionRuntimeEgress {
                 )],
                 request.body.len() as u64,
             )),
-            "notifications/initialized" => Ok(RuntimeHttpEgressResponse {
-                status: 202,
-                headers: vec![],
-                body: vec![],
-                saved_body: None,
-                request_bytes: request.body.len() as u64,
-                response_bytes: 0,
-                redaction_applied: false,
-            }),
+            "notifications/initialized" => Ok(runtime_http_egress_response(
+                202,
+                vec![],
+                request.body.len() as u64,
+            )),
             "tools/call" => Ok(runtime_json_response(
                 json_rpc_id(&request.body),
                 json!({"content":[{"type":"text","text":"ok"}],"isError":false}),
@@ -3005,15 +2769,11 @@ impl RuntimeHttpEgress for ExpiringSessionRuntimeEgress {
                     request.body.len() as u64,
                 ))
             }
-            "notifications/initialized" => Ok(RuntimeHttpEgressResponse {
-                status: 202,
-                headers: vec![],
-                body: vec![],
-                saved_body: None,
-                request_bytes: request.body.len() as u64,
-                response_bytes: 0,
-                redaction_applied: false,
-            }),
+            "notifications/initialized" => Ok(runtime_http_egress_response(
+                202,
+                vec![],
+                request.body.len() as u64,
+            )),
             "tools/call" => {
                 let first_live = self.state.lock().unwrap().1;
                 let session = request
@@ -3023,15 +2783,11 @@ impl RuntimeHttpEgress for ExpiringSessionRuntimeEgress {
                     .and_then(|(_, value)| value.strip_prefix("session-"))
                     .and_then(|number| number.parse::<u32>().ok());
                 if session.is_none_or(|number| number < first_live) {
-                    return Ok(RuntimeHttpEgressResponse {
-                        status: 404,
-                        headers: vec![],
-                        body: vec![],
-                        saved_body: None,
-                        request_bytes: request.body.len() as u64,
-                        response_bytes: 0,
-                        redaction_applied: false,
-                    });
+                    return Ok(runtime_http_egress_response(
+                        404,
+                        vec![],
+                        request.body.len() as u64,
+                    ));
                 }
                 Ok(runtime_json_response(
                     json_rpc_id(&request.body),
@@ -3081,15 +2837,11 @@ impl RuntimeHttpEgress for RotatingSessionRuntimeEgress {
                 vec![("Mcp-Session-Id".to_string(), "session-initial".to_string())],
                 request.body.len() as u64,
             )),
-            "notifications/initialized" => Ok(RuntimeHttpEgressResponse {
-                status: 202,
-                headers: vec![("Mcp-Session-Id".to_string(), "session-rotated".to_string())],
-                body: vec![],
-                saved_body: None,
-                request_bytes: request.body.len() as u64,
-                response_bytes: 0,
-                redaction_applied: false,
-            }),
+            "notifications/initialized" => Ok(runtime_http_egress_response(
+                202,
+                vec![("Mcp-Session-Id".to_string(), "session-rotated".to_string())],
+                request.body.len() as u64,
+            )),
             "tools/call" => Ok(runtime_json_response(
                 json_rpc_id(&request.body),
                 json!({"content":[{"type":"text","text":"ok"}],"isError":false}),
@@ -3147,15 +2899,11 @@ impl RuntimeHttpEgress for MissingIdRuntimeEgress {
                 vec![],
                 request.body.len() as u64,
             )),
-            "notifications/initialized" => Ok(RuntimeHttpEgressResponse {
-                status: 202,
-                headers: vec![],
-                body: vec![],
-                saved_body: None,
-                request_bytes: request.body.len() as u64,
-                response_bytes: 0,
-                redaction_applied: false,
-            }),
+            "notifications/initialized" => Ok(runtime_http_egress_response(
+                202,
+                vec![],
+                request.body.len() as u64,
+            )),
             "tools/call" => Ok(runtime_json_response(
                 None,
                 json!({"content":[{"type":"text","text":"missing id"}],"isError":false}),
@@ -3223,15 +2971,11 @@ impl RuntimeHttpEgress for ErrorSessionRuntimeEgress {
                     request.body.len() as u64,
                 ))
             }
-            "notifications/initialized" => Ok(RuntimeHttpEgressResponse {
-                status: 202,
-                headers: vec![],
-                body: vec![],
-                saved_body: None,
-                request_bytes: request.body.len() as u64,
-                response_bytes: 0,
-                redaction_applied: false,
-            }),
+            "notifications/initialized" => Ok(runtime_http_egress_response(
+                202,
+                vec![],
+                request.body.len() as u64,
+            )),
             "tools/call" => Ok(runtime_json_response(
                 json_rpc_id(&request.body),
                 json!({"content":[{"type":"text","text":"ok"}],"isError":false}),
@@ -3302,43 +3046,9 @@ impl ReleaseFailingGovernor {
     }
 }
 
-impl ResourceGovernor for ReleaseFailingGovernor {
-    fn set_limit(
-        &self,
-        account: ResourceAccount,
-        limits: ResourceLimits,
-    ) -> Result<(), ResourceError> {
-        self.inner.set_limit(account, limits)
-    }
-
-    fn reserve_with_outcome(
-        &self,
-        scope: ResourceScope,
-        estimate: ResourceEstimate,
-    ) -> Result<ironclaw_resources::ReservationOutcome, ResourceError> {
-        self.inner.reserve_with_outcome(scope, estimate)
-    }
-
-    fn reserve_with_id_and_outcome(
-        &self,
-        scope: ResourceScope,
-        estimate: ResourceEstimate,
-        reservation_id: ResourceReservationId,
-    ) -> Result<ironclaw_resources::ReservationOutcome, ResourceError> {
-        self.inner
-            .reserve_with_id_and_outcome(scope, estimate, reservation_id)
-    }
-
-    fn reconcile(
-        &self,
-        reservation_id: ResourceReservationId,
-        actual: ResourceUsage,
-    ) -> Result<ResourceReceipt, ResourceError> {
-        self.inner.reconcile(reservation_id, actual)
-    }
-
-    fn validate_reservation(&self, reservation: &ResourceReservation) -> Result<(), ResourceError> {
-        self.inner.validate_reservation(reservation)
+impl ironclaw_resources::ResourceGovernorDouble for ReleaseFailingGovernor {
+    fn inner(&self) -> Option<&dyn ResourceGovernor> {
+        Some(&self.inner)
     }
 
     fn release(
@@ -3346,13 +3056,6 @@ impl ResourceGovernor for ReleaseFailingGovernor {
         reservation_id: ResourceReservationId,
     ) -> Result<ResourceReceipt, ResourceError> {
         Err(ResourceError::UnknownReservation { id: reservation_id })
-    }
-
-    fn account_snapshot(
-        &self,
-        account: &ResourceAccount,
-    ) -> Result<Option<ironclaw_resources::AccountSnapshot>, ResourceError> {
-        self.inner.account_snapshot(account)
     }
 }
 
@@ -3541,14 +3244,8 @@ impl RuntimeHttpEgress for ScriptedToolCallEgress {
         let request_bytes = request.body.len() as u64;
         let call_index = self.tool_calls();
         self.requests.lock().unwrap().push(request.clone());
-        let status = |status: u16, headers: Vec<(String, String)>| RuntimeHttpEgressResponse {
-            status,
-            headers,
-            body: vec![],
-            saved_body: None,
-            request_bytes,
-            response_bytes: 0,
-            redaction_applied: false,
+        let status = |status: u16, headers: Vec<(String, String)>| {
+            runtime_http_egress_response(status, headers, request_bytes)
         };
         match method.as_str() {
             "initialize" => Ok(runtime_json_response(
@@ -3735,18 +3432,7 @@ async fn concrete_mcp_http_client_resends_only_for_an_expired_server_session() {
             McpRuntimeHttpAdapter::new(Arc::new(egress.clone())),
             StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
         );
-        let call = || McpClientRequest {
-            provider: ExtensionId::new("github-mcp").unwrap(),
-            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
-            tool_name: None,
-            scope: sample_scope(),
-            transport: "http".to_string(),
-            command: None,
-            args: vec![],
-            url: Some("https://mcp.example.test/mcp".to_string()),
-            input: json!({"query": "q"}),
-            max_output_bytes: 4096,
-        };
+        let call = || mcp_client_request(sample_scope(), json!({"query": "q"}));
 
         client.call_tool(call()).await.unwrap();
         let error = client

@@ -402,6 +402,17 @@ fn availability_engine(client_credentials: Arc<dyn EngineClientCredentialsSource
     })
 }
 
+fn prepare_o_auth_flow_request(account_label: CredentialAccountLabel) -> PrepareOAuthFlowRequest {
+    PrepareOAuthFlowRequest {
+        account_label,
+        vendor: "notion".to_string(),
+        requester_extension: None,
+        scope: test_scope(),
+        flow_id: AuthFlowId::new(),
+        requested_scopes: Vec::new(),
+    }
+}
+
 /// Recipe-driven and vendor-blind: every recipe that names deployment client
 /// credentials answers from the credential source, a dynamically registered
 /// client needs none, a vendor with no resolvable recipe is reported as such
@@ -1528,14 +1539,9 @@ async fn dcr_replaces_an_unreadable_machine_generated_registration() {
     script_notion_dcr(&original.server, "old-dcr-client");
     original
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").expect("account label"),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").expect("account label"),
+        ))
         .await
         .expect("initial DCR registration");
 
@@ -1554,14 +1560,9 @@ async fn dcr_replaces_an_unreadable_machine_generated_registration() {
 
     let prepared = replacement
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").expect("account label"),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").expect("account label"),
+        ))
         .await
         .expect("unreadable generated registration is replaced");
 
@@ -1606,14 +1607,9 @@ async fn dcr_replaces_a_malformed_persisted_registration() {
 
     let prepared = harness
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").expect("account label"),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").expect("account label"),
+        ))
         .await
         .expect("malformed generated registration is replaced");
     let authorization_url =
@@ -1635,14 +1631,9 @@ async fn dcr_replaces_a_malformed_persisted_registration() {
     // The replacement persisted: a second flow reuses it and registers nothing.
     let again = harness
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").expect("account label"),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").expect("account label"),
+        ))
         .await
         .expect("the replaced registration is reused");
     let authorization_url =
@@ -1673,14 +1664,9 @@ async fn dcr_replaces_a_registration_for_an_old_callback_base() {
     script_notion_dcr(&original.server, "old-callback-client");
     original
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").expect("account label"),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").expect("account label"),
+        ))
         .await
         .expect("initial DCR registration");
 
@@ -1693,14 +1679,9 @@ async fn dcr_replaces_a_registration_for_an_old_callback_base() {
     script_notion_dcr(&replacement.server, "new-callback-client");
     replacement
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").expect("account label"),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").expect("account label"),
+        ))
         .await
         .expect("registration with a stale callback is replaced");
 
@@ -1729,14 +1710,9 @@ async fn dcr_requires_advertised_protected_resource_metadata() {
 
     let error = harness
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").unwrap(),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").unwrap(),
+        ))
         .await
         .expect_err("DCR must not invent an issuer when metadata is absent");
 
@@ -2241,14 +2217,9 @@ async fn dcr_rejects_protected_metadata_for_a_different_resource_before_issuer_f
 
     let result = harness
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").unwrap(),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").unwrap(),
+        ))
         .await;
 
     assert!(
@@ -2302,14 +2273,9 @@ async fn dcr_accepts_exact_resource_binding_to_a_cross_origin_issuer() {
 
     let prepared = harness
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").unwrap(),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").unwrap(),
+        ))
         .await
         .expect("the exact protected resource may advertise a cross-origin issuer");
     assert!(
@@ -2350,14 +2316,9 @@ async fn dcr_rejects_authorization_server_metadata_with_a_different_issuer() {
 
     let result = harness
         .engine
-        .prepare_oauth_flow(PrepareOAuthFlowRequest {
-            vendor: "notion".to_string(),
-            requester_extension: None,
-            scope: test_scope(),
-            flow_id: AuthFlowId::new(),
-            account_label: CredentialAccountLabel::new("account").unwrap(),
-            requested_scopes: Vec::new(),
-        })
+        .prepare_oauth_flow(prepare_o_auth_flow_request(
+            CredentialAccountLabel::new("account").unwrap(),
+        ))
         .await;
 
     assert!(result.is_err(), "an issuer mismatch must fail discovery");

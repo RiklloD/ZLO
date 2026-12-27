@@ -38,6 +38,21 @@ use ironclaw_host_api::{
 use serde_json::json;
 use support::*;
 
+fn new_credential_account(scope: AuthProductScope) -> NewCredentialAccount {
+    NewCredentialAccount {
+        scope,
+        provider: google_provider_id().unwrap(),
+        label: CredentialAccountLabel::new("work google").unwrap(),
+        status: CredentialAccountStatus::Configured,
+        ownership: CredentialOwnership::UserReusable,
+        owner_extension: None,
+        granted_extensions: Vec::new(),
+        access_secret: Some(SecretHandle::new("google-old-access").unwrap()),
+        refresh_secret: Some(SecretHandle::new("google-old-refresh").unwrap()),
+        scopes: vec![provider_scope(GOOGLE_GMAIL_SEND_SCOPE)],
+    }
+}
+
 #[test]
 fn gsuite_packages_declare_calendar_and_gmail_capabilities() {
     let packages = gsuite_package_specs();
@@ -461,18 +476,7 @@ async fn gsuite_handler_refreshes_expired_google_token_once_and_retries() {
     let auth = Arc::new(InMemoryAuthProductServices::new());
     ironclaw_auth::CredentialAccountService::create_account(
         auth.as_ref(),
-        NewCredentialAccount {
-            scope: auth_scope(&scope),
-            provider: google_provider_id().unwrap(),
-            label: CredentialAccountLabel::new("work google").unwrap(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(SecretHandle::new("google-old-access").unwrap()),
-            refresh_secret: Some(SecretHandle::new("google-old-refresh").unwrap()),
-            scopes: vec![provider_scope(GOOGLE_GMAIL_SEND_SCOPE)],
-        },
+        new_credential_account(auth_scope(&scope)),
     )
     .await
     .unwrap();
@@ -514,18 +518,7 @@ async fn gsuite_handler_refresh_retries_with_the_same_account_after_account_sele
     let seed_auth = InMemoryAuthProductServices::new();
     let initial_account = ironclaw_auth::CredentialAccountService::create_account(
         &seed_auth,
-        NewCredentialAccount {
-            scope: auth_scope(&scope),
-            provider: google_provider_id().unwrap(),
-            label: CredentialAccountLabel::new("work google").unwrap(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(SecretHandle::new("google-old-access").unwrap()),
-            refresh_secret: Some(SecretHandle::new("google-old-refresh").unwrap()),
-            scopes: vec![provider_scope(GOOGLE_GMAIL_SEND_SCOPE)],
-        },
+        new_credential_account(auth_scope(&scope)),
     )
     .await
     .unwrap();
@@ -593,18 +586,7 @@ async fn gsuite_handler_does_not_refresh_on_non_401_unauthenticated_response() {
     let auth = Arc::new(InMemoryAuthProductServices::new());
     ironclaw_auth::CredentialAccountService::create_account(
         auth.as_ref(),
-        NewCredentialAccount {
-            scope: auth_scope(&scope),
-            provider: google_provider_id().unwrap(),
-            label: CredentialAccountLabel::new("work google").unwrap(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(SecretHandle::new("google-old-access").unwrap()),
-            refresh_secret: Some(SecretHandle::new("google-old-refresh").unwrap()),
-            scopes: vec![provider_scope(GOOGLE_GMAIL_SEND_SCOPE)],
-        },
+        new_credential_account(auth_scope(&scope)),
     )
     .await
     .unwrap();
@@ -645,18 +627,7 @@ async fn gsuite_handler_errors_when_refresh_retry_is_still_auth_expired() {
     let auth = Arc::new(InMemoryAuthProductServices::new());
     ironclaw_auth::CredentialAccountService::create_account(
         auth.as_ref(),
-        NewCredentialAccount {
-            scope: auth_scope(&scope),
-            provider: google_provider_id().unwrap(),
-            label: CredentialAccountLabel::new("work google").unwrap(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: Vec::new(),
-            access_secret: Some(SecretHandle::new("google-old-access").unwrap()),
-            refresh_secret: Some(SecretHandle::new("google-old-refresh").unwrap()),
-            scopes: vec![provider_scope(GOOGLE_GMAIL_SEND_SCOPE)],
-        },
+        new_credential_account(auth_scope(&scope)),
     )
     .await
     .unwrap();

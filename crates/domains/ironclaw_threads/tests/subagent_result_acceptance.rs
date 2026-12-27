@@ -15,10 +15,8 @@ use std::sync::{
 use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_filesystem::{
-    BackendCapabilities, CasExpectation, DirEntry, Entry, Fault, FaultInjecting, FaultKind,
-    FileStat, FilesystemError, FilesystemOperation, Filter, InMemoryBackend, IndexSpec,
-    OrderedPage, Page, RecordVersion, RootFilesystem, ScopedFilesystem, SeqNo, StorageTxn,
-    VersionedEntry,
+    Fault, FaultInjecting, FaultKind, FilesystemError, FilesystemOperation, InMemoryBackend,
+    RootFilesystem, ScopedFilesystem, StorageTxn,
 };
 use ironclaw_host_api::{
     ids::{AgentId, CapabilityId, InvocationId, ProjectId, TenantId, ThreadId, UserId},
@@ -26,18 +24,12 @@ use ironclaw_host_api::{
     path::{MountAlias, VirtualPath},
 };
 use ironclaw_threads::{
-    AcceptInboundMessageRequest, AcceptSubagentResultRequest, AcceptedInboundMessage,
-    AcceptedInboundMessageReplay, AppendAssistantDraftRequest,
-    AppendCapabilityDisplayPreviewRequest, AppendToolResultReferenceRequest,
-    CapabilityDisplayPreviewEnvelope, CapabilityDisplayPreviewEnvelopeInput,
-    CapabilityDisplayPreviewStatus, ContextMessages, ContextWindow, CreateSummaryArtifactRequest,
-    EnsureThreadRequest, FilesystemSessionThreadService, FramedSubagentText,
-    InMemorySessionThreadService, LoadContextMessagesRequest, LoadContextWindowRequest,
-    MessageContent, MessageKind, MessageStatus, RedactMessageRequest,
-    ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-    SessionThreadService, SummaryArtifact, ThreadHistory, ThreadHistoryRequest, ThreadMessageId,
-    ThreadMessageRecord, ThreadScope, UpdateAssistantDraftRequest,
-    UpdateToolResultReferenceRequest,
+    AcceptInboundMessageRequest, AcceptSubagentResultRequest,
+    AppendCapabilityDisplayPreviewRequest, CapabilityDisplayPreviewEnvelope,
+    CapabilityDisplayPreviewEnvelopeInput, CapabilityDisplayPreviewStatus, EnsureThreadRequest,
+    FilesystemSessionThreadService, FramedSubagentText, InMemorySessionThreadService,
+    LoadContextMessagesRequest, MessageContent, MessageKind, MessageStatus, SessionThreadError,
+    SessionThreadService, ThreadHistoryRequest, ThreadScope,
 };
 use tokio::sync::Barrier;
 
@@ -711,60 +703,9 @@ impl SubagentFallbackRaceBackend {
 }
 
 #[async_trait]
-impl RootFilesystem for SubagentFallbackRaceBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.inner.put(path, entry, cas).await
-    }
-
-    async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-
-    async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: Page,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-
-    async fn query_ordered(
-        &self,
-        path: &VirtualPath,
-        filter: &Filter,
-        page: &OrderedPage,
-    ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        self.inner.query_ordered(path, filter, page).await
-    }
-
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-
-    async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
+impl ironclaw_filesystem::RootFilesystemDouble for SubagentFallbackRaceBackend {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(&self.inner)
     }
 
     async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError> {
@@ -776,10 +717,6 @@ impl RootFilesystem for SubagentFallbackRaceBackend {
             });
         }
         self.inner.begin(path).await
-    }
-
-    async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError> {
-        self.inner.reserve_sequence(path).await
     }
 }
 
@@ -1133,128 +1070,7 @@ async fn filesystem_a_result_row_is_refused_by_the_steering_ladder() {
 struct BackendWithoutTheDoor;
 
 #[async_trait]
-impl SessionThreadService for BackendWithoutTheDoor {
-    async fn ensure_thread(
-        &self,
-        _request: EnsureThreadRequest,
-    ) -> Result<SessionThreadRecord, SessionThreadError> {
-        unimplemented!("ensure_thread is not part of this test")
-    }
-
-    async fn accept_inbound_message(
-        &self,
-        _request: AcceptInboundMessageRequest,
-    ) -> Result<AcceptedInboundMessage, SessionThreadError> {
-        unimplemented!("accept_inbound_message is not part of this test")
-    }
-
-    async fn replay_accepted_inbound_message(
-        &self,
-        _request: ReplayAcceptedInboundMessageRequest,
-    ) -> Result<Option<AcceptedInboundMessageReplay>, SessionThreadError> {
-        unimplemented!("replay_accepted_inbound_message is not part of this test")
-    }
-
-    async fn mark_message_submitted(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _turn_id: String,
-        _turn_run_id: String,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("mark_message_submitted is not part of this test")
-    }
-
-    async fn mark_message_rejected_busy(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("mark_message_rejected_busy is not part of this test")
-    }
-
-    async fn append_assistant_draft(
-        &self,
-        _request: AppendAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("append_assistant_draft is not part of this test")
-    }
-
-    async fn append_tool_result_reference(
-        &self,
-        _request: AppendToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("append_tool_result_reference is not part of this test")
-    }
-
-    async fn append_capability_display_preview(
-        &self,
-        _request: AppendCapabilityDisplayPreviewRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("append_capability_display_preview is not part of this test")
-    }
-
-    async fn update_tool_result_reference(
-        &self,
-        _request: UpdateToolResultReferenceRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("update_tool_result_reference is not part of this test")
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        _request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("update_assistant_draft is not part of this test")
-    }
-
-    async fn finalize_assistant_message(
-        &self,
-        _scope: &ThreadScope,
-        _thread_id: &ThreadId,
-        _message_id: ThreadMessageId,
-        _content: MessageContent,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("finalize_assistant_message is not part of this test")
-    }
-
-    async fn redact_message(
-        &self,
-        _request: RedactMessageRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        unimplemented!("redact_message is not part of this test")
-    }
-
-    async fn load_context_window(
-        &self,
-        _request: LoadContextWindowRequest,
-    ) -> Result<ContextWindow, SessionThreadError> {
-        unimplemented!("load_context_window is not part of this test")
-    }
-
-    async fn load_context_messages(
-        &self,
-        _request: LoadContextMessagesRequest,
-    ) -> Result<ContextMessages, SessionThreadError> {
-        unimplemented!("load_context_messages is not part of this test")
-    }
-
-    async fn list_thread_history(
-        &self,
-        _request: ThreadHistoryRequest,
-    ) -> Result<ThreadHistory, SessionThreadError> {
-        unimplemented!("list_thread_history is not part of this test")
-    }
-
-    async fn create_summary_artifact(
-        &self,
-        _request: CreateSummaryArtifactRequest,
-    ) -> Result<SummaryArtifact, SessionThreadError> {
-        unimplemented!("create_summary_artifact is not part of this test")
-    }
-}
+impl ironclaw_threads::SessionThreadServiceDouble for BackendWithoutTheDoor {}
 
 #[tokio::test]
 async fn a_backend_without_the_door_fails_closed() {

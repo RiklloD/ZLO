@@ -67,27 +67,42 @@ async fn openai_responses_retrieve_returns_failed_projection_status() {
 }
 
 #[tokio::test]
-async fn openai_responses_retrieve_returns_cancelled_projection_status() {
-    let fixture = ResponseReaderFixture::new("cancelled").await;
-    let run_id = TurnRunId::new();
-    let reader = TestResponsesReader::new(
-        fixture.threads.clone(),
-        Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
-            fixture.thread_id.as_str(),
-            run_id,
+async fn openai_responses_retrieve_projection() {
+    for (case, input, input_2, expected) in [
+        (
+            "returns cancelled projection status",
             "cancelled",
-        )])),
-        no_external_tools(),
-    );
+            "cancelled",
+            OpenAiResponseStatus::Cancelled,
+        ),
+        (
+            "keeps completed projection in progress until message",
+            "completed-lag",
+            "completed",
+            OpenAiResponseStatus::InProgress,
+        ),
+    ] {
+        let fixture = ResponseReaderFixture::new(input).await;
+        let run_id = TurnRunId::new();
+        let reader = TestResponsesReader::new(
+            fixture.threads.clone(),
+            Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
+                fixture.thread_id.as_str(),
+                run_id,
+                input_2,
+            )])),
+            no_external_tools(),
+        );
 
-    let response = reader
-        .read_response(fixture.read_request(run_id))
-        .await
-        .expect("read response");
+        let response = reader
+            .read_response(fixture.read_request(run_id))
+            .await
+            .expect("read response");
 
-    assert_eq!(response.status, OpenAiResponseStatus::Cancelled);
-    assert!(response.output.is_empty());
-    assert!(response.error.is_none());
+        assert_eq!(response.status, expected, "{case}");
+        assert!(response.output.is_empty(), "{case}");
+        assert!(response.error.is_none(), "{case}");
+    }
 }
 
 #[tokio::test]
@@ -139,30 +154,6 @@ async fn openai_responses_retrieve_keeps_finalized_message_completion() {
 
     assert_eq!(response.status, OpenAiResponseStatus::Completed);
     assert_eq!(response.output.len(), 1);
-    assert!(response.error.is_none());
-}
-
-#[tokio::test]
-async fn openai_responses_retrieve_keeps_completed_projection_in_progress_until_message() {
-    let fixture = ResponseReaderFixture::new("completed-lag").await;
-    let run_id = TurnRunId::new();
-    let reader = TestResponsesReader::new(
-        fixture.threads.clone(),
-        Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
-            fixture.thread_id.as_str(),
-            run_id,
-            "completed",
-        )])),
-        no_external_tools(),
-    );
-
-    let response = reader
-        .read_response(fixture.read_request(run_id))
-        .await
-        .expect("read response");
-
-    assert_eq!(response.status, OpenAiResponseStatus::InProgress);
-    assert!(response.output.is_empty());
     assert!(response.error.is_none());
 }
 

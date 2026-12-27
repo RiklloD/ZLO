@@ -19,6 +19,31 @@ use ironclaw_wasm::{
 };
 use serde_json::{Value, json};
 
+fn runtime_http_egress_response(
+    headers: Vec<(String, String)>,
+    redaction_applied: bool,
+) -> RuntimeHttpEgressResponse {
+    RuntimeHttpEgressResponse {
+        headers,
+        redaction_applied,
+        status: 200,
+        body: b"ok".to_vec(),
+        saved_body: None,
+        request_bytes: 0,
+        response_bytes: 2,
+    }
+}
+
+fn wasm_http_request(method: &str, body: Option<Vec<u8>>) -> WasmHttpRequest {
+    WasmHttpRequest {
+        method: method.to_string(),
+        body,
+        url: "https://wasm-api.example.test/run".to_string(),
+        headers_json: "{}".to_string(),
+        timeout_ms: Some(1000),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_uses_shared_runtime_egress() {
     let egress = RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
@@ -145,9 +170,8 @@ fn wasm_runtime_http_adapter_reuses_worker_runtime_without_active_tokio_runtime(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_strips_sensitive_response_headers() {
-    let egress = RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
-        status: 200,
-        headers: vec![
+    let egress = RecordingRuntimeEgress::ok(runtime_http_egress_response(
+        vec![
             (
                 "authorization".to_string(),
                 "Bearer sk-test-secret".to_string(),
@@ -173,12 +197,8 @@ async fn wasm_runtime_http_adapter_strips_sensitive_response_headers() {
             ("x-api-secret".to_string(), "sk-test-secret".to_string()),
             ("x-public".to_string(), "ok".to_string()),
         ],
-        body: b"ok".to_vec(),
-        saved_body: None,
-        request_bytes: 0,
-        response_bytes: 2,
-        redaction_applied: true,
-    });
+        true,
+    ));
     let adapter = WasmRuntimeHttpAdapter::new(
         Arc::new(egress),
         sample_scope(),
@@ -187,13 +207,7 @@ async fn wasm_runtime_http_adapter_strips_sensitive_response_headers() {
     );
 
     let response = adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("GET", None))
         .expect("sanitized response should reach WASM");
 
     let headers = serde_json::from_str::<Value>(&response.headers_json).unwrap();
@@ -211,9 +225,8 @@ async fn wasm_runtime_http_adapter_strips_sensitive_response_headers() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_combines_duplicate_response_headers() {
-    let egress = RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
-        status: 200,
-        headers: vec![
+    let egress = RecordingRuntimeEgress::ok(runtime_http_egress_response(
+        vec![
             (
                 "link".to_string(),
                 "<https://a.example>; rel=preload".to_string(),
@@ -224,12 +237,8 @@ async fn wasm_runtime_http_adapter_combines_duplicate_response_headers() {
             ),
             ("x-public".to_string(), "ok".to_string()),
         ],
-        body: b"ok".to_vec(),
-        saved_body: None,
-        request_bytes: 0,
-        response_bytes: 2,
-        redaction_applied: false,
-    });
+        false,
+    ));
     let adapter = WasmRuntimeHttpAdapter::new(
         Arc::new(egress),
         sample_scope(),
@@ -238,13 +247,7 @@ async fn wasm_runtime_http_adapter_combines_duplicate_response_headers() {
     );
 
     let response = adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("GET", None))
         .expect("response headers should encode for WASM");
 
     let headers = serde_json::from_str::<Value>(&response.headers_json).unwrap();
@@ -259,15 +262,7 @@ async fn wasm_runtime_http_adapter_combines_duplicate_response_headers() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_resolves_credentials_per_request_destination() {
-    let egress = RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        saved_body: None,
-        request_bytes: 0,
-        response_bytes: 2,
-        redaction_applied: true,
-    });
+    let egress = RecordingRuntimeEgress::ok(runtime_http_egress_response(vec![], true));
     let injection = sample_injection();
     let adapter = WasmRuntimeHttpAdapter::new(
         Arc::new(egress.clone()),
@@ -280,15 +275,7 @@ async fn wasm_runtime_http_adapter_resolves_credentials_per_request_destination(
         injection: injection.clone(),
     }));
 
-    adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
-        .unwrap();
+    adapter.request(wasm_http_request("GET", None)).unwrap();
 
     let requests = egress.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -297,15 +284,7 @@ async fn wasm_runtime_http_adapter_resolves_credentials_per_request_destination(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_does_not_reuse_credentials_for_other_destinations() {
-    let egress = RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        saved_body: None,
-        request_bytes: 0,
-        response_bytes: 2,
-        redaction_applied: true,
-    });
+    let egress = RecordingRuntimeEgress::ok(runtime_http_egress_response(vec![], true));
     let adapter = WasmRuntimeHttpAdapter::new(
         Arc::new(egress.clone()),
         sample_scope(),
@@ -334,15 +313,7 @@ async fn wasm_runtime_http_adapter_does_not_reuse_credentials_for_other_destinat
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_can_build_staged_obligation_credentials() {
-    let egress = RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        saved_body: None,
-        request_bytes: 0,
-        response_bytes: 2,
-        redaction_applied: true,
-    });
+    let egress = RecordingRuntimeEgress::ok(runtime_http_egress_response(vec![], true));
     let capability_id = sample_capability_id();
     let handle = SecretHandle::new("api-token").unwrap();
     let target = RuntimeCredentialTarget::Header {
@@ -364,15 +335,7 @@ async fn wasm_runtime_http_adapter_can_build_staged_obligation_credentials() {
         ),
     ])));
 
-    adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
-        .unwrap();
+    adapter.request(wasm_http_request("GET", None)).unwrap();
 
     let requests = egress.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -433,13 +396,7 @@ async fn wasm_runtime_http_adapter_redacts_credential_errors_before_guest_visibi
     );
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("GET", None))
         .expect_err("credential failures should not expose secret metadata to WASM");
 
     let rendered = error.to_string();
@@ -465,13 +422,7 @@ async fn wasm_runtime_http_adapter_redacts_shared_request_error_reasons() {
     );
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "POST".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: Some(br#"{"a":1}"#.to_vec()),
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("POST", Some(br#"{"a":1}"#.to_vec())))
         .expect_err("request errors should be stable and sanitized at the WIT boundary");
 
     let rendered = error.to_string();
@@ -497,13 +448,7 @@ async fn wasm_runtime_http_adapter_redacts_shared_network_denial_reasons() {
     );
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "POST".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: Some(br#"{"a":1}"#.to_vec()),
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("POST", Some(br#"{"a":1}"#.to_vec())))
         .expect_err("network denials should be stable and sanitized at the WIT boundary");
 
     let rendered = error.to_string();
@@ -536,13 +481,7 @@ async fn wasm_runtime_http_adapter_marks_post_send_shared_egress_errors_for_acco
     );
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "POST".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: Some(br#"{"a":1}"#.to_vec()),
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("POST", Some(br#"{"a":1}"#.to_vec())))
         .expect_err("post-send response errors should preserve request accounting");
 
     let rendered = error.to_string();
@@ -569,13 +508,7 @@ async fn wasm_runtime_http_adapter_marks_zero_body_response_failures_after_send(
     );
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("GET", None))
         .expect_err("zero-body response-stage failures should still be post-send failures");
 
     let rendered = error.to_string();
@@ -600,13 +533,7 @@ async fn wasm_runtime_http_adapter_maps_panicking_runtime_egress_to_failed_error
     );
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("GET", None))
         .expect_err("runtime egress panics should be contained at the WASM host boundary");
 
     assert!(matches!(
@@ -618,15 +545,10 @@ async fn wasm_runtime_http_adapter_maps_panicking_runtime_egress_to_failed_error
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_redacts_credential_provider_errors() {
     let adapter = WasmRuntimeHttpAdapter::new(
-        Arc::new(RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
-            status: 200,
-            headers: vec![],
-            body: b"ok".to_vec(),
-            saved_body: None,
-            request_bytes: 0,
-            response_bytes: 2,
-            redaction_applied: false,
-        })),
+        Arc::new(RecordingRuntimeEgress::ok(runtime_http_egress_response(
+            vec![],
+            false,
+        ))),
         sample_scope(),
         sample_capability_id(),
         sample_policy(),
@@ -634,13 +556,7 @@ async fn wasm_runtime_http_adapter_redacts_credential_provider_errors() {
     .with_credential_provider(Arc::new(FailingCredentialProvider));
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("GET", None))
         .expect_err("credential provider errors should be sanitized before WASM visibility");
 
     let rendered = error.to_string();
@@ -652,15 +568,7 @@ async fn wasm_runtime_http_adapter_redacts_credential_provider_errors() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_discards_staged_policy_on_pre_egress_request_failure() {
-    let egress = RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        saved_body: None,
-        request_bytes: 0,
-        response_bytes: 2,
-        redaction_applied: false,
-    });
+    let egress = RecordingRuntimeEgress::ok(runtime_http_egress_response(vec![], false));
     let discarder = Arc::new(RecordingPolicyDiscarder::default());
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -673,13 +581,7 @@ async fn wasm_runtime_http_adapter_discards_staged_policy_on_pre_egress_request_
     .with_policy_discarder(discarder.clone());
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "TRACE".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("TRACE", None))
         .expect_err("unsupported methods should fail before shared egress");
 
     assert!(matches!(error, WasmHostError::Denied(_)));
@@ -689,15 +591,7 @@ async fn wasm_runtime_http_adapter_discards_staged_policy_on_pre_egress_request_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wasm_runtime_http_adapter_discards_staged_policy_on_credential_provider_failure() {
-    let egress = RecordingRuntimeEgress::ok(RuntimeHttpEgressResponse {
-        status: 200,
-        headers: vec![],
-        body: b"ok".to_vec(),
-        saved_body: None,
-        request_bytes: 0,
-        response_bytes: 2,
-        redaction_applied: false,
-    });
+    let egress = RecordingRuntimeEgress::ok(runtime_http_egress_response(vec![], false));
     let discarder = Arc::new(RecordingPolicyDiscarder::default());
     let scope = sample_scope();
     let capability_id = sample_capability_id();
@@ -711,13 +605,7 @@ async fn wasm_runtime_http_adapter_discards_staged_policy_on_credential_provider
     .with_credential_provider(Arc::new(FailingCredentialProvider));
 
     let error = adapter
-        .request(WasmHttpRequest {
-            method: "GET".to_string(),
-            url: "https://wasm-api.example.test/run".to_string(),
-            headers_json: "{}".to_string(),
-            body: None,
-            timeout_ms: Some(1000),
-        })
+        .request(wasm_http_request("GET", None))
         .expect_err("credential provider failures should fail before shared egress");
 
     assert!(matches!(error, WasmHostError::AuthRequired(_)));

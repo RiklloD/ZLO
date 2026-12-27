@@ -131,28 +131,254 @@ fn user_turn_workers_keep_disjoint_thread_partitions() {
 }
 
 #[test]
-fn user_turn_default_rejects_more_workers_than_users() {
-    let mut args = test_args();
-    args.scenario = Scenario::ChatTurn;
-    args.users = 2;
-    args.concurrency = 3;
-    args.active_thread_count = 0;
-
-    let error =
-        validate_args(&args).expect_err("default user-turn mode should require enough users");
-
-    assert!(error.contains("--users to be greater than or equal to --concurrency"));
-}
-
-#[test]
-fn chat_turn_rejects_multi_process_runs() {
-    let mut args = test_args();
-    args.scenario = Scenario::ChatTurn;
-    args.processes = 2;
-
-    let error = validate_args(&args).expect_err("chat-turn is single-process only");
-
-    assert!(error.contains("--scenario chat-turn requires --processes 1"));
+fn validate_args_refuses_combinations_that_cannot_run() {
+    type Case = (fn() -> Args, fn(&mut Args), &'static str);
+    let cases: [Case; 30] = [
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ChatTurn;
+                args.users = 2;
+                args.concurrency = 3;
+                args.active_thread_count = 0;
+            },
+            "--users to be greater than or equal to --concurrency",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ChatTurn;
+                args.processes = 2;
+            },
+            "--scenario chat-turn requires --processes 1",
+        ),
+        (
+            scripted_api_args,
+            |args| {
+                args.scenario = Scenario::ChatTurn;
+            },
+            "--api-scripted-tool requires --scenario api-user-capacity",
+        ),
+        (
+            scripted_api_args,
+            |args| {
+                args.mock_llm_bind = None;
+            },
+            "--api-scripted-tool requires --mock-llm-bind",
+        ),
+        (
+            scripted_api_args,
+            |args| {
+                args.api_wait_for_assistant = false;
+            },
+            "--api-scripted-tool requires --api-wait-for-assistant",
+        ),
+        (
+            scripted_api_args,
+            |args| {
+                args.api_scripted_tool = Some(scripted::ScriptKey::WriteFileRoundtrip);
+                args.api_hot_writers = 2;
+            },
+            "--api-hot-writers requires a memory script",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ApiUserCapacity;
+                args.api_base_url = Some("http://127.0.0.1:4216".to_string());
+                args.api_hot_writers = 2;
+            },
+            "--api-hot-writers requires --api-scripted-tool",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::MixedUserSession;
+                args.processes = 2;
+            },
+            "--scenario mixed-user-session requires --processes 1",
+        ),
+        (
+            test_args,
+            |args| {
+                args.suite = Some(StressSuite::BottleneckFinder);
+                args.processes = 2;
+            },
+            "--suite requires --processes 1",
+        ),
+        (
+            test_args,
+            |args| {
+                args.suite = Some(StressSuite::PostgresPoolPressure);
+                args.backend = Backend::Libsql;
+            },
+            "--suite postgres-pool-pressure requires --backend postgres",
+        ),
+        (
+            test_args,
+            |args| {
+                args.suite = Some(StressSuite::BottleneckFinder);
+                args.preset = Some(StressPreset::LargeContext);
+            },
+            "--suite cannot be combined with --preset",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ContextGrowth;
+                args.processes = 2;
+            },
+            "--scenario context-growth requires --processes 1",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ToolSession;
+                args.processes = 2;
+            },
+            "--scenario tool-session requires --processes 1",
+        ),
+        (
+            test_args,
+            |args| {
+                args.context_growth_turns_per_operation = 0;
+            },
+            "--context-growth-turns-per-operation",
+        ),
+        (
+            test_args,
+            |args| {
+                args.tool_calls_per_turn = 0;
+            },
+            "--tool-calls-per-turn",
+        ),
+        (
+            test_args,
+            |args| {
+                args.tool_output_bytes = 16 * 1024 + 1;
+            },
+            "--tool-output-bytes",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ChatTurn;
+                args.prefill_threads = 2;
+            },
+            "--prefill-threads and --prefill-turns-per-thread",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ReserveRelease;
+                args.prefill_threads = 2;
+                args.prefill_turns_per_thread = 3;
+            },
+            "--prefill-threads requires a user-turn scenario",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ChatTurn;
+                args.users = 2;
+                args.prefill_threads = 3;
+                args.prefill_turns_per_thread = 1;
+            },
+            "--prefill-threads must be less than or equal to --users",
+        ),
+        (
+            test_args,
+            |args| {
+                args.scenario = Scenario::ChatTurn;
+                args.users = 4;
+                args.prefill_threads = 3;
+                args.prefill_turns_per_thread = 1;
+                args.sweep_users = vec![2, 4];
+            },
+            "every --sweep-users value",
+        ),
+        (
+            test_args,
+            |args| {
+                args.duration_seconds = 0;
+                args.warmup_seconds = 1;
+            },
+            "--warmup-seconds requires --duration-seconds",
+        ),
+        (
+            test_args,
+            |args| {
+                args.sweep_concurrency = vec![1, 0, 2];
+            },
+            "--sweep-concurrency values must be greater than 0",
+        ),
+        (
+            test_args,
+            |args| {
+                args.active_thread_count = args.users + 1;
+            },
+            "--active-thread-count",
+        ),
+        (
+            test_args,
+            |args| {
+                args.sweep_users = vec![2, 4];
+                args.sweep_active_thread_count = vec![0, 3];
+            },
+            "--sweep-active-thread-count",
+        ),
+        (
+            test_args,
+            |args| {
+                args.sweep_context_max_messages = vec![0];
+            },
+            "--sweep-context-max-messages",
+        ),
+        (
+            test_args,
+            |args| {
+                args.sweep_tool_calls_per_turn = vec![0];
+            },
+            "--sweep-tool-calls-per-turn",
+        ),
+        (
+            test_args,
+            |args| {
+                args.sweep_tool_output_bytes = vec![16 * 1024 + 1];
+            },
+            "--sweep-tool-output-bytes",
+        ),
+        (
+            test_args,
+            |args| {
+                args.ramp_concurrency = Some(8);
+                args.ramp_users = Some(100);
+            },
+            "use only one of --ramp-concurrency or --ramp-users",
+        ),
+        (
+            test_args,
+            |args| {
+                args.ramp_concurrency = Some(8);
+                args.sweep_users = vec![10, 20];
+            },
+            "ramp mode cannot be combined with sweep flags",
+        ),
+        (
+            test_args,
+            |args| {
+                args.ramp_concurrency = Some(8);
+                args.ramp_factor = 1;
+            },
+            "--ramp-factor must be greater than 1",
+        ),
+    ];
+    for (base, change, message) in cases {
+        let mut args = base();
+        change(&mut args);
+        let error = validate_args(&args).expect_err(message);
+        assert!(error.contains(message), "{error}");
+    }
 }
 
 fn scripted_api_args() -> Args {
@@ -162,36 +388,6 @@ fn scripted_api_args() -> Args {
     args.api_scripted_tool = Some(scripted::ScriptKey::MemoryRoundtrip);
     args.mock_llm_bind = Some("127.0.0.1:19090".parse().expect("bind address parses"));
     args
-}
-
-#[test]
-fn scripted_api_requires_api_scenario() {
-    let mut args = scripted_api_args();
-    args.scenario = Scenario::ChatTurn;
-
-    let error = validate_args(&args).expect_err("scripted mode needs the api scenario");
-
-    assert!(error.contains("--api-scripted-tool requires --scenario api-user-capacity"));
-}
-
-#[test]
-fn scripted_api_requires_mock_llm_bind() {
-    let mut args = scripted_api_args();
-    args.mock_llm_bind = None;
-
-    let error = validate_args(&args).expect_err("scripted mode needs the mock sidecar");
-
-    assert!(error.contains("--api-scripted-tool requires --mock-llm-bind"));
-}
-
-#[test]
-fn scripted_api_requires_wait_for_assistant() {
-    let mut args = scripted_api_args();
-    args.api_wait_for_assistant = false;
-
-    let error = validate_args(&args).expect_err("scripted mode needs verdict polling");
-
-    assert!(error.contains("--api-scripted-tool requires --api-wait-for-assistant"));
 }
 
 #[test]
@@ -214,18 +410,6 @@ fn scripted_api_rejects_out_of_range_doc_sizes() {
     args.api_scripted_doc_sizes = Vec::new();
     let error = validate_args(&args).expect_err("an empty size list is rejected");
     assert!(error.contains("--api-scripted-doc-sizes must not be empty"));
-}
-
-#[test]
-fn scripted_api_hot_writers_reject_file_roundtrip_script() {
-    let mut args = scripted_api_args();
-    args.api_scripted_tool = Some(scripted::ScriptKey::WriteFileRoundtrip);
-    args.api_hot_writers = 2;
-
-    let error = validate_args(&args)
-        .expect_err("hot writers need a shared document; write_file_roundtrip uses per-op paths");
-
-    assert!(error.contains("--api-hot-writers requires a memory script"));
 }
 
 #[test]
@@ -276,18 +460,6 @@ fn scripted_cli_flag_combination_parses_and_gates_execution() {
 }
 
 #[test]
-fn scripted_api_hot_writers_require_script_key() {
-    let mut args = test_args();
-    args.scenario = Scenario::ApiUserCapacity;
-    args.api_base_url = Some("http://127.0.0.1:4216".to_string());
-    args.api_hot_writers = 2;
-
-    let error = validate_args(&args).expect_err("hot writers need a script");
-
-    assert!(error.contains("--api-hot-writers requires --api-scripted-tool"));
-}
-
-#[test]
 fn prewarm_dispatches_secret_and_process_local_scenarios() {
     assert_eq!(
         Scenario::SecretConsume.prewarm_target(),
@@ -315,17 +487,6 @@ fn turn_lifecycle_churn_is_a_user_turn_scenario() {
     args.processes = 2;
     let error = validate_args(&args).expect_err("turn lifecycle churn is single-process only");
     assert!(error.contains("--scenario turn-lifecycle-churn requires --processes 1"));
-}
-
-#[test]
-fn mixed_user_session_rejects_multi_process_runs() {
-    let mut args = test_args();
-    args.scenario = Scenario::MixedUserSession;
-    args.processes = 2;
-
-    let error = validate_args(&args).expect_err("mixed sessions are single-process only");
-
-    assert!(error.contains("--scenario mixed-user-session requires --processes 1"));
 }
 
 #[test]
@@ -737,152 +898,6 @@ fn soak_user_session_preset_uses_duration_mode() {
 }
 
 #[test]
-fn suite_rejects_multi_process_runs() {
-    let mut args = test_args();
-    args.suite = Some(StressSuite::BottleneckFinder);
-    args.processes = 2;
-
-    let error = validate_args(&args).expect_err("suite should reject multi-process runs");
-
-    assert!(error.contains("--suite requires --processes 1"));
-}
-
-#[test]
-fn postgres_pool_pressure_suite_requires_postgres_backend() {
-    let mut args = test_args();
-    args.suite = Some(StressSuite::PostgresPoolPressure);
-    args.backend = Backend::Libsql;
-
-    let error = validate_args(&args).expect_err("postgres suite should reject libsql backend");
-
-    assert!(error.contains("--suite postgres-pool-pressure requires --backend postgres"));
-}
-
-#[test]
-fn suite_rejects_preset_runs() {
-    let mut args = test_args();
-    args.suite = Some(StressSuite::BottleneckFinder);
-    args.preset = Some(StressPreset::LargeContext);
-
-    let error = validate_args(&args).expect_err("suite should reject preset runs");
-
-    assert!(error.contains("--suite cannot be combined with --preset"));
-}
-
-#[test]
-fn context_growth_rejects_multi_process_runs() {
-    let mut args = test_args();
-    args.scenario = Scenario::ContextGrowth;
-    args.processes = 2;
-
-    let error = validate_args(&args).expect_err("context-growth is single-process only");
-
-    assert!(error.contains("--scenario context-growth requires --processes 1"));
-}
-
-#[test]
-fn tool_session_rejects_multi_process_runs() {
-    let mut args = test_args();
-    args.scenario = Scenario::ToolSession;
-    args.processes = 2;
-
-    let error = validate_args(&args).expect_err("tool-session is single-process only");
-
-    assert!(error.contains("--scenario tool-session requires --processes 1"));
-}
-
-#[test]
-fn context_growth_rejects_zero_turns_per_operation() {
-    let mut args = test_args();
-    args.context_growth_turns_per_operation = 0;
-
-    let error = validate_args(&args).expect_err("zero context growth turns is invalid");
-
-    assert!(error.contains("--context-growth-turns-per-operation"));
-}
-
-#[test]
-fn tool_session_rejects_zero_tool_calls() {
-    let mut args = test_args();
-    args.tool_calls_per_turn = 0;
-
-    let error = validate_args(&args).expect_err("zero tool calls are invalid");
-
-    assert!(error.contains("--tool-calls-per-turn"));
-}
-
-#[test]
-fn tool_session_rejects_oversized_preview_output() {
-    let mut args = test_args();
-    args.tool_output_bytes = 16 * 1024 + 1;
-
-    let error = validate_args(&args).expect_err("oversized tool preview is invalid");
-
-    assert!(error.contains("--tool-output-bytes"));
-}
-
-#[test]
-fn prefill_requires_both_thread_and_turn_counts() {
-    let mut args = test_args();
-    args.scenario = Scenario::ChatTurn;
-    args.prefill_threads = 2;
-
-    let error = validate_args(&args).expect_err("partial prefill settings are invalid");
-
-    assert!(error.contains("--prefill-threads and --prefill-turns-per-thread"));
-}
-
-#[test]
-fn prefill_rejects_non_user_turn_scenarios() {
-    let mut args = test_args();
-    args.scenario = Scenario::ReserveRelease;
-    args.prefill_threads = 2;
-    args.prefill_turns_per_thread = 3;
-
-    let error = validate_args(&args).expect_err("resource scenario prefill is invalid");
-
-    assert!(error.contains("--prefill-threads requires a user-turn scenario"));
-}
-
-#[test]
-fn prefill_rejects_more_threads_than_users() {
-    let mut args = test_args();
-    args.scenario = Scenario::ChatTurn;
-    args.users = 2;
-    args.prefill_threads = 3;
-    args.prefill_turns_per_thread = 1;
-
-    let error = validate_args(&args).expect_err("prefill thread count exceeds users");
-
-    assert!(error.contains("--prefill-threads must be less than or equal to --users"));
-}
-
-#[test]
-fn prefill_rejects_sweep_user_values_below_prefill_threads() {
-    let mut args = test_args();
-    args.scenario = Scenario::ChatTurn;
-    args.users = 4;
-    args.prefill_threads = 3;
-    args.prefill_turns_per_thread = 1;
-    args.sweep_users = vec![2, 4];
-
-    let error = validate_args(&args).expect_err("sweep users below prefill threads");
-
-    assert!(error.contains("every --sweep-users value"));
-}
-
-#[test]
-fn warmup_requires_duration_mode() {
-    let mut args = test_args();
-    args.duration_seconds = 0;
-    args.warmup_seconds = 1;
-
-    let error = validate_args(&args).expect_err("warmup without duration is invalid");
-
-    assert!(error.contains("--warmup-seconds requires --duration-seconds"));
-}
-
-#[test]
 fn duration_mode_has_no_fixed_progress_total() {
     let mut args = test_args();
     args.duration_seconds = 10;
@@ -892,16 +907,6 @@ fn duration_mode_has_no_fixed_progress_total() {
         OperationTarget::Duration { .. }
     ));
     assert_eq!(args.operation_target().progress_total(), None);
-}
-
-#[test]
-fn sweep_concurrency_rejects_zero_values() {
-    let mut args = test_args();
-    args.sweep_concurrency = vec![1, 0, 2];
-
-    let error = validate_args(&args).expect_err("zero sweep concurrency is invalid");
-
-    assert!(error.contains("--sweep-concurrency values must be greater than 0"));
 }
 
 #[test]
@@ -917,27 +922,6 @@ fn sweep_concurrency_validation_uses_sweep_max_not_base_concurrency() {
 }
 
 #[test]
-fn active_thread_count_rejects_values_above_users() {
-    let mut args = test_args();
-    args.active_thread_count = args.users + 1;
-
-    let error = validate_args(&args).expect_err("active thread count exceeds users");
-
-    assert!(error.contains("--active-thread-count"));
-}
-
-#[test]
-fn sweep_active_thread_count_rejects_values_above_sweep_users() {
-    let mut args = test_args();
-    args.sweep_users = vec![2, 4];
-    args.sweep_active_thread_count = vec![0, 3];
-
-    let error = validate_args(&args).expect_err("active thread sweep exceeds users");
-
-    assert!(error.contains("--sweep-active-thread-count"));
-}
-
-#[test]
 fn sweep_payload_axes_enable_sweep() {
     let mut args = test_args();
     args.sweep_tool_output_bytes = vec![0, 1024];
@@ -946,72 +930,9 @@ fn sweep_payload_axes_enable_sweep() {
 }
 
 #[test]
-fn sweep_context_axes_reject_zero_values() {
-    let mut args = test_args();
-    args.sweep_context_max_messages = vec![0];
-
-    let error = validate_args(&args).expect_err("zero sweep context max is invalid");
-
-    assert!(error.contains("--sweep-context-max-messages"));
-}
-
-#[test]
-fn sweep_tool_call_axes_reject_zero_values() {
-    let mut args = test_args();
-    args.sweep_tool_calls_per_turn = vec![0];
-
-    let error = validate_args(&args).expect_err("zero sweep tool calls are invalid");
-
-    assert!(error.contains("--sweep-tool-calls-per-turn"));
-}
-
-#[test]
-fn sweep_tool_output_axes_reject_oversized_values() {
-    let mut args = test_args();
-    args.sweep_tool_output_bytes = vec![16 * 1024 + 1];
-
-    let error = validate_args(&args).expect_err("oversized sweep tool output is invalid");
-
-    assert!(error.contains("--sweep-tool-output-bytes"));
-}
-
-#[test]
 fn ramp_builds_bounded_geometric_values() {
     assert_eq!(ramp::build_values(3, 20, 2), vec![3, 6, 12, 20]);
     assert_eq!(ramp::build_values(4, 4, 2), vec![4]);
-}
-
-#[test]
-fn ramp_rejects_multiple_axes() {
-    let mut args = test_args();
-    args.ramp_concurrency = Some(8);
-    args.ramp_users = Some(100);
-
-    let error = validate_args(&args).expect_err("multiple ramp axes are invalid");
-
-    assert!(error.contains("use only one of --ramp-concurrency or --ramp-users"));
-}
-
-#[test]
-fn ramp_rejects_sweep_flags() {
-    let mut args = test_args();
-    args.ramp_concurrency = Some(8);
-    args.sweep_users = vec![10, 20];
-
-    let error = validate_args(&args).expect_err("ramp and sweep cannot combine");
-
-    assert!(error.contains("ramp mode cannot be combined with sweep flags"));
-}
-
-#[test]
-fn ramp_rejects_factor_one() {
-    let mut args = test_args();
-    args.ramp_concurrency = Some(8);
-    args.ramp_factor = 1;
-
-    let error = validate_args(&args).expect_err("ramp factor one is invalid");
-
-    assert!(error.contains("--ramp-factor must be greater than 1"));
 }
 
 #[test]

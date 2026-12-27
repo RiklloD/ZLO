@@ -11,9 +11,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
 };
 use ironclaw_webui::webui_v2::{
     DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER, WebUiV2Capabilities, WebUiV2State, webui_v2_router,
@@ -28,7 +27,7 @@ struct Recording {
 }
 
 #[async_trait]
-impl ProductSurface for Recording {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Recording {
     async fn invoke(
         &self,
         caller: ProductSurfaceCaller,
@@ -72,14 +71,6 @@ impl ProductSurface for Recording {
             items: vec![json!({"view": request.view_id})],
             next_cursor: None,
         })
-    }
-
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

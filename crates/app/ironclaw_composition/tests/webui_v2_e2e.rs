@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+use crate::support::shared::local_host_effective_policy;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
@@ -36,10 +37,7 @@ use ironclaw_composition::{
     build_reborn_runtime,
 };
 use ironclaw_event_log::RuntimeEvent;
-use ironclaw_host_api::runtime_policy::{
-    ApprovalPolicy, AuditMode, DeploymentMode, EffectiveRuntimePolicy, FilesystemBackendKind,
-    NetworkMode, ProcessBackendKind, RuntimeProfile, SecretMode,
-};
+use ironclaw_host_api::runtime_policy::{ApprovalPolicy, EffectiveRuntimePolicy, RuntimeProfile};
 use ironclaw_host_api::{
     ids::{
         AgentId, CapabilityId, InvocationId, ProviderToolName, SecretHandle, TenantId, ThreadId,
@@ -114,25 +112,6 @@ impl WebuiAuthenticator for TwoUserTokens {
 }
 
 // ─── runtime policy ───────────────────────────────────────────────────
-
-fn local_host_effective_policy() -> EffectiveRuntimePolicy {
-    // Mirrors the policy the in-mod runtime tests use. Avoids the
-    // public `standalone_runtime_policy()` helper because that returns a
-    // `ResolvedRuntimePolicy` shape; `RebornHostBindings::with_runtime_policy`
-    // takes the `EffectiveRuntimePolicy` shape and the two are not
-    // interchangeable in this direction yet.
-    EffectiveRuntimePolicy {
-        deployment: DeploymentMode::LocalSingleUser,
-        requested_profile: RuntimeProfile::LocalHost,
-        resolved_profile: RuntimeProfile::LocalHost,
-        filesystem_backend: FilesystemBackendKind::HostWorkspace,
-        process_backend: ProcessBackendKind::LocalHost,
-        network_mode: NetworkMode::DirectLogged,
-        secret_mode: SecretMode::ScrubbedEnv,
-        approval_policy: ApprovalPolicy::AskDestructive,
-        audit_mode: AuditMode::LocalMinimal,
-    }
-}
 
 /// Local trusted-laptop policy with minimal approvals, so an in-workspace
 /// `write_file` auto-proceeds instead of parking on a destructive-write gate.

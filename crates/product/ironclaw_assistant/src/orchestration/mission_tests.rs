@@ -21,9 +21,9 @@ use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::{ApprovalMode, NOVA_PROFILE_ID, ProfileSettings};
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
-    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+    ProductSurfaceStreamRequest,
 };
 use ironclaw_turns::{ExternalToolCatalog, InMemoryExternalToolCatalog};
 use serde_json::json;
@@ -32,6 +32,7 @@ use crate::mission_hints::MissionHintBus;
 use crate::orchestration::{MissionGateSources, OrchestratedProductSurface};
 use crate::product_surface_inbound::IntoProductInboundCommand;
 use crate::reborn_services::{CREATE_THREAD_COMMAND_ID, SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW};
+use ironclaw_product_contracts::surface::ProductSurface;
 
 pub(super) struct FakeInner {
     next_id: AtomicU64,
@@ -49,7 +50,7 @@ impl Default for FakeInner {
 }
 
 #[async_trait]
-impl ProductSurface for FakeInner {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for FakeInner {
     async fn invoke(
         &self,
         caller: ProductSurfaceCaller,
@@ -103,14 +104,6 @@ impl ProductSurface for FakeInner {
             items: vec![json!({})],
             next_cursor: None,
         })
-    }
-
-    async fn stream_events(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

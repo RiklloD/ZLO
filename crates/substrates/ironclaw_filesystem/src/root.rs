@@ -472,6 +472,72 @@ pub trait RootFilesystem: Send + Sync {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`RootFilesystem`]; see [`ironclaw_host_api::test_double`].
+    RootFilesystemDouble for RootFilesystem {
+        async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError>;
+        async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError>;
+        defaults {
+            fn capabilities(&self) -> BackendCapabilities;
+            async fn put(
+                &self,
+                path: &VirtualPath,
+                entry: Entry,
+                cas: CasExpectation
+            ) -> Result<RecordVersion, FilesystemError>;
+            async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError>;
+            async fn query(
+                &self,
+                path: &VirtualPath,
+                filter: &Filter,
+                page: Page
+            ) -> Result<Vec<VersionedEntry>, FilesystemError>;
+            async fn query_ordered(
+                &self,
+                path: &VirtualPath,
+                filter: &Filter,
+                page: &OrderedPage
+            ) -> Result<Vec<VersionedEntry>, FilesystemError>;
+            async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError>;
+            async fn delete_if_version(
+                &self,
+                path: &VirtualPath,
+                expected_version: RecordVersion
+            ) -> Result<(), FilesystemError>;
+            async fn begin(&self, path: &VirtualPath) -> Result<Box<dyn StorageTxn>, FilesystemError>;
+            async fn append(&self, path: &VirtualPath, payload: Vec<u8>) -> Result<SeqNo, FilesystemError>;
+            async fn append_batch(
+                &self,
+                path: &VirtualPath,
+                payloads: Vec<Vec<u8>>
+            ) -> Result<Vec<SeqNo>, FilesystemError>;
+            async fn ensure_index(&self, path: &VirtualPath, _spec: &IndexSpec) -> Result<(), FilesystemError>;
+            async fn create_subtree_atomic(&self, path: &VirtualPath, _entries: Vec<AtomicSubtreeEntry>) -> Result<Vec<RecordVersion>, FilesystemError>;
+            async fn tail(&self, path: &VirtualPath, _from: SeqNo) -> Result<Vec<EventRecord>, FilesystemError>;
+            async fn reserve_sequence(&self, path: &VirtualPath) -> Result<SeqNo, FilesystemError>;
+            async fn append_file(&self, path: &VirtualPath, _bytes: &[u8]) -> Result<(), FilesystemError>;
+            async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError>;
+        }
+        derived {
+            async fn list_dir_page(
+                &self,
+                path: &VirtualPath,
+                after: Option<&str>,
+                max_entries: usize
+            ) -> Result<Vec<DirEntry>, FilesystemError>;
+            async fn record_paths(
+                &self,
+                path: &VirtualPath,
+                kind: &RecordKind
+            ) -> Result<Vec<VirtualPath>, FilesystemError>;
+            async fn head_seq(&self, path: &VirtualPath, from: SeqNo) -> Result<Option<SeqNo>, FilesystemError>;
+            async fn read_file(&self, path: &VirtualPath) -> Result<Vec<u8>, FilesystemError>;
+            async fn write_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError>;
+        }
+    }
+}
+
 pub(crate) fn validate_atomic_subtree_entries(
     prefix: &VirtualPath,
     entries: &[AtomicSubtreeEntry],

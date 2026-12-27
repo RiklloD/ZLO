@@ -244,33 +244,6 @@ fn module_visibility(line: &str) -> Option<&str> {
     (prefix.is_empty() || prefix.starts_with("pub")).then_some(prefix)
 }
 
-/// Offset just past the `"##…` that closes a raw string opened with `hashes`
-/// hashes. Searched over bytes rather than `&str`, so a multi-byte character
-/// inside the literal cannot leave the index off a char boundary — `&str`
-/// slicing panics there.
-fn raw_string_end(bytes: &[u8], hashes: usize) -> Option<usize> {
-    let terminator = 1 + hashes;
-    bytes
-        .windows(terminator)
-        .position(|window| window[0] == b'"' && window[1..].iter().all(|byte| *byte == b'#'))
-        .map(|start| start + terminator)
-}
-
-/// Line range of the private `postgres_backed` module *body*, if `source`
-/// declares one. `None` when the file has no such module.
-///
-/// Brace-matched rather than delimited by the next `}` at some indentation, and
-/// trivia-aware (line comments, nestable block comments, strings, raw strings,
-/// char literals) so a brace inside a literal cannot move the body boundary —
-/// which would silently re-expose part of the module to the scan, or hide part
-/// of the file from it.
-///
-/// String state is carried **across** lines, like the block-comment state. An
-/// earlier revision reset it at every newline, so the continuation lines of a
-/// multi-line literal were scanned as code: a `}` there truncated the body, and
-/// a `{` there stretched it past the real closing brace and swallowed the
-/// driver mentions that followed. That second direction is fail-open, and it is
-/// pinned by a fixture in both directions.
 /// Every `.rs` file under `dir`, recursively, failing loud on anything it cannot
 /// read.
 ///
@@ -314,6 +287,9 @@ fn rust_sources_recursive(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// Line range of the private `postgres_backed` module, if `source` declares
+/// one. Braces are counted with comments and literals blanked out, so one
+/// inside a string cannot move the end of the module.
 fn private_backend_module_body(
     source: &str,
     path: &std::path::Path,
@@ -334,81 +310,10 @@ fn private_backend_module_body(
     );
 
     let mut depth = 0usize;
-    let mut in_block_comment = 0usize;
-    let mut in_string = false;
-    let mut in_raw_string: Option<usize> = None;
-    for (offset, line) in lines.iter().enumerate().skip(header) {
-        let bytes = line.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let rest = &bytes[i..];
-            if let Some(hashes) = in_raw_string {
-                match raw_string_end(rest, hashes) {
-                    Some(end) => {
-                        i += end;
-                        in_raw_string = None;
-                    }
-                    // The literal runs past this line; stay in it.
-                    None => break,
-                }
-                continue;
-            }
-            if in_string {
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                if i < bytes.len() {
-                    in_string = false;
-                    i += 1;
-                }
-                continue;
-            }
-            if in_block_comment > 0 {
-                if rest.starts_with(b"/*") {
-                    in_block_comment += 1;
-                    i += 2;
-                } else if rest.starts_with(b"*/") {
-                    in_block_comment -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if rest.starts_with(b"//") {
-                break;
-            }
-            if rest.starts_with(b"/*") {
-                in_block_comment = 1;
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'r' {
-                let mut hashes = 0usize;
-                while bytes.get(i + 1 + hashes) == Some(&b'#') {
-                    hashes += 1;
-                }
-                if bytes.get(i + 1 + hashes) == Some(&b'"') {
-                    // Opened only; the loop above closes it, this line or a later one.
-                    in_raw_string = Some(hashes);
-                    i += 2 + hashes;
-                    continue;
-                }
-            }
-            if bytes[i] == b'"' {
-                in_string = true;
-                i += 1;
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                let escaped = bytes.get(i + 1) == Some(&b'\\');
-                let close = if escaped { i + 3 } else { i + 2 };
-                if bytes.get(close) == Some(&b'\'') {
-                    i = close + 1;
-                    continue;
-                }
-            }
-            match bytes[i] {
+    let code = ratchet_support::blank_comments_and_strings(source);
+    for (offset, line) in code.lines().enumerate().skip(header) {
+        for byte in line.bytes() {
+            match byte {
                 b'{' => depth += 1,
                 b'}' => {
                     depth -= 1;
@@ -418,7 +323,6 @@ fn private_backend_module_body(
                 }
                 _ => {}
             }
-            i += 1;
         }
     }
     panic!("{path:?}: unterminated `mod postgres_backed` body");
@@ -519,24 +423,28 @@ mod backend_module_body_tests {
     /// exempt range stretches past the real closing brace and swallows every
     /// driver mention after it — the fail-open direction.
     #[test]
-    fn a_brace_in_a_line_comment_does_not_move_the_body_boundary() {
-        let source = "mod postgres_backed {\n    // opens nothing {\n}\npub fn leak(p: deadpool_postgres::Pool) {}\n";
-        let range = body(source).expect("module found");
-        assert!(
-            !range.contains(&3),
-            "line 4 (index 3) is after the body and must still be scanned"
-        );
-    }
-
-    /// Block comments nest in Rust, so a single `*/` must not re-enter code.
-    #[test]
-    fn a_brace_in_a_nested_block_comment_does_not_move_the_body_boundary() {
-        let source = "mod postgres_backed {\n    /* outer /* inner { */ still comment { */\n}\npub fn leak(p: deadpool_postgres::Pool) {}\n";
-        let range = body(source).expect("module found");
-        assert!(
-            !range.contains(&3),
-            "line 4 (index 3) is after the body and must still be scanned"
-        );
+    fn a_the_body_cases() {
+        for (case, source_2) in [
+            (
+                "brace in a line comment does not move the body boundary",
+                "mod postgres_backed {\n    // opens nothing {\n}\npub fn leak(p: deadpool_postgres::Pool) {}\n",
+            ),
+            // Block comments nest in Rust, so a single `*/` must not re-enter code.
+            (
+                "brace in a nested block comment does not move the body boundary",
+                "mod postgres_backed {\n    /* outer /* inner { */ still comment { */\n}\npub fn leak(p: deadpool_postgres::Pool) {}\n",
+            ),
+            // The regression: an item *after* the body used to be invisible, because
+            // the old scan stopped at the module header.
+            (
+                "mention after the body is outside the exempt range",
+                "mod postgres_backed {\n    fn inner() {}\n}\npub fn leak(p: deadpool_postgres::Pool) {}\n",
+            ),
+        ] {
+            let source = source_2;
+            let range = body(source).expect("module found");
+            assert!(!range.contains(&3), "{case}");
+        }
     }
 
     /// A driver mention *inside* the body is permitted — that is the whole
@@ -546,18 +454,6 @@ mod backend_module_body_tests {
         let source = "pub fn a() {}\nmod postgres_backed {\n    use deadpool_postgres::Pool;\n}\n";
         let range = body(source).expect("module found");
         assert!(range.contains(&2), "line 3 (index 2) is inside the body");
-    }
-
-    /// The regression: an item *after* the body used to be invisible, because
-    /// the old scan stopped at the module header.
-    #[test]
-    fn a_mention_after_the_body_is_outside_the_exempt_range() {
-        let source = "mod postgres_backed {\n    fn inner() {}\n}\npub fn leak(p: deadpool_postgres::Pool) {}\n";
-        let range = body(source).expect("module found");
-        assert!(
-            !range.contains(&3),
-            "line 4 (index 3) is after the body and must be scanned"
-        );
     }
 
     /// A brace inside a string literal must not close the body early — that

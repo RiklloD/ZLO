@@ -216,128 +216,61 @@ async fn run_operator_setup_rejects_internal_base_url_before_upsert() {
 }
 
 #[tokio::test]
-async fn run_operator_setup_rejects_blank_profile_before_provider_write() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = services_with_setup_llm_config(llm_config.clone());
-
-    let err = services
-        .run_operator_setup(
-            caller(),
+async fn run_operator_setup_rejects_before_provider_write() {
+    for (case, input, input_2) in [
+        (
+            "blank profile",
             RebornOperatorSetupRequest::default()
                 .set_provider_id("openai")
                 .set_adapter("open_ai_completions")
                 .set_profile_id("   "),
-        )
-        .await
-        .expect_err("blank profile id is rejected");
-
-    assert_setup_validation(
-        err,
-        "profile_id",
-        ProductSurfaceValidationCode::InvalidValue,
-    );
-    assert_eq!(llm_config.upsert_provider_count(), 0);
-    assert_eq!(llm_config.set_active_count(), 0);
-}
-
-#[tokio::test]
-async fn run_operator_setup_rejects_oversized_profile_before_provider_write() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = services_with_setup_llm_config(llm_config.clone());
-
-    let err = services
-        .run_operator_setup(
-            caller(),
+            "profile_id",
+        ),
+        (
+            "oversized profile",
             RebornOperatorSetupRequest::default()
                 .set_provider_id("openai")
                 .set_adapter("open_ai_completions")
                 .set_profile_id("x".repeat(129)),
-        )
-        .await
-        .expect_err("oversized profile id is rejected");
-
-    assert_setup_validation(
-        err,
-        "profile_id",
-        ProductSurfaceValidationCode::InvalidValue,
-    );
-    assert_eq!(llm_config.upsert_provider_count(), 0);
-    assert_eq!(llm_config.set_active_count(), 0);
-}
-
-#[tokio::test]
-async fn run_operator_setup_rejects_short_webui_access_token_before_provider_write() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = services_with_setup_llm_config(llm_config.clone());
-
-    let err = services
-        .run_operator_setup(
-            caller(),
+            "profile_id",
+        ),
+        (
+            "short webui access token",
             RebornOperatorSetupRequest::default()
                 .set_provider_id("openai")
                 .set_adapter("open_ai_completions")
                 .set_webui_access_token(SecretString::from("too-short".to_string())),
-        )
-        .await
-        .expect_err("short WebUI token is rejected");
-
-    assert_setup_validation(
-        err,
-        "webui_access_token",
-        ProductSurfaceValidationCode::InvalidValue,
-    );
-    assert_eq!(llm_config.upsert_provider_count(), 0);
-    assert_eq!(llm_config.set_active_count(), 0);
-}
-
-#[tokio::test]
-async fn run_operator_setup_rejects_serve_weak_webui_access_token_before_provider_write() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = services_with_setup_llm_config(llm_config.clone());
-
-    let err = services
-        .run_operator_setup(
-            caller(),
+            "webui_access_token",
+        ),
+        (
+            "serve weak webui access token",
             RebornOperatorSetupRequest::default()
                 .set_provider_id("openai")
                 .set_adapter("open_ai_completions")
                 .set_webui_access_token(SecretString::from("x".repeat(16))),
-        )
-        .await
-        .expect_err("16-byte WebUI token is rejected");
-
-    assert_setup_validation(
-        err,
-        "webui_access_token",
-        ProductSurfaceValidationCode::InvalidValue,
-    );
-    assert_eq!(llm_config.upsert_provider_count(), 0);
-    assert_eq!(llm_config.set_active_count(), 0);
-}
-
-#[tokio::test]
-async fn run_operator_setup_rejects_oversized_webui_access_token_before_provider_write() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = services_with_setup_llm_config(llm_config.clone());
-
-    let err = services
-        .run_operator_setup(
-            caller(),
+            "webui_access_token",
+        ),
+        (
+            "oversized webui access token",
             RebornOperatorSetupRequest::default()
                 .set_provider_id("openai")
                 .set_adapter("open_ai_completions")
                 .set_webui_access_token(SecretString::from("x".repeat(4097))),
-        )
-        .await
-        .expect_err("oversized WebUI token is rejected");
+            "webui_access_token",
+        ),
+    ] {
+        let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
+        let services = services_with_setup_llm_config(llm_config.clone());
 
-    assert_setup_validation(
-        err,
-        "webui_access_token",
-        ProductSurfaceValidationCode::InvalidValue,
-    );
-    assert_eq!(llm_config.upsert_provider_count(), 0);
-    assert_eq!(llm_config.set_active_count(), 0);
+        let err = services
+            .run_operator_setup(caller(), input)
+            .await
+            .expect_err(case);
+
+        assert_setup_validation(err, input_2, ProductSurfaceValidationCode::InvalidValue);
+        assert_eq!(llm_config.upsert_provider_count(), 0, "{case}");
+        assert_eq!(llm_config.set_active_count(), 0, "{case}");
+    }
 }
 
 #[tokio::test]
@@ -602,13 +535,10 @@ async fn run_operator_setup_ignores_redacted_webui_access_token_sentinel() {
 }
 
 #[tokio::test]
-async fn run_operator_setup_rejects_unwired_host_mutations_before_provider_write() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = services_with_setup_llm_config(llm_config.clone());
-
-    let err = services
-        .run_operator_setup(
-            caller(),
+async fn run_operator_setup_rejects_host_before_provider_write() {
+    for (case, input) in [
+        (
+            "unwired host mutations",
             RebornOperatorSetupRequest::default()
                 .set_provider_id("openai")
                 .set_adapter("open_ai_completions")
@@ -616,63 +546,42 @@ async fn run_operator_setup_rejects_unwired_host_mutations_before_provider_write
                 .set_webui_access_token(SecretString::from(
                     "webui-secret-token-value-32-bytes".to_string(),
                 )),
-        )
-        .await
-        .expect_err("unwired host mutations fail closed");
-
-    assert_eq!(err.code, ProductSurfaceErrorCode::Unavailable);
-    assert_eq!(err.kind, ProductSurfaceErrorKind::ServiceUnavailable);
-    assert_eq!(err.status_code, 503);
-    assert_eq!(llm_config.upsert_provider_count(), 0);
-    assert_eq!(llm_config.set_active_count(), 0);
-}
-
-#[tokio::test]
-async fn run_operator_setup_rejects_profile_only_host_mutation_before_provider_write() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = services_with_setup_llm_config(llm_config.clone());
-
-    let err = services
-        .run_operator_setup(
-            caller(),
+        ),
+        (
+            "profile only host mutation",
             RebornOperatorSetupRequest::default()
                 .set_provider_id("openai")
                 .set_adapter("open_ai_completions")
                 .set_profile_id("production"),
-        )
-        .await
-        .expect_err("unwired profile mutation fails closed");
-
-    assert_eq!(err.code, ProductSurfaceErrorCode::Unavailable);
-    assert_eq!(err.kind, ProductSurfaceErrorKind::ServiceUnavailable);
-    assert_eq!(err.status_code, 503);
-    assert_eq!(llm_config.upsert_provider_count(), 0);
-    assert_eq!(llm_config.set_active_count(), 0);
-}
-
-#[tokio::test]
-async fn run_operator_setup_rejects_token_only_host_mutation_before_provider_write() {
-    let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
-    let services = services_with_setup_llm_config(llm_config.clone());
-
-    let err = services
-        .run_operator_setup(
-            caller(),
+        ),
+        (
+            "token only host mutation",
             RebornOperatorSetupRequest::default()
                 .set_provider_id("openai")
                 .set_adapter("open_ai_completions")
                 .set_webui_access_token(SecretString::from(
                     "webui-secret-token-value-32-bytes".to_string(),
                 )),
-        )
-        .await
-        .expect_err("unwired WebUI token mutation fails closed");
+        ),
+    ] {
+        let llm_config = Arc::new(SetupRecordingLlmConfigService::default());
+        let services = services_with_setup_llm_config(llm_config.clone());
 
-    assert_eq!(err.code, ProductSurfaceErrorCode::Unavailable);
-    assert_eq!(err.kind, ProductSurfaceErrorKind::ServiceUnavailable);
-    assert_eq!(err.status_code, 503);
-    assert_eq!(llm_config.upsert_provider_count(), 0);
-    assert_eq!(llm_config.set_active_count(), 0);
+        let err = services
+            .run_operator_setup(caller(), input)
+            .await
+            .expect_err(case);
+
+        assert_eq!(err.code, ProductSurfaceErrorCode::Unavailable, "{case}");
+        assert_eq!(
+            err.kind,
+            ProductSurfaceErrorKind::ServiceUnavailable,
+            "{case}"
+        );
+        assert_eq!(err.status_code, 503, "{case}");
+        assert_eq!(llm_config.upsert_provider_count(), 0, "{case}");
+        assert_eq!(llm_config.set_active_count(), 0, "{case}");
+    }
 }
 
 #[tokio::test]

@@ -481,8 +481,7 @@ mod tests {
 
     use async_trait::async_trait;
     use ironclaw_filesystem::{
-        BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat, FilesystemError,
-        InMemoryBackend, RecordVersion, RootFilesystem, ScopedFilesystem, VersionedEntry,
+        FilesystemError, InMemoryBackend, RootFilesystem, ScopedFilesystem, VersionedEntry,
     };
     use ironclaw_host_api::{
         mount::{MountGrant, MountPermissions, MountView},
@@ -536,35 +535,14 @@ mod tests {
     }
 
     #[async_trait]
-    impl RootFilesystem for SlowGetBackend {
-        fn capabilities(&self) -> BackendCapabilities {
-            self.inner.capabilities()
-        }
-
-        async fn put(
-            &self,
-            path: &VirtualPath,
-            entry: Entry,
-            cas: CasExpectation,
-        ) -> Result<RecordVersion, FilesystemError> {
-            self.inner.put(path, entry, cas).await
+    impl ironclaw_filesystem::RootFilesystemDouble for SlowGetBackend {
+        fn inner(&self) -> Option<&dyn RootFilesystem> {
+            Some(&self.inner)
         }
 
         async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
             tokio::time::sleep(self.get_delay).await;
             self.inner.get(path).await
-        }
-
-        async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-            self.inner.delete(path).await
-        }
-
-        async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-            self.inner.list_dir(path).await
-        }
-
-        async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-            self.inner.stat(path).await
         }
     }
 

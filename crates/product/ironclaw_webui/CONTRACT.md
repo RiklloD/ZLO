@@ -891,8 +891,8 @@ composition):
   (count / methods / patterns / auth / rate limits / SSE).
 - `tests/webui_v2_handlers_contract.rs` — drives a real axum router from
   `webui_v2_router` against a stub `ProductSurface` (test-through-the-caller).
-- `tests/webui_v2_schema_contract.rs`, `tests/webui_v2_operator_config_key_contract.rs`,
-  `tests/webui_v2_operator_route_predicate_contract.rs` — wire schema + operator
+- `tests/webui_v2_schema_contract.rs`,
+  `tests/webui_v2_operator_route_predicate_contract.rs`: wire schema + operator
   gating.
 - `tests/headers_errors_contract.rs`, `tests/network_limits_contract.rs`,
   `tests/auth_route_contract.rs` — middleware stack (security headers, body/rate

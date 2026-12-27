@@ -26,6 +26,7 @@
 //! provider-instance readiness contract: this scenario tests per-account
 //! gating, not the earlier missing-instance remediation path.
 
+use super::install_thread;
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
 use super::reborn_support::reply::RebornScriptedReply;
 use ironclaw_auth::{
@@ -107,17 +108,13 @@ pub async fn run(_g: &RebornIntegrationGroup) -> HarnessResult<()> {
     calendar.assert_no_error_shaped_tool_result().await?;
 
     // ── Phase 2: a second OAuth package parks its OWN independent gate ──────
-    let drive = g
-        .thread("google-family-drive-install")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "google-drive"}),
-            ),
-            RebornScriptedReply::text("drive needs authorization"),
-        ])
-        .build()
-        .await?;
+    let drive = install_thread(
+        g,
+        "google-family-drive-install",
+        "google-drive",
+        "drive needs authorization",
+    )
+    .await?;
     let (drive_run, drive_gate) = drive
         .submit_turn_until_auth_blocked("set up google drive")
         .await?;

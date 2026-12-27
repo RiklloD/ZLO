@@ -13,9 +13,6 @@ mod support;
 #[path = "support/harness.rs"]
 mod harness;
 
-#[path = "support/product_surface.rs"]
-mod programmable_surface;
-
 #[cfg(feature = "test-support")]
 mod auth_route_contract;
 mod cli_token_login_route;
@@ -46,6 +43,5 @@ mod webui_v2_descriptors_contract;
 mod webui_v2_handlers_contract;
 mod webui_v2_inspector_contract;
 mod webui_v2_memory_routes;
-mod webui_v2_operator_config_key_contract;
 mod webui_v2_operator_route_predicate_contract;
 mod webui_v2_schema_contract;

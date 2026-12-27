@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use crate::support::shared::assert_event_kinds;
 use async_trait::async_trait;
 use futures_util::FutureExt;
 use ironclaw_authorization::GrantAuthorizer;
@@ -880,15 +881,6 @@ fn provider_id() -> ExtensionId {
 
 fn capability_id() -> CapabilityId {
     CapabilityId::new("host.status").unwrap()
-}
-
-fn assert_event_kinds(events: &InMemoryEventSink, expected: &[RuntimeEventKind]) {
-    let actual = events
-        .events()
-        .into_iter()
-        .map(|event| event.kind)
-        .collect::<Vec<_>>();
-    assert_eq!(actual, expected);
 }
 
 #[derive(Debug, Clone, Default)]

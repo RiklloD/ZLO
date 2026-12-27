@@ -1389,6 +1389,111 @@ pub trait TriggerRepository: Send + Sync {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+ironclaw_host_api::test_double! {
+    /// A test double of [`TriggerRepository`]; see [`ironclaw_host_api::test_double`].
+    TriggerRepositoryDouble for TriggerRepository {
+        async fn upsert_trigger(&self, record: TriggerRecord) -> Result<(), TriggerError>;
+        async fn get_trigger(
+            &self,
+            tenant_id: TenantId,
+            trigger_id: TriggerId
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn list_triggers(&self, tenant_id: TenantId) -> Result<Vec<TriggerRecord>, TriggerError>;
+        async fn list_scoped_triggers(
+            &self,
+            tenant_id: TenantId,
+            creator_user_id: UserId,
+            agent_id: Option<AgentId>,
+            project_id: Option<ProjectId>,
+            limit: usize,
+            excluded_states: &[TriggerState]
+        ) -> Result<Vec<TriggerRecord>, TriggerError>;
+        async fn remove_trigger(
+            &self,
+            tenant_id: TenantId,
+            trigger_id: TriggerId
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn remove_scoped_trigger(
+            &self,
+            tenant_id: TenantId,
+            creator_user_id: UserId,
+            agent_id: Option<AgentId>,
+            project_id: Option<ProjectId>,
+            trigger_id: TriggerId
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn set_scoped_trigger_state(
+            &self,
+            tenant_id: TenantId,
+            creator_user_id: UserId,
+            agent_id: Option<AgentId>,
+            project_id: Option<ProjectId>,
+            trigger_id: TriggerId,
+            state: TriggerState
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn list_due_triggers(
+            &self,
+            now: Timestamp,
+            limit: usize
+        ) -> Result<Vec<TriggerRecord>, TriggerError>;
+        async fn list_active_triggers_after(
+            &self,
+            after: Option<ActiveTriggerScanCursor>,
+            limit: usize
+        ) -> Result<Vec<TriggerRecord>, TriggerError>;
+        async fn claim_due_fire(
+            &self,
+            request: ClaimDueFireRequest
+        ) -> Result<ClaimDueFireOutcome, TriggerError>;
+        async fn mark_fire_accepted(
+            &self,
+            request: FireAcceptedRequest
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn mark_fire_replayed(
+            &self,
+            request: FireReplayedRequest
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn mark_fire_retryable_failed(
+            &self,
+            request: FireRetryableFailedRequest
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn mark_fire_permanently_failed(
+            &self,
+            request: FirePermanentFailedRequest
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn mark_fire_terminally_failed(
+            &self,
+            request: FireTerminalFailedRequest
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn clear_active_fire(
+            &self,
+            request: ClearActiveFireRequest
+        ) -> Result<Option<TriggerRecord>, TriggerError>;
+        async fn find_trigger_run_by_thread_id(
+            &self,
+            tenant_id: TenantId,
+            thread_id: &ThreadId
+        ) -> Result<Option<(TriggerRecord, TriggerRunRecord)>, TriggerError>;
+        defaults {
+            async fn migrate_legacy_delivery_target(
+                &self,
+                expected: &TriggerRecord,
+                migrated_prompt: String
+            ) -> Result<bool, TriggerError>;
+            async fn claim_manual_fire(
+                &self,
+                request: ClaimManualFireRequest
+            ) -> Result<ClaimDueFireOutcome, TriggerError>;
+            async fn list_trigger_run_history_batch(
+                &self,
+                tenant_id: TenantId,
+                trigger_ids: &[TriggerId],
+                limit: usize
+            ) -> Result<HashMap<TriggerId, Vec<TriggerRunRecord>>, TriggerError>;
+        }
+    }
+}
+
 /// Durable libSQL repository type for composition/test wiring. (Both SQL
 /// backends compile unconditionally — the crate's only cargo feature is
 /// `test-support`; backend *selection* happens in composition. ADR 0003.)

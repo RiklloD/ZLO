@@ -88,6 +88,8 @@ pub use error::{AuthErrorCode, AuthProductError};
 pub use fakes::InMemoryAuthProductServices;
 #[cfg(any(test, feature = "test-support"))]
 pub use fakes::device_link::{DeviceLinkDriverCall, RecordingDeviceLinkDriver};
+#[cfg(any(test, feature = "test-support"))]
+pub use flow::AuthFlowManagerDouble;
 pub use flow::{
     AuthChallenge, AuthContinuationEvent, AuthContinuationRef, AuthFlowKind, AuthFlowManager,
     AuthFlowOwnerScope, AuthFlowRecord, AuthFlowRecordSource, AuthFlowStatus, AuthFlowStepAdvance,

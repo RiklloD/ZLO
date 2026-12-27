@@ -15,7 +15,7 @@ use ironclaw_orchestrator::runtime::{
     SteerHow, SteerOutcome, TurnAdmission, TurnInput, TurnRuntime,
 };
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
     ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
 };
@@ -28,26 +28,13 @@ use crate::reborn_services::RESOLVE_GATE_COMMAND_ID;
 mod side_chat;
 #[path = "external_timeline_tests.rs"]
 mod timeline;
+use ironclaw_product_contracts::surface::ProductSurface;
 
 /// Stands for IronClaw's own surface: anything reaching it was not a CLI thread.
 struct Inner;
 
 #[async_trait]
-impl ProductSurface for Inner {
-    async fn invoke(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceInvokeRequest,
-    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn query(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Inner {
     async fn stream_events(
         &self,
         _: ProductSurfaceCaller,
@@ -66,14 +53,7 @@ impl ProductSurface for Inner {
 struct SessionInner;
 
 #[async_trait]
-impl ProductSurface for SessionInner {
-    async fn invoke(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceInvokeRequest,
-    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for SessionInner {
     async fn query(
         &self,
         caller: ProductSurfaceCaller,
@@ -952,7 +932,7 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
 struct CreatesThreads;
 
 #[async_trait]
-impl ProductSurface for CreatesThreads {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for CreatesThreads {
     async fn invoke(
         &self,
         _: ProductSurfaceCaller,
@@ -964,20 +944,6 @@ impl ProductSurface for CreatesThreads {
         Ok(ProductSurfaceInvokeResponse {
             output: json!({"thread": {"thread_id": "plain-new-thread"}}),
         })
-    }
-    async fn query(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
-    }
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 
@@ -1279,7 +1245,7 @@ struct KnowsCreatedThreads {
 }
 
 #[async_trait]
-impl ProductSurface for KnowsCreatedThreads {
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for KnowsCreatedThreads {
     async fn invoke(
         &self,
         _: ProductSurfaceCaller,
@@ -1312,13 +1278,6 @@ impl ProductSurface for KnowsCreatedThreads {
         }
         let page = json!({"thread": session_thread(id), "messages": [], "summary_artifacts": []});
         Ok(serde_json::from_value(json!({"items": [page]})).unwrap())
-    }
-    async fn stream_events(
-        &self,
-        _: ProductSurfaceCaller,
-        _: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
     }
 }
 

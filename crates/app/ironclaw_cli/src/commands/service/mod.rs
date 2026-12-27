@@ -617,6 +617,7 @@ impl ServiceCommandRunner for OsServiceCommandRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_env::EnvGuard;
 
     #[derive(Default)]
     struct SuccessfulServiceCommandRunner {
@@ -709,7 +710,7 @@ mod tests {
         // path.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let home_tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(home_tmp.path());
+        let _home = temp_home(home_tmp.path());
         let (_ctx_tmp, context) = RebornCliContext::test_context();
         let reborn_home = context.boot_config().home();
         std::fs::create_dir_all(reborn_home.path()).expect("create reborn home");
@@ -754,7 +755,7 @@ mod tests {
         // dedicated per-platform tests in systemd.rs and launchd.rs.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = temp_home(tmp.path());
         let context = RebornCliContext::from_boot_config(
             ironclaw_config::RebornBootConfig::resolve_from_env()
                 .expect("boot config must resolve under temp HOME"),
@@ -847,59 +848,13 @@ mod tests {
 
     // ── Command-level file lifecycle (temp-$HOME) ──────────────────
 
-    /// RAII guard pointing the OS home (`$HOME`, read by `home_dir()`)
-    /// at a tempdir, clearing IRONCLAW_REBORN_HOME so the derived
-    /// Reborn home nests under the same tempdir (RebornHome falls back
-    /// to `$HOME/.ironclaw/reborn` when unset), and clearing
-    /// `$XDG_CONFIG_HOME` so `systemd::unit_path()` resolves under the
-    /// tempdir too instead of a real XDG path that may already exist on
-    /// the host (CI runners have been observed setting
-    /// `XDG_CONFIG_HOME=$HOME/.config`, which `config_home()` correctly
-    /// prefers over `$HOME`). Restores all three on drop. Caller must
-    /// hold `lock_runtime_env()`.
-    struct TempHomeGuard {
-        prior_home: Option<std::ffi::OsString>,
-        prior_reborn_home: Option<std::ffi::OsString>,
-        prior_xdg: Option<std::ffi::OsString>,
-    }
-
-    impl TempHomeGuard {
-        fn set(tmp: &std::path::Path) -> Self {
-            let prior_home = std::env::var_os("HOME");
-            let prior_reborn_home = std::env::var_os("IRONCLAW_REBORN_HOME");
-            let prior_xdg = std::env::var_os("XDG_CONFIG_HOME");
-            // SAFETY: caller holds `lock_runtime_env()` for this guard's lifetime.
-            unsafe {
-                std::env::set_var("HOME", tmp);
-                std::env::remove_var("IRONCLAW_REBORN_HOME");
-                std::env::remove_var("XDG_CONFIG_HOME");
-            }
-            Self {
-                prior_home,
-                prior_reborn_home,
-                prior_xdg,
-            }
-        }
-    }
-
-    impl Drop for TempHomeGuard {
-        fn drop(&mut self) {
-            // SAFETY: see `set`.
-            unsafe {
-                match self.prior_home.take() {
-                    Some(v) => std::env::set_var("HOME", v),
-                    None => std::env::remove_var("HOME"),
-                }
-                match self.prior_reborn_home.take() {
-                    Some(v) => std::env::set_var("IRONCLAW_REBORN_HOME", v),
-                    None => std::env::remove_var("IRONCLAW_REBORN_HOME"),
-                }
-                match self.prior_xdg.take() {
-                    Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
-                    None => std::env::remove_var("XDG_CONFIG_HOME"),
-                }
-            }
-        }
+    /// Points `$HOME` at `home` and clears the variables that would win over
+    /// it. The caller holds `lock_runtime_env()`.
+    fn temp_home(home: &std::path::Path) -> [EnvGuard; 2] {
+        [
+            EnvGuard::set_os("HOME", home.as_ref()),
+            EnvGuard::clear_many(&["IRONCLAW_REBORN_HOME", "XDG_CONFIG_HOME"]),
+        ]
     }
 
     #[cfg(target_os = "linux")]
@@ -907,7 +862,7 @@ mod tests {
     fn install_then_uninstall_linux_writes_and_removes_unit_file() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = temp_home(tmp.path());
         let context = RebornCliContext::from_boot_config(
             ironclaw_config::RebornBootConfig::resolve_from_env()
                 .expect("boot config must resolve under temp HOME"),
@@ -978,7 +933,7 @@ mod tests {
     fn install_then_uninstall_macos_writes_and_removes_plist() {
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
+        let _home = temp_home(tmp.path());
         let context = RebornCliContext::from_boot_config(
             ironclaw_config::RebornBootConfig::resolve_from_env()
                 .expect("boot config must resolve under temp HOME"),

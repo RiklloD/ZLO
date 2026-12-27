@@ -180,15 +180,8 @@ pub(crate) fn terminal_warning_control_message(
 
 #[cfg(test)]
 mod tests {
-    use ironclaw_host_api::ids::{TenantId, ThreadId};
-    use ironclaw_host_api::turn::{RunProfileId, RunProfileVersion, TurnId, TurnRunId, TurnScope};
-    use ironclaw_loop_contracts::{
-        AgentLoopDriverDescriptor, CancellationPolicy, CapabilitySurfaceProfileId,
-        CheckpointPolicy, CheckpointSchemaId, ConcurrencyClass, ContextProfileId, LoopDriverId,
-        LoopRunContext, ModelProfileId, PromptMode, RedactedRunProfileProvenance,
-        ResolvedRunProfile, ResourceBudgetPolicy, ResourceBudgetTier, RunClassId,
-        RunProfileFingerprint, RuntimeProfileConstraints, SchedulingClass, SteeringPolicy,
-    };
+    use crate::test_support::test_run_context;
+    use ironclaw_loop_contracts::PromptMode;
 
     use super::{
         ContextStrategy, DefaultContextStrategy, invalid_model_output_repair_control_message,
@@ -198,86 +191,10 @@ mod tests {
         ReplyAdmissionRejection,
     };
 
-    fn test_run_context() -> LoopRunContext {
-        let scope = TurnScope::new(
-            TenantId::new("tenant-default-context").expect("valid"),
-            None,
-            None,
-            ThreadId::new("thread-default-context").expect("valid"),
-        );
-        let descriptor = AgentLoopDriverDescriptor {
-            id: LoopDriverId::new("default_context_test_driver").expect("valid"),
-            version: RunProfileVersion::new(1),
-            checkpoint_schema_id: Some(
-                CheckpointSchemaId::new("default_context_test_checkpoint").expect("valid"),
-            ),
-            checkpoint_schema_version: Some(RunProfileVersion::new(1)),
-        };
-        let resolved_run_profile = ResolvedRunProfile {
-            run_class_id: RunClassId::new("default_context_test_class").expect("valid"),
-            profile_id: RunProfileId::default_profile(),
-            profile_version: RunProfileVersion::new(1),
-            loop_driver: descriptor.clone(),
-            checkpoint_schema_id: descriptor
-                .checkpoint_schema_id
-                .clone()
-                .expect("descriptor checkpoint id"),
-            checkpoint_schema_version: descriptor
-                .checkpoint_schema_version
-                .expect("descriptor checkpoint version"),
-            model_profile_id: ModelProfileId::new("default_context_test_model").expect("valid"),
-            capability_surface_profile_id: CapabilitySurfaceProfileId::new(
-                "default_context_test_capabilities",
-            )
-            .expect("valid"),
-            context_profile_id: ContextProfileId::new("default_context_test_context")
-                .expect("valid"),
-            steering_policy: SteeringPolicy {
-                allow_steering: false,
-                allow_interrupt: true,
-                allow_driver_specific_nudges: false,
-            },
-            cancellation_policy: CancellationPolicy {
-                allow_cancel: true,
-                require_checkpoint_before_cancel: false,
-            },
-            checkpoint_policy: CheckpointPolicy {
-                require_before_model: false,
-                require_before_side_effect: false,
-                require_before_block: true,
-                max_checkpoint_bytes: 64 * 1024,
-                require_final_checkpoint: false,
-                allow_no_reply_completion: false,
-                before_model_checkpoint_interval: 1,
-            },
-            resource_budget_policy: ResourceBudgetPolicy {
-                tier: ResourceBudgetTier::new("default_context_test_tier").expect("valid"),
-                max_model_calls: 32,
-                max_capability_invocations: 64,
-                max_wall_clock_seconds: None,
-            },
-            personal_context_policy: ironclaw_loop_contracts::PersonalContextPolicy::Excluded,
-            runtime_constraints: RuntimeProfileConstraints {
-                allow_raw_runtime_backend_selection: false,
-                allow_broad_capability_surface: false,
-            },
-            runner_pool_id: None,
-            scheduling_class: SchedulingClass::new("interactive").expect("valid"),
-            concurrency_class: ConcurrencyClass::new("thread_serial").expect("valid"),
-            resolution_fingerprint: RunProfileFingerprint::new("default-context-test-fingerprint")
-                .expect("valid"),
-            provenance: RedactedRunProfileProvenance {
-                sources: vec![],
-                effective_privileges: vec![],
-            },
-        };
-        LoopRunContext::new(scope, TurnId::new(), TurnRunId::new(), resolved_run_profile)
-    }
-
     #[tokio::test]
     async fn plan_context_request_returns_text_only_bundle() {
         let strategy = DefaultContextStrategy::default();
-        let state = LoopExecutionState::initial_for_run(&test_run_context());
+        let state = LoopExecutionState::initial_for_run(&test_run_context("default-context"));
 
         let request = strategy.plan_context_request(&state).await;
 
@@ -296,7 +213,7 @@ mod tests {
     #[tokio::test]
     async fn plan_context_request_clamps_zero_to_one() {
         let strategy = DefaultContextStrategy { max_messages: 0 };
-        let state = LoopExecutionState::initial_for_run(&test_run_context());
+        let state = LoopExecutionState::initial_for_run(&test_run_context("default-context"));
 
         let request = strategy.plan_context_request(&state).await;
 
@@ -306,7 +223,7 @@ mod tests {
     #[tokio::test]
     async fn plan_context_request_emits_pending_reply_admission_control_once() {
         let strategy = DefaultContextStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-context"));
         state.reply_admission_state.pending_rejection =
             Some(ReplyAdmissionRejection::stop_condition_not_met());
 
@@ -324,7 +241,7 @@ mod tests {
     #[tokio::test]
     async fn plan_context_request_suppresses_rendered_reply_admission_control() {
         let strategy = DefaultContextStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-context"));
         state.reply_admission_state.pending_rejection =
             Some(ReplyAdmissionRejection::stop_condition_not_met());
         state.reply_admission_state.pending_rejection_rendered = true;
@@ -339,7 +256,7 @@ mod tests {
     #[tokio::test]
     async fn plan_context_request_emits_pending_repeated_call_warning_once() {
         let strategy = DefaultContextStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-context"));
         state.stop_state.repeated_call_warning = Some(RepeatedCallWarningState::pending_render(
             CapabilityCallSignature::from_call(
                 ironclaw_host_api::ids::CapabilityId::new("demo.echo").expect("valid"),
@@ -362,7 +279,7 @@ mod tests {
     #[tokio::test]
     async fn plan_context_request_suppresses_rendered_repeated_call_warning() {
         let strategy = DefaultContextStrategy::default();
-        let mut state = LoopExecutionState::initial_for_run(&test_run_context());
+        let mut state = LoopExecutionState::initial_for_run(&test_run_context("default-context"));
         state.stop_state.repeated_call_warning = Some(RepeatedCallWarningState::rendered(
             CapabilityCallSignature::from_call(
                 ironclaw_host_api::ids::CapabilityId::new("demo.echo").expect("valid"),

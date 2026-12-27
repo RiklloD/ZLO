@@ -9,6 +9,7 @@ import type {
 } from "../../../test-support/dynamic-test-types";
 import { productAuthOAuthEventsSource } from "../../../lib/product-auth-oauth-events.vm-inline";
 import { hasChannelSurface } from "../lib/extensions-schema";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
 
 // Wire-shaped tool-surface fixture for the surfaces/runtime extension model.
 const toolSurfaces = [{ kind: "tool" }];
@@ -18,21 +19,7 @@ function useExtensionsSourceForTest() {
     new URL("../lib/extension-actions.ts", import.meta.url),
     "utf8",
   ).replaceAll("export function ", "function ");
-  const source = readFileSync(new URL("./useExtensions.ts", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${extensionActions}\n${productAuthOAuthEventsSource()}\n${lines.join("\n")}\nglobalThis.__testExports = { useExtensions, useOauthSetup, useSetupSubmit };`;
+  return `${extensionActions}\n${productAuthOAuthEventsSource()}\n${moduleSourceForVm(new URL("./useExtensions.ts", import.meta.url))}\nglobalThis.__testExports = { useExtensions, useOauthSetup, useSetupSubmit };`;
 }
 
 function useExtensionsForTest({ extensions, registry }: DynamicTestOptions) {
@@ -40,25 +27,9 @@ function useExtensionsForTest({ extensions, registry }: DynamicTestOptions) {
     ["extensions", { extensions }],
     ["extension-registry", { entries: registry }],
   ]);
-  const context: vm.Context = {
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: () => ({ current: null }),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    globalThis: {},
-    installExtension: () => {},
-    registerCustomMcp: () => {},
+  const context: vm.Context = hookContext({
     // The real surface-taxonomy helper, so grouping matches production.
     hasChannelSurface,
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: () => ({ isPending: false, mutate: () => {} }),
     useQuery: (config) => {
       // Channel discovery rides on the extensions snapshot's `surfaces`; the
       // hook must not resurrect a separate connectable-channels query.
@@ -74,14 +45,39 @@ function useExtensionsForTest({ extensions, registry }: DynamicTestOptions) {
         refetch: () => Promise.resolve(),
       };
     },
-    useQueryClient: () => ({ invalidateQueries: () => {} }),
     useT: () => (key, params: DynamicTestOptions = {}) =>
       `${key}${params.name ? `:${params.name}` : ""}`,
-    window: { clearInterval: () => {}, setInterval: () => 1 },
-  };
+  });
   vm.runInNewContext(useExtensionsSourceForTest(), context);
   return context.globalThis.__testExports.useExtensions();
 }
+
+const hookContext = (overrides: DynamicTestOptions = {}): vm.Context => ({
+  React: {
+    useCallback: (fn) => fn,
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+    useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
+  },
+  fetchExtensionRegistry: () => {},
+  fetchExtensionSetup: () => {},
+  fetchExtensions: () => {},
+  globalThis: {},
+  installExtension: () => {},
+  registerCustomMcp: () => {},
+  hasChannelSurface,
+  removeExtension: () => {},
+  startExtensionOauth: () => {},
+  submitExtensionSetup: () => {},
+  useMutation: () => ({ isPending: false, mutate: () => {} }),
+  useQueryClient: () => ({ invalidateQueries: () => {} }),
+  useT: () => (key) => key,
+  window: { clearInterval: () => {}, setInterval: () => 1 },
+  Date,
+  Error,
+  URL,
+  ...overrides,
+});
 
 test("useExtensions merges registry and installed entries with installed first", () => {
   const googleRef = { kind: "extension", id: "google-calendar" };
@@ -166,25 +162,9 @@ test("useExtensions exposes catalog errors and refetches both catalog queries", 
   const catalogError = new Error("catalog unavailable");
   const refetched = [];
   const queryConfigs = [];
-  const context: vm.Context = {
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: () => ({ current: null }),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    globalThis: {},
-    installExtension: () => {},
-    registerCustomMcp: () => {},
+  const context: vm.Context = hookContext({
     // The real surface-taxonomy helper, so grouping matches production.
     hasChannelSurface,
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
-    useMutation: () => ({ isPending: false, mutate: () => {} }),
     useQuery: (config) => {
       queryConfigs.push(config);
       const { queryKey } = config;
@@ -200,10 +180,8 @@ test("useExtensions exposes catalog errors and refetches both catalog queries", 
         },
       };
     },
-    useQueryClient: () => ({ invalidateQueries: () => {} }),
-    useT: () => (key) => key,
     window: { clearInterval: () => {}, confirm: () => true, setInterval: () => 1 },
-  };
+  });
   vm.runInNewContext(useExtensionsSourceForTest(), context);
   const result = context.globalThis.__testExports.useExtensions();
 
@@ -234,21 +212,10 @@ test("useExtensions exposes catalog errors and refetches both catalog queries", 
 test("extension mutations preserve stable client action ids through hook payloads", async () => {
   const calls = [];
   let generated = 0;
-  const context: vm.Context = {
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: () => ({ current: null }),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
+  const context: vm.Context = hookContext({
     approvePairingCode: () => {},
     clientActionId: () => `generated-action-${++generated}`,
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
     fetchPairingRequests: () => {},
-    globalThis: {},
-    hasChannelSurface,
     installExtension: (packageRef, options) => {
       calls.push(["install", packageRef, options]);
       return Promise.resolve({ success: true });
@@ -257,7 +224,6 @@ test("extension mutations preserve stable client action ids through hook payload
       calls.push(["remove", packageRef, options]);
       return Promise.resolve({ success: true });
     },
-    startExtensionOauth: () => {},
     submitExtensionSetup: (packageRef, secrets, options) => {
       calls.push(["setup", packageRef, secrets, options]);
       return Promise.resolve({ success: true });
@@ -282,9 +248,7 @@ test("extension mutations preserve stable client action ids through hook payload
     useQueryClient: () => ({
       invalidateQueries: () => {},
     }),
-    useT: () => (key) => key,
-    window: { clearInterval: () => {}, setInterval: () => 1 },
-  };
+  });
   vm.runInNewContext(useExtensionsSourceForTest(), context);
 
   const packageRef = { kind: "extension", id: "github" };
@@ -323,26 +287,7 @@ function installMutationHarness(authoritativeExtension) {
   const openCalls = [];
   const setupRequests = [];
   const refetches = [];
-  const context: vm.Context = {
-    Date,
-    Error,
-    URL,
-    React: {
-      useCallback: (fn) => fn,
-      useEffect: () => {},
-      useRef: () => ({ current: null }),
-      useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
-    },
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
-    globalThis: {},
-    installExtension: () => {},
-    registerCustomMcp: () => {},
-    hasChannelSurface,
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
+  const context: vm.Context = hookContext({
     useMutation: (config) => {
       mutationConfigs.push(config);
       return { isPending: false, mutate: () => {} };
@@ -361,8 +306,6 @@ function installMutationHarness(authoritativeExtension) {
         );
       },
     }),
-    useQueryClient: () => ({ invalidateQueries: () => {} }),
-    useT: () => (key) => key,
     window: {
       clearInterval: () => {},
       setInterval: () => 1,
@@ -371,7 +314,7 @@ function installMutationHarness(authoritativeExtension) {
         return null;
       },
     },
-  };
+  });
   vm.runInNewContext(useExtensionsSourceForTest(), context);
   context.globalThis.__testExports.useExtensions();
   return {
@@ -585,10 +528,7 @@ test("useOauthSetup waits for flow completion after the OAuth popup closes", asy
     },
     location: { href: "about:blank" },
   };
-  const context: vm.Context = {
-    Date,
-    Error,
-    URL,
+  const context: vm.Context = hookContext({
     React: {
       useCallback: (fn) => fn,
       useEffect: () => {},
@@ -598,19 +538,10 @@ test("useOauthSetup waits for flow completion after the OAuth popup closes", asy
         () => {},
       ],
     },
-    fetchExtensionRegistry: () => {},
-    fetchExtensionSetup: () => {},
-    fetchExtensions: () => {},
     fetchOauthFlowStatus: (flowId, invocationId) => {
       flowStatusRequests.push({ flowId, invocationId });
       return { status: "completed" };
     },
-    globalThis: {},
-    hasChannelSurface,
-    installExtension: () => {},
-    removeExtension: () => {},
-    startExtensionOauth: () => {},
-    submitExtensionSetup: () => {},
     useMutation: (config) => {
       mutationConfigs.push(config);
       return { isPending: false, mutate: () => {} };
@@ -620,7 +551,6 @@ test("useOauthSetup waits for flow completion after the OAuth popup closes", asy
       getQueryData: (queryKey) => queryData.get(queryKey[0]),
       invalidateQueries: ({ queryKey }) => invalidations.push(queryKey),
     }),
-    useT: () => (key) => key,
     window: {
       clearInterval: () => {},
       setInterval: (callback) => {
@@ -631,7 +561,7 @@ test("useOauthSetup waits for flow completion after the OAuth popup closes", asy
       removeEventListener: () => {},
       localStorage: { getItem: () => null },
     },
-  };
+  });
   vm.runInNewContext(useExtensionsSourceForTest(), context);
 
   context.globalThis.__testExports.useOauthSetup(

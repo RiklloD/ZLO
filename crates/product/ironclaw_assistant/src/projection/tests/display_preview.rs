@@ -45,25 +45,39 @@ async fn completed_preview_for_input(
         output_bytes: 12,
     });
     store
-        .preview(&CapabilityActivityProjection {
-            invocation_id: InvocationId::from_uuid(run_id.as_uuid()),
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(12),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+        .preview(&capability_activity_projection(
+            InvocationId::from_uuid(run_id.as_uuid()),
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            capability,
+            Some(12),
+        ))
         .await
         .unwrap()
         .unwrap()
+}
+
+fn capability_activity_projection(
+    invocation_id: ironclaw_host_api::ids::InvocationId,
+    run_id: Option<ironclaw_host_api::ids::InvocationId>,
+    capability_id: ironclaw_host_api::ids::CapabilityId,
+    output_bytes: Option<u64>,
+) -> CapabilityActivityProjection {
+    CapabilityActivityProjection {
+        invocation_id,
+        run_id,
+        capability_id,
+        output_bytes,
+        thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
+        status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
+        provider: None,
+        runtime: None,
+        process_id: None,
+        error_kind: None,
+        error_detail: None,
+        first_cursor: ironclaw_event_log::EventCursor::new(1),
+        last_cursor: ironclaw_event_log::EventCursor::new(1),
+        updated_at: chrono::Utc::now(),
+    }
 }
 
 #[tokio::test]
@@ -114,15 +128,14 @@ async fn product_event_stream_enriches_activity_with_display_preview_from_store(
         ReplyTargetBindingRef::new("webui-preview-reply").unwrap(),
     )
     .with_display_previews(Arc::clone(&display_previews));
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id.clone()),
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
+    let events = drain(
+        &services,
+        TurnActor::new(user_id),
+        TurnScope::new(tenant_id, Some(agent_id), None, thread_id.clone()),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(
         events.iter().any(|event| {
@@ -234,22 +247,12 @@ async fn capability_display_preview_store_redacts_unsafe_paths_and_secrets() {
         output_bytes: 42,
     });
     let preview = store
-        .preview(&CapabilityActivityProjection {
-            invocation_id: InvocationId::from_uuid(run_id.as_uuid()),
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(42),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+        .preview(&capability_activity_projection(
+            InvocationId::from_uuid(run_id.as_uuid()),
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            capability,
+            Some(42),
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -708,22 +711,12 @@ async fn capability_display_preview_store_redacts_common_secret_text_shapes() {
     });
 
     let preview = store
-        .preview(&CapabilityActivityProjection {
+        .preview(&capability_activity_projection(
             invocation_id,
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(256),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            capability,
+            Some(256),
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -770,22 +763,12 @@ async fn capability_display_preview_store_redacts_camel_case_api_key_json() {
     });
 
     let preview = store
-        .preview(&CapabilityActivityProjection {
+        .preview(&capability_activity_projection(
             invocation_id,
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(128),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            capability,
+            Some(128),
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -838,22 +821,12 @@ async fn capability_display_preview_store_keys_completed_results_by_invocation()
     });
 
     let first_preview = store
-        .preview(&CapabilityActivityProjection {
-            invocation_id: first_invocation,
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: first_capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(12),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+        .preview(&capability_activity_projection(
+            first_invocation,
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            first_capability,
+            Some(12),
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -934,22 +907,12 @@ async fn capability_display_preview_store_pairs_inputs_by_ref_when_results_compl
     });
 
     let first_preview = store
-        .preview(&CapabilityActivityProjection {
-            invocation_id: first_invocation,
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: first_capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(12),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+        .preview(&capability_activity_projection(
+            first_invocation,
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            first_capability,
+            Some(12),
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -1037,22 +1000,12 @@ async fn capability_display_preview_marks_json_depth_truncation() {
     });
 
     let preview = store
-        .preview(&CapabilityActivityProjection {
+        .preview(&capability_activity_projection(
             invocation_id,
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(256),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            capability,
+            Some(256),
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -1189,22 +1142,12 @@ async fn capability_display_preview_store_preserves_long_line_counts() {
         output_bytes: 2048,
     });
     let preview = store
-        .preview(&CapabilityActivityProjection {
-            invocation_id: InvocationId::from_uuid(run_id.as_uuid()),
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(2048),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+        .preview(&capability_activity_projection(
+            InvocationId::from_uuid(run_id.as_uuid()),
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            capability,
+            Some(2048),
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -1253,22 +1196,12 @@ async fn capability_display_preview_store_marks_truncated_side_channel_summary()
     );
 
     let preview = store
-        .preview(&CapabilityActivityProjection {
+        .preview(&capability_activity_projection(
             invocation_id,
-            run_id: Some(InvocationId::from_uuid(run_id.as_uuid())),
-            capability_id: capability,
-            thread_id: Some(ThreadId::new("webui-preview-thread").unwrap()),
-            status: ironclaw_event_projections::CapabilityActivityStatus::Completed,
-            provider: None,
-            runtime: None,
-            process_id: None,
-            output_bytes: Some(32),
-            error_kind: None,
-            error_detail: None,
-            first_cursor: ironclaw_event_log::EventCursor::new(1),
-            last_cursor: ironclaw_event_log::EventCursor::new(1),
-            updated_at: chrono::Utc::now(),
-        })
+            Some(InvocationId::from_uuid(run_id.as_uuid())),
+            capability,
+            Some(32),
+        ))
         .await
         .unwrap()
         .unwrap();

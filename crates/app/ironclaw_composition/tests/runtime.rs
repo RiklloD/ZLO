@@ -13,10 +13,6 @@ use ironclaw_composition::{
     RebornRuntimeInput, RebornSkillActivationSource, RebornTurnDriveOutcome, TurnRunnerSettings,
     build_reborn_runtime,
 };
-use ironclaw_host_api::runtime_policy::{
-    ApprovalPolicy, AuditMode, DeploymentMode, EffectiveRuntimePolicy, FilesystemBackendKind,
-    NetworkMode, ProcessBackendKind, RuntimeProfile, SecretMode,
-};
 use ironclaw_host_api::{
     ids::{AgentId, CapabilityId, InvocationId, TenantId, ThreadId, UserId},
     resource::ResourceScope,
@@ -31,12 +27,14 @@ use ironclaw_loop_host::{
     HostManagedModelGateway, HostManagedModelRequest, HostManagedModelResponse, ToolDisclosureMode,
 };
 use ironclaw_turns::{
-    CancelRunRequest, CancelRunResponse, GetRunStateRequest, IdempotencyKey, ResumeTurnRequest,
-    ResumeTurnResponse, SubmitTurnRequest, SubmitTurnResponse, TurnActor, TurnCoordinator,
-    TurnError, TurnRunId, TurnRunState, TurnScope, TurnStatus,
+    IdempotencyKey, ResumeTurnRequest, ResumeTurnResponse, SubmitTurnResponse, TurnActor,
+    TurnCoordinator, TurnError, TurnRunId, TurnScope, TurnStatus,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+#[path = "support/shared.rs"]
+mod shared;
+use shared::standalone_runtime_policy;
 
 const SEND_USER_MESSAGE_TIMEOUT: Duration = Duration::from_secs(10);
 // These tests start full standalone runtimes; with libsql enabled they contend
@@ -870,20 +868,9 @@ impl SpyTurnCoordinator {
 }
 
 #[async_trait]
-impl TurnCoordinator for SpyTurnCoordinator {
-    async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        self.inner.prepare_turn(scope).await
-    }
-
-    async fn abort_prepared_turn(&self, run_id: TurnRunId) -> Result<(), TurnError> {
-        self.inner.abort_prepared_turn(run_id).await
-    }
-
-    async fn submit_turn(
-        &self,
-        request: SubmitTurnRequest,
-    ) -> Result<SubmitTurnResponse, TurnError> {
-        self.inner.submit_turn(request).await
+impl ironclaw_turns::TurnCoordinatorDouble for SpyTurnCoordinator {
+    fn inner(&self) -> Option<&dyn TurnCoordinator> {
+        Some(self.inner.as_ref())
     }
 
     async fn resume_turn(
@@ -892,21 +879,6 @@ impl TurnCoordinator for SpyTurnCoordinator {
     ) -> Result<ResumeTurnResponse, TurnError> {
         self.resume_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.resume_turn(request).await
-    }
-
-    async fn retry_turn(
-        &self,
-        request: ironclaw_turns::RetryTurnRequest,
-    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        self.inner.retry_turn(request).await
-    }
-
-    async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
-        self.inner.cancel_run(request).await
-    }
-
-    async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
-        self.inner.get_run_state(request).await
     }
 }
 
@@ -1112,18 +1084,4 @@ async fn standalone_test_support_interaction_services_use_supplied_turn_coordina
     );
 
     runtime.shutdown().await.unwrap();
-}
-
-fn standalone_runtime_policy() -> EffectiveRuntimePolicy {
-    EffectiveRuntimePolicy {
-        deployment: DeploymentMode::LocalSingleUser,
-        requested_profile: RuntimeProfile::LocalHost,
-        resolved_profile: RuntimeProfile::LocalHost,
-        filesystem_backend: FilesystemBackendKind::HostWorkspace,
-        process_backend: ProcessBackendKind::LocalHost,
-        network_mode: NetworkMode::DirectLogged,
-        secret_mode: SecretMode::ScrubbedEnv,
-        approval_policy: ApprovalPolicy::AskDestructive,
-        audit_mode: AuditMode::LocalMinimal,
-    }
 }

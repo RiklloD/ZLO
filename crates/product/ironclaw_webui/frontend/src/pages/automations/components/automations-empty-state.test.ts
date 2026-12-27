@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
+import {
+  allComponentProps,
+  allNativeProps,
+  collectScalars,
+} from "../../../lib/vm-component-harness";
 
 const COPY = {
   "automations.empty.copied": "Copied",
@@ -18,77 +23,7 @@ const COPY = {
 };
 
 function sourceForTest() {
-  const source = readFileSync(new URL("./automations-empty-state.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { AutomationsEmptyState, ExamplePrompt };`;
-}
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function collectScalars(root) {
-  const scalars = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (const value of node.values) {
-      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-        scalars.push(value);
-      }
-    }
-  });
-  return scalars;
-}
-
-function componentProps(root, component) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.values)) return;
-    for (let index = 0; index < node.values.length; index += 1) {
-      if (node.values[index] !== component) continue;
-      const current = {};
-      for (let propIndex = index + 1; propIndex < node.values.length; propIndex += 1) {
-        const name = node.strings[propIndex]?.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-        if (name) current[name] = node.values[propIndex];
-      }
-      props.push(current);
-    }
-  });
-  return props;
-}
-
-function nativeProps(root, tagName) {
-  const props = [];
-  visit(root, (node) => {
-    if (!Array.isArray(node.strings) || !node.strings.join("").includes(`<${tagName}`)) return;
-    const current = {};
-    node.strings.forEach((part, index) => {
-      const name = part.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-      if (name) current[name] = node.values[index];
-    });
-    props.push(current);
-  });
-  return props;
+  return `${moduleSourceForVm(new URL("./automations-empty-state.tsx", import.meta.url))}\nglobalThis.__testExports = { AutomationsEmptyState, ExamplePrompt };`;
 }
 
 function t(key) {
@@ -198,9 +133,9 @@ test("empty state renders onboarding actions and navigates to chat", () => {
   assert.ok(labels.includes("No automations yet"));
   assert.ok(labels.includes("Create automations by chatting with the agent."));
   assert.ok(labels.includes("Start in chat"));
-  assert.equal(componentProps(rendered, harness.exports.ExamplePrompt).length, 3);
+  assert.equal(allComponentProps(rendered, harness.exports.ExamplePrompt).length, 3);
 
-  const [button] = componentProps(rendered, harness.Button);
+  const [button] = allComponentProps(rendered, harness.Button);
   button.onClick();
 
   assert.deepEqual(harness.navigations, ["/chat"]);
@@ -210,7 +145,7 @@ test("example prompt copies to clipboard and shows success state", async () => {
   const harness = createHarness();
   const initial = harness.renderPrompt();
 
-  const [copyButton] = nativeProps(initial, "button");
+  const [copyButton] = allNativeProps(initial, "button");
   assert.equal(copyButton["aria-label"], "Copy prompt");
 
   await copyButton.onClick();
@@ -219,14 +154,14 @@ test("example prompt copies to clipboard and shows success state", async () => {
     "Remind me every weekday morning to review alerts.",
   ]);
   const copied = harness.renderPrompt();
-  assert.equal(nativeProps(copied, "button")[0]["aria-label"], "Copied");
-  assert.equal(componentProps(copied, harness.Icon)[0].name, "check");
+  assert.equal(allNativeProps(copied, "button")[0]["aria-label"], "Copied");
+  assert.equal(allComponentProps(copied, harness.Icon)[0].name, "check");
 });
 
 test("example prompt replaces the success reset timer on rapid recopy", async () => {
   const harness = createHarness();
   const rendered = harness.renderPrompt();
-  const [copyButton] = nativeProps(rendered, "button");
+  const [copyButton] = allNativeProps(rendered, "button");
 
   await copyButton.onClick();
   await copyButton.onClick();
@@ -244,7 +179,7 @@ test("example prompt replaces the success reset timer on rapid recopy", async ()
 test("example prompt clears the pending success reset timer on unmount", async () => {
   const harness = createHarness();
   const rendered = harness.renderPrompt();
-  const [copyButton] = nativeProps(rendered, "button");
+  const [copyButton] = allNativeProps(rendered, "button");
 
   await copyButton.onClick();
   harness.cleanup();
@@ -263,25 +198,25 @@ test("example prompt ignores clipboard rejection and stays copyable", async () =
   });
 
   const rendered = harness.renderPrompt();
-  const [copyButton] = nativeProps(rendered, "button");
+  const [copyButton] = allNativeProps(rendered, "button");
 
   await assert.doesNotReject(copyButton.onClick());
 
   const afterReject = harness.renderPrompt();
-  assert.equal(nativeProps(afterReject, "button")[0]["aria-label"], "Copy prompt");
-  assert.equal(componentProps(afterReject, harness.Icon)[0].name, "copy");
+  assert.equal(allNativeProps(afterReject, "button")[0]["aria-label"], "Copy prompt");
+  assert.equal(allComponentProps(afterReject, harness.Icon)[0].name, "copy");
 });
 
 test("example prompt ignores missing clipboard API and stays copyable", async () => {
   const harness = createHarness({ includeClipboard: false });
 
   const rendered = harness.renderPrompt();
-  const [copyButton] = nativeProps(rendered, "button");
+  const [copyButton] = allNativeProps(rendered, "button");
 
   await assert.doesNotReject(copyButton.onClick());
 
   assert.deepEqual(harness.copiedText, []);
   const afterCopy = harness.renderPrompt();
-  assert.equal(nativeProps(afterCopy, "button")[0]["aria-label"], "Copy prompt");
-  assert.equal(componentProps(afterCopy, harness.Icon)[0].name, "copy");
+  assert.equal(allNativeProps(afterCopy, "button")[0]["aria-label"], "Copy prompt");
+  assert.equal(allComponentProps(afterCopy, harness.Icon)[0].name, "copy");
 });

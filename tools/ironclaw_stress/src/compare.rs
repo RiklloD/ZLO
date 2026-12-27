@@ -2,7 +2,9 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use serde_json::{Value, json};
 
-use crate::report_text::ReportText;
+use crate::report_text::{
+    ReportText, failure_rate, format_latency_us, format_optional_kb, format_optional_ms, truncate,
+};
 use crate::sweep::RunMetrics;
 
 pub(crate) fn render_comparison_report(
@@ -401,14 +403,6 @@ fn f64_field(value: &Value, field: &str) -> Option<f64> {
     value.get(field).and_then(Value::as_f64)
 }
 
-fn failure_rate(metrics: RunMetrics) -> f64 {
-    if metrics.attempted == 0 {
-        0.0
-    } else {
-        metrics.failed as f64 / metrics.attempted as f64
-    }
-}
-
 fn percent_delta(current: f64, baseline: f64) -> String {
     ratio_delta(current, baseline)
         .map(|delta| format!("{:+.1}%", delta * 100.0))
@@ -459,54 +453,4 @@ fn option_ratio_delta(current: Option<u128>, baseline: Option<u128>) -> Option<f
 
 fn option_ratio_delta_u64(current: Option<u64>, baseline: Option<u64>) -> Option<f64> {
     ratio_delta_u128(u128::from(current?), u128::from(baseline?))
-}
-
-fn format_latency_us(us: u128) -> String {
-    if us >= 1_000_000 {
-        format!("{:.2}s", us as f64 / 1_000_000.0)
-    } else if us >= 1_000 {
-        format!("{:.1}ms", us as f64 / 1_000.0)
-    } else {
-        format!("{us}us")
-    }
-}
-
-fn format_duration_ms(ms: u128) -> String {
-    if ms >= 1_000 {
-        format!("{:.2}s", ms as f64 / 1_000.0)
-    } else {
-        format!("{ms}ms")
-    }
-}
-
-fn format_kb(kb: u64) -> String {
-    if kb >= 1024 * 1024 {
-        format!("{:.2}GB", kb as f64 / 1024.0 / 1024.0)
-    } else if kb >= 1024 {
-        format!("{:.1}MB", kb as f64 / 1024.0)
-    } else {
-        format!("{kb}KB")
-    }
-}
-
-fn format_optional_ms(value: Option<u128>) -> String {
-    value
-        .map(format_duration_ms)
-        .unwrap_or_else(|| "-".to_string())
-}
-
-fn format_optional_kb(value: Option<u64>) -> String {
-    value.map(format_kb).unwrap_or_else(|| "-".to_string())
-}
-
-fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-    let mut truncated = value
-        .chars()
-        .take(max_chars.saturating_sub(3))
-        .collect::<String>();
-    truncated.push_str("...");
-    truncated
 }

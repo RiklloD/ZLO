@@ -94,5 +94,7 @@ rust_decimal_macros = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 
+ironclaw_host_runtime = { path = "../../kernel/ironclaw_host_runtime", features = ["test-support"] }
+ironclaw_resources = { path = "../../kernel/ironclaw_resources", features = ["test-support"] }
 [lints]
 workspace = true

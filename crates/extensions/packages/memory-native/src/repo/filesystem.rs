@@ -1251,6 +1251,16 @@ mod tests {
         }
     }
 
+    fn memory_chunk_write(
+        content: &str,
+        embedding: Option<crate::MemoryChunkEmbedding>,
+    ) -> MemoryChunkWrite {
+        MemoryChunkWrite {
+            content: content.to_string(),
+            embedding,
+        }
+    }
+
     #[tokio::test]
     async fn read_missing_document_returns_none() {
         let (_, repo) = fresh_repo();
@@ -1452,14 +1462,11 @@ mod tests {
             .unwrap();
         let hash = content_sha256("alpha beta gamma");
         let chunks = vec![
-            MemoryChunkWrite {
-                content: "alpha beta".to_string(),
-                embedding: Some(chunk_embedding("test:a:3", vec![0.1, 0.2, 0.3])),
-            },
-            MemoryChunkWrite {
-                content: "gamma".to_string(),
-                embedding: None,
-            },
+            memory_chunk_write(
+                "alpha beta",
+                Some(chunk_embedding("test:a:3", vec![0.1, 0.2, 0.3])),
+            ),
+            memory_chunk_write("gamma", None),
         ];
         let outcome = repo
             .replace_document_chunks_if_current(&path, &hash, &chunks)
@@ -1490,10 +1497,7 @@ mod tests {
         let (_, repo) = fresh_repo();
         let path = doc("notes/stale-chunks.md");
         repo.write_document(&path, b"orig").await.unwrap();
-        let chunks = vec![MemoryChunkWrite {
-            content: "orig".to_string(),
-            embedding: None,
-        }];
+        let chunks = vec![memory_chunk_write("orig", None)];
         let outcome = repo
             .replace_document_chunks_if_current(&path, "sha256:nope", &chunks)
             .await
@@ -1532,10 +1536,7 @@ mod tests {
         let path = doc("notes/clearable.md");
         repo.write_document(&path, b"body").await.unwrap();
         let hash = content_sha256("body");
-        let chunks = vec![MemoryChunkWrite {
-            content: "body".to_string(),
-            embedding: None,
-        }];
+        let chunks = vec![memory_chunk_write("body", None)];
         repo.replace_document_chunks_if_current(&path, &hash, &chunks)
             .await
             .unwrap();
@@ -1566,16 +1567,9 @@ mod tests {
         let path = doc("notes/will-skip.md");
         repo.write_document(&path, b"body").await.unwrap();
         let hash = content_sha256("body");
-        repo.replace_document_chunks_if_current(
-            &path,
-            &hash,
-            &[MemoryChunkWrite {
-                content: "body".to_string(),
-                embedding: None,
-            }],
-        )
-        .await
-        .unwrap();
+        repo.replace_document_chunks_if_current(&path, &hash, &[memory_chunk_write("body", None)])
+            .await
+            .unwrap();
 
         repo.write_document_metadata(&path, &serde_json::json!({"skip_indexing": true}))
             .await
@@ -1609,20 +1603,14 @@ mod tests {
         repo.replace_document_chunks_if_current(
             &folder_doc,
             &content_sha256("inside"),
-            &[MemoryChunkWrite {
-                content: "inside".to_string(),
-                embedding: None,
-            }],
+            &[memory_chunk_write("inside", None)],
         )
         .await
         .unwrap();
         repo.replace_document_chunks_if_current(
             &other_doc,
             &content_sha256("outside"),
-            &[MemoryChunkWrite {
-                content: "outside".to_string(),
-                embedding: None,
-            }],
+            &[memory_chunk_write("outside", None)],
         )
         .await
         .unwrap();
@@ -1681,10 +1669,7 @@ mod tests {
         repo.replace_document_chunks_if_current(
             &descendant,
             &hash,
-            &[MemoryChunkWrite {
-                content: "body".to_string(),
-                embedding: None,
-            }],
+            &[memory_chunk_write("body", None)],
         )
         .await
         .unwrap();
@@ -1731,10 +1716,7 @@ mod tests {
         repo.replace_document_chunks_if_current(
             &path,
             &content_sha256("body"),
-            &[MemoryChunkWrite {
-                content: "body".to_string(),
-                embedding: None,
-            }],
+            &[memory_chunk_write("body", None)],
         )
         .await
         .unwrap();
@@ -1780,20 +1762,14 @@ mod tests {
         repo.replace_document_chunks_if_current(
             &alpha,
             &content_sha256("alpha document text"),
-            &[MemoryChunkWrite {
-                content: "alpha document text".to_string(),
-                embedding: None,
-            }],
+            &[memory_chunk_write("alpha document text", None)],
         )
         .await
         .unwrap();
         repo.replace_document_chunks_if_current(
             &beta,
             &content_sha256("beta document text"),
-            &[MemoryChunkWrite {
-                content: "beta document text".to_string(),
-                embedding: None,
-            }],
+            &[memory_chunk_write("beta document text", None)],
         )
         .await
         .unwrap();
@@ -1821,10 +1797,7 @@ mod tests {
             repo.replace_document_chunks_if_current(
                 path,
                 &content_sha256(content),
-                &[MemoryChunkWrite {
-                    content: content.to_string(),
-                    embedding: embedding.clone(),
-                }],
+                &[memory_chunk_write(content, embedding.clone())],
             )
             .await
             .unwrap();
@@ -1973,10 +1946,7 @@ mod tests {
         let mut entry = FilesystemMemoryDocumentRepository::<InMemoryBackend>::build_chunk_entry(
             &legacy,
             0,
-            &MemoryChunkWrite {
-                content: "legacy".to_string(),
-                embedding: None,
-            },
+            &memory_chunk_write("legacy", None),
         );
         entry = entry.with_indexed(
             IndexKey::new(fs_keys::LEGACY_EMBEDDING).unwrap(),
@@ -2017,10 +1987,7 @@ mod tests {
         repo.replace_document_chunks_if_current(
             &path,
             &content_sha256("v1"),
-            &[MemoryChunkWrite {
-                content: "v1".to_string(),
-                embedding: None,
-            }],
+            &[memory_chunk_write("v1", None)],
         )
         .await
         .unwrap();
@@ -2042,10 +2009,7 @@ mod tests {
         repo.replace_document_chunks_if_current(
             &path,
             &content_sha256("b"),
-            &[MemoryChunkWrite {
-                content: "b".to_string(),
-                embedding: None,
-            }],
+            &[memory_chunk_write("b", None)],
         )
         .await
         .unwrap();

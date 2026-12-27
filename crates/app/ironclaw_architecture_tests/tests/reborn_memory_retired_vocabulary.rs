@@ -22,6 +22,9 @@ mod ratchet_support;
 use std::path::Path;
 
 use ratchet_support::workspace_root;
+#[path = "support/shared.rs"]
+mod shared;
+use shared::MIN_SCANNED_FILES;
 
 /// Retired memory vocabulary. A hit outside the sanctioned paths is a
 /// regression, not a style issue.
@@ -54,16 +57,6 @@ const SANCTIONED_PATHS: &[&str] = &[
     // This gate names every term on purpose.
     "reborn_memory_retired_vocabulary.rs",
 ];
-
-/// Sanity floor for the scan, mirrored from `reborn_retired_taxonomy.rs` (this
-/// gate's twin — which had the floor from birth while this file did not). An
-/// *unreadable* path already fails the walk outright, so what the floor guards
-/// is the shape no I/O error can reveal: a `crates/` that exists and holds a
-/// fraction of the tree — the partial family move — where "no retired
-/// vocabulary found" is indistinguishable from "almost nothing was looked at"
-/// (CHECKLIST WS0, #6963). Far below the real count (~4000) and never expected
-/// to bind.
-const MIN_SCANNED_FILES: usize = 500;
 
 fn is_sanctioned(path: &str) -> bool {
     SANCTIONED_PATHS

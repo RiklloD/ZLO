@@ -1078,71 +1078,81 @@ async fn service_guard_rejects_required_secret_without_secret_store_before_dispa
 }
 
 #[tokio::test]
-async fn first_party_adapter_releases_reservation_when_invocation_service_resolution_denies() {
-    let descriptor = test_descriptor(RuntimeKind::FirstParty, vec![EffectKind::Network]);
-    let registry = Arc::new(
-        FirstPartyCapabilityRegistry::new()
-            .with_handler(descriptor.id.clone(), Arc::new(PanicFirstPartyHandler)),
-    );
-    let adapter = FirstPartyRuntimeAdapter::from_registry(
-        registry,
-        Arc::new(ConfiguredInvocationServicesResolver::new(
-            Arc::new(DiskFilesystem::new()),
-            None,
-            Arc::new(HostProcessPort::new()),
-            None,
-        )),
-    );
-    let filesystem = DiskFilesystem::new();
-    let governor = InMemoryResourceGovernor::new();
-    let scope = sample_scope();
-    let tenant_account = ResourceAccount::tenant(scope.tenant_id.clone());
-    let estimate = ResourceEstimate::default().set_network_egress_bytes(1);
-    let reservation = governor
-        .reserve(scope.clone(), estimate.clone())
-        .expect("test reservation should be created");
-    assert_eq!(
-        governor.reserved_for(&tenant_account).network_egress_bytes,
-        1
-    );
-    let package = test_package(WASM_MANIFEST, "test-wasm");
-    let policy = policy_with(
-        FilesystemBackendKind::HostWorkspace,
-        ProcessBackendKind::LocalHost,
-        NetworkMode::DirectLogged,
-        SecretMode::ScrubbedEnv,
-    );
+async fn first_party_adapter_releases_reservation_when_denies() {
+    for (case, input) in [
+        ("invocation service resolution", NetworkMode::DirectLogged),
+        ("planner", NetworkMode::Deny),
+    ] {
+        let descriptor = test_descriptor(RuntimeKind::FirstParty, vec![EffectKind::Network]);
+        let registry = Arc::new(
+            FirstPartyCapabilityRegistry::new()
+                .with_handler(descriptor.id.clone(), Arc::new(PanicFirstPartyHandler)),
+        );
+        let adapter = FirstPartyRuntimeAdapter::from_registry(
+            registry,
+            Arc::new(ConfiguredInvocationServicesResolver::new(
+                Arc::new(DiskFilesystem::new()),
+                None,
+                Arc::new(HostProcessPort::new()),
+                None,
+            )),
+        );
+        let filesystem = DiskFilesystem::new();
+        let governor = InMemoryResourceGovernor::new();
+        let scope = sample_scope();
+        let tenant_account = ResourceAccount::tenant(scope.tenant_id.clone());
+        let estimate = ResourceEstimate::default().set_network_egress_bytes(1);
+        let reservation = governor
+            .reserve(scope.clone(), estimate.clone())
+            .expect("test reservation should be created");
+        assert_eq!(
+            governor.reserved_for(&tenant_account).network_egress_bytes,
+            1,
+            "{case}"
+        );
+        let package = test_package(WASM_MANIFEST, "test-wasm");
+        let policy = policy_with(
+            FilesystemBackendKind::HostWorkspace,
+            ProcessBackendKind::LocalHost,
+            input,
+            SecretMode::ScrubbedEnv,
+        );
 
-    let result = adapter
-        .dispatch_json(RuntimeLaneRequest {
-            run_id: None,
-            origin: None,
-            package: &package,
-            descriptor: &descriptor,
-            filesystem: &filesystem,
-            governor: &governor,
-            runtime_policy: &policy,
-            capability_id: &descriptor.id,
-            scope,
-            authenticated_actor_user_id: None,
-            estimate,
-            mounts: None,
-            resource_reservation: Some(reservation),
-            input: json!({}),
-        })
-        .await;
+        let result = adapter
+            .dispatch_json(RuntimeLaneRequest {
+                run_id: None,
+                origin: None,
+                package: &package,
+                descriptor: &descriptor,
+                filesystem: &filesystem,
+                governor: &governor,
+                runtime_policy: &policy,
+                capability_id: &descriptor.id,
+                scope,
+                authenticated_actor_user_id: None,
+                estimate,
+                mounts: None,
+                resource_reservation: Some(reservation),
+                input: json!({}),
+            })
+            .await;
 
-    assert!(matches!(
-        result,
-        Err(DispatchError::Rejected {
-            kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::NetworkDenied),
-            ..
-        })
-    ));
-    assert_eq!(
-        governor.reserved_for(&tenant_account),
-        ResourceTally::default()
-    );
+        assert!(
+            matches!(
+                result,
+                Err(DispatchError::Rejected {
+                    kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::NetworkDenied),
+                    ..
+                })
+            ),
+            "{case}"
+        );
+        assert_eq!(
+            governor.reserved_for(&tenant_account),
+            ResourceTally::default(),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1207,74 +1217,6 @@ async fn first_party_adapter_denies_hosted_unsupported_services_before_handler_d
         RuntimeDispatchErrorKind::SecretDenied,
     )
     .await;
-}
-
-#[tokio::test]
-async fn first_party_adapter_releases_reservation_when_planner_denies() {
-    let descriptor = test_descriptor(RuntimeKind::FirstParty, vec![EffectKind::Network]);
-    let registry = Arc::new(
-        FirstPartyCapabilityRegistry::new()
-            .with_handler(descriptor.id.clone(), Arc::new(PanicFirstPartyHandler)),
-    );
-    let adapter = FirstPartyRuntimeAdapter::from_registry(
-        registry,
-        Arc::new(ConfiguredInvocationServicesResolver::new(
-            Arc::new(DiskFilesystem::new()),
-            None,
-            Arc::new(HostProcessPort::new()),
-            None,
-        )),
-    );
-    let filesystem = DiskFilesystem::new();
-    let governor = InMemoryResourceGovernor::new();
-    let scope = sample_scope();
-    let tenant_account = ResourceAccount::tenant(scope.tenant_id.clone());
-    let estimate = ResourceEstimate::default().set_network_egress_bytes(1);
-    let reservation = governor
-        .reserve(scope.clone(), estimate.clone())
-        .expect("test reservation should be created");
-    assert_eq!(
-        governor.reserved_for(&tenant_account).network_egress_bytes,
-        1
-    );
-    let package = test_package(WASM_MANIFEST, "test-wasm");
-    let policy = policy_with(
-        FilesystemBackendKind::HostWorkspace,
-        ProcessBackendKind::LocalHost,
-        NetworkMode::Deny,
-        SecretMode::ScrubbedEnv,
-    );
-
-    let result = adapter
-        .dispatch_json(RuntimeLaneRequest {
-            run_id: None,
-            origin: None,
-            package: &package,
-            descriptor: &descriptor,
-            filesystem: &filesystem,
-            governor: &governor,
-            runtime_policy: &policy,
-            capability_id: &descriptor.id,
-            scope,
-            authenticated_actor_user_id: None,
-            estimate,
-            mounts: None,
-            resource_reservation: Some(reservation),
-            input: json!({}),
-        })
-        .await;
-
-    assert!(matches!(
-        result,
-        Err(DispatchError::Rejected {
-            kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::NetworkDenied),
-            ..
-        })
-    ));
-    assert_eq!(
-        governor.reserved_for(&tenant_account),
-        ResourceTally::default()
-    );
 }
 
 fn test_services() -> HostRuntimeServices<DiskFilesystem, InMemoryResourceGovernor> {

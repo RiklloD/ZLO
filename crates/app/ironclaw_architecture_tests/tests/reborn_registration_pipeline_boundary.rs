@@ -60,6 +60,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ratchet_support::{cfg_test_only_files, strip_cfg_test_blocks, workspace_root};
+#[path = "support/shared.rs"]
+mod shared;
+use shared::read_failure;
 
 /// Registration-pipeline vocabulary. Naming any of these outside the owning
 /// files below means a registration concept has entered generic code.
@@ -311,21 +314,6 @@ fn collect_manifest_directories(
         }
     }
     Ok(())
-}
-
-/// One phrasing for every I/O refusal in this gate, so the message reads the
-/// same whichever walk hit it.
-///
-/// Dropping these errors was a fail-open: a single unreadable crate `src/` tree
-/// keeps `scanned_files` and every owned-scope count above their floors, so the
-/// gate reported "no violations" for a subtree it never read (CHECKLIST WS0,
-/// #6963).
-fn read_failure(path: &Path, error: std::io::Error) -> String {
-    format!(
-        "failed to read {} — an unreadable path must fail this gate, not vanish from the \
-         scan: {error}",
-        path.display()
-    )
 }
 
 fn entry_failure(dir: &Path, error: std::io::Error) -> String {

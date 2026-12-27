@@ -26,6 +26,9 @@ use ratchet_support::{
     in_test_support_root, production_rust_files, resolve_crate_relative,
     strip_line_anchored_cfg_test_items, workspace_root,
 };
+#[path = "support/shared.rs"]
+mod shared;
+use shared::read_failure;
 
 /// Why a reparse site is *not* a projection reparse. Every allowlisted entry
 /// names one of these.
@@ -71,14 +74,6 @@ fn count_reparse_calls(source: &str) -> usize {
                 + line.matches("ExtensionManifestRecord::from_toml(").count()
         })
         .sum()
-}
-
-fn read_failure(path: &Path, error: std::io::Error) -> String {
-    format!(
-        "failed to read {} — an unreadable path must fail this gate, not vanish from the \
-         scan: {error}",
-        path.display()
-    )
 }
 
 /// `(production files scanned, workspace-relative path -> reparse calls)`

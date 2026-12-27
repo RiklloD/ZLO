@@ -82,6 +82,8 @@ pub(crate) use gemini_oauth::GeminiOauthProvider;
 pub use nearai_chat::{DEFAULT_MODEL, NearAiChatProvider};
 pub use openai_codex_provider::OpenAiCodexProvider;
 pub use openai_codex_session::{DeviceCodeStart, OpenAiCodexSessionManager};
+#[cfg(any(test, feature = "test-support"))]
+pub use provider::LlmProviderDouble;
 pub use provider::sanitize_tool_messages;
 pub use provider::{
     ChatMessage, CompletionRequest, CompletionResponse, CompletionResponseFormat,
@@ -1338,20 +1340,13 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for StreamingProbe {
+    impl crate::LlmProviderDouble for StreamingProbe {
         fn model_name(&self) -> &str {
             "streaming-probe"
         }
 
         fn cost_per_token(&self) -> (rust_decimal::Decimal, rust_decimal::Decimal) {
             (rust_decimal::Decimal::ZERO, rust_decimal::Decimal::ZERO)
-        }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            panic!("decorator chain downgraded a streaming call to complete()")
         }
 
         async fn complete_streaming(
@@ -1376,13 +1371,6 @@ mod tests {
                 cache_creation_input_tokens: 0,
                 usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
             })
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            panic!("decorator chain downgraded a tool streaming call")
         }
 
         async fn complete_with_tools_streaming(
@@ -1447,20 +1435,13 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for InterruptingStreamingProbe {
+    impl crate::LlmProviderDouble for InterruptingStreamingProbe {
         fn model_name(&self) -> &str {
             self.model_name
         }
 
         fn cost_per_token(&self) -> (rust_decimal::Decimal, rust_decimal::Decimal) {
             (rust_decimal::Decimal::ZERO, rust_decimal::Decimal::ZERO)
-        }
-
-        async fn complete(
-            &self,
-            _request: CompletionRequest,
-        ) -> Result<CompletionResponse, LlmError> {
-            panic!("failure-path test must use complete_streaming()")
         }
 
         async fn complete_streaming(
@@ -1474,13 +1455,6 @@ mod tests {
                 provider: self.model_name.to_string(),
                 reason: "test stream interrupted after visible text".to_string(),
             })
-        }
-
-        async fn complete_with_tools(
-            &self,
-            _request: ToolCompletionRequest,
-        ) -> Result<ToolCompletionResponse, LlmError> {
-            panic!("failure-path test must use complete_with_tools_streaming()")
         }
 
         async fn complete_with_tools_streaming(

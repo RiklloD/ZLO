@@ -777,10 +777,11 @@ struct ChunkCasBarrier {
 type DuringCallFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 #[async_trait]
-impl RootFilesystem for ChunkCasBarrier {
-    fn capabilities(&self) -> ironclaw_filesystem::BackendCapabilities {
-        self.inner.capabilities()
+impl ironclaw_filesystem::RootFilesystemDouble for ChunkCasBarrier {
+    fn inner(&self) -> Option<&dyn RootFilesystem> {
+        Some(self.inner.as_ref())
     }
+
     async fn put(
         &self,
         path: &VirtualPath,
@@ -797,65 +798,6 @@ impl RootFilesystem for ChunkCasBarrier {
             }
         }
         self.inner.put(path, entry, cas).await
-    }
-    async fn get(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Option<ironclaw_filesystem::VersionedEntry>, FilesystemError> {
-        self.inner.get(path).await
-    }
-    async fn list_dir(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<Vec<ironclaw_filesystem::DirEntry>, FilesystemError> {
-        self.inner.list_dir(path).await
-    }
-    async fn list_dir_page(
-        &self,
-        path: &VirtualPath,
-        after: Option<&str>,
-        max_entries: usize,
-    ) -> Result<Vec<ironclaw_filesystem::DirEntry>, FilesystemError> {
-        self.inner.list_dir_page(path, after, max_entries).await
-    }
-    async fn query(
-        &self,
-        path: &VirtualPath,
-        filter: &ironclaw_filesystem::Filter,
-        page: ironclaw_filesystem::Page,
-    ) -> Result<Vec<ironclaw_filesystem::VersionedEntry>, FilesystemError> {
-        self.inner.query(path, filter, page).await
-    }
-    async fn query_ordered(
-        &self,
-        path: &VirtualPath,
-        filter: &ironclaw_filesystem::Filter,
-        page: &ironclaw_filesystem::OrderedPage,
-    ) -> Result<Vec<ironclaw_filesystem::VersionedEntry>, FilesystemError> {
-        self.inner.query_ordered(path, filter, page).await
-    }
-    async fn ensure_index(
-        &self,
-        path: &VirtualPath,
-        spec: &ironclaw_filesystem::IndexSpec,
-    ) -> Result<(), FilesystemError> {
-        self.inner.ensure_index(path, spec).await
-    }
-    async fn stat(
-        &self,
-        path: &VirtualPath,
-    ) -> Result<ironclaw_filesystem::FileStat, FilesystemError> {
-        self.inner.stat(path).await
-    }
-    async fn delete(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.delete(path).await
-    }
-    async fn delete_if_version(
-        &self,
-        path: &VirtualPath,
-        expected_version: ironclaw_filesystem::RecordVersion,
-    ) -> Result<(), FilesystemError> {
-        self.inner.delete_if_version(path, expected_version).await
     }
 }
 

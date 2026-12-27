@@ -3,36 +3,12 @@ import { test } from "vitest";
 
 import { runVmModuleForTest } from "../../../test-support/vm-module-harness";
 import type { VmComponentProps } from "../../../test-support/vm-module-harness";
-
-function visit(node, fn) {
-  if (Array.isArray(node)) {
-    for (const item of node) visit(item, fn);
-    return;
-  }
-  if (!node || typeof node !== "object") return;
-  fn(node);
-  if (Array.isArray(node.values)) {
-    for (const value of node.values) visit(value, fn);
-  }
-}
-
-function findComponentNode(root, component) {
-  let found = null;
-  visit(root, (node) => {
-    if (!found && Array.isArray(node.values) && node.values.includes(component)) {
-      found = node;
-    }
-  });
-  return found;
-}
-
-function collectTemplateText(root) {
-  const text = [];
-  visit(root, (node) => {
-    if (Array.isArray(node.strings)) text.push(...node.strings);
-  });
-  return text.join("");
-}
+import {
+  collectTemplateText,
+  componentProps,
+  findComponentNode,
+  visit,
+} from "../../../lib/vm-component-harness";
 
 function collectRenderedText(root) {
   const text = [];
@@ -43,16 +19,6 @@ function collectRenderedText(root) {
     }
   });
   return text.join(" ");
-}
-
-function componentProps(node, component) {
-  const props: VmComponentProps = {};
-  const start = node.values.indexOf(component);
-  for (let index = start + 1; index < node.values.length; index += 1) {
-    const name = node.strings[index]?.match(/([A-Za-z][A-Za-z0-9-]*)=\s*$/)?.[1];
-    if (name) props[name] = node.values[index];
-  }
-  return props;
 }
 
 const MODEL_CAPABILITY_CONTEXT = {

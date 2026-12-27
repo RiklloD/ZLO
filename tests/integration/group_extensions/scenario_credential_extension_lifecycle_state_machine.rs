@@ -14,23 +14,14 @@
 
 use super::reborn_support::group::{HarnessResult, RebornIntegrationGroup};
 use super::reborn_support::reply::RebornScriptedReply;
+use super::{install_thread, remove_thread, search_thread};
 use serde_json::json;
 
 pub async fn run(_g: &RebornIntegrationGroup) -> HarnessResult<()> {
     let isolated = RebornIntegrationGroup::extension_lifecycle().await?;
     let g = &isolated;
     // ── Phase 1: install/reconcile the member; tools get published ──────────
-    let lifecycle = g
-        .thread("gh-lifecycle-install")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "github"}),
-            ),
-            RebornScriptedReply::text("github ready"),
-        ])
-        .build()
-        .await?;
+    let lifecycle = install_thread(g, "gh-lifecycle-install", "github", "github ready").await?;
     // Real secret material through the production manual-token flow —
     // install reconciliation and dispatch-time staging both select this
     // account (same seed shape as scenario 6's slack_personal account).
@@ -80,17 +71,7 @@ pub async fn run(_g: &RebornIntegrationGroup) -> HarnessResult<()> {
     caller.assert_reply_contains("looked up repo").await?;
 
     // ── Phase 3: the exit edge — extension_remove must succeed (#6029) ──────
-    let remover = g
-        .thread("gh-lifecycle-remove")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_remove",
-                json!({"extension_id": "github"}),
-            ),
-            RebornScriptedReply::text("github removed"),
-        ])
-        .build()
-        .await?;
+    let remover = remove_thread(g, "gh-lifecycle-remove", "github", "github removed").await?;
     remover.submit_turn("remove github").await?;
     remover
         .assert_tool_result_contains("\"removed\":true")
@@ -101,14 +82,13 @@ pub async fn run(_g: &RebornIntegrationGroup) -> HarnessResult<()> {
 
     // Lifecycle phase flips (fresh viewer thread so phase-1 results can't
     // satisfy the negative check)…
-    let viewer = g
-        .thread("gh-lifecycle-viewer-after-remove")
-        .script([
-            RebornScriptedReply::tool_call("builtin.extension_search", json!({"query": "github"})),
-            RebornScriptedReply::text("searched catalog"),
-        ])
-        .build()
-        .await?;
+    let viewer = search_thread(
+        g,
+        "gh-lifecycle-viewer-after-remove",
+        "github",
+        "searched catalog",
+    )
+    .await?;
     viewer.submit_turn("search github after removal").await?;
     if viewer
         .assert_tool_result_contains(r#""installation_phase":"active""#)
@@ -143,17 +123,7 @@ pub async fn run(_g: &RebornIntegrationGroup) -> HarnessResult<()> {
     // ── Phase 5: reconfigure (fresh credential) + reinstall restores use ───
     // The model-tool analog of the Extensions page's Configure card: a new
     // credential account for the same provider, then reactivation.
-    let restorer = g
-        .thread("gh-lifecycle-restore")
-        .script([
-            RebornScriptedReply::tool_call(
-                "builtin.extension_install",
-                json!({"extension_id": "github"}),
-            ),
-            RebornScriptedReply::text("github restored"),
-        ])
-        .build()
-        .await?;
+    let restorer = install_thread(g, "gh-lifecycle-restore", "github", "github restored").await?;
     restorer
         .seed_capability_credential_account("github", "itest github reconfigure", &[])
         .await?;

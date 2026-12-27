@@ -40,5 +40,6 @@ async-trait = { workspace = true }
 rust_decimal_macros = { workspace = true }
 tempfile = { workspace = true }
 
+ironclaw_filesystem = { path = "../../substrates/ironclaw_filesystem", features = ["test-support"] }
 [lints]
 workspace = true

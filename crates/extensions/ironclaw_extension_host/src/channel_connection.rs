@@ -869,61 +869,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_keeps_identity_when_vendor_cleanup_fails() {
-        let identity_store = bound_identity_store("install-alpha");
-        let service = service(
-            Some(scope("install-alpha")),
-            identity_store.clone(),
-            Some(Arc::new(FailingDisconnectCleanup)),
-            None,
-        );
-        let caller = caller();
+    async fn service_keeps_identity_when_cleanup_fails() {
+        for (case, input, input_2) in [
+            (
+                "vendor",
+                Some(Arc::new(FailingDisconnectCleanup) as Arc<dyn ChannelDisconnectCleanup>),
+                None,
+            ),
+            (
+                "credential",
+                None,
+                Some(Arc::new(FailingCredentialCleanup) as Arc<dyn ChannelCredentialCleanup>),
+            ),
+        ] {
+            let identity_store = bound_identity_store("install-alpha");
+            let service = service(
+                Some(scope("install-alpha")),
+                identity_store.clone(),
+                input,
+                input_2,
+            );
+            let caller = caller();
 
-        assert!(
-            service
-                .disconnect_channel_for_caller(caller.clone(), &extension_key())
-                .await
-                .is_err(),
-            "vendor cleanup failure must fail the disconnect"
-        );
-        assert_eq!(
-            service
-                .caller_channel_connections(caller)
-                .await
-                .expect("connection lookup after failed disconnect"),
-            HashMap::from([(extension_key(), true)]),
-            "identity binding must remain until vendor cleanup succeeds"
-        );
-        assert_eq!(identity_store.deletes(), Vec::new());
-    }
-
-    #[tokio::test]
-    async fn service_keeps_identity_when_credential_cleanup_fails() {
-        let identity_store = bound_identity_store("install-alpha");
-        let service = service(
-            Some(scope("install-alpha")),
-            identity_store.clone(),
-            None,
-            Some(Arc::new(FailingCredentialCleanup)),
-        );
-        let caller = caller();
-
-        assert!(
-            service
-                .disconnect_channel_for_caller(caller.clone(), &extension_key())
-                .await
-                .is_err(),
-            "credential cleanup failure must fail the disconnect"
-        );
-        assert_eq!(
-            service
-                .caller_channel_connections(caller)
-                .await
-                .expect("connection lookup after failed disconnect"),
-            HashMap::from([(extension_key(), true)]),
-            "identity binding must remain until credential cleanup succeeds, so the removal retry re-runs the full disconnect"
-        );
-        assert_eq!(identity_store.deletes(), Vec::new());
+            assert!(
+                service
+                    .disconnect_channel_for_caller(caller.clone(), &extension_key())
+                    .await
+                    .is_err(),
+                "{case}"
+            );
+            assert_eq!(
+                service
+                    .caller_channel_connections(caller)
+                    .await
+                    .expect("connection lookup after failed disconnect"),
+                HashMap::from([(extension_key(), true)]),
+                "{case}"
+            );
+            assert_eq!(identity_store.deletes(), Vec::new(), "{case}");
+        }
     }
 
     #[tokio::test]

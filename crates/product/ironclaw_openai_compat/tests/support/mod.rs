@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub(crate) mod shared;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

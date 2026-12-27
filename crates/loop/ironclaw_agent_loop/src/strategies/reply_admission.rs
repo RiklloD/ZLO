@@ -152,18 +152,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_reply_admission_accepts_final_reply() {
-        let context = test_run_context("default-reply-admission");
-        let state = LoopExecutionState::initial_for_run(&context);
-        let reply = AssistantReply {
-            content: "done".to_string(),
-        };
+    async fn default_reply_admission_accepts() {
+        for (case, input, content_2) in [
+            ("final reply", "default-reply-admission", "done".to_string()),
+            // F3: a one-line final answer that names a `__`-bearing tool is a real
+            // reply, not a replayed-transcript artifact — it must be admitted.
+            (
+                "single line answer naming a tool",
+                "default-reply-admission-single-line-tool",
+                "Tool result from web__fetch: near.ai returned 200 OK.".to_string(),
+            ),
+            (
+                "reply that mentions tool history in context",
+                "default-reply-admission-tool-history-context",
+                "I checked the prior tool result and the task is done.".to_string(),
+            ),
+            (
+                "natural language tool result sentence",
+                "default-reply-admission-tool-result-sentence",
+                "Tool result from my_tool: success".to_string(),
+            ),
+        ] {
+            let context = test_run_context(input);
+            let state = LoopExecutionState::initial_for_run(&context);
+            let reply = AssistantReply { content: content_2 };
 
-        let outcome = DefaultReplyAdmissionStrategy
-            .admit_reply(&state, &reply)
-            .await;
+            let outcome = DefaultReplyAdmissionStrategy
+                .admit_reply(&state, &reply)
+                .await;
 
-        assert_eq!(outcome, ReplyAdmissionOutcome::AcceptFinal);
+            assert_eq!(outcome, ReplyAdmissionOutcome::AcceptFinal, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -198,52 +217,5 @@ mod tests {
             .await;
 
         assert!(matches!(outcome, ReplyAdmissionOutcome::RejectFinal { .. }));
-    }
-
-    #[tokio::test]
-    async fn default_reply_admission_accepts_single_line_answer_naming_a_tool() {
-        // F3: a one-line final answer that names a `__`-bearing tool is a real
-        // reply, not a replayed-transcript artifact — it must be admitted.
-        let context = test_run_context("default-reply-admission-single-line-tool");
-        let state = LoopExecutionState::initial_for_run(&context);
-        let reply = AssistantReply {
-            content: "Tool result from web__fetch: near.ai returned 200 OK.".to_string(),
-        };
-
-        let outcome = DefaultReplyAdmissionStrategy
-            .admit_reply(&state, &reply)
-            .await;
-
-        assert_eq!(outcome, ReplyAdmissionOutcome::AcceptFinal);
-    }
-
-    #[tokio::test]
-    async fn default_reply_admission_accepts_reply_that_mentions_tool_history_in_context() {
-        let context = test_run_context("default-reply-admission-tool-history-context");
-        let state = LoopExecutionState::initial_for_run(&context);
-        let reply = AssistantReply {
-            content: "I checked the prior tool result and the task is done.".to_string(),
-        };
-
-        let outcome = DefaultReplyAdmissionStrategy
-            .admit_reply(&state, &reply)
-            .await;
-
-        assert_eq!(outcome, ReplyAdmissionOutcome::AcceptFinal);
-    }
-
-    #[tokio::test]
-    async fn default_reply_admission_accepts_natural_language_tool_result_sentence() {
-        let context = test_run_context("default-reply-admission-tool-result-sentence");
-        let state = LoopExecutionState::initial_for_run(&context);
-        let reply = AssistantReply {
-            content: "Tool result from my_tool: success".to_string(),
-        };
-
-        let outcome = DefaultReplyAdmissionStrategy
-            .admit_reply(&state, &reply)
-            .await;
-
-        assert_eq!(outcome, ReplyAdmissionOutcome::AcceptFinal);
     }
 }

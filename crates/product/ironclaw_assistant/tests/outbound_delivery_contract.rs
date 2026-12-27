@@ -416,6 +416,13 @@ fn coordinated_gate_prompt<'a>(
     }
 }
 
+fn delivery_report(parts: Vec<PartDeliveryOutcome>) -> DeliveryReport {
+    DeliveryReport {
+        parts,
+        prune_registrations: Vec::new(),
+    }
+}
+
 #[tokio::test]
 async fn coordinator_persists_sending_before_the_adapter_delivers() {
     let scope = scope();
@@ -427,10 +434,7 @@ async fn coordinator_persists_sending_before_the_adapter_delivers() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-100")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-100")]))],
     ));
     let (coordinator, reply_context) = coordinator_over_recording_reply_lookups(&store, &adapter);
 
@@ -506,10 +510,7 @@ async fn coordinator_require_direct_message_rejects_non_dm_target_without_egress
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-dm")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-dm")]))],
     ));
     let coordinator = coordinator_over(&store, &adapter);
 
@@ -570,10 +571,7 @@ async fn coordinator_rejected_policy_decision_does_not_reach_the_adapter() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-should-not-happen")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-should-not-happen")]))],
     ));
     let coordinator = coordinator_over(&store, &adapter);
 
@@ -608,14 +606,8 @@ async fn coordinator_retries_fully_retryable_reports_then_delivers() {
         Arc::clone(&store),
         scope.clone(),
         vec![
-            Ok(DeliveryReport {
-                prune_registrations: Vec::new(),
-                parts: vec![retryable_part()],
-            }),
-            Ok(DeliveryReport {
-                prune_registrations: Vec::new(),
-                parts: vec![sent("ts-200")],
-            }),
+            Ok(delivery_report(vec![retryable_part()])),
+            Ok(delivery_report(vec![sent("ts-200")])),
         ],
     ));
     let coordinator = coordinator_over(&store, &adapter);
@@ -652,10 +644,7 @@ async fn coordinator_partial_multipart_failure_is_terminal_without_retry() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-300"), retryable_part()],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-300"), retryable_part()]))],
     ));
     let coordinator = coordinator_over(&store, &adapter);
 
@@ -697,10 +686,7 @@ async fn malformed_adapter_report_cardinality_is_terminal_unknown_without_retry(
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-only-one-proof")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-only-one-proof")]))],
     ));
     let coordinator = coordinator_over(&store, &adapter);
     let mut request = coordinated_gate_prompt(scope.clone(), "vendorx");
@@ -747,10 +733,10 @@ async fn chunked_adapter_report_with_more_outcomes_than_parts_is_delivered() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-chunk-1"), sent("ts-chunk-2")],
-        })],
+        vec![Ok(delivery_report(vec![
+            sent("ts-chunk-1"),
+            sent("ts-chunk-2"),
+        ]))],
     ));
     let coordinator = coordinator_over(&store, &adapter);
     let mut request = coordinated_gate_prompt(scope.clone(), "vendorx");
@@ -927,10 +913,7 @@ async fn coordinator_does_not_report_delivered_when_the_terminal_write_fails() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-777")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-777")]))],
     ));
     let reply_context = Arc::new(FixedReplyContext::new(b"vendor-reply-ctx".to_vec()));
     let coordinator = DeliveryCoordinator::new(
@@ -996,10 +979,7 @@ async fn coordinator_recovery_marks_interrupted_sending_attempts_unknown() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-400")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-400")]))],
     ));
     let coordinator = coordinator_over(&store, &adapter);
     coordinator
@@ -1213,12 +1193,7 @@ async fn a_stream_channel_still_receives_source_routed_notices_and_notifications
         Arc::clone(&store),
         scope.clone(),
         (0..8)
-            .map(|index| {
-                Ok(DeliveryReport {
-                    prune_registrations: Vec::new(),
-                    parts: vec![sent(&format!("ts-notice-{index}"))],
-                })
-            })
+            .map(|index| Ok(delivery_report(vec![sent(&format!("ts-notice-{index}"))])))
             .collect(),
     ));
     let coordinator = DeliveryCoordinator::new(
@@ -1302,10 +1277,7 @@ async fn coordinator_notice_is_source_routed_and_persists_before_egress() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-900")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-900")]))],
     ));
     let coordinator = coordinator_over(&store, &adapter);
 
@@ -1437,12 +1409,9 @@ async fn coordinator_cleanup_retract_parts_reach_the_adapter() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![PartDeliveryOutcome::Sent {
-                vendor_message_ref: None,
-            }],
-        })],
+        vec![Ok(delivery_report(vec![PartDeliveryOutcome::Sent {
+            vendor_message_ref: None,
+        }]))],
     ));
     let coordinator = coordinator_over(&store, &adapter);
 
@@ -1500,10 +1469,7 @@ async fn coordinator_does_not_auto_recover_unfenced_sending_attempts() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-new")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-new")]))],
     ));
 
     coordinator_over(&store, &adapter)
@@ -1630,10 +1596,7 @@ async fn codec_resolver_enforces_the_dm_rule_from_the_codec_verdict() {
         let adapter = Arc::new(ScriptedChannelAdapter::new(
             Arc::clone(&store),
             scope.clone(),
-            vec![Ok(DeliveryReport {
-                prune_registrations: Vec::new(),
-                parts: vec![sent("ts-dm")],
-            })],
+            vec![Ok(delivery_report(vec![sent("ts-dm")]))],
         ));
         let coordinator = coordinator_over(&store, &adapter);
         let resolver = ironclaw_assistant::CodecChannelTargetResolver::new(vec![Arc::new(
@@ -1789,10 +1752,7 @@ async fn streaming_channel_still_receives_notification_class_deliveries() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-200")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-200")]))],
     ));
     let coordinator = DeliveryCoordinator::new(
         Arc::clone(&store) as Arc<dyn ironclaw_outbound::OutboundStateStorePort>,
@@ -1849,10 +1809,7 @@ async fn streaming_channel_delivers_a_notification_routed_gate_prompt() {
     let adapter = Arc::new(ScriptedChannelAdapter::new(
         Arc::clone(&store),
         scope.clone(),
-        vec![Ok(DeliveryReport {
-            prune_registrations: Vec::new(),
-            parts: vec![sent("ts-300")],
-        })],
+        vec![Ok(delivery_report(vec![sent("ts-300")]))],
     ));
     let coordinator = DeliveryCoordinator::new(
         Arc::clone(&store) as Arc<dyn ironclaw_outbound::OutboundStateStorePort>,

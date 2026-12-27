@@ -1,26 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import vm from "node:vm";
 
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
+import { moduleSourceForVm } from "../../../lib/vm-inline-source";
 
 function registryTabSourceForTest() {
-  const source = readFileSync(new URL("./registry-tab.tsx", import.meta.url), "utf8");
-  const lines = [];
-  let skippingImport = false;
-  for (const line of source.split("\n")) {
-    if (!skippingImport && line.startsWith("import ")) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    if (skippingImport) {
-      skippingImport = !line.trimEnd().endsWith(";");
-      continue;
-    }
-    lines.push(line.replace(/^export function /, "function "));
-  }
-  return `${lines.join("\n")}\nglobalThis.__testExports = { RegistryTab };`;
+  return `${moduleSourceForVm(new URL("./registry-tab.tsx", import.meta.url))}\nglobalThis.__testExports = { RegistryTab };`;
 }
 
 function renderRegistryTab(props, filter = ""): DynamicTestOptions {
