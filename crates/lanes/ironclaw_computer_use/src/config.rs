@@ -8,6 +8,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ironclaw_product_contracts::computer_use::ComputerUseDisplayServer;
+
 use crate::engine::{Engine, EnginePlatform};
 use crate::error::ComputerUseError;
 
@@ -67,6 +69,10 @@ pub struct ComputerUseConfig {
     /// and the Computer Use plugin's engines live under it. `None` (the
     /// default) turns window capture, cursor following and the plugin off.
     pub zlo_home: Option<PathBuf>,
+    /// Give each session a private virtual screen (`screen`), started from
+    /// the programs in these folders (a `PATH` value). Set from the
+    /// environment on Linux when the backend has no desktop session.
+    pub(crate) virtual_screen: Option<String>,
 }
 
 impl Default for ComputerUseConfig {
@@ -75,6 +81,7 @@ impl Default for ComputerUseConfig {
             live_preview: true,
             trace_path: None,
             zlo_home: None,
+            virtual_screen: None,
             start_timeout: Duration::from_secs(20),
             call_timeout: Duration::from_secs(90),
             idle_reap: Duration::from_secs(15 * 60),
@@ -126,6 +133,11 @@ impl ComputerUseConfig {
                 .filter(|secs| (1..=600).contains(secs))
                 .ok_or_else(|| invalid(format!("COMPUTER_USE_CALL_TIMEOUT_SECS={raw}")))?;
             config.call_timeout = Duration::from_secs(secs);
+        }
+        let desktop = crate::desktop::Session::from_env(&lookup).display_server;
+        if cfg!(target_os = "linux") && desktop == ComputerUseDisplayServer::None {
+            config.virtual_screen =
+                lookup("PATH").map(|path| format!("{path}:{}", crate::screen::ACCESSIBILITY_DIRS));
         }
         Ok(config)
     }

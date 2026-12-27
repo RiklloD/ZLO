@@ -35,8 +35,9 @@ pub struct ComputerUseLinuxDesktop {
 @derive(std.Json, Copy, Eq, Show)
 pub enum ComputerUseDisplayServer {
     Wayland
+    /// The person's X11 session, or the virtual screen ZLO starts for each thread.
     X11
-    /// No display in the backend's environment: a headless or SSH session.
+    /// No display in the backend's environment, and no programs for a virtual screen.
     None
 }
 
@@ -108,7 +109,7 @@ pub fn ComputerUseLinuxDesktop.ready(d: ComputerUseLinuxDesktop) -> bool {
 pub fn ComputerUseReadiness.linux_guidance(r: ComputerUseReadiness) -> Option<str> {
     let .Some(desktop) = r.linux else { return .None }
     if desktop.display_server is .Known(.None) {
-        return .Some("no desktop session: start ZLO from a logged-in desktop (Wayland or X11) so the engine can see windows")
+        return .Some("no desktop session: start ZLO from a logged-in desktop, or install Xvfb, openbox and dbus-daemon on this computer so each thread gets a virtual screen")
     }
     match desktop.wayland_helper {
         .Known(.Missing) => .Some("install the GNOME Wayland helper (install the Computer Use plugin again), then log out and back in")
