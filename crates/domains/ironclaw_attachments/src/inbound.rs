@@ -10,7 +10,8 @@
 
 use ironclaw_common::{AttachmentKind, AttachmentRef, canonical_extension, kind_for_mime};
 use ironclaw_filesystem::{
-    Entry, FilesystemError, RootFilesystem, ScopedAtomicSubtreeEntry, ScopedFilesystem,
+    CasExpectation, Entry, FilesystemError, RootFilesystem, ScopedAtomicSubtreeEntry,
+    ScopedFilesystem,
 };
 use ironclaw_host_api::{attachment::InboundAttachment, path::ScopedPath, resource::ResourceScope};
 use sha2::{Digest, Sha256};
@@ -24,6 +25,13 @@ use crate::landing::{
 /// in the attachment format registry.
 const UNKNOWN_EXTENSION: &str = "bin";
 const BATCH_MANIFEST_FILENAME: &str = ".ironclaw-attachment-batch-v1";
+/// Records which thread scope landed a batch, so rollback and stale cleanup
+/// delete only batches of their own scope. Batches landed before it existed
+/// have none.
+const BATCH_OWNER_FILENAME: &str = ".ironclaw-attachment-owner-v1";
+/// Owner record of a batch that was landed more than once. It equals no
+/// [`batch_owner_digest`], so neither rollback nor cleanup deletes the batch.
+const SHARED_BATCH_OWNER: &[u8] = b"shared";
 
 /// Land each inbound attachment's bytes under the project mount and return the
 /// transcript references, with `storage_key` set to the landed [`ScopedPath`]
@@ -33,7 +41,9 @@ const BATCH_MANIFEST_FILENAME: &str = ".ironclaw-attachment-batch-v1";
 /// Each attachment is bounded by `max_bytes` and an over-limit one fails the
 /// batch with [`AttachmentLandingError::TooLarge`]. Validation and document
 /// extraction finish before one atomic subtree creation publishes the complete
-/// message batch; any failure leaves the message prefix absent.
+/// message batch; any failure leaves the message prefix absent. The same subtree
+/// carries the owner record that rollback and stale cleanup require before
+/// deleting it.
 ///
 /// [`ScopedPath`]: ironclaw_host_api::path::ScopedPath
 pub async fn land_inbound_attachments<F>(
@@ -140,6 +150,10 @@ where
         path: manifest_path.clone(),
         entry: Entry::bytes(manifest.clone()),
     });
+    entries.push(ScopedAtomicSubtreeEntry {
+        path: batch_owner_path(&batch_path)?,
+        entry: Entry::bytes(batch_owner_digest(scope)),
+    });
     match filesystem
         .create_subtree_atomic(scope, &batch_path, entries)
         .await
@@ -147,7 +161,10 @@ where
         Ok(_) => Ok(refs),
         Err(conflict @ FilesystemError::VersionMismatch { .. }) => {
             match filesystem.get(scope, &manifest_path).await {
-                Ok(Some(committed)) if committed.entry.body == manifest => Ok(refs),
+                Ok(Some(committed)) if committed.entry.body == manifest => {
+                    mark_batch_shared(filesystem, scope, &batch_path).await?;
+                    Ok(refs)
+                }
                 Ok(_) | Err(FilesystemError::PermissionDenied { .. }) => {
                     Err(AttachmentLandingError::Write(conflict))
                 }
@@ -156,6 +173,78 @@ where
         }
         Err(error) => Err(AttachmentLandingError::Write(error)),
     }
+}
+
+/// Whether the batch at `batch_path` carries an owner record naming exactly
+/// `scope`. A missing or different record is `false`.
+pub(crate) async fn batch_belongs_to_scope<F>(
+    filesystem: &ScopedFilesystem<F>,
+    scope: &ResourceScope,
+    batch_path: &ScopedPath,
+) -> Result<bool, AttachmentLandingError>
+where
+    F: RootFilesystem,
+{
+    let owner = filesystem
+        .get(scope, &batch_owner_path(batch_path)?)
+        .await
+        .map_err(AttachmentLandingError::Write)?;
+    Ok(owner.is_some_and(|owner| owner.entry.body == batch_owner_digest(scope)))
+}
+
+/// An identical replay reuses the committed batch, which the first landing's
+/// message may already reference. Mark it shared before this call's message can
+/// reference it too, so neither rollback nor one scope's cleanup deletes it.
+async fn mark_batch_shared<F>(
+    filesystem: &ScopedFilesystem<F>,
+    scope: &ResourceScope,
+    batch_path: &ScopedPath,
+) -> Result<(), AttachmentLandingError>
+where
+    F: RootFilesystem,
+{
+    // `Any` is safe: "shared" is the final state, and concurrent replays write
+    // the same bytes.
+    filesystem
+        .put(
+            scope,
+            &batch_owner_path(batch_path)?,
+            Entry::bytes(SHARED_BATCH_OWNER.to_vec()),
+            CasExpectation::Any,
+        )
+        .await
+        .map(|_| ())
+        .map_err(AttachmentLandingError::Write)
+}
+
+fn batch_owner_path(batch_path: &ScopedPath) -> Result<ScopedPath, AttachmentLandingError> {
+    Ok(ScopedPath::new(format!(
+        "{}/{BATCH_OWNER_FILENAME}",
+        batch_path.as_str()
+    ))?)
+}
+
+/// Digest of the thread scope behind `scope`: everything except the per-call
+/// thread and invocation ids. A digest, because the agent's file tools can read
+/// the batch directory.
+fn batch_owner_digest(scope: &ResourceScope) -> Vec<u8> {
+    let ResourceScope {
+        tenant_id,
+        user_id,
+        agent_id,
+        project_id,
+        mission_id,
+        thread_id: _,
+        invocation_id: _,
+    } = scope;
+    let mut digest = Sha256::new();
+    digest.update(b"ironclaw.attachment-owner.v1");
+    digest_field(&mut digest, tenant_id.as_str().as_bytes());
+    digest_field(&mut digest, user_id.as_str().as_bytes());
+    digest_optional_field(&mut digest, agent_id.as_ref().map(|id| id.as_str()));
+    digest_optional_field(&mut digest, project_id.as_ref().map(|id| id.as_str()));
+    digest_optional_field(&mut digest, mission_id.as_ref().map(|id| id.as_str()));
+    digest.finalize().to_vec()
 }
 
 fn batch_manifest_digest(refs: &[AttachmentRef], entries: &[ScopedAtomicSubtreeEntry]) -> Vec<u8> {
