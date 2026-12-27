@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -8,9 +6,9 @@ use ironclaw_host_api::{decision::RuntimeCredentialAuthRequirement, output::Outp
 use crate::{
     AcceptedMessageRef, CancelRunRequest, CancelRunResponse, CapabilityActivityId, EventCursor,
     GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse, RetryTurnRequest, RetryTurnResponse,
-    SubmitChildRunRequest, SubmitTurnRequest, SubmitTurnResponse, TurnActiveRunRefState,
-    TurnAdmissionPolicy, TurnCheckpointId, TurnError, TurnGateRef, TurnId, TurnLeaseToken,
-    TurnRunId, TurnRunProfile, TurnRunState, TurnRunnerId, TurnScope, TurnStatus, TurnTimestamp,
+    SubmitChildRunRequest, SubmitTurnRequest, SubmitTurnResponse, TurnAdmissionPolicy,
+    TurnCheckpointId, TurnError, TurnGateRef, TurnId, TurnLeaseToken, TurnRunId, TurnRunProfile,
+    TurnRunState, TurnRunnerId, TurnScope, TurnStatus, TurnTimestamp,
 };
 use ironclaw_loop_contracts::{
     LoopModelRouteSnapshot, ResolvedRunProfile, RunProfileResolutionError,
@@ -93,32 +91,6 @@ impl RunProfileResolver for SnapshotRunProfileResolver {
     }
 }
 
-/// Classify an active run reference through the shared turn-state lookup.
-///
-/// `None` and missing records both map to [`TurnActiveRunRefState::Missing`];
-/// only looked-up terminal records map to [`TurnActiveRunRefState::Terminal`].
-pub async fn active_run_ref_state<S>(
-    store: &S,
-    scope: TurnScope,
-    active_run_ref: Option<TurnRunId>,
-) -> Result<TurnActiveRunRefState, TurnError>
-where
-    S: AgentTurnRuntimePort + ?Sized,
-{
-    let Some(run_id) = active_run_ref else {
-        return Ok(TurnActiveRunRefState::Missing);
-    };
-    match store
-        .get_run_state(GetRunStateRequest { scope, run_id })
-        .await
-    {
-        Ok(state) if state.status.is_terminal() => Ok(TurnActiveRunRefState::Terminal),
-        Ok(_) => Ok(TurnActiveRunRefState::Nonterminal),
-        Err(TurnError::ScopeNotFound) => Ok(TurnActiveRunRefState::Missing),
-        Err(error) => Err(error),
-    }
-}
-
 #[async_trait]
 pub trait AgentTurnSpawnTreeRuntimePort: AgentTurnRuntimePort {
     /// Spawn-tree operations are only needed by child-run orchestration.
@@ -148,18 +120,6 @@ pub trait AgentTurnSpawnTreeRuntimePort: AgentTurnRuntimePort {
         run_id: TurnRunId,
     ) -> Result<Option<TurnRunRecord>, TurnError>;
 
-    /// Reserve descendant capacity for a root run after validating root scope.
-    ///
-    /// Missing roots must return not found and cross-scope roots must return
-    /// unauthorized rather than mutating reservation state.
-    async fn reserve_tree_descendants(
-        &self,
-        scope: &TurnScope,
-        root_run_id: TurnRunId,
-        delta: u32,
-        cap: u32,
-    ) -> Result<SpawnTreeReservation, TurnError>;
-
     /// Release descendant capacity for a root run after validating root scope.
     ///
     /// This compatibility operation is idempotent by child run id. Process
@@ -171,23 +131,6 @@ pub trait AgentTurnSpawnTreeRuntimePort: AgentTurnRuntimePort {
         root_run_id: TurnRunId,
         delta: u32,
         idempotency_key: TurnRunId,
-    ) -> Result<(), TurnError>;
-
-    /// Remove one child's dedup entry from `SpawnTreeReservation.released_children`
-    /// once its await-edge is about to be deleted (§5.5 round-7) — called
-    /// strictly *before* the edge's `delete_if_version`, never after, so a
-    /// crash between prune and delete just re-derives the same prune on the
-    /// next recovery pass (idempotent: pruning an absent entry is a no-op).
-    /// Without this, `released_children` grows for the tree's entire
-    /// cumulative lifetime instead of staying bounded by the live descendant
-    /// cap. Missing root is benign here (the tree may already be fully
-    /// released and its reservation record deleted) — only real backend
-    /// failures return `Err`.
-    async fn prune_released_child(
-        &self,
-        scope: &TurnScope,
-        root_run_id: TurnRunId,
-        child_run_id: TurnRunId,
     ) -> Result<(), TurnError>;
 }
 
@@ -240,20 +183,6 @@ pub struct TurnRunRecord {
     pub product_context: Option<crate::ProductTurnContext>,
     #[serde(flatten, with = "ironclaw_host_api::turn::resume_disposition_fields")]
     pub resume_disposition: Option<crate::GateResumeDisposition>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpawnTreeReservation {
-    pub scope: TurnScope,
-    pub root_run_id: TurnRunId,
-    pub descendant_count: u64,
-    /// Per-child dedup record for `release_tree_descendants`'s idempotency
-    /// key (§5.5 round-5/6) — present only for children whose release has
-    /// been recorded but whose await-edge hasn't finished closing yet
-    /// (pruned in lockstep with edge deletion, so this stays bounded by the
-    /// live descendant cap, never the tree's cumulative lifetime count).
-    #[serde(default)]
-    pub released_children: BTreeSet<TurnRunId>,
 }
 
 #[cfg(test)]

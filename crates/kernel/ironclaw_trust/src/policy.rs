@@ -23,7 +23,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::decision::{AuthorityCeiling, EffectiveTrustClass, TrustDecision, TrustProvenance};
 use crate::error::TrustError;
 use crate::invalidation::{InvalidationBus, TrustChange};
-use crate::sources::{AdminConfig, AdminEntry, BundledEntry, BundledRegistry, PolicySource};
+use crate::sources::{AdminConfig, AdminEntry, PolicySource};
 
 thread_local! {
     static PUBLISHING_POLICIES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
@@ -106,15 +106,6 @@ impl HostTrustPolicy {
         !self.sources.is_empty()
     }
 
-    /// Compatibility alias for [`Self::fail_closed`].
-    ///
-    /// The name is historical; semantics are deny-by-default, not vacuous
-    /// success. New production composition should call [`Self::fail_closed`]
-    /// so the security posture is obvious at the call site.
-    pub fn empty() -> Self {
-        Self::fail_closed()
-    }
-
     /// Construct with an explicit clock. Tests inject `FixedClock` here so
     /// `evaluated_at` is reproducible across runs.
     pub fn with_clock(
@@ -131,12 +122,6 @@ impl HostTrustPolicy {
             clock,
             mutation_gate: RwLock::new(()),
         }
-    }
-
-    pub fn add_source(&mut self, source: Box<dyn PolicySource>) -> Result<(), TrustError> {
-        ensure_source_type_absent(&self.sources, source.as_ref())?;
-        self.sources.push(source);
-        Ok(())
     }
 
     fn reentry_key(&self) -> usize {
@@ -161,25 +146,6 @@ fn ensure_unique_source_types(sources: &[Box<dyn PolicySource>]) -> Result<(), T
                 ),
             });
         }
-    }
-    Ok(())
-}
-
-fn ensure_source_type_absent(
-    sources: &[Box<dyn PolicySource>],
-    candidate: &dyn PolicySource,
-) -> Result<(), TrustError> {
-    let candidate_type = candidate.as_any().type_id();
-    if sources
-        .iter()
-        .any(|source| source.as_any().type_id() == candidate_type)
-    {
-        return Err(TrustError::InvariantViolation {
-            reason: format!(
-                "policy chain already contains source type `{}`",
-                candidate.name()
-            ),
-        });
     }
     Ok(())
 }
@@ -227,7 +193,7 @@ impl HostTrustPolicy {
     /// 1. Evaluate `affected_identity` against the current chain to capture
     ///    the *previous* decision.
     /// 2. Run the closure with [`SourceMutators`] handles. The handles stage
-    ///    `bundled_upsert` / `admin_remove` / etc.; they do **not** mutate
+    ///    `admin_upsert` / `admin_remove`; they do **not** mutate
     ///    live source state while the closure is still fallible.
     /// 3. If the closure returns an error, drop the staged mutations and
     ///    return that error. No lower decision became visible, so no publish
@@ -308,8 +274,7 @@ impl HostTrustPolicy {
 /// Typed mutator handles handed to the [`HostTrustPolicy::mutate_with`]
 /// closure.
 ///
-/// The per-source `upsert` / `remove` methods on `BundledRegistry` and
-/// `AdminConfig` are `pub(crate)`; the only public
+/// The `upsert` / `remove` methods on `AdminConfig` are `pub(crate)`; the only public
 /// way to reach them at runtime is through this struct, which itself is
 /// only constructible inside `mutate_with`. That construction-by-position
 /// means runtime mutation cannot happen without the surrounding
@@ -321,9 +286,7 @@ impl HostTrustPolicy {
 /// source the chain doesn't have is a configuration bug, not a silent
 /// no-op.
 enum SourceMutation {
-    BundledUpsert(BundledEntry),
-    BundledRemove(PackageId),
-    AdminUpsert(AdminEntry),
+    AdminUpsert(Box<AdminEntry>),
     AdminRemove {
         package_id: PackageId,
         source: ironclaw_host_api::trust::PackageSource,
@@ -360,38 +323,12 @@ impl<'a> SourceMutators<'a> {
         Ok(first)
     }
 
-    /// Insert or replace a [`BundledEntry`] in the chain's
-    /// `BundledRegistry`.
-    pub fn bundled_upsert(&self, entry: BundledEntry) -> Result<(), TrustError> {
-        self.find::<BundledRegistry>()?;
-        self.staged
-            .borrow_mut()
-            .push(SourceMutation::BundledUpsert(entry));
-        Ok(())
-    }
-
-    /// Remove a [`BundledEntry`] from the chain's `BundledRegistry`,
-    /// returning the currently committed value if any. The removal itself
-    /// is staged and is only committed if the enclosing `mutate_with`
-    /// closure returns `Ok`.
-    pub fn bundled_remove(
-        &self,
-        package_id: &PackageId,
-    ) -> Result<Option<BundledEntry>, TrustError> {
-        let registry = self.find::<BundledRegistry>()?;
-        let previous = registry.get(package_id);
-        self.staged
-            .borrow_mut()
-            .push(SourceMutation::BundledRemove(package_id.clone()));
-        Ok(previous)
-    }
-
     /// Insert or replace an [`AdminEntry`] in the chain's `AdminConfig`.
     pub fn admin_upsert(&self, entry: AdminEntry) -> Result<(), TrustError> {
         self.find::<AdminConfig>()?;
         self.staged
             .borrow_mut()
-            .push(SourceMutation::AdminUpsert(entry));
+            .push(SourceMutation::AdminUpsert(Box::new(entry)));
         Ok(())
     }
 
@@ -416,14 +353,8 @@ impl<'a> SourceMutators<'a> {
     fn commit(&self) -> Result<(), TrustError> {
         for mutation in self.staged.borrow_mut().drain(..) {
             match mutation {
-                SourceMutation::BundledUpsert(entry) => {
-                    self.find::<BundledRegistry>()?.upsert(entry);
-                }
-                SourceMutation::BundledRemove(package_id) => {
-                    self.find::<BundledRegistry>()?.remove(&package_id);
-                }
                 SourceMutation::AdminUpsert(entry) => {
-                    self.find::<AdminConfig>()?.upsert(entry);
+                    self.find::<AdminConfig>()?.upsert(*entry);
                 }
                 SourceMutation::AdminRemove { package_id, source } => {
                     self.find::<AdminConfig>()?.remove(&package_id, &source);

@@ -37,10 +37,6 @@ where
         }
     }
 
-    pub fn from_arc(filesystem: Arc<ScopedFilesystem<F>>) -> Self {
-        Self::new(filesystem)
-    }
-
     async fn write_result(&self, record: &ProcessResultRecord) -> Result<(), ProcessError> {
         let path = process_result_path(&record.scope, record.process_id)?;
         let body = serialize_pretty(record)?;

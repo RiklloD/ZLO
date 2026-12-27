@@ -61,21 +61,6 @@ impl TurnEventProjectionSource for TurnEventProjectionFromProcessJournal {
             .await?;
         turn_event_page_from_process_journal(page)
     }
-
-    async fn read_turn_event_log_after(
-        &self,
-        after: Option<EventCursor>,
-        limit: usize,
-    ) -> Result<TurnEventPage, TurnError> {
-        let page = self
-            .source
-            .read_process_journal_log_after(
-                after.map(|cursor| ProcessJournalCursor(cursor.0)),
-                limit,
-            )
-            .await?;
-        turn_event_page_from_process_journal(page)
-    }
 }
 
 /// The `TurnScope` a process-journal `ResourceScope` names — the run's

@@ -76,8 +76,6 @@ pub const TRACE_COMMONS_PROFILE_SET_CAPABILITY_ID: &str = "builtin.trace_commons
 pub const TRACE_COMMONS_ACCOUNT_LOGIN_LINK_CAPABILITY_ID: &str =
     "builtin.trace_commons.account_login_link";
 
-// ── Manifest helpers ─────────────────────────────────────────────────────────
-
 pub(super) fn onboard_manifest() -> Result<CapabilityManifest, ExtensionError> {
     first_party_capability_manifest(
         TRACE_COMMONS_ONBOARD_CAPABILITY_ID,
@@ -213,8 +211,6 @@ pub(super) fn account_login_link_manifest() -> Result<CapabilityManifest, Extens
     )
 }
 
-// ── Input parsing ─────────────────────────────────────────────────────────────
-
 struct OnboardToolInput {
     invite_url: String,
     consents: OnboardConsents,
@@ -301,8 +297,6 @@ fn parse_profile_set_input(
     })
 }
 
-// ── Host network-egress onboarding sink ───────────────────────────────────────
-
 /// [`OnboardingHttpSink`] implementation that routes the onboarding POST through
 /// the host runtime's network-egress policy, so the agent-invoked onboard tool
 /// cannot reach private/internal destinations outside the deployment's outbound
@@ -378,8 +372,6 @@ fn map_egress_error(error: RuntimeHttpEgressError) -> OnboardError {
         }
     }
 }
-
-// ── Host network-egress contribution sink ─────────────────────────────────────
 
 /// [`ContributionHttpSink`] implementation that routes the AGENT-INVOKED
 /// contribution writes (upload-claim mint, community-profile PUT/DELETE) through
@@ -510,8 +502,6 @@ impl ContributionHttpSink for HostEgressContributionSink {
 fn map_egress_contribution_error(error: RuntimeHttpEgressError) -> ContributionHttpError {
     ContributionHttpError::new(error.stable_runtime_reason())
 }
-
-// ── Onboard dispatch ──────────────────────────────────────────────────────────
 
 pub(super) async fn dispatch_onboard(
     request: &FirstPartyCapabilityRequest,
@@ -649,8 +639,6 @@ may be missing or malformed. Re-run onboarding with a fresh invite.",
     })
 }
 
-// ── Status dispatch ───────────────────────────────────────────────────────────
-
 pub(super) async fn dispatch_status(
     request: &FirstPartyCapabilityRequest,
 ) -> Result<Value, FirstPartyCapabilityError> {
@@ -701,8 +689,6 @@ fn format_status(policy: &StandingTraceContributionPolicy) -> Value {
         "endpoint": policy.ingestion_endpoint,
     })
 }
-
-// ── Credits dispatch ──────────────────────────────────────────────────────────
 
 pub(super) async fn dispatch_credits(
     request: &FirstPartyCapabilityRequest,
@@ -757,8 +743,6 @@ pub(crate) fn format_credits(report: &TraceCreditReport) -> Value {
     The authoritative ledger is server-side."
     })
 }
-
-// ── Profile token dispatch ───────────────────────────────────────────────────
 
 pub(super) async fn dispatch_profile_token(
     request: &FirstPartyCapabilityRequest,
@@ -964,8 +948,6 @@ fn profile_token_error_value(error: &ProfileAttributionError) -> Value {
     })
 }
 
-// ── Profile set dispatch ─────────────────────────────────────────────────────
-
 pub(super) async fn dispatch_profile_set(
     request: &FirstPartyCapabilityRequest,
 ) -> Result<Value, FirstPartyCapabilityError> {
@@ -1081,8 +1063,6 @@ fn profile_set_error_value(error: &CommunityProfileError) -> Value {
         "message": message,
     })
 }
-
-// ── Account login link dispatch ───────────────────────────────────────────────
 
 pub(super) async fn dispatch_account_login_link(
     request: &FirstPartyCapabilityRequest,

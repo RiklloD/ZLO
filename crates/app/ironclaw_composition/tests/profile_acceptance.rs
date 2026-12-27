@@ -614,7 +614,7 @@ fn production_wiring_components_keep_host_runtime_stable_names() {
 
 #[test]
 fn production_wiring_report_with_no_issues_returns_empty_diagnostics() {
-    let report = ProductionWiringReport::for_test(Vec::new());
+    let report = ProductionWiringReport::new(Vec::new());
 
     for profile in [
         RebornCompositionProfile::Production,
@@ -628,9 +628,10 @@ fn production_wiring_report_with_no_issues_returns_empty_diagnostics() {
 
 #[test]
 fn production_wiring_report_skipped_for_disabled_profile_only() {
-    let report = ProductionWiringReport::for_test(vec![ProductionWiringIssue::for_test(
+    let report = ProductionWiringReport::new(vec![ProductionWiringIssue::new(
         ProductionWiringComponent::SecretStorePort,
         ProductionWiringIssueKind::Missing,
+        None,
     )]);
 
     assert!(
@@ -644,18 +645,21 @@ fn production_wiring_report_skipped_for_disabled_profile_only() {
 
 #[test]
 fn production_wiring_report_maps_through_public_readiness_entrypoint() {
-    let report = ProductionWiringReport::for_test(vec![
-        ProductionWiringIssue::for_test(
+    let report = ProductionWiringReport::new(vec![
+        ProductionWiringIssue::new(
             ProductionWiringComponent::SecretStorePort,
             ProductionWiringIssueKind::Missing,
+            None,
         ),
-        ProductionWiringIssue::for_test(
+        ProductionWiringIssue::new(
             ProductionWiringComponent::AuditSink,
             ProductionWiringIssueKind::UnverifiedProductionImplementation,
+            None,
         ),
-        ProductionWiringIssue::for_test(
+        ProductionWiringIssue::new(
             ProductionWiringComponent::RuntimeBackend,
             ProductionWiringIssueKind::UnsupportedRequirement,
+            None,
         ),
     ]);
 

@@ -217,7 +217,7 @@ where
     let turn_state = Arc::new(processes.agent_turn_runtime());
     let process_services = ProcessServices::new(
         process_journal_store,
-        Arc::new(ProcessResultStore::from_arc(Arc::clone(&scoped_filesystem))),
+        Arc::new(ProcessResultStore::new(Arc::clone(&scoped_filesystem))),
     );
     let secret_credentials = build_filesystem_secret_credential_stores(
         Arc::clone(&scoped_filesystem),

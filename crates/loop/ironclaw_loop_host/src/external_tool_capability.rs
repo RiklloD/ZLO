@@ -661,15 +661,6 @@ mod tests {
             Err(self.error.clone())
         }
 
-        async fn submit_output(
-            &self,
-            _run_id: TurnRunId,
-            _call_id: String,
-            _output: serde_json::Value,
-        ) -> Result<(), ExternalToolCatalogError> {
-            Err(self.error.clone())
-        }
-
         async fn submit_output_for_pending_call(
             &self,
             _run_id: TurnRunId,
@@ -680,14 +671,6 @@ mod tests {
         }
 
         async fn output(
-            &self,
-            _run_id: TurnRunId,
-            _call_id: &str,
-        ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
-            Err(self.error.clone())
-        }
-
-        async fn take_output(
             &self,
             _run_id: TurnRunId,
             _call_id: &str,
@@ -715,14 +698,6 @@ mod tests {
             &self,
             _run_id: TurnRunId,
         ) -> Result<Vec<PendingExternalCall>, ExternalToolCatalogError> {
-            Err(self.error.clone())
-        }
-
-        async fn clear_pending_call(
-            &self,
-            _run_id: TurnRunId,
-            _call_id: &str,
-        ) -> Result<(), ExternalToolCatalogError> {
             Err(self.error.clone())
         }
 
@@ -769,15 +744,6 @@ mod tests {
             Ok(None)
         }
 
-        async fn submit_output(
-            &self,
-            _run_id: TurnRunId,
-            _call_id: String,
-            _output: serde_json::Value,
-        ) -> Result<(), ExternalToolCatalogError> {
-            Ok(())
-        }
-
         async fn submit_output_for_pending_call(
             &self,
             _run_id: TurnRunId,
@@ -788,14 +754,6 @@ mod tests {
         }
 
         async fn output(
-            &self,
-            _run_id: TurnRunId,
-            _call_id: &str,
-        ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
-            Ok(None)
-        }
-
-        async fn take_output(
             &self,
             _run_id: TurnRunId,
             _call_id: &str,
@@ -824,14 +782,6 @@ mod tests {
             _run_id: TurnRunId,
         ) -> Result<Vec<PendingExternalCall>, ExternalToolCatalogError> {
             Ok(Vec::new())
-        }
-
-        async fn clear_pending_call(
-            &self,
-            _run_id: TurnRunId,
-            _call_id: &str,
-        ) -> Result<(), ExternalToolCatalogError> {
-            Ok(())
         }
 
         async fn clear(&self, _run_id: TurnRunId) -> Result<(), ExternalToolCatalogError> {

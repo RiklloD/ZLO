@@ -10,9 +10,9 @@
 //!   [`crate::TurnStatus::BlockedExternalTool`] gate can resume by feeding the
 //!   output back as the tool result, without re-executing anything host-side).
 //!
-//! The loop capability host reads specs and takes outputs; the product/Responses
-//! layer registers specs at submit and submits outputs on resume. Outputs are
-//! removed once taken so a resumed run consumes each submitted output exactly
+//! The loop capability host reads specs and outputs; the product/Responses
+//! layer registers specs at submit and submits outputs on resume. Completing a
+//! call removes its output so a resumed run consumes each submitted output exactly
 //! once. This store never persists raw output into the durable turn record — it
 //! exists only to bridge a parked external-tool call to its client-supplied
 //! result for the lifetime of the run.
@@ -311,14 +311,6 @@ pub trait ExternalToolCatalog: Send + Sync {
         input_ref: &str,
     ) -> Result<Option<String>, ExternalToolCatalogError>;
 
-    /// Record a client-submitted output for a parked external tool call.
-    async fn submit_output(
-        &self,
-        run_id: TurnRunId,
-        call_id: String,
-        output: serde_json::Value,
-    ) -> Result<(), ExternalToolCatalogError>;
-
     /// Atomically validate that `call_id` is still a pending parked external
     /// call and record its client-submitted output.
     async fn submit_output_for_pending_call(
@@ -349,29 +341,6 @@ pub trait ExternalToolCatalog: Send + Sync {
         self.output(run_id, &call_id).await
     }
 
-    /// Take (remove) a previously submitted output for a call, if present. The
-    /// host calls this when re-dispatching a resumed external-tool call so each
-    /// output is consumed once.
-    async fn take_output(
-        &self,
-        run_id: TurnRunId,
-        call_id: &str,
-    ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError>;
-
-    /// Resolve the `call_id` bound to `input_ref`, then take its submitted
-    /// output if present. Convenience for the loop host, which knows the parked
-    /// invocation's `input_ref` but not the client-facing `call_id`.
-    async fn take_output_for_input_ref(
-        &self,
-        run_id: TurnRunId,
-        input_ref: &str,
-    ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
-        let Some(call_id) = self.call_id_for_input_ref(run_id, input_ref).await? else {
-            return Ok(None);
-        };
-        self.take_output(run_id, &call_id).await
-    }
-
     /// After the capability result has been written durably, consume the
     /// submitted output and clear the pending-call record in one catalog update.
     async fn complete_call_for_input_ref(
@@ -400,15 +369,6 @@ pub trait ExternalToolCatalog: Send + Sync {
         &self,
         run_id: TurnRunId,
     ) -> Result<Vec<PendingExternalCall>, ExternalToolCatalogError>;
-
-    /// Drop the pending-call record for `call_id`. The loop host calls this when a
-    /// resumed external-tool call completes (its client output was consumed) so a
-    /// run that parks again on a later call does not re-surface the resolved one.
-    async fn clear_pending_call(
-        &self,
-        run_id: TurnRunId,
-        call_id: &str,
-    ) -> Result<(), ExternalToolCatalogError>;
 
     /// Drop all catalog state for a run. Called when the run reaches a terminal
     /// state so abandoned runs do not leak.
@@ -623,17 +583,6 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         })
     }
 
-    async fn submit_output(
-        &self,
-        run_id: TurnRunId,
-        call_id: String,
-        output: serde_json::Value,
-    ) -> Result<(), ExternalToolCatalogError> {
-        self.write(run_id, |calls| {
-            calls.outputs.insert(call_id, output);
-        })
-    }
-
     async fn submit_output_for_pending_call(
         &self,
         run_id: TurnRunId,
@@ -649,14 +598,6 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         call_id: &str,
     ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
         self.existing(run_id, |calls| calls.outputs.get(call_id).cloned())
-    }
-
-    async fn take_output(
-        &self,
-        run_id: TurnRunId,
-        call_id: &str,
-    ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
-        self.existing(run_id, |calls| calls.outputs.remove(call_id))
     }
 
     async fn complete_call_for_input_ref(
@@ -680,14 +621,6 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         run_id: TurnRunId,
     ) -> Result<Vec<PendingExternalCall>, ExternalToolCatalogError> {
         self.existing(run_id, |calls| calls.pending_calls.clone())
-    }
-
-    async fn clear_pending_call(
-        &self,
-        run_id: TurnRunId,
-        call_id: &str,
-    ) -> Result<(), ExternalToolCatalogError> {
-        self.existing(run_id, |calls| calls.clear_pending(call_id))
     }
 
     async fn clear(&self, run_id: TurnRunId) -> Result<(), ExternalToolCatalogError> {
@@ -877,21 +810,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_and_take_output_is_once_only() {
-        let catalog = InMemoryExternalToolCatalog::new();
-        let run = TurnRunId::new();
-        catalog
-            .submit_output(run, "call_1".to_string(), serde_json::json!("72F"))
-            .await
-            .expect("submit");
-        let first = catalog.take_output(run, "call_1").await.expect("take");
-        assert_eq!(first, Some(serde_json::json!("72F")));
-        // Consumed: a second take yields nothing.
-        let second = catalog.take_output(run, "call_1").await.expect("take");
-        assert_eq!(second, None);
-    }
-
-    #[tokio::test]
     async fn submit_output_for_pending_call_validates_and_is_idempotent() {
         let catalog = InMemoryExternalToolCatalog::new();
         let run = TurnRunId::new();
@@ -925,48 +843,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bind_then_take_output_for_input_ref_resolves_via_call_id() {
-        let catalog = InMemoryExternalToolCatalog::new();
-        let run = TurnRunId::new();
-        catalog
-            .bind_call(run, "input-1".to_string(), "call_abc".to_string())
-            .await
-            .expect("bind");
-        // Output submitted by the client-facing call id...
-        catalog
-            .submit_output(run, "call_abc".to_string(), serde_json::json!("sunny"))
-            .await
-            .expect("submit");
-        // ...is taken by the host using the parked invocation's input_ref.
-        let peeked = catalog
-            .output_for_input_ref(run, "input-1")
-            .await
-            .expect("peek");
-        assert_eq!(peeked, Some(serde_json::json!("sunny")));
-        let taken = catalog
-            .take_output_for_input_ref(run, "input-1")
-            .await
-            .expect("take");
-        assert_eq!(taken, Some(serde_json::json!("sunny")));
-        // Consumed once.
-        assert_eq!(
-            catalog
-                .take_output_for_input_ref(run, "input-1")
-                .await
-                .expect("take"),
-            None
-        );
-        // Unknown input_ref resolves to nothing.
-        assert_eq!(
-            catalog
-                .take_output_for_input_ref(run, "input-unknown")
-                .await
-                .expect("take"),
-            None
-        );
-    }
-
-    #[tokio::test]
     async fn clear_drops_run_state() {
         let catalog = InMemoryExternalToolCatalog::new();
         let run = TurnRunId::new();
@@ -974,20 +850,12 @@ mod tests {
             .register(run, vec![spec("a")])
             .await
             .expect("register");
-        catalog
-            .submit_output(run, "call_1".to_string(), serde_json::json!(1))
-            .await
-            .expect("submit");
         catalog.clear(run).await.expect("clear");
         assert!(catalog.specs(run).await.expect("specs").is_empty());
-        assert_eq!(
-            catalog.take_output(run, "call_1").await.expect("take"),
-            None
-        );
     }
 
     #[tokio::test]
-    async fn pending_calls_record_read_and_clear_preserve_order() {
+    async fn pending_calls_record_and_read_preserve_order() {
         let catalog = InMemoryExternalToolCatalog::new();
         let run = TurnRunId::new();
         catalog
@@ -1033,47 +901,6 @@ mod tests {
         assert_eq!(pending[0].call_id(), "call_1");
         assert_eq!(pending[0].arguments(), &serde_json::json!({"city": "NYC"}));
 
-        catalog
-            .submit_output(run, "call_2".to_string(), serde_json::json!("ok"))
-            .await
-            .expect("submit output");
-        let pending = catalog.pending_calls(run).await.expect("pending");
-        assert_eq!(
-            pending
-                .iter()
-                .map(PendingExternalCall::call_id)
-                .collect::<Vec<_>>(),
-            vec!["call_1", "call_2"]
-        );
-        assert_eq!(
-            catalog
-                .take_output(run, "call_2")
-                .await
-                .expect("take output"),
-            Some(serde_json::json!("ok"))
-        );
-
-        // Clearing one leaves the rest.
-        catalog
-            .clear_pending_call(run, "call_1")
-            .await
-            .expect("clear one");
-        let pending = catalog.pending_calls(run).await.expect("pending");
-        assert_eq!(
-            pending
-                .iter()
-                .map(PendingExternalCall::call_id)
-                .collect::<Vec<_>>(),
-            vec!["call_2"]
-        );
-
-        catalog
-            .clear_pending_call(run, "call_2")
-            .await
-            .expect("clear second");
-        let pending = catalog.pending_calls(run).await.expect("pending");
-        assert!(pending.is_empty());
-
         // Unknown run yields no pending calls.
         assert!(
             catalog
@@ -1100,9 +927,30 @@ mod tests {
             .await
             .expect("record");
         catalog
+            .record_pending_call(
+                run,
+                PendingExternalCall::new("call_2", "search", serde_json::json!({})),
+            )
+            .await
+            .expect("record 2");
+        catalog
             .submit_output_for_pending_call(run, "call_1".to_string(), serde_json::json!("72F"))
             .await
             .expect("submit");
+        assert_eq!(
+            catalog
+                .output_for_input_ref(run, "input-1")
+                .await
+                .expect("bound output"),
+            Some(serde_json::json!("72F"))
+        );
+        assert_eq!(
+            catalog
+                .output_for_input_ref(run, "input-unknown")
+                .await
+                .expect("unknown input ref"),
+            None
+        );
 
         catalog
             .complete_call_for_input_ref(run, "input-1")
@@ -1110,13 +958,9 @@ mod tests {
             .expect("complete");
 
         assert_eq!(catalog.output(run, "call_1").await.expect("output"), None);
-        assert!(
-            catalog
-                .pending_calls(run)
-                .await
-                .expect("pending")
-                .is_empty()
-        );
+        let pending = catalog.pending_calls(run).await.expect("pending");
+        assert_eq!(pending.len(), 1, "the other pending call survives");
+        assert_eq!(pending[0].call_id(), "call_2");
         assert_eq!(
             catalog
                 .call_id_for_input_ref(run, "input-1")

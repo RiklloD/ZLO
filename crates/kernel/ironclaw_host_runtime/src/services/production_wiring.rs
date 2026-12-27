@@ -1,7 +1,5 @@
 use std::any::{TypeId, type_name};
 
-use thiserror::Error;
-
 use ironclaw_approvals::ApprovalRequestStore;
 use ironclaw_approvals::PersistentApprovalPolicyStore;
 use ironclaw_authorization::CapabilityLeaseStore;
@@ -12,22 +10,8 @@ use super::{
     DiskFilesystem, DurableAuditSink, DurableEventSink, EmptyWasmRuntimeCredentials,
     HostProcessPort, InMemoryAuditSink, InMemoryCredentialBroker, InMemoryDurableAuditLog,
     InMemoryDurableEventLog, InMemoryEventSink, InMemoryResourceGovernor, NoopTurnRunWakeNotifier,
-    RebornEventStoreError, RuntimeKind, SecretStore,
+    RuntimeKind, SecretStore,
 };
-
-#[derive(Debug, Error)]
-pub enum ProductionEventStoreWiringError {
-    #[error("failed to build Reborn event stores: {0}")]
-    EventStore(#[from] RebornEventStoreError),
-    #[error("host runtime production wiring failed")]
-    ProductionWiring(ProductionWiringReport),
-}
-
-impl From<ProductionWiringReport> for ProductionEventStoreWiringError {
-    fn from(report: ProductionWiringReport) -> Self {
-        Self::ProductionWiring(report)
-    }
-}
 
 /// Production wiring requirements used by composition roots before exposing a
 /// [`HostRuntimeServices`] graph as production-ready.
@@ -166,15 +150,6 @@ impl ProductionWiringIssue {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(component: ProductionWiringComponent, kind: ProductionWiringIssueKind) -> Self {
-        Self {
-            component,
-            kind,
-            implementation: None,
-        }
-    }
-
     pub fn component(&self) -> ProductionWiringComponent {
         self.component
     }
@@ -196,11 +171,6 @@ pub struct ProductionWiringReport {
 
 impl ProductionWiringReport {
     pub fn new(issues: Vec<ProductionWiringIssue>) -> Self {
-        Self { issues }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(issues: Vec<ProductionWiringIssue>) -> Self {
         Self { issues }
     }
 
@@ -259,9 +229,7 @@ pub(super) struct ProductionComponentTypes {
     pub(super) wasm_runtime_credential_provider_captured: bool,
     pub(super) script_runtime: Option<ProductionComponentType>,
     pub(super) mcp_runtime: Option<ProductionComponentType>,
-    pub(super) first_party_runtime: Option<ProductionComponentType>,
     pub(super) turn_state: Option<ProductionComponentType>,
-    pub(super) run_profile_resolver: Option<ProductionComponentType>,
     pub(super) turn_run_wake_notifier: Option<ProductionComponentType>,
 }
 

@@ -360,39 +360,16 @@ impl From<DispatchError> for CapabilityInvocationError {
             | DispatchError::MissingAuthorization { .. }
             | DispatchError::AuthorizationExpired { .. }
             | DispatchError::MissingProcessAuthorization { .. }) => Self::Dispatch {
-                kind: dispatch_error_kind(&other),
+                kind: other.failure_kind(),
                 provider_diagnostic: None,
-                safe_summary: dispatch_error_model_visible_cause(&other),
+                // These variants carry no free-form runtime string; their `Display` is
+                // a stable capability-id + category description that is itself the real
+                // cause. Scrubbing of any secret VALUE happens downstream at the
+                // Diagnostic-building layer, which this crate must not depend on.
+                safe_summary: Some(other.to_string()),
                 detail: None,
             },
         }
-    }
-}
-
-fn dispatch_error_kind(error: &DispatchError) -> DispatchFailureKind {
-    error.failure_kind()
-}
-
-/// These variants carry no free-form runtime string; their `Display` is a
-/// stable capability-id + category description that is itself the real
-/// cause. Carry it so the model-visible detail channel keeps it (scrubbing
-/// of any secret VALUE happens downstream at the Diagnostic-building layer,
-/// which lives in a crate that may depend on `ironclaw_turns` — this crate
-/// must not).
-fn dispatch_error_model_visible_cause(error: &DispatchError) -> Option<String> {
-    match error {
-        DispatchError::UnknownCapability { .. }
-        | DispatchError::UnknownProvider { .. }
-        | DispatchError::RuntimeMismatch { .. }
-        | DispatchError::MissingRuntimeBackend { .. }
-        | DispatchError::UnsupportedRuntime { .. }
-        | DispatchError::MissingAuthorization { .. }
-        | DispatchError::AuthorizationExpired { .. }
-        | DispatchError::MissingProcessAuthorization { .. } => Some(error.to_string()),
-        // Auth-required carries redacted secret handles; keep it summary-free.
-        // Rejected's cause rides the typed `provider_diagnostic` channel
-        // instead of this raw-string one (see the `Rejected` arm above).
-        DispatchError::AuthRequired { .. } | DispatchError::Rejected { .. } => None,
     }
 }
 
@@ -412,85 +389,6 @@ mod tests {
 
     fn cap() -> CapabilityId {
         CapabilityId::new("test.cap").unwrap()
-    }
-
-    fn ext() -> ExtensionId {
-        ExtensionId::new("test").unwrap()
-    }
-
-    #[test]
-    fn dispatch_error_kind_maps_unknown_capability_to_stable_literal() {
-        let kind = dispatch_error_kind(&DispatchError::UnknownCapability { capability: cap() });
-        assert_eq!(kind.as_str(), "UnknownCapability");
-    }
-
-    #[test]
-    fn dispatch_error_kind_maps_unknown_provider_to_stable_literal() {
-        let kind = dispatch_error_kind(&DispatchError::UnknownProvider {
-            capability: cap(),
-            provider: ext(),
-        });
-        assert_eq!(kind.as_str(), "UnknownProvider");
-    }
-
-    #[test]
-    fn dispatch_error_kind_maps_runtime_mismatch_to_stable_literal() {
-        let kind = dispatch_error_kind(&DispatchError::RuntimeMismatch {
-            capability: cap(),
-            descriptor_runtime: RuntimeKind::Wasm,
-            package_runtime: RuntimeKind::Mcp,
-        });
-        assert_eq!(kind.as_str(), "RuntimeMismatch");
-    }
-
-    #[test]
-    fn dispatch_error_kind_maps_missing_runtime_backend_to_stable_literal() {
-        let kind = dispatch_error_kind(&DispatchError::MissingRuntimeBackend {
-            runtime: RuntimeKind::Wasm,
-        });
-        assert_eq!(kind.as_str(), "MissingRuntimeBackend");
-    }
-
-    #[test]
-    fn dispatch_error_kind_maps_unsupported_runtime_to_stable_literal() {
-        let kind = dispatch_error_kind(&DispatchError::UnsupportedRuntime {
-            capability: cap(),
-            runtime: RuntimeKind::Wasm,
-        });
-        assert_eq!(kind.as_str(), "UnsupportedRuntime");
-    }
-
-    #[test]
-    fn dispatch_error_kind_forwards_runtime_kind_via_rejected() {
-        // Regression (Phase 1): a runtime dispatch error's raw cause must be
-        // carried on the typed diagnostic channel — including path/JSON delimiters
-        // that the strict summary validator rejects — so it reaches the
-        // model-visible Diagnostic/detail downstream instead of being dropped.
-        let error = DispatchError::Rejected {
-            runtime: Some(RuntimeKind::Mcp),
-            kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::Backend),
-            diagnostic: Some(Box::new(ProviderDiagnostic {
-                code: None,
-                message: Some(ironclaw_host_api::dispatch::UntrustedProviderMessage::new(
-                    "MCP request failed at /tmp/{socket}",
-                )),
-                retry_after: None,
-            })),
-            detail: None,
-        };
-        let kind = dispatch_error_kind(&error);
-        assert_eq!(kind.as_str(), "Backend");
-        let DispatchError::Rejected {
-            diagnostic: Some(diagnostic),
-            ..
-        } = &error
-        else {
-            panic!("expected Rejected variant");
-        };
-        assert_eq!(
-            provider_diagnostic_model_cause(diagnostic.as_ref()).as_deref(),
-            Some("provider message: MCP request failed at /tmp/{socket}")
-        );
     }
 
     #[test]
@@ -664,10 +562,9 @@ mod tests {
     /// Invariant pin, tier 1: a `Rejected` carrying BOTH a host-authored
     /// summary (`DispatchFailureDetail::HostSummary`) and a vendor-authored
     /// cause keeps the host summary as the public `safe_summary` — it must
-    /// never be silently dropped in favor of the vendor cause (the defect
-    /// `registry.rs`'s old `model_visible_cause.or(safe_summary)` had) — while
-    /// the vendor text still rides `provider_diagnostic` for the
-    /// model-visible channel. The two channels are never merged into one.
+    /// never be silently dropped in favor of the vendor cause, while the
+    /// vendor text still rides `provider_diagnostic` for the model-visible
+    /// channel. The two channels are never merged into one.
     #[test]
     fn rejected_host_summary_wins_over_vendor_diagnostic() {
         let vendor_cause = "vendor backend returned 503 at /internal/route";

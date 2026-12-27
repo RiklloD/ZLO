@@ -458,13 +458,6 @@ fn turn_error_to_host_error(error: TurnError) -> AgentLoopHostError {
                 &error,
             )
         }
-        TurnError::InvalidRunOriginAdapter => crate::raw_agent_loop_host_error(
-            "checkpoint_state",
-            "request",
-            AgentLoopHostErrorKind::InvalidInvocation,
-            "checkpoint state request contains an invalid run origin adapter",
-            &error,
-        ),
     }
 }
 
@@ -482,19 +475,14 @@ mod turn_error_to_host_error_tests {
         assert_eq!(error.kind, AgentLoopHostErrorKind::Unauthorized);
     }
 
-    /// Both request-shaped arms, so neither can drift into a retryable or
+    /// The request-shaped arm, so it cannot drift into a retryable or
     /// authorization kind unnoticed.
     #[test]
     fn request_shaped_errors_map_to_invalid_invocation() {
-        for turn_error in [
-            TurnError::InvalidRequest {
-                reason: "bad checkpoint request".to_string(),
-            },
-            TurnError::InvalidRunOriginAdapter,
-        ] {
-            let error = turn_error_to_host_error(turn_error);
-            assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
-        }
+        let error = turn_error_to_host_error(TurnError::InvalidRequest {
+            reason: "bad checkpoint request".to_string(),
+        });
+        assert_eq!(error.kind, AgentLoopHostErrorKind::InvalidInvocation);
     }
 
     #[test]

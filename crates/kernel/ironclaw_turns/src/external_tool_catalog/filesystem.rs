@@ -190,19 +190,6 @@ where
         Ok(calls.call_ids_by_input_ref.remove(input_ref))
     }
 
-    async fn submit_output(
-        &self,
-        run_id: TurnRunId,
-        call_id: String,
-        output: serde_json::Value,
-    ) -> Result<(), ExternalToolCatalogError> {
-        self.change(run_id, |calls| {
-            calls.outputs.insert(call_id.clone(), output.clone());
-            Ok(())
-        })
-        .await
-    }
-
     async fn submit_output_for_pending_call(
         &self,
         run_id: TurnRunId,
@@ -221,15 +208,6 @@ where
         call_id: &str,
     ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
         Ok(self.parked(run_id).await?.outputs.remove(call_id))
-    }
-
-    async fn take_output(
-        &self,
-        run_id: TurnRunId,
-        call_id: &str,
-    ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
-        self.change(run_id, |calls| Ok(calls.outputs.remove(call_id)))
-            .await
     }
 
     async fn complete_call_for_input_ref(
@@ -261,18 +239,6 @@ where
         run_id: TurnRunId,
     ) -> Result<Vec<PendingExternalCall>, ExternalToolCatalogError> {
         Ok(self.parked(run_id).await?.pending_calls)
-    }
-
-    async fn clear_pending_call(
-        &self,
-        run_id: TurnRunId,
-        call_id: &str,
-    ) -> Result<(), ExternalToolCatalogError> {
-        self.change(run_id, |calls| {
-            calls.clear_pending(call_id);
-            Ok(())
-        })
-        .await
     }
 
     async fn clear(&self, run_id: TurnRunId) -> Result<(), ExternalToolCatalogError> {

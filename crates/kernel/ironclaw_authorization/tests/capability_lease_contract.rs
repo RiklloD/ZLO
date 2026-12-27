@@ -997,11 +997,6 @@ async fn filesystem_lease_store_is_tenant_user_invocation_scoped() {
 /// a distinct tenant-scoped [`VirtualPath`] subtree. Issuing a lease on
 /// tenant A under a `(user_id, project_id, invocation_id)` scope that
 /// tenant B *also* uses must NOT make that lease visible from tenant B.
-/// Before the migration to `&ScopedFilesystem<F>`, the store hand-coded
-/// the tenant + user prefix into every path string, so any composition
-/// layer that wrapped the backend without remembering to re-prefix would
-/// leak across tenants with the type system saying nothing — this test
-/// fails closed if that ever regresses.
 #[tokio::test]
 async fn filesystem_capability_lease_store_isolates_two_tenants_with_same_user_project_ids() {
     let backend = Arc::new(InMemoryBackend::new());
@@ -1315,18 +1310,6 @@ fn execution_context(grants: CapabilitySet) -> ExecutionContext {
         resource_scope,
     }
 }
-
-// ---------------------------------------------------------------------------
-// TEST 3: CapabilityLeaseStore persists Dispatching across
-// begin_dispatch_claimed / abort_dispatch_claimed / consume lifecycle.
-//
-// Covers the `begin_dispatch_claimed` → `Dispatching` transition (and its
-// persistence across store reload), `abort_dispatch_claimed` → back to
-// `Claimed` (and its persistence), and finally `begin_dispatch_claimed`
-// again followed by `consume` from the `Dispatching` state → `Consumed`
-// (and its persistence).  Prior test coverage stopped at issue/revoke/claim
-// /consume and never exercised the `Dispatching` status or its reload.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn filesystem_lease_store_persists_dispatching_begin_abort_and_consume() {

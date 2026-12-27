@@ -17,10 +17,9 @@ use ironclaw_processes::{
     ProcessConcurrencyClass, ProcessControlPort, ProcessJournalCommit,
     ProcessJournalCommitObserver, ProcessJournalCursor, ProcessJournalEntry, ProcessJournalKind,
     ProcessJournalSource, ProcessKind, ProcessLeaseToken, ProcessLifecycleStatus,
-    ProcessOperationId, ProcessOutcome, ProcessRuntimePort, ProcessSnapshotSource,
-    ProcessSubmissionPort, ProcessSuspension, ProcessSuspensionKind, ProcessTreePort,
-    ProcessWorkerId, PruneReleasedProcessRequest, RecordProcessCheckpointRequest,
-    ReleaseProcessTreeRequest, ReserveProcessTreeRequest, ResumeProcessRequest,
+    ProcessOperationId, ProcessRuntimePort, ProcessSnapshotSource, ProcessSubmissionPort,
+    ProcessSuspension, ProcessSuspensionKind, ProcessTreePort, ProcessWorkerId,
+    RecordProcessCheckpointRequest, ReleaseProcessTreeRequest, ResumeProcessRequest,
     SubmitProcessRequest, SubmitProcessWithCheckpointRequest,
 };
 
@@ -33,23 +32,18 @@ use super::{
     store_adapter::ProcessJournalStoreTurnAdapter,
 };
 use crate::{
-    AdmissionRejection, AdmissionRejectionReason, BlockedReason, EventCursor, GateKind,
-    ProductTurnContext, SubmitChildRunRequest, SubmitTurnResponse, TurnAdmissionPolicy,
-    TurnCheckpointId, TurnCommittedEventObserver, TurnError, TurnEventKind, TurnEventSink, TurnId,
-    TurnLifecycleEvent, TurnOriginKind, TurnRunId, TurnRunProfile, TurnRunRecord, TurnRunState,
-    TurnRunnerId, TurnScope, TurnStatus,
-    agent_turn_runtime::SpawnTreeReservation,
-    events::TurnBlockedGateKind,
+    AdmissionRejection, AdmissionRejectionReason, EventCursor, GateKind, ProductTurnContext,
+    SubmitChildRunRequest, SubmitTurnResponse, TurnAdmissionPolicy, TurnCheckpointId,
+    TurnCommittedEventObserver, TurnError, TurnEventSink, TurnId, TurnOriginKind, TurnRunId,
+    TurnRunProfile, TurnRunRecord, TurnRunState, TurnRunnerId, TurnScope, TurnStatus,
     request::{CancelRunRequest, ResumeTurnRequest, RetryTurnRequest, SubmitTurnRequest},
     response::{CancelRunResponse, ResumeTurnResponse, RetryTurnResponse},
-    runner::{ClaimedTurnRun, TurnRunnerOutcome},
+    runner::ClaimedTurnRun,
 };
 use ironclaw_loop_contracts::{
     LoopCheckpointKind, LoopModelRouteSnapshot, RunProfileResolutionError,
     RunProfileResolutionRequest, RunProfileResolver,
 };
-
-pub const AGENT_TURN_PROCESS_KIND: &str = "agent_turn";
 
 pub struct AgentTurnProcessCommitObserver {
     required: Arc<dyn TurnCommittedEventObserver>,
@@ -773,34 +767,6 @@ impl crate::AgentTurnSpawnTreeRuntimePort for AgentTurnProcessRuntime {
         }
     }
 
-    async fn reserve_tree_descendants(
-        &self,
-        scope: &TurnScope,
-        root_run_id: TurnRunId,
-        delta: u32,
-        cap: u32,
-    ) -> Result<SpawnTreeReservation, TurnError> {
-        let reservation = self
-            .trees
-            .reserve_process_tree(ReserveProcessTreeRequest {
-                scope: scope.to_resource_scope(),
-                root_process_id: process_id_from_turn_run_id(root_run_id),
-                delta,
-                cap,
-            })
-            .await?;
-        Ok(SpawnTreeReservation {
-            scope: scope.clone(),
-            root_run_id,
-            descendant_count: reservation.descendant_count,
-            released_children: reservation
-                .released_processes
-                .into_iter()
-                .map(turn_run_id_from_process_id)
-                .collect(),
-        })
-    }
-
     async fn release_tree_descendants(
         &self,
         scope: &TurnScope,
@@ -814,21 +780,6 @@ impl crate::AgentTurnSpawnTreeRuntimePort for AgentTurnProcessRuntime {
                 root_process_id: process_id_from_turn_run_id(root_run_id),
                 delta,
                 idempotency_process_id: process_id_from_turn_run_id(idempotency_key),
-            })
-            .await
-    }
-
-    async fn prune_released_child(
-        &self,
-        scope: &TurnScope,
-        root_run_id: TurnRunId,
-        child_run_id: TurnRunId,
-    ) -> Result<(), TurnError> {
-        self.trees
-            .prune_released_process(PruneReleasedProcessRequest {
-                scope: scope.to_resource_scope(),
-                root_process_id: process_id_from_turn_run_id(root_run_id),
-                process_id: process_id_from_turn_run_id(child_run_id),
             })
             .await
     }
@@ -892,31 +843,6 @@ impl TurnRunStateProcessExt for TurnRunState {
     }
 }
 
-pub trait TurnLifecycleProcessExt {
-    fn to_process_journal_entry(&self) -> ProcessJournalEntry;
-}
-
-impl TurnLifecycleProcessExt for TurnLifecycleEvent {
-    fn to_process_journal_entry(&self) -> ProcessJournalEntry {
-        ProcessJournalEntry {
-            cursor: ProcessJournalCursor(self.cursor.0),
-            process_id: process_id_from_turn_run_id(self.run_id),
-            process_kind: ProcessKind::AgentTurn,
-            scope: self.scope.to_resource_scope(),
-            occurred_at: self.occurred_at,
-            owner_user_id: self.owner_user_id.clone(),
-            status: process_status_from_turn_status(self.status),
-            kind: process_journal_kind_from_turn_event_kind(self.kind.clone()),
-            suspension: process_suspension_from_event(self),
-            sanitized_reason: self.sanitized_reason.clone(),
-            retryable: self.retryable,
-            detail: self.detail.clone(),
-            metadata: Value::Null,
-            committed_state: None,
-        }
-    }
-}
-
 pub fn process_id_from_turn_run_id(run_id: TurnRunId) -> ProcessId {
     ProcessId::from_uuid(run_id.as_uuid())
 }
@@ -972,33 +898,6 @@ pub fn process_suspension_kind_from_gate_kind(kind: GateKind) -> ProcessSuspensi
     }
 }
 
-pub fn process_suspension_kind_from_turn_blocked_gate_kind(
-    kind: TurnBlockedGateKind,
-) -> ProcessSuspensionKind {
-    match kind {
-        TurnBlockedGateKind::Approval => ProcessSuspensionKind::Approval,
-        TurnBlockedGateKind::Auth => ProcessSuspensionKind::Authorization,
-        TurnBlockedGateKind::Resource => ProcessSuspensionKind::Resource,
-        TurnBlockedGateKind::AwaitDependentRun => ProcessSuspensionKind::AwaitingChildProcess,
-        TurnBlockedGateKind::ExternalTool => ProcessSuspensionKind::ExternalTool,
-    }
-}
-
-pub fn process_journal_kind_from_turn_event_kind(kind: TurnEventKind) -> ProcessJournalKind {
-    match kind {
-        TurnEventKind::Submitted => ProcessJournalKind::Submitted,
-        TurnEventKind::Resumed => ProcessJournalKind::Resumed,
-        TurnEventKind::RunnerClaimed => ProcessJournalKind::Claimed,
-        TurnEventKind::RunnerHeartbeat => ProcessJournalKind::Heartbeat,
-        TurnEventKind::RecoveryRequired => ProcessJournalKind::RecoveryRequired,
-        TurnEventKind::Blocked => ProcessJournalKind::Suspended,
-        TurnEventKind::CancelRequested => ProcessJournalKind::CancelRequested,
-        TurnEventKind::Cancelled => ProcessJournalKind::Cancelled,
-        TurnEventKind::Completed => ProcessJournalKind::Completed,
-        TurnEventKind::Failed => ProcessJournalKind::Failed,
-    }
-}
-
 fn process_suspension_from_state(state: &TurnRunState) -> Option<ProcessSuspension> {
     let kind = GateKind::from_status(state.status).map(process_suspension_kind_from_gate_kind)?;
     Some(ProcessSuspension {
@@ -1006,17 +905,6 @@ fn process_suspension_from_state(state: &TurnRunState) -> Option<ProcessSuspensi
         gate_ref: state.gate_ref.clone(),
         activity_id: state.blocked_activity_id,
         credential_requirements: state.credential_requirements.clone(),
-        detail: None,
-    })
-}
-
-fn process_suspension_from_event(event: &TurnLifecycleEvent) -> Option<ProcessSuspension> {
-    let gate = event.blocked_gate.as_ref()?;
-    Some(ProcessSuspension {
-        kind: process_suspension_kind_from_turn_blocked_gate_kind(gate.gate_kind),
-        gate_ref: Some(gate.gate_ref.clone()),
-        activity_id: gate.activity_id,
-        credential_requirements: gate.credential_requirements.clone(),
         detail: None,
     })
 }
@@ -1225,33 +1113,6 @@ impl From<&ClaimedTurnRun> for ClaimedProcess {
             worker_id: ProcessWorkerId::from_trusted(claimed.runner_id.to_wire_string()),
             lease_token: ProcessLeaseToken::from_trusted(claimed.lease_token.to_wire_string()),
         }
-    }
-}
-
-pub fn process_outcome_from_turn_runner_outcome(outcome: TurnRunnerOutcome) -> ProcessOutcome {
-    match outcome {
-        TurnRunnerOutcome::Completed => ProcessOutcome::Completed,
-        TurnRunnerOutcome::Cancelled => ProcessOutcome::Cancelled,
-        TurnRunnerOutcome::Blocked {
-            checkpoint_id,
-            reason,
-            ..
-        } => ProcessOutcome::Suspended {
-            checkpoint_ref: process_checkpoint_ref(checkpoint_id),
-            suspension: process_suspension_from_blocked_reason(reason),
-        },
-        TurnRunnerOutcome::Failed { failure } => ProcessOutcome::Failed { failure },
-    }
-}
-
-fn process_suspension_from_blocked_reason(reason: BlockedReason) -> ProcessSuspension {
-    let kind = process_suspension_kind_from_gate_kind(reason.gate_kind());
-    ProcessSuspension {
-        kind,
-        gate_ref: Some(reason.gate_ref().clone()),
-        activity_id: None,
-        credential_requirements: reason.credential_requirements().to_vec(),
-        detail: None,
     }
 }
 

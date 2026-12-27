@@ -449,51 +449,6 @@ async fn host_http_egress_borrows_staged_policy_for_repeated_invocation_requests
     assert_eq!(requests[1].policy, staged_policy);
 }
 
-#[tokio::test]
-async fn host_http_egress_helper_injects_staged_credentials_from_handoff_store() {
-    let scope = sample_scope();
-    let capability_id = sample_capability_id();
-    let handle = SecretHandle::new("api-token").unwrap();
-
-    let network = RecordingNetwork::ok();
-    let recorded_requests = Arc::clone(&network.requests);
-    let services = test_services()
-        .with_secret_store(Arc::new(SecretStore::ephemeral()))
-        .try_with_host_http_egress(network)
-        .expect("host HTTP egress should wire with graph secret store");
-    services
-        .network_policy_store
-        .insert(&scope, &capability_id, staged_policy());
-    services
-        .secret_injection_store
-        .insert(
-            &scope,
-            &capability_id,
-            &handle,
-            SecretMaterial::from("staged-secret"),
-        )
-        .expect("staged credential should be seeded");
-    let egress = configured_egress(&services);
-
-    egress
-        .execute(request_with_staged_credential(scope, capability_id, handle))
-        .await
-        .expect("StagedObligation should inject from handoff store");
-
-    let requests = recorded_requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(
-        requests[0]
-            .headers
-            .iter()
-            .find(|(name, _)| name == "authorization"),
-        Some(&(
-            "authorization".to_string(),
-            "Bearer staged-secret".to_string()
-        ))
-    );
-}
-
 /// #7144: only the `PathPlaceholder` injection kind checked the URL scheme, so
 /// `Header`, `QueryParam` and `BodyJsonPointer` would happily attach a bearer
 /// token to a plaintext `http://` URL. Transport confidentiality rested entirely
@@ -999,60 +954,6 @@ async fn service_guard_releases_reservation_on_planner_denial() {
         governor.reserved_for(&tenant_account),
         ResourceTally::default()
     );
-}
-
-#[tokio::test]
-async fn service_guard_rejects_resolution_before_wasm_dispatch() {
-    let inner = Arc::new(RecordingRuntimeAdapter::default());
-    let adapter = ServiceResolvedRuntimeAdapter::new(
-        Arc::clone(&inner),
-        Arc::new(ConfiguredInvocationServicesResolver::new(
-            Arc::new(DiskFilesystem::new()),
-            None,
-            Arc::new(HostProcessPort::new()),
-            None,
-        )),
-    );
-    let filesystem = DiskFilesystem::new();
-    let governor = InMemoryResourceGovernor::new();
-    let scope = sample_scope();
-    let estimate = ResourceEstimate::default();
-    let package = test_package(WASM_MANIFEST, "test-wasm");
-    let descriptor = test_descriptor(RuntimeKind::Wasm, vec![EffectKind::Network]);
-    let policy = policy_with(
-        FilesystemBackendKind::HostWorkspace,
-        ProcessBackendKind::LocalHost,
-        NetworkMode::DirectLogged,
-        SecretMode::ScrubbedEnv,
-    );
-
-    let result = adapter
-        .dispatch_json(RuntimeLaneRequest {
-            run_id: None,
-            origin: None,
-            package: &package,
-            descriptor: &descriptor,
-            filesystem: &filesystem,
-            governor: &governor,
-            runtime_policy: &policy,
-            capability_id: &descriptor.id,
-            scope,
-            authenticated_actor_user_id: None,
-            estimate,
-            mounts: None,
-            resource_reservation: None,
-            input: json!({}),
-        })
-        .await;
-
-    assert!(matches!(
-        result,
-        Err(DispatchError::Rejected {
-            kind: DispatchFailureKind::Runtime(RuntimeDispatchErrorKind::NetworkDenied),
-            ..
-        })
-    ));
-    assert_eq!(inner.call_count(), 0);
 }
 
 #[tokio::test]

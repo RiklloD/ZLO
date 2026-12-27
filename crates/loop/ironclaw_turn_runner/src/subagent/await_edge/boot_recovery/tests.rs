@@ -187,36 +187,12 @@ impl AgentTurnSpawnTreeRuntimePort for NoLiveRunRuntime {
         unreachable!("boot recovery's deliver_background re-drive never reads a run record")
     }
 
-    async fn reserve_tree_descendants(
-        &self,
-        scope: &TurnScope,
-        root_run_id: TurnRunId,
-        delta: u32,
-        _cap: u32,
-    ) -> Result<ironclaw_turns::SpawnTreeReservation, TurnError> {
-        Ok(ironclaw_turns::SpawnTreeReservation {
-            scope: scope.clone(),
-            root_run_id,
-            descendant_count: u64::from(delta),
-            released_children: std::collections::BTreeSet::new(),
-        })
-    }
-
     async fn release_tree_descendants(
         &self,
         _scope: &TurnScope,
         _root_run_id: TurnRunId,
         _delta: u32,
         _idempotency_key: TurnRunId,
-    ) -> Result<(), TurnError> {
-        Ok(())
-    }
-
-    async fn prune_released_child(
-        &self,
-        _scope: &TurnScope,
-        _root_run_id: TurnRunId,
-        _child_run_id: TurnRunId,
     ) -> Result<(), TurnError> {
         Ok(())
     }

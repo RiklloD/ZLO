@@ -51,11 +51,6 @@ fn in_memory_backed_approval_request_store() -> ApprovalRequestStore<InMemoryBac
 /// backend armed to fail the approval-status write. On the `/approvals` mount,
 /// `save_pending` is the 1st `WriteFile` and `approve` is the 2nd, so failing the
 /// 2nd lets the pending record persist and then faults the status transition.
-/// Replaces the former whole-trait `FailingApproveApprovalStore` fake: the real
-/// store now runs its genuine CAS read-modify-write and
-/// `FilesystemError -> ApprovalStoreError::Filesystem` mapping under the injected
-/// backend fault, so the test exercises the production store path instead of a
-/// hand-rolled stand-in that reimplemented the trait.
 fn approval_store_failing_status_write() -> ApprovalRequestStore<FaultInjecting<InMemoryBackend>> {
     let backend = Arc::new(
         FaultInjecting::new(InMemoryBackend::new()).with_fault(
@@ -76,11 +71,7 @@ fn approval_store_failing_status_write() -> ApprovalRequestStore<FaultInjecting<
 
 /// The production `CapabilityLeaseStore` over a [`FaultInjecting`]
 /// backend armed to fail every write on the `/authorization` mount, so
-/// `issue(...)` fails at its first backend write. Replaces the former
-/// whole-trait `FailingIssueLeaseStore` fake: the real store now runs its
-/// genuine lease serialization and `FilesystemError -> CapabilityLeaseError`
-/// mapping (`Backend -> Persistence`) under the injected fault, proving the
-/// mapping the fake short-circuited.
+/// `issue(...)` fails at its first backend write.
 fn lease_store_failing_issue_write() -> CapabilityLeaseStore<FaultInjecting<InMemoryBackend>> {
     let backend = Arc::new(
         FaultInjecting::new(InMemoryBackend::new()).with_fault(

@@ -509,10 +509,11 @@ impl RebornTurnRunExecutor {
     ///
     /// Returns:
     /// - `Ok(())` if the run reached a terminal state (either via successful
-    ///   exit application or via a successful fallback `record_runner_failure`).
+    ///   exit application or via a successful fallback
+    ///   `record_runner_failure_with_model_usage`).
     /// - `Err(metadata)` only when BOTH the exit applier AND the fallback
-    ///   `record_runner_failure` fail — a double-failure that leaves the run in
-    ///   an unknown state. The caller (`execute_claimed_run`) converts this to a
+    ///   `record_runner_failure_with_model_usage` fail: a double-failure that
+    ///   leaves the run in an unknown state. The caller (`execute_claimed_run`) converts this to a
     ///   `TurnRunExecutorError` so the scheduler can record a terminal failure
     ///   without dropping usage already claimed by the exit.
     async fn apply_exit(

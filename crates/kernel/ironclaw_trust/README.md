@@ -29,8 +29,8 @@ because reviewers promise not to call them.
   `pub(crate)` `into_effective` (`:145`), i.e. only through evaluation.
 - `TrustDecision`, `AuthorityCeiling`, `TrustProvenance` (`src/decision.rs`).
 - `TrustPolicy` / `HostTrustPolicy` (`src/policy.rs`); runtime mutation only
-  through `HostTrustPolicy::mutate_with` (`policy.rs:269`) — the per-source
-  `upsert`/`remove` are `pub(crate)` (`sources.rs:144-570`) so the
+  through `HostTrustPolicy::mutate_with` (`policy.rs:232`); the
+  `AdminConfig` `upsert`/`remove` are `pub(crate)` (`sources.rs:366-394`) so the
   invalidation contract cannot be bypassed.
 - Layered sources: `PolicySource`, `AdminConfig`/`AdminEntry`,
   `BundledRegistry`/`BundledEntry` (`src/sources.rs`).

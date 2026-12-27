@@ -92,8 +92,9 @@ E2E (`reborn_failure_retry_resume_e2e.rs`). The matrix adds **one more binary-le
 ## 4. Known one-off gaps/status
 
 - RESOLVED in the matrix: `all_failure_kinds_produce_stable_sanitized_category_strings`
-  now includes `CheckpointUnavailable` + `CompactionUnavailable` and has an
-  exhaustive-match guard so a new `LoopFailureKind` variant fails compilation.
+  now includes `CheckpointUnavailable` + `CompactionUnavailable`; the
+  exhaustive-match guard that makes a new `LoopFailureKind` variant fail compilation is
+  `failure_kind_category_strings_are_exhaustive` in `ironclaw_loop_contracts`.
 - STILL OPEN: legacy `text_loop_driver` private name map omits
   `CompactionUnavailable` (drift risk).
 - Prefer scripted-outcome injection over enum construction everywhere: the mapping logic

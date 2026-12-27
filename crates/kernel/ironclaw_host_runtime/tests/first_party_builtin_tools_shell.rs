@@ -1,7 +1,7 @@
 //! Built-in shell capability and its process-port delegation.
 
 #![deny(clippy::let_underscore_must_use)]
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_api::{
@@ -448,14 +448,10 @@ async fn builtin_shell_blocks_small_secret_output_through_dispatch() {
 
 #[tokio::test]
 async fn builtin_shell_does_not_inherit_unlisted_parent_env() {
-    static ENV_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-        LazyLock::new(|| tokio::sync::Mutex::new(()));
-    let _guard = ENV_LOCK.lock().await;
-
-    // SAFETY: test uses a crate-local mutex and a unique environment variable;
+    // SAFETY: test uses a unique environment variable that no other test touches;
     // no production code depends on this key.
     unsafe {
-        std::env::set_var("IRONCLAW_SHELL_SECRET_TEST", "must_not_leak"); // env-hermetic: test-owned key under ENV_LOCK; the child shell needs a real parent var
+        std::env::set_var("IRONCLAW_SHELL_SECRET_TEST", "must_not_leak"); // env-hermetic: unique test-owned key; the child shell needs a real parent var
     }
     let output = invoke_shell(json!({
         "command": "printf ${IRONCLAW_SHELL_SECRET_TEST:-missing}"
@@ -463,7 +459,7 @@ async fn builtin_shell_does_not_inherit_unlisted_parent_env() {
     .await;
     // SAFETY: clears only the test-owned key set above.
     unsafe {
-        std::env::remove_var("IRONCLAW_SHELL_SECRET_TEST"); // env-hermetic: test-owned key under ENV_LOCK; the child shell needs a real parent var
+        std::env::remove_var("IRONCLAW_SHELL_SECRET_TEST"); // env-hermetic: unique test-owned key; the child shell needs a real parent var
     }
 
     let output = output.unwrap();

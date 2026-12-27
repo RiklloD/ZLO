@@ -2002,14 +2002,6 @@ impl RootFilesystem for StatLenOverrideFilesystem {
     async fn read_file(&self, path: &VirtualPath) -> Result<Vec<u8>, FilesystemError> {
         self.inner.read_file(path).await
     }
-
-    async fn write_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
-        self.inner.write_file(path, bytes).await
-    }
-
-    async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.create_dir_all(path).await
-    }
 }
 
 /// KEPT (not folded to `ironclaw_filesystem::FaultInjecting`): the coding
@@ -2085,14 +2077,6 @@ impl RootFilesystem for ReadInfrastructureFailureFilesystem {
         }
         self.inner.read_file(path).await
     }
-
-    async fn write_file(&self, path: &VirtualPath, bytes: &[u8]) -> Result<(), FilesystemError> {
-        self.inner.write_file(path, bytes).await
-    }
-
-    async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        self.inner.create_dir_all(path).await
-    }
 }
 
 struct ManySkippedEntriesFilesystem;
@@ -2123,30 +2107,6 @@ impl RootFilesystem for ManySkippedEntriesFilesystem {
             path: path.clone(),
             operation: FilesystemOperation::Stat,
             reason: "injected stat failure".to_string(),
-        })
-    }
-
-    async fn read_file(&self, path: &VirtualPath) -> Result<Vec<u8>, FilesystemError> {
-        Err(FilesystemError::Backend {
-            path: path.clone(),
-            operation: FilesystemOperation::ReadFile,
-            reason: "unexpected read".to_string(),
-        })
-    }
-
-    async fn write_file(&self, path: &VirtualPath, _bytes: &[u8]) -> Result<(), FilesystemError> {
-        Err(FilesystemError::Backend {
-            path: path.clone(),
-            operation: FilesystemOperation::WriteFile,
-            reason: "unexpected write".to_string(),
-        })
-    }
-
-    async fn create_dir_all(&self, path: &VirtualPath) -> Result<(), FilesystemError> {
-        Err(FilesystemError::Backend {
-            path: path.clone(),
-            operation: FilesystemOperation::CreateDirAll,
-            reason: "unexpected mkdir".to_string(),
         })
     }
 }

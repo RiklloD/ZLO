@@ -367,7 +367,7 @@ async fn capability_host_rejects_post_output_obligations_for_spawn_before_handle
 async fn invoke_dispatch_carries_witness_none_mounts_verbatim_not_a_default() {
     let registry = registry_with_echo_capability();
     let reservation_id = ResourceReservationId::new();
-    let dispatcher = RecordingDispatcher::default();
+    let dispatcher = recording_dispatcher();
     let context = dispatchable_context();
     let scope = context.resource_scope.clone();
     let estimate = ResourceEstimate::default();
@@ -394,7 +394,7 @@ async fn invoke_dispatch_carries_witness_none_mounts_verbatim_not_a_default() {
     .await
     .unwrap();
 
-    let request = dispatcher.take_request();
+    let request = dispatcher.last_request().unwrap();
     assert_eq!(
         request.mounts, None,
         "a fold with no scoped-mount obligation must dispatch mounts as None, not Some(default)"
@@ -416,7 +416,7 @@ async fn invoke_dispatch_carries_witness_none_mounts_verbatim_not_a_default() {
 #[tokio::test]
 async fn spawn_process_start_uses_context_mounts_when_witness_mounts_are_none() {
     let registry = registry_with_echo_capability();
-    let dispatcher = RecordingDispatcher::default();
+    let dispatcher = recording_dispatcher();
     let context_mounts = mount_view(
         "/workspace",
         "/projects/demo",
@@ -457,7 +457,7 @@ async fn spawn_process_start_uses_context_mounts_when_witness_mounts_are_none() 
 async fn invoke_fails_closed_and_releases_reservation_when_witness_expired() {
     let registry = registry_with_echo_capability();
     let reservation_id = ResourceReservationId::new();
-    let dispatcher = RecordingDispatcher::default();
+    let dispatcher = recording_dispatcher();
     let context = dispatchable_context();
     let scope = context.resource_scope.clone();
     let estimate = ResourceEstimate::default();
@@ -499,7 +499,7 @@ async fn invoke_fails_closed_and_releases_reservation_when_witness_expired() {
         "an expired witness must fail closed as an expired sealed dispatch authorization, got {err:?}"
     );
     assert!(
-        !dispatcher.has_request(),
+        dispatcher.call_count() == 0,
         "an expired witness must not reach dispatch"
     );
     assert!(
@@ -514,7 +514,7 @@ async fn invoke_fails_closed_and_releases_reservation_when_witness_expired() {
 async fn spawn_fails_closed_and_releases_reservation_when_witness_expired() {
     let registry = registry_with_echo_capability();
     let reservation_id = ResourceReservationId::new();
-    let dispatcher = RecordingDispatcher::default();
+    let dispatcher = recording_dispatcher();
     let context = dispatchable_context();
     let scope = context.resource_scope.clone();
     let estimate = ResourceEstimate::default();

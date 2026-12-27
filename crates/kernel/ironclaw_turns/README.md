@@ -13,7 +13,7 @@ Turn and run state are **not a second durable store**: they are a typed
 projection over the process journal `ironclaw_processes` owns, so a turn's
 lifecycle and its underlying process's lifecycle can never give two answers to
 "is this still running" (`src/process_projection/`, `TurnRunState` at
-`src/status.rs:174`).
+`src/status.rs:133`).
 
 - **Family / layer:** `kernel/` / `kernel` · **Package:** `ironclaw_turns` ·
   **Manifest:** `crates/kernel/ironclaw_turns/Cargo.toml`
@@ -38,8 +38,8 @@ lifecycle and its underlying process's lifecycle can never give two answers to
 - Loop-exit validation (`src/loop_exit.rs`): the evidence port, the
   `LoopExitApplier`, validation policy, and violation taxonomy that turn a
   driver's claim into a durable transition.
-- Kernel state/errors: `TurnRunState` (`src/status.rs:174`), `TurnError`,
-  admission rejections, the `is_recoverability_critical` durability boundary.
+- Kernel state/errors: `TurnRunState` (`src/status.rs:133`), `TurnError`,
+  admission rejections.
 - Agent-turn projection (`src/process_projection/`): `AgentTurnRuntimePort`
   implemented by `AgentTurnProcessRuntime` — a coordination/query projection,
   not a persistence authority; checkpoint vocabulary +

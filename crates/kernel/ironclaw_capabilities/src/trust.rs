@@ -1,12 +1,4 @@
 //! Provider-trust classification, run inside `authorize()`.
-//!
-//! Relocated from `ironclaw_host_runtime::DefaultHostRuntime::evaluate_invocation_trust`
-//! (arch-simplification §5.3.2/§9): trust is now *computed by the kernel* rather
-//! than received as a pre-stamped `trust_decision` request field. The kernel
-//! already depends on `ironclaw_trust` (the `TrustPolicy` trait it reuses) and on
-//! `ironclaw_extension_registry` (the registry it walks), so this move adds no dependency
-//! edge — it just relocates a pure classification over those inputs to the single
-//! authority site.
 
 use ironclaw_extension_registry::{ExtensionPackage, ExtensionRegistry};
 use ironclaw_host_api::ids::{CapabilityId, ExtensionId};

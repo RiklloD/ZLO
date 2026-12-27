@@ -172,13 +172,13 @@ where
             .inspect(|snapshot| Ok(snapshot.clone()))?;
         let filesystem = Arc::clone(&self.filesystem);
         let from = SeqNo::from_backend(snapshot.journal_seq);
-        let (state, latest_seq) = run_on_worker_pool(
+        let (state, _) = run_on_worker_pool(
             &self.workers,
             "resource-governor-filesystem",
             1,
             move || replay_journal(filesystem, snapshot.state, from),
         )?;
-        Ok(ResourceAuthority::from_state(state, latest_seq))
+        Ok(ResourceAuthority::from_state(state))
     }
 
     fn enqueue_delta(
@@ -228,13 +228,10 @@ where
 
     fn finish_delta(
         &self,
-        authority: &Arc<ResourceAuthority>,
+        #[cfg_attr(not(test), allow(unused_variables))] authority: &Arc<ResourceAuthority>,
         pending: PendingResourceDelta,
     ) -> Result<SeqNo, DeltaJournalFailure> {
         let seq = pending.wait()?;
-        authority
-            .set_latest_seq(seq)
-            .map_err(DeltaJournalFailure::fatal)?;
         self.maybe_compact();
         #[cfg(test)]
         if let Some(hook) = self.post_commit_hook.as_ref() {

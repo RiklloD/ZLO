@@ -59,11 +59,6 @@ pub fn in_memory_backed_gate_record_store() -> GateRecordStore<InMemoryBackend> 
     GateRecordStore::new(in_memory_backed_approvals_filesystem())
 }
 
-/// Compatibility name for callers that only need approval and gate mounts.
-pub fn in_memory_backed_approval_filesystem() -> Arc<ScopedFilesystem<InMemoryBackend>> {
-    in_memory_backed_approvals_filesystem()
-}
-
 /// The production auto-approve store over a fresh in-memory backend.
 pub fn in_memory_backed_auto_approve_setting_store() -> AutoApproveSettingStore<InMemoryBackend> {
     AutoApproveSettingStore::new(in_memory_backed_approvals_filesystem())

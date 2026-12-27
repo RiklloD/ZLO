@@ -1232,7 +1232,7 @@ async fn capability_host_rejects_resume_with_mismatched_capability_id() {
 async fn capability_host_resume_unknown_capability_fails_matching_blocked_run() {
     let registry = registry_with_echo_capability();
     let empty_registry = ExtensionRegistry::new();
-    let dispatcher = RecordingDispatcher::default();
+    let dispatcher = recording_dispatcher();
     let run_state = ironclaw_processes::in_memory_backed_process_invocation_state_store();
     let approval_requests = ironclaw_approvals::in_memory_backed_approval_request_store();
     let leases = in_memory_backed_capability_lease_store();
@@ -1280,7 +1280,7 @@ async fn capability_host_resume_unknown_capability_fails_matching_blocked_run() 
         }
         other => panic!("expected UnknownCapability (existence-first), got {other:?}"),
     }
-    assert!(!dispatcher.has_request());
+    assert_eq!(dispatcher.call_count(), 0);
     let run = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
     assert_eq!(run.status, ProcessInvocationStatus::Failed);
     assert_eq!(run.error_kind.as_deref(), Some("unknown_capability"));

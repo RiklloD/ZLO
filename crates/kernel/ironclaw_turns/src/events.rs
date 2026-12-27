@@ -185,16 +185,6 @@ pub trait TurnEventSink: Send + Sync {
 
 #[async_trait]
 pub trait TurnCommittedEventObserver: Send + Sync {
-    /// Returns true when this observer must process a committed state.
-    ///
-    /// Observer errors are treated as required side-effect failures by most
-    /// coordinator and runner transitions. Callers that have already committed
-    /// a lease batch may log observer failures and return the committed state
-    /// so the runner does not lose track of persisted ownership.
-    fn observes_state(&self, _state: &TurnRunState) -> bool {
-        true
-    }
-
     /// Returns true when this observer must process a committed event.
     ///
     /// Event observers run before best-effort event sinks. Errors are
@@ -203,8 +193,6 @@ pub trait TurnCommittedEventObserver: Send + Sync {
     fn observes_event(&self, _event: &TurnLifecycleEvent) -> bool {
         true
     }
-
-    async fn observe_committed_state(&self, state: TurnRunState) -> Result<(), TurnError>;
 
     async fn observe_committed_event(&self, event: TurnLifecycleEvent) -> Result<(), TurnError>;
 }
@@ -370,21 +358,6 @@ pub trait TurnEventProjectionSource: Send + Sync {
             after = Some(page.next_cursor);
         }
     }
-
-    /// Read the authoritative lifecycle log in global cursor order for a
-    /// host-owned durable projection consumer.
-    ///
-    /// Implementations must use an indexed, bounded read and fail explicitly
-    /// rather than fall back to an unbounded directory scan. The consumer owns
-    /// its durable cursor and advances it only after derived state commits. A
-    /// retention gap is surfaced through [`TurnEventPage::rebase_required`]
-    /// and must never be silently skipped.
-    #[doc(hidden)]
-    async fn read_turn_event_log_after(
-        &self,
-        after: Option<EventCursor>,
-        limit: usize,
-    ) -> Result<TurnEventPage, TurnError>;
 }
 
 pub struct TurnEventProjectionService<S>
@@ -706,32 +679,6 @@ mod tests {
                 limit,
                 EventCursor::default(),
             ))
-        }
-
-        async fn read_turn_event_log_after(
-            &self,
-            after: Option<EventCursor>,
-            limit: usize,
-        ) -> Result<TurnEventPage, TurnError> {
-            let after = after.unwrap_or_default();
-            let mut entries = self
-                .events
-                .iter()
-                .filter(|event| event.cursor > after)
-                .cloned()
-                .collect::<Vec<_>>();
-            entries.sort_by_key(|event| event.cursor);
-            let truncated = entries.len() > limit;
-            if truncated {
-                entries.truncate(limit);
-            }
-            let next_cursor = entries.last().map_or(after, |event| event.cursor);
-            Ok(TurnEventPage {
-                entries,
-                next_cursor,
-                truncated,
-                rebase_required: None,
-            })
         }
     }
 

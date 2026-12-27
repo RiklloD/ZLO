@@ -189,14 +189,6 @@ struct ApprovalResumeInput {
     input: serde_json::Value,
 }
 
-struct AuthResumeInput {
-    context: ExecutionContext,
-    capability_id: CapabilityId,
-    estimate: ResourceEstimate,
-    input: serde_json::Value,
-    approval_request_id: Option<ApprovalRequestId>,
-}
-
 /// Outcome of the extracted `authorize()` fold (arch-simplification §5.3.2,
 /// §9 step 2): the sealed [`AuthorizeResult`] trichotomy (§3) *plus* the
 /// behavior-preserving side-band `invoke_json` still needs to reproduce today's

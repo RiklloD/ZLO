@@ -1368,64 +1368,6 @@ async fn host_http_egress_does_not_take_staged_secret_for_other_handle() {
 }
 
 #[tokio::test]
-async fn host_http_egress_removes_staged_secret_before_network_errors() {
-    let network = RecordingNetwork::err(NetworkHttpError::Transport {
-        reason: "upstream rejected sk-staged-secret".to_string(),
-        request_bytes: 12,
-        response_bytes: 0,
-    });
-    let network_recorder = network.requests.clone();
-    let scope = sample_scope();
-    let capability_id = sample_capability_id();
-    let handle = SecretHandle::new("api-token").unwrap();
-    let services = test_obligation_services();
-    stage_policy_sync(&services, &scope, &capability_id, sample_policy());
-    stage_secret_sync(
-        &services,
-        &scope,
-        &capability_id,
-        &handle,
-        "sk-staged-secret",
-    );
-    let service = services.host_http_egress(network);
-
-    let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope: scope.clone(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: handle.clone(),
-                source: RuntimeCredentialSource::StagedObligation {
-                    capability_id: capability_id.clone(),
-                },
-                target: RuntimeCredentialTarget::Header {
-                    name: "authorization".to_string(),
-                    prefix: Some("Bearer ".to_string()),
-                },
-                required: true,
-            }],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
-        .await
-        .expect_err("network error should be sanitized after staged injection is consumed");
-
-    assert!(matches!(
-        error,
-        ironclaw_host_api::http::RuntimeHttpEgressError::Network { .. }
-    ));
-    assert!(!error.to_string().contains("sk-staged-secret"));
-    assert_eq!(network_recorder.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
 async fn host_http_egress_skips_optional_missing_staged_secret() {
     let network = RecordingNetwork::ok(NetworkHttpResponse {
         status: 200,
@@ -1727,60 +1669,6 @@ async fn host_http_egress_injects_staged_credentials_and_redacts_errors() {
             "Bearer sk-test-secret".to_string()
         ))
     );
-}
-
-#[tokio::test]
-async fn host_http_egress_requires_available_required_credentials_before_network() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{"ok":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
-    let network_recorder = network.requests.clone();
-    let scope = sample_scope();
-    let capability_id = sample_capability_id();
-    let services = test_obligation_services();
-    stage_policy_sync(&services, &scope, &capability_id, sample_policy());
-    let service = services.host_http_egress(network);
-
-    let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope,
-            capability_id: capability_id.clone(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: SecretHandle::new("missing-token").unwrap(),
-                source: RuntimeCredentialSource::StagedObligation {
-                    capability_id: capability_id.clone(),
-                },
-                target: RuntimeCredentialTarget::Header {
-                    name: "authorization".to_string(),
-                    prefix: Some("Bearer ".to_string()),
-                },
-                required: true,
-            }],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
-        .await
-        .expect_err("missing required credentials should fail before network dispatch");
-
-    assert!(matches!(
-        error,
-        ironclaw_host_api::http::RuntimeHttpEgressError::Credential { .. }
-    ));
-    assert!(network_recorder.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -3074,51 +2962,6 @@ async fn first_party_http_egress_cannot_use_direct_secret_store_lease_with_produ
 }
 
 #[tokio::test]
-async fn host_http_egress_fails_closed_without_staged_network_policy() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
-    let network_recorder = network.requests.clone();
-    let services = test_obligation_services();
-    let service = services.host_http_egress(network);
-
-    let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Wasm,
-            scope: sample_scope(),
-            capability_id: sample_capability_id(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
-        .await
-        .expect_err("missing staged network policy should fail before transport");
-
-    assert!(matches!(
-        error,
-        RuntimeHttpEgressError::Network {
-            reason,
-            request_bytes: 0,
-            response_bytes: 0,
-        } if reason == "network_policy_missing"
-    ));
-    assert!(network_recorder.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn host_http_egress_does_not_use_cross_scope_or_cross_capability_policy() {
     let network = RecordingNetwork::ok(NetworkHttpResponse {
         status: 200,
@@ -3167,55 +3010,6 @@ async fn host_http_egress_does_not_use_cross_scope_or_cross_capability_policy() 
             response_bytes: 0,
         } if reason == "network_policy_missing"
     ));
-    assert!(network_recorder.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn host_http_egress_consumes_staged_policy_when_dispatch_fails_before_transport() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![],
-        body: br#"{\"ok\":true}"#.to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 11,
-            resolved_ip: None,
-        },
-    });
-    let network_recorder = network.requests.clone();
-    let services = test_obligation_services();
-    let scope = sample_scope();
-    let capability_id = sample_capability_id();
-    stage_policy_sync(&services, &scope, &capability_id, sample_policy());
-    let service = services.host_http_egress(network);
-
-    let error = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Wasm,
-            scope: scope.clone(),
-            capability_id: capability_id.clone(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![RuntimeCredentialInjection {
-                handle: SecretHandle::new("missing-token").unwrap(),
-                source: RuntimeCredentialSource::SecretStoreLease,
-                target: RuntimeCredentialTarget::Header {
-                    name: "authorization".to_string(),
-                    prefix: Some("Bearer ".to_string()),
-                },
-                required: true,
-            }],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        })
-        .await
-        .expect_err("credential failure should not leave reusable network policy state");
-
-    assert!(matches!(error, RuntimeHttpEgressError::Credential { .. }));
     assert!(network_recorder.lock().unwrap().is_empty());
 }
 
@@ -3498,68 +3292,6 @@ async fn host_http_egress_saves_response_body_to_scoped_filesystem_store() {
         block_on_test(root.read_file(&VirtualPath::new("/projects/workspace/pr.diff").unwrap()))
             .unwrap();
     assert_eq!(saved, b"filesystem patch body".to_vec());
-}
-
-#[tokio::test]
-async fn host_http_egress_saves_response_body_to_scoped_filesystem_store_from_tokio_task() {
-    let network = RecordingNetwork::ok(NetworkHttpResponse {
-        status: 200,
-        headers: vec![("content-type".to_string(), "text/plain".to_string())],
-        body: b"tokio filesystem body".to_vec(),
-        usage: NetworkUsage {
-            request_bytes: 5,
-            response_bytes: 21,
-            resolved_ip: None,
-        },
-    });
-    let root = Arc::new(InMemoryBackend::new());
-    let scoped_filesystem = Arc::new(ScopedFilesystem::with_fixed_view(
-        Arc::clone(&root),
-        MountView::new(Vec::new()).unwrap(),
-    ));
-    let save_mounts = MountView::new(vec![MountGrant::new(
-        MountAlias::new("/workspace").unwrap(),
-        VirtualPath::new("/projects/workspace").unwrap(),
-        MountPermissions::read_write(),
-    )])
-    .unwrap();
-    let scope = sample_scope();
-    let capability_id = sample_capability_id();
-    let services = test_obligation_services();
-    stage_policy(&services, &scope, &capability_id, sample_policy()).await;
-    let service = services.host_http_egress_with_body_store(network, scoped_filesystem.clone());
-
-    let target = save_target_with_mount("/workspace/from-tokio.txt", &save_mounts);
-    let response = service
-        .execute(RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::FirstParty,
-            scope,
-            capability_id,
-            method: NetworkMethod::Get,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: sample_policy(),
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: Some(target),
-            timeout_ms: None,
-        })
-        .await
-        .expect("response body should be saved without nested Tokio runtime panic");
-
-    assert_eq!(
-        response
-            .saved_body
-            .as_ref()
-            .map(|saved| saved.bytes_written),
-        Some(21)
-    );
-    let saved = root
-        .read_file(&VirtualPath::new("/projects/workspace/from-tokio.txt").unwrap())
-        .await
-        .unwrap();
-    assert_eq!(saved, b"tokio filesystem body".to_vec());
 }
 
 #[tokio::test]

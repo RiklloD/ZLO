@@ -6,7 +6,7 @@
 //!
 //! ## Mutation and invalidation
 //!
-//! `BundledRegistry` and `AdminConfig` mutate in place
+//! `AdminConfig` mutates in place
 //! via `upsert` / `remove`. Per AC #6 of issue #3012, any mutation that
 //! lowers effective trust or shrinks the authority ceiling must publish a
 //! [`crate::TrustChange`] on an [`crate::InvalidationBus`] **before** any
@@ -16,7 +16,7 @@
 //! policy chain — not just the source being mutated — so the orchestration
 //! cannot live on a single source. Instead it lives on
 //! [`crate::HostTrustPolicy::mutate_with`], which is the **only public
-//! runtime-mutation path**: the per-source `upsert` / `remove` methods are
+//! runtime-mutation path**: its `upsert` / `remove` methods are
 //! `pub(crate)` and reachable only through
 //! [`crate::SourceMutators`] inside a `mutate_with` closure. That call
 //! pre-evaluates, stages fallible mutations, commits only after the closure
@@ -52,8 +52,8 @@ use crate::policy::SourceMatch;
 /// `Ok(None)`.
 ///
 /// The `as_any` hook lets [`crate::SourceMutators`] downcast a
-/// `&dyn PolicySource` back to its concrete type (`BundledRegistry`,
-/// `AdminConfig`, etc.) so a `mutate_with` closure can call the
+/// `&dyn PolicySource` back to its concrete type (e.g.
+/// `AdminConfig`) so a `mutate_with` closure can call the
 /// crate-private mutators on the right source. Implementations should
 /// return `self`.
 pub trait PolicySource: Send + Sync + Any {
@@ -129,42 +129,6 @@ impl BundledRegistry {
         Self {
             entries: RwLock::new(map),
         }
-    }
-
-    /// Insert or replace an entry.
-    ///
-    /// `pub(crate)` because runtime mutation is only correct when wrapped
-    /// in a [`crate::HostTrustPolicy::mutate_with`] call that publishes
-    /// the consequent `TrustChange` on an `InvalidationBus`. Use
-    /// [`Self::with_entries`] for construction-time population.
-    pub(crate) fn upsert(&self, entry: BundledEntry) {
-        let mut entries = self
-            .entries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.insert(entry.package_id.clone(), entry);
-    }
-
-    /// Return an entry by id, without mutating it.
-    pub(crate) fn get(&self, package_id: &PackageId) -> Option<BundledEntry> {
-        let entries = self
-            .entries
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.get(package_id).cloned()
-    }
-
-    /// Remove an entry by id, returning the previous value if any.
-    ///
-    /// `pub(crate)` for the same reason as [`Self::upsert`]: runtime
-    /// removal must go through `HostTrustPolicy::mutate_with` so the
-    /// invalidation contract (AC #6) is honored automatically.
-    pub(crate) fn remove(&self, package_id: &PackageId) -> Option<BundledEntry> {
-        let mut entries = self
-            .entries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.remove(package_id)
     }
 }
 

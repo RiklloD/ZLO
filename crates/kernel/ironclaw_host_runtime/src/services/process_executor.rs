@@ -255,9 +255,6 @@ impl ProcessExecutor for RuntimeDispatchProcessExecutor {
     }
 }
 
-// Removed: dispatch_error_kind was a local copy of DispatchError::event_kind() from ironclaw_host_api.
-// Call error.event_kind() directly instead.
-
 #[cfg(test)]
 mod tests {
     use super::*;

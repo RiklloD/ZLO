@@ -178,13 +178,6 @@ impl InvalidationBus {
             listener.on_trust_changed(&change);
         }
     }
-
-    pub fn listener_count(&self) -> usize {
-        self.listeners
-            .read()
-            .map(|g| g.len())
-            .unwrap_or_else(|p| p.into_inner().len())
-    }
 }
 
 impl Default for InvalidationBus {

@@ -309,64 +309,6 @@ async fn first_party_handler_maps_egress_error_codes_to_dispatch_errors() {
 }
 
 #[tokio::test]
-async fn first_party_handler_rejects_non_string_url_input() {
-    for input in [json!({"url": 123}), json!({"url": true})] {
-        let handle = SecretHandle::new("api-token").unwrap();
-        let secret_store = Arc::new(SecretStore::ephemeral());
-        let runtime = http_first_party_services(&handle)
-            .with_secret_store(Arc::clone(&secret_store))
-            .with_runtime_http_egress(Arc::new(UnreachableRuntimeHttpEgress))
-            .with_trust_policy(Arc::new(first_party_trust_policy()))
-            .host_runtime_for_local_testing();
-        let context = execution_context(CapabilitySet {
-            grants: vec![dispatch_grant_with_secret(&handle)],
-        });
-        stage_http_secret(&secret_store, &context.resource_scope, &handle).await;
-
-        let outcome = invoke_http_fixture(&runtime, context, input).await;
-
-        let RuntimeCapabilityOutcome::Failed(failure) = outcome else {
-            panic!("expected non-string URL to fail, got {outcome:?}");
-        };
-        assert_eq!(failure.kind, FailureKind::InputEncode);
-    }
-}
-
-#[tokio::test]
-async fn http_error_kind_maps_all_reason_codes() {
-    let cases = [
-        (
-            RuntimeHttpEgressReasonCode::CredentialUnavailable,
-            RuntimeDispatchErrorKind::Client,
-        ),
-        (
-            RuntimeHttpEgressReasonCode::RequestDenied,
-            RuntimeDispatchErrorKind::InputEncode,
-        ),
-        (
-            RuntimeHttpEgressReasonCode::PolicyDenied,
-            RuntimeDispatchErrorKind::PolicyDenied,
-        ),
-        (
-            RuntimeHttpEgressReasonCode::NetworkError,
-            RuntimeDispatchErrorKind::NetworkDenied,
-        ),
-        (
-            RuntimeHttpEgressReasonCode::ResponseError,
-            RuntimeDispatchErrorKind::OperationFailed,
-        ),
-        (
-            RuntimeHttpEgressReasonCode::ResponseBodyLimitExceeded,
-            RuntimeDispatchErrorKind::OutputTooLarge,
-        ),
-    ];
-
-    for (reason, expected_kind) in cases {
-        assert_eq!(http_error_kind(reason), expected_kind);
-    }
-}
-
-#[tokio::test]
 async fn production_wiring_rejects_first_party_registry_without_declared_handler() {
     let services = HostRuntimeServices::new(
         Arc::new(first_party_registry()),

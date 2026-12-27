@@ -47,12 +47,6 @@ fn local_test_runtime_policy() -> ironclaw_host_api::runtime_policy::EffectiveRu
     .unwrap()
 }
 
-// The former `production_runtime_ignores_caller_supplied_privileged_trust_decision`
-// test forged a caller-supplied `trust_decision` to prove the host ignored it.
-// That attack surface is now structurally eliminated: the request types no longer
-// carry a `trust_decision` field, so there is nothing for a caller to forge — the
-// host always evaluates trust itself.
-
 #[tokio::test]
 async fn production_runtime_uses_host_policy_decision_instead_of_request_claims() {
     let registry = Arc::new(registry_with_manifest(LOCAL_INSTALLED_MANIFEST));

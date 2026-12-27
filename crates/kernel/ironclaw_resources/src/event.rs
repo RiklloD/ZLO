@@ -230,13 +230,4 @@ mod tests {
         assert_eq!(sink.drain().len(), 1);
         assert!(sink.snapshot().is_empty());
     }
-
-    #[test]
-    fn noop_sink_drops_events() {
-        let sink = NoOpBudgetEventSink;
-        sink.emit(BudgetEvent::Warned {
-            warning: sample_warning(),
-            at: Utc::now(),
-        });
-    }
 }

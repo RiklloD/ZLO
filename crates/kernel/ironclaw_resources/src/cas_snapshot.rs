@@ -11,14 +11,6 @@
 //! current-thread tokio runtime that bridges the sync trait surface
 //! to the async filesystem API.
 //!
-//! Before this module existed, each store carried ~350 lines of its
-//! own copy of this infrastructure. The two were drifting (different
-//! snapshot encoding, different worker thread names, different
-//! retention logic) and a third store would have meant a third copy.
-//! Now the two stores parameterize this module over their snapshot
-//! shape + error type and stay tiny shims (review feedback #3899:
-//! collapse the duplicate filesystem-store infrastructure).
-//!
 //! The trait surface is intentionally private — only the two filesystem
 //! stores in this crate consume it. Downstream crates use the
 //! per-store public APIs.
@@ -483,26 +475,8 @@ where
 #[cfg(test)]
 mod tests {
     //! Concurrency regression tests for the shared CAS-snapshot store.
-    //!
-    //! `update_with_scope` historically serialized same-process writers on
-    //! a per-path `tokio::sync::Mutex` held across the backend `get`/`put`
-    //! awaits. That mutex was the *only* serializer — `update_snapshot` does
-    //! a single read-modify-write with no CAS-retry loop. The convoy test
-    //! below proves both halves of the bug:
-    //!
-    //! 1. With the per-record lock removed but no retry loop, concurrent
-    //!    same-scope writers race their read-modify-write and **lose
-    //!    updates** (the snapshot ends below the writer count).
-    //! 2. A writer whose backend `get` stalls holds the per-record mutex
-    //!    across the await, so every other same-scope writer is parked
-    //!    behind it — the convoy.
-    //!
-    //! After migration to `ironclaw_filesystem::cas_update` the lock is gone
-    //! and the helper's bounded CAS-retry recovers every racing writer, so
-    //! the same storm lands all updates with no convoy.
 
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use async_trait::async_trait;
@@ -550,7 +524,6 @@ mod tests {
     struct SlowGetBackend {
         inner: InMemoryBackend,
         get_delay: Duration,
-        get_calls: AtomicUsize,
     }
 
     impl SlowGetBackend {
@@ -558,7 +531,6 @@ mod tests {
             Self {
                 inner: InMemoryBackend::new(),
                 get_delay,
-                get_calls: AtomicUsize::new(0),
             }
         }
     }
@@ -579,7 +551,6 @@ mod tests {
         }
 
         async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-            self.get_calls.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(self.get_delay).await;
             self.inner.get(path).await
         }
@@ -636,11 +607,6 @@ mod tests {
     /// retry, no per-record mutex) every increment must land — the final
     /// snapshot equals the writer count and no convoy parks a writer behind
     /// a stalled one.
-    ///
-    /// Before the migration (per-record mutex, single read-modify-write, no
-    /// retry) this test is RED: the `SlowGetBackend` widens the race window
-    /// so two writers read the same version and one increment is lost, so
-    /// the final value is < WRITERS.
     #[test]
     fn concurrent_increments_have_no_lost_updates() {
         const WRITERS: usize = 8;
