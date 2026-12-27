@@ -22,9 +22,7 @@ use crate::fixtures::{
     admin_entry_for_test, admin_entry_with_digest_for_test, bundled_entry_for_test,
     effective_first_party_for_test, effective_system_for_test,
 };
-use crate::invalidation::{
-    TrustChange, TrustChangeListener, authority_changed, grant_retention_eligible, identity_changed,
-};
+use crate::invalidation::{TrustChange, TrustChangeListener};
 use crate::sources::PolicySource;
 use crate::{
     AdminConfig, AdminEntry, BundledRegistry, EffectiveTrustClass, HostTrustAssignment,
@@ -234,74 +232,6 @@ fn t3_host_assignment_via_bundled_registry_grants_effective_trust() {
 }
 
 // ---------------------------------------------------------------------------
-// T6 — expanded authority requires renewed approval (uses authority_changed)
-// AC #5.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn t6_expanded_authority_requires_renewed_approval() {
-    let prev = caps(&["github.read"]);
-    let curr_added = caps(&["github.read", "github.delete"]);
-    let curr_unchanged = caps(&["github.read"]);
-    let curr_removed_all = caps(&[]);
-
-    assert!(
-        authority_changed(&prev, &curr_added),
-        "growth in requested authority must force re-approval"
-    );
-    assert!(
-        !authority_changed(&prev, &curr_unchanged),
-        "identical authority sets must remain retainable"
-    );
-    // Removal also fires per the documented over-firing semantic in
-    // `authority_changed`: any set difference invalidates retention.
-    assert!(
-        authority_changed(&prev, &curr_removed_all),
-        "removal of authority entries must also force re-evaluation \
-         (deliberate over-firing — see authority_changed docs)"
-    );
-
-    // BTreeSet typing means insertion-order/duplicates are erased at the
-    // type boundary — `[a, b]` and `[b, a]` produce the same set.
-    let prev_two = caps(&["github.read", "github.write"]);
-    let prev_two_reordered = caps(&["github.write", "github.read"]);
-    assert!(
-        !authority_changed(&prev_two, &prev_two_reordered),
-        "reordering the same set must remain retainable"
-    );
-
-    // Regression for the "authority_changed over-fires on duplicate
-    // entries" review finding: a hypothetical caller passing
-    // `[a, a, b]` (multiset) and `[a, b]` (set) used to fire because
-    // the slice-based check length-guarded against multiset drift.
-    // Set typing makes the multiset literally inexpressible — both
-    // collapse into `{a, b}` at construction.
-    let multiset_collapsed: BTreeSet<CapabilityId> =
-        [cap("github.read"), cap("github.read"), cap("github.write")]
-            .into_iter()
-            .collect();
-    let plain = caps(&["github.read", "github.write"]);
-    assert!(
-        !authority_changed(&multiset_collapsed, &plain),
-        "duplicates in the source list must canonicalize away — \
-         set typing prevents the [a, a, b] vs [a, b] over-fire"
-    );
-
-    // grant_retention_eligible composes identity + trust + authority:
-    // identity stable, trust stable, authority grew ⇒ retention denied.
-    let identity = bundled_identity("github", None);
-    let trust = effective_first_party_for_test();
-    assert!(!grant_retention_eligible(
-        &identity,
-        &identity,
-        trust,
-        trust,
-        &prev,
-        &curr_added,
-    ));
-}
-
-// ---------------------------------------------------------------------------
 // T7 — downgrade publishes invalidation before next dispatch
 // Issue suggested test #4. AC #6.
 // ---------------------------------------------------------------------------
@@ -407,7 +337,7 @@ fn t10_manifest_json_with_system_field_parses_only_into_requested_type() {
 }
 
 // ---------------------------------------------------------------------------
-// T11 — digest drift forces grant reissue (uses identity_changed)
+// T11: digest drift forces grant reissue
 // AC #7.
 // ---------------------------------------------------------------------------
 
@@ -415,8 +345,6 @@ fn t10_manifest_json_with_system_field_parses_only_into_requested_type() {
 fn t11_digest_drift_forces_grant_reissue() {
     let prev = bundled_identity("ironclaw_core", Some("digest_v1"));
     let curr = bundled_identity("ironclaw_core", Some("digest_v2"));
-
-    assert!(identity_changed(&prev, &curr));
 
     // Bundled registry pins on digest: a digest mismatch forces a fall-through
     // to the default downgrade, which is exactly the AC #7 grant-reissue
@@ -430,62 +358,14 @@ fn t11_digest_drift_forces_grant_reissue() {
     let policy = policy(vec![Box::new(registry)]);
 
     let prev_decision = policy
-        .evaluate(&input(
-            prev.clone(),
-            RequestedTrustClass::FirstPartyRequested,
-        ))
+        .evaluate(&input(prev, RequestedTrustClass::FirstPartyRequested))
         .unwrap();
     let curr_decision = policy
-        .evaluate(&input(
-            curr.clone(),
-            RequestedTrustClass::FirstPartyRequested,
-        ))
+        .evaluate(&input(curr, RequestedTrustClass::FirstPartyRequested))
         .unwrap();
 
     assert!(prev_decision.effective_trust.is_privileged());
     assert!(!curr_decision.effective_trust.is_privileged());
-    let empty_authority = BTreeSet::<CapabilityId>::new();
-    assert!(!grant_retention_eligible(
-        &prev,
-        &curr,
-        prev_decision.effective_trust,
-        curr_decision.effective_trust,
-        &empty_authority,
-        &empty_authority,
-    ));
-}
-
-// ---------------------------------------------------------------------------
-// T12 — signer drift forces grant reissue
-// AC #7.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn t12_signer_drift_forces_grant_reissue() {
-    let prev = PackageIdentity::new(
-        pkg("ironclaw_core"),
-        PackageSource::Bundled,
-        Some("digest".to_string()),
-        Some("signer_a".to_string()),
-    );
-    let curr = PackageIdentity::new(
-        pkg("ironclaw_core"),
-        PackageSource::Bundled,
-        Some("digest".to_string()),
-        Some("signer_b".to_string()),
-    );
-
-    assert!(identity_changed(&prev, &curr));
-    let trust = effective_first_party_for_test();
-    let empty_authority = BTreeSet::<CapabilityId>::new();
-    assert!(!grant_retention_eligible(
-        &prev,
-        &curr,
-        trust,
-        trust,
-        &empty_authority,
-        &empty_authority,
-    ));
 }
 
 // ---------------------------------------------------------------------------

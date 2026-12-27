@@ -50,10 +50,8 @@ input_schema_ref = "schemas/{id}/web_search.input.v1.json"
 /// 3. `rebuild_package_from_resolved` from ONLY that durable record (no
 ///    live discovery) — pins defect 2: rebuild must choose the
 ///    inline-dynamic constructor, not the `ManifestRefs` one.
-/// 4. `publish_hot_capability_catalog` (the real capability-catalog path)
-///    against a filesystem that does NOT contain the schema file —
-///    reproduces the exact production absence and must still succeed,
-///    with `parameters_schema` equal to the originally discovered schema.
+/// 4. The rebuilt descriptor carries the discovered schema inline, so the
+///    surface never needs the schema file that production never wrote.
 #[tokio::test]
 async fn hosted_mcp_discovered_schema_survives_persist_and_rebuild_without_filesystem_schema() {
     let id = "hosted-mcp-fixture";
@@ -175,28 +173,16 @@ async fn hosted_mcp_discovered_schema_survives_persist_and_rebuild_without_files
         "missing persisted bindings select the historical suffix-derived wire name"
     );
 
-    // Reproduce the exact production absence: publish through the real
-    // capability-catalog path against a filesystem with no schema file at
-    // all (not even the directory), and confirm success with the
-    // originally discovered schema.
-    let fs = ironclaw_filesystem::InMemoryBackend::new();
-    let mut registry = ExtensionRegistry::new();
-    registry
-        .insert(rebuilt)
-        .expect("rebuilt package inserts into the registry");
-    let catalog = ironclaw_host_runtime::publish_hot_capability_catalog(&fs, &registry)
-        .await
-        .expect(
-            "publishing the rebuilt package must succeed even though \
-             /system/extensions/hosted-mcp-fixture/schemas/hosted-mcp-fixture/dynamic/\
-             web_search.input.v1.json was never written to the filesystem",
-        );
-    let record = catalog
-        .get(&CapabilityId::new(capability_id.as_str()).expect("capability id"))
-        .expect("discovered capability publishes");
+    // The descriptor carries the discovered schema itself, so publication
+    // never reads a schema file that was never written.
+    let descriptor = rebuilt
+        .capabilities
+        .iter()
+        .find(|descriptor| descriptor.id.as_str() == capability_id.as_str())
+        .expect("discovered capability is rebuilt");
     assert_eq!(
-        record.descriptor.parameters_schema, discovered_schema,
-        "the published descriptor must carry the originally discovered schema"
+        descriptor.parameters_schema, discovered_schema,
+        "the rebuilt descriptor must carry the originally discovered schema"
     );
 }
 

@@ -6,15 +6,11 @@ use ironclaw_extension_contracts::external::{
 use ironclaw_host_api::product_adapter::auth::AuthRequirement;
 
 #[test]
-fn user_message_payload_round_trips_and_filters_requested_model() {
+fn user_message_payload_filters_requested_model() {
     let with_model = UserMessagePayload::new("hi", vec![], ProductTriggerReason::DirectChat)
         .unwrap()
         .with_requested_model(Some("gpt-4o".to_string()));
     assert_eq!(with_model.requested_model.as_deref(), Some("gpt-4o"));
-    // Round-trips over the wire (custom Deserialize via the wire struct).
-    let decoded: UserMessagePayload =
-        serde_json::from_str(&serde_json::to_string(&with_model).unwrap()).unwrap();
-    assert_eq!(decoded.requested_model.as_deref(), Some("gpt-4o"));
 
     // Omitted → None, and not serialized when absent.
     let without = UserMessagePayload::new("hi", vec![], ProductTriggerReason::DirectChat).unwrap();
@@ -36,31 +32,16 @@ fn user_message_payload_round_trips_and_filters_requested_model() {
 }
 
 #[test]
-fn user_message_payload_bounds_requested_model_on_every_path() {
+fn user_message_payload_bounds_requested_model() {
     let over_limit = "m".repeat(REQUESTED_MODEL_MAX_BYTES + 1);
 
     // Explicit validation after the builder rejects an over-long hint.
     let built = UserMessagePayload::new("hi", vec![], ProductTriggerReason::DirectChat)
         .unwrap()
-        .with_requested_model(Some(over_limit.clone()));
+        .with_requested_model(Some(over_limit));
     assert!(built.validate().is_err());
 
-    // Deserialization must not smuggle an unbounded hint past validation:
-    // the wire path attaches `requested_model` after `new`, so it re-validates.
-    let wire = serde_json::json!({
-        "text": "hi",
-        "attachments": [],
-        "trigger": "direct_chat",
-        "requested_model": over_limit,
-    })
-    .to_string();
-    let decoded: Result<UserMessagePayload, _> = serde_json::from_str(&wire);
-    assert!(
-        decoded.is_err(),
-        "an over-long requested_model must be rejected during deserialization"
-    );
-
-    // A hint at the cap is accepted on both paths.
+    // A hint at the cap is accepted.
     let at_cap = "m".repeat(REQUESTED_MODEL_MAX_BYTES);
     assert!(
         UserMessagePayload::new("hi", vec![], ProductTriggerReason::DirectChat)
@@ -72,7 +53,7 @@ fn user_message_payload_bounds_requested_model_on_every_path() {
 }
 
 #[test]
-fn user_message_payload_round_trips_and_bounds_channel_context() {
+fn user_message_payload_filters_and_bounds_channel_context() {
     let with_context = UserMessagePayload::new("hi", vec![], ProductTriggerReason::BotMention)
         .unwrap()
         .with_channel_context(Some("<@U1>: earlier\n<@U2>: hi bot".to_string()));
@@ -80,12 +61,8 @@ fn user_message_payload_round_trips_and_bounds_channel_context() {
         with_context.channel_context.as_deref(),
         Some("<@U1>: earlier\n<@U2>: hi bot")
     );
-    let decoded: UserMessagePayload =
-        serde_json::from_str(&serde_json::to_string(&with_context).unwrap()).unwrap();
-    assert_eq!(decoded.channel_context, with_context.channel_context);
 
-    // Omitted → None, not serialized when absent, and old wire payloads
-    // without the field still deserialize.
+    // Omitted → None, and not serialized when absent.
     let without = UserMessagePayload::new("hi", vec![], ProductTriggerReason::DirectChat).unwrap();
     assert!(without.channel_context.is_none());
     assert!(
@@ -93,19 +70,8 @@ fn user_message_payload_round_trips_and_bounds_channel_context() {
             .unwrap()
             .contains("channel_context")
     );
-    let legacy: UserMessagePayload = serde_json::from_str(
-        &serde_json::json!({
-            "text": "hi",
-            "attachments": [],
-            "trigger": "direct_chat",
-        })
-        .to_string(),
-    )
-    .unwrap();
-    assert!(legacy.channel_context.is_none());
 
-    // Empty context is filtered to None; an over-long context is rejected on
-    // both the builder-validate and wire paths.
+    // Empty context is filtered to None; an over-long context is rejected.
     assert!(
         UserMessagePayload::new("hi", vec![], ProductTriggerReason::BotMention)
             .unwrap()
@@ -117,20 +83,9 @@ fn user_message_payload_round_trips_and_bounds_channel_context() {
     assert!(
         UserMessagePayload::new("hi", vec![], ProductTriggerReason::BotMention)
             .unwrap()
-            .with_channel_context(Some(over_limit.clone()))
+            .with_channel_context(Some(over_limit))
             .validate()
             .is_err()
-    );
-    let wire = serde_json::json!({
-        "text": "hi",
-        "attachments": [],
-        "trigger": "bot_mention",
-        "channel_context": over_limit,
-    })
-    .to_string();
-    assert!(
-        serde_json::from_str::<UserMessagePayload>(&wire).is_err(),
-        "an over-long channel_context must be rejected during deserialization"
     );
 }
 
@@ -163,73 +118,31 @@ fn sample_parsed(payload: ProductInboundPayload) -> ParsedProductInbound {
 
 #[test]
 fn user_message_text_length_bounded() {
-    let oversize = "a".repeat(USER_MESSAGE_TEXT_MAX_BYTES + 1);
-    assert!(UserMessagePayload::new(oversize, vec![], ProductTriggerReason::DirectChat).is_err());
+    for (length, accepted) in [
+        (0, true),
+        (USER_MESSAGE_TEXT_MAX_BYTES, true),
+        (USER_MESSAGE_TEXT_MAX_BYTES + 1, false),
+    ] {
+        let payload =
+            UserMessagePayload::new("a".repeat(length), vec![], ProductTriggerReason::DirectChat);
+        assert_eq!(payload.is_ok(), accepted, "{length}");
+    }
 }
 
 #[test]
-fn user_message_text_length_bounded_through_serde() {
-    let empty = serde_json::json!({
-        "text": "",
-        "attachments": [],
-        "trigger": "direct_chat"
-    });
-    assert!(serde_json::from_value::<UserMessagePayload>(empty).is_ok());
-
-    let at_limit = serde_json::json!({
-        "text": "a".repeat(USER_MESSAGE_TEXT_MAX_BYTES),
-        "attachments": [],
-        "trigger": "direct_chat"
-    });
-    assert!(serde_json::from_value::<UserMessagePayload>(at_limit).is_ok());
-
-    let forged = serde_json::json!({
-        "text": "a".repeat(USER_MESSAGE_TEXT_MAX_BYTES + 1),
-        "attachments": [],
-        "trigger": "direct_chat"
-    });
-    assert!(serde_json::from_value::<UserMessagePayload>(forged).is_err());
-}
-
-#[test]
-fn command_payload_bounds_are_enforced_through_serde() {
-    assert!(
-        InboundCommandPayload::new(
-            "h".repeat(COMMAND_MAX_BYTES + 1),
-            "",
-            ProductTriggerReason::BotCommand
-        )
-        .is_err()
-    );
-    assert!(InboundCommandPayload::new("bad name", "", ProductTriggerReason::BotCommand).is_err());
-    assert!(InboundCommandPayload::new("bad/name", "", ProductTriggerReason::BotCommand).is_err());
-    let empty_command = serde_json::json!({
-        "command": "",
-        "arguments": "",
-        "trigger": "bot_command"
-    });
-    assert!(serde_json::from_value::<InboundCommandPayload>(empty_command).is_err());
-
-    let at_limit = serde_json::json!({
-        "command": "h".repeat(COMMAND_MAX_BYTES),
-        "arguments": "",
-        "trigger": "bot_command"
-    });
-    assert!(serde_json::from_value::<InboundCommandPayload>(at_limit).is_ok());
-
-    let forged = serde_json::json!({
-        "command": "h".repeat(COMMAND_MAX_BYTES + 1),
-        "arguments": "",
-        "trigger": "bot_command"
-    });
-    assert!(serde_json::from_value::<InboundCommandPayload>(forged).is_err());
-
-    let forged_slash = serde_json::json!({
-        "command": "bad/name",
-        "arguments": "",
-        "trigger": "bot_command"
-    });
-    assert!(serde_json::from_value::<InboundCommandPayload>(forged_slash).is_err());
+fn command_payload_bounds_are_enforced() {
+    let at_limit = "h".repeat(COMMAND_MAX_BYTES);
+    let over_limit = "h".repeat(COMMAND_MAX_BYTES + 1);
+    for (command, accepted) in [
+        (at_limit.as_str(), true),
+        (over_limit.as_str(), false),
+        ("bad name", false),
+        ("bad/name", false),
+        ("", false),
+    ] {
+        let payload = InboundCommandPayload::new(command, "", ProductTriggerReason::BotCommand);
+        assert_eq!(payload.is_ok(), accepted, "{command}");
+    }
 }
 
 #[test]

@@ -596,7 +596,7 @@ fn aggregate_failure_causes(summaries: &[RunSummary]) -> BTreeMap<String, Failur
     failure_causes
 }
 
-fn stage_rows(stages: &UserTurnStageLatencySummary) -> [(&'static str, &StageLatencySummary); 23] {
+fn stage_rows(stages: &UserTurnStageLatencySummary) -> [(&'static str, &StageLatencySummary); 22] {
     [
         ("ensure_thread", &stages.ensure_thread),
         ("accept_inbound", &stages.accept_inbound),
@@ -618,7 +618,6 @@ fn stage_rows(stages: &UserTurnStageLatencySummary) -> [(&'static str, &StageLat
         ("tool_wait", &stages.tool_wait),
         ("append_tool_result", &stages.append_tool_result),
         ("append_tool_preview", &stages.append_tool_preview),
-        ("update_assistant_draft", &stages.update_assistant_draft),
         ("resource_reconcile", &stages.resource_reconcile),
         ("resource_release", &stages.resource_release),
     ]

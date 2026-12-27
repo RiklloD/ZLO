@@ -818,10 +818,6 @@ pub(crate) fn trace_queue_telemetry_path(scope: Option<&str>) -> PathBuf {
     trace_contribution_dir_for_scope(scope).join("queue_telemetry.json")
 }
 
-pub(crate) fn trace_credit_notice_outbox_path(scope: Option<&str>) -> PathBuf {
-    trace_contribution_dir_for_scope(scope).join("credit_notice_outbox.json")
-}
-
 /// Atomic, durable, 0o600 JSON write (create_new + uuid temp name + sync_all +
 /// best-effort parent-dir sync). Reused by `onboarding::device_key` so the
 /// Ed25519 secret is never world-readable at any point and concurrent writers

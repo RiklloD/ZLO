@@ -431,13 +431,13 @@ Also in the registry with no OpenClaw row: Groq, Venice, Together, Fireworks, Sa
 
 ### TTS / STT / Realtime Voice
 
-`ironclaw_llm` contains speech providers (`speech/`: OpenAI and ElevenLabs) and transcription providers (`transcription/`: OpenAI Whisper and a chat-completions transcriber). No backend product path calls them today, so they count as partial.
+The speech and transcription providers that no product path called are parked, see `docs/internal/parked-features.md`.
 
 | Feature | OpenClaw | IronClaw | Priority | Notes |
 |---------|----------|----------|----------|-------|
 | TTS (Microsoft / Edge) | ✅ | ❌ | - | |
-| TTS (OpenAI) | ✅ | 🚧 | - | `OpenAiSpeechProvider`, not wired |
-| TTS (ElevenLabs v3) | ✅ | 🚧 | - | `ElevenLabsSpeechProvider`, not wired |
+| TTS (OpenAI) | ✅ | ❌ | - | Provider parked |
+| TTS (ElevenLabs v3) | ✅ | ❌ | - | Provider parked |
 | TTS (Google Gemini) | ✅ | ❌ | - | |
 | TTS (Azure Speech) | ✅ | ❌ | - | |
 | TTS (Inworld) | ✅ | ❌ | - | |
@@ -453,7 +453,7 @@ Also in the registry with no OpenClaw row: Groq, Venice, Together, Fireworks, Sa
 | TTS personas | ✅ | ❌ | - | |
 | Auto-TTS controls | ✅ | ❌ | - | |
 | Talk Mode (browser realtime) | ✅ | ❌ | - | |
-| STT (OpenAI Realtime) | ✅ | ❌ | - | Batch Whisper only (`OpenAiWhisperProvider`, not wired) |
+| STT (OpenAI Realtime) | ✅ | ❌ | - | Batch Whisper provider parked |
 | STT (xAI realtime) | ✅ | ❌ | - | |
 | STT (Deepgram) | ✅ | ❌ | - | |
 | STT (ElevenLabs Scribe v2) | ✅ | ❌ | - | |
@@ -472,7 +472,7 @@ Also in the registry with no OpenClaw row: Groq, Venice, Together, Fireworks, Sa
 | Image processing (Sharp) | ✅ | ❌ | - | |
 | Configurable image resize dims | ✅ | ❌ | - | |
 | Multiple images per tool call | ✅ | ❌ | - | |
-| Audio transcription | ✅ | 🚧 | - | Providers exist in `ironclaw_llm::transcription`; not wired |
+| Audio transcription | ✅ | ❌ | - | Providers parked |
 | Video support | ✅ | ❌ | - | |
 | PDF analysis tool | ✅ | ❌ | - | |
 | PDF parsing | ✅ | ✅ | - | `ironclaw_extractors` (PDF, OOXML, legacy Office, RTF, text), bomb-capped |
@@ -483,7 +483,7 @@ Also in the registry with no OpenClaw row: Groq, Venice, Together, Fireworks, Sa
 | Music generation | ✅ | ❌ | - | |
 | Multimodal memory indexing | ✅ | ❌ | - | |
 | Audio-as-voice routing | ✅ | ❌ | - | |
-| TTS providers | ✅ | 🚧 | - | See the TTS/STT subsection in Section 6 |
+| TTS providers | ✅ | ❌ | - | See the TTS/STT subsection in Section 6 |
 | Incremental TTS playback | ✅ | ❌ | - | |
 | Sticker-to-image | ✅ | ❌ | - | |
 | Per-channel media limits | ✅ | 🚧 | - | Shared ceilings in `ironclaw_attachments` |
@@ -825,7 +825,7 @@ Reborn automations are `ironclaw_triggers` records (`TriggerSchedule::Cron` with
 ### Partial
 
 - 🚧 Hooks: framework and extension loader exist, activation is off by default, no bundled hooks
-- 🚧 Speech and transcription providers exist in `ironclaw_llm` but are not wired into a product path
+- ❌ Speech and transcription (the unused providers are parked)
 - 🚧 Memory: full-text native provider; vector search only through mem0 or Supermemory
 - 🚧 Thinking levels: reasoning effort per provider, no per-model defaults
 

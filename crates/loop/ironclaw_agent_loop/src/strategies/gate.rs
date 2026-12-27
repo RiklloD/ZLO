@@ -73,17 +73,16 @@ impl GateHandlingStrategy for GateNotSupportedStrategy {
 /// The strategy never sees raw input, secrets, or auth state (per
 /// `contracts/turns-agent-loop.md` §6 + `contracts/lightweight-agent-loop.md`
 /// §8).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GateSummary {
     pub(crate) kind: GateKind,
     pub(crate) gate_ref: LoopGateRef,
 }
 
-/// Wire-stable gate classification. Snake_case names are part of the public
-/// contract — they appear in checkpoints and observability events.
+/// Gate classification. The executor maps it to the contract types that own
+/// the stored and observable names.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GateKind {
     Approval,
     Auth,
@@ -104,12 +103,18 @@ pub(crate) enum GateKind {
 ///   with `LoopFailureKind::DriverBug`.
 /// - `Abort` — return `LoopExit::Failed { reason_kind: failure_kind }`.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case", tag = "outcome")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GateOutcome {
     Block {
         gate: GateStrategyState,
     },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no shipped strategy returns it; the executor supports it"
+        )
+    )]
     SkipAndContinue {
         gate: GateStrategyState,
     },
@@ -143,91 +148,6 @@ mod tests {
 
     fn sample_gate() -> GateStrategyState {
         GateStrategyState::default()
-    }
-
-    #[test]
-    fn gate_kind_round_trips_snake_case() {
-        for (variant, wire) in [
-            (GateKind::Approval, "approval"),
-            (GateKind::Auth, "auth"),
-            (GateKind::Resource, "resource"),
-            (GateKind::AwaitDependentRun, "await_dependent_run"),
-            (GateKind::ExternalTool, "external_tool"),
-        ] {
-            let value = serde_json::to_value(variant).expect("serialize");
-            assert_eq!(value, serde_json::json!(wire));
-            let restored: GateKind = serde_json::from_value(value).expect("deserialize");
-            assert_eq!(restored, variant);
-        }
-    }
-
-    #[test]
-    fn gate_summary_round_trips() {
-        for kind in [
-            GateKind::Approval,
-            GateKind::Auth,
-            GateKind::Resource,
-            GateKind::AwaitDependentRun,
-            GateKind::ExternalTool,
-        ] {
-            let summary = GateSummary {
-                kind,
-                gate_ref: LoopGateRef::new("gate:approval-demo").expect("valid"),
-            };
-            let value = serde_json::to_value(&summary).expect("serialize");
-            let restored: GateSummary = serde_json::from_value(value).expect("deserialize");
-            assert_eq!(restored, summary);
-        }
-    }
-
-    #[test]
-    fn gate_outcome_block_carries_gate_slot() {
-        let outcome = GateOutcome::Block {
-            gate: sample_gate(),
-        };
-        let value = serde_json::to_value(&outcome).expect("serialize");
-        assert_eq!(value["gate"], serde_json::json!({}));
-        let restored: GateOutcome = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, outcome);
-        // Field is named `gate` and is the strategy slot type.
-        match restored {
-            GateOutcome::Block { gate } => assert_eq!(gate, sample_gate()),
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn gate_outcome_skip_and_continue_carries_gate_slot() {
-        let outcome = GateOutcome::SkipAndContinue {
-            gate: sample_gate(),
-        };
-        let value = serde_json::to_value(&outcome).expect("serialize");
-        assert_eq!(value["gate"], serde_json::json!({}));
-        let restored: GateOutcome = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, outcome);
-        match restored {
-            GateOutcome::SkipAndContinue { gate } => assert_eq!(gate, sample_gate()),
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn gate_outcome_abort_carries_gate_slot_and_failure_kind() {
-        let outcome = GateOutcome::Abort {
-            gate: sample_gate(),
-            failure_kind: LoopFailureKind::PolicyDenied,
-        };
-        let value = serde_json::to_value(&outcome).expect("serialize");
-        assert_eq!(value["gate"], serde_json::json!({}));
-        let restored: GateOutcome = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored, outcome);
-        match restored {
-            GateOutcome::Abort { gate, failure_kind } => {
-                assert_eq!(gate, sample_gate());
-                assert_eq!(failure_kind, LoopFailureKind::PolicyDenied);
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
     }
 
     #[test]

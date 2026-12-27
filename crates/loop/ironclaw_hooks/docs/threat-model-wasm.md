@@ -107,9 +107,8 @@ the same extension id, extension version, local hook id, and hook
 version therefore produces a different `HookId`.
 
 Registry insertion does not see module substitution as a collision.
-The durable safety property is at checkpoint replay: a checkpoint pinned
-to `HookId_A` refuses against a registry containing only `HookId_B`
-with `UnknownHook` / `unknown_hook_id_at_replay`.
+Checkpoints do not store hook ids today, so nothing compares the module
+of a resumed run with the one the run started with.
 
 ## Side Channels
 
@@ -134,6 +133,6 @@ Future richer context imports must update this model before landing.
    failure-policy matrix.
 3. W3: host-import calls and outputs have independent sink-side budgets.
 4. W4: Installed WASM cannot mint Allow because no host import exposes it.
-5. W5: module substitution is detected at checkpoint replay through
-   digest-pinned `HookId` derivation.
+5. W5: a substituted module gets a different `HookId` through digest-pinned
+   derivation. Replay does not check it yet.
 6. W6: residual side channels are documented and bounded for v1.

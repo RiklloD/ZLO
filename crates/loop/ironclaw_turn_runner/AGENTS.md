@@ -38,16 +38,15 @@ anchors, by category:
   runs; `runtime.rs` — planned-runtime composition and the capability-port
   decorator chain (the decorator *ordering* is this crate's by charter).
 - `loop_exit_applier.rs` — validation/application of loop exits and runner
-  transitions; failure-lane/retry disposition (`failure_lane.rs`,
-  `retry_disposition.rs`, `model_failure_mapping.rs` — its only callers are
-  the two drivers, which is why it did not travel with the model gateway).
+  transitions; `model_failure_mapping.rs` (its only callers are the two
+  drivers, which is why it did not travel with the model gateway).
 - `subagent/` incl. `subagent/await_edge/` — spawn admission and the
   await-edge machinery: store = journal-edge projection, resolver = loop-tier
   responsibility (PROPOSAL §12.13 D-S; see `README.md`).
 
 Also present but not detailed above (`ls src/` has the current set):
 `after_turn_memory.rs`, `failure_categories.rs`, `failure_summary.rs`,
-`hook_gate_refs.rs`, `steering_reconcile.rs`, `structured_finalization` (+
+`steering_reconcile.rs`, `structured_finalization` (+
 dir), `trace_capture.rs` (the observer seam of the WS6 trace-capture split),
 `app_loop_family.rs` (app loop-family composition), and `milestone_events.rs`
 (milestone event surfacing).

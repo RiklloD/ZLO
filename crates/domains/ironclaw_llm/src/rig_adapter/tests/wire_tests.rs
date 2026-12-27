@@ -2,16 +2,8 @@ use super::*;
 
 #[test]
 fn output_schema_rejects_non_object_root_before_dispatch() {
-    let mut request = build_rig_request(
-        None,
-        Vec::new(),
-        Vec::new(),
-        None,
-        None,
-        None,
-        CacheRetention::None,
-    )
-    .expect("empty rig request");
+    let mut request = build_rig_request(None, Vec::new(), Vec::new(), None, None, None)
+        .expect("empty rig request");
     let error = set_output_schema(
         &mut request,
         Some(CompletionResponseFormat::JsonSchema(
@@ -347,11 +339,8 @@ async fn completion_request_omits_prompt_cache_key_when_in_unsupported_params() 
 }
 
 /// `prompt_cache_key` is an OpenAI concept. An Anthropic-protocol
-/// request (`prompt_cache_key_supported` stays `false` by default —
-/// `create_anthropic_from_registry` never calls
-/// `with_prompt_cache_key_support`) must not gain a top-level
-/// `prompt_cache_key`, and its `cache_control` markers must remain
-/// unchanged.
+/// request (`prompt_cache_key_supported` stays `false` by default)
+/// must not gain a top-level `prompt_cache_key`.
 #[tokio::test]
 async fn anthropic_request_does_not_gain_prompt_cache_key() {
     use rig::client::CompletionClient;
@@ -364,8 +353,7 @@ async fn anthropic_request_does_not_gain_prompt_cache_key() {
         .build()
         .expect("build Anthropic client");
     let model = client.completion_model("claude-opus-4-6");
-    let adapter =
-        RigAdapter::new(model, "claude-opus-4-6").with_cache_retention(CacheRetention::Short);
+    let adapter = RigAdapter::new(model, "claude-opus-4-6");
 
     let mut request = CompletionRequest::new(vec![ChatMessage::user("hello")]);
     request.metadata.insert(
@@ -383,7 +371,6 @@ async fn anthropic_request_does_not_gain_prompt_cache_key() {
         body.get("prompt_cache_key").is_none(),
         "Anthropic-protocol requests must never carry prompt_cache_key: {body}"
     );
-    assert_eq!(body["cache_control"]["type"], "ephemeral");
 }
 
 #[derive(Clone)]

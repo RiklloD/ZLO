@@ -30,18 +30,10 @@ export function summarizeActivity(activity, t = fallbackT) {
   for (const item of activity) {
     if (item.role === "thinking") reasoning += 1;
     if (item.role === "tool_activity") {
-      const summary = summarizeToolItems([item]);
-      tools += summary.tools;
-      failed += summary.failed;
-      declined += summary.declined;
-      running += summary.running;
-    }
-    if (hasToolCalls(item)) {
-      const summary = summarizeToolItems(item.toolCalls);
-      tools += summary.tools;
-      failed += summary.failed;
-      declined += summary.declined;
-      running += summary.running;
+      tools += 1;
+      if (item.toolStatus === "error") failed += 1;
+      if (item.toolStatus === "declined") declined += 1;
+      if (item.toolStatus === "running") running += 1;
     }
   }
 
@@ -73,22 +65,4 @@ export function summarizeActivity(activity, t = fallbackT) {
       ? t("activity.summaryWithParts", { parts: parts.join(separator) })
       : t("activity.title"),
   };
-}
-
-function summarizeToolItems(items) {
-  let failed = 0;
-  let declined = 0;
-  let running = 0;
-
-  for (const item of items) {
-    if (item.toolStatus === "error") failed += 1;
-    if (item.toolStatus === "declined") declined += 1;
-    if (item.toolStatus === "running") running += 1;
-  }
-
-  return { tools: items.length, failed, declined, running };
-}
-
-function hasToolCalls(item) {
-  return item.toolCalls && item.toolCalls.length > 0;
 }

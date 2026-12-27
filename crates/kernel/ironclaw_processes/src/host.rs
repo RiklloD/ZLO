@@ -4,7 +4,7 @@
 //! It is the read/poll/await/cancel surface used by host runtimes; spawning
 //! processes lives in [`crate::services`].
 
-use std::{fmt, sync::Arc};
+use std::sync::Arc;
 
 use ironclaw_host_api::{ids::ProcessId, resource::ResourceScope};
 use serde_json::Value;
@@ -13,8 +13,8 @@ use tokio::time::{Duration, sleep};
 
 use crate::capability_process::{map_process_journal_error, process_record_from_snapshot};
 use crate::services::ProcessServices;
-use crate::types::{ProcessError, ProcessExit, ProcessRecord, ProcessResultRecord, ProcessStatus};
-use crate::{GetProcessSnapshotRequest, KillProcessRequest, ProcessRuntimePort};
+use crate::types::{ProcessError, ProcessRecord, ProcessResultRecord, ProcessStatus};
+use crate::{GetProcessSnapshotRequest, KillProcessRequest};
 
 /// Host-facing lifecycle API over process current state.
 pub struct ProcessHost {
@@ -202,134 +202,6 @@ impl ProcessHost {
                     () = &mut r_wait => {}
                     () = sleep(self.poll_interval) => {}
                 }
-            }
-        }
-    }
-
-    pub async fn await_process(
-        &self,
-        scope: &ResourceScope,
-        process_id: ProcessId,
-    ) -> Result<ProcessExit, ProcessError> {
-        let journal_notify = self
-            .process_services
-            .process_runtime()
-            .change_notifier()
-            .map(|notifier| notifier.subscribe(process_id))
-            .unwrap_or_else(|| Arc::new(Notify::new()));
-        loop {
-            let j_wait = journal_notify.notified();
-            tokio::pin!(j_wait);
-            j_wait.as_mut().enable();
-
-            let record = self
-                .process_record(scope, process_id)
-                .await?
-                .ok_or(ProcessError::UnknownProcess { process_id })?;
-            if record.status.is_terminal() {
-                return Ok(ProcessExit::from_terminal(record));
-            }
-            tokio::select! {
-                () = &mut j_wait => {}
-                () = sleep(self.poll_interval) => {}
-            }
-        }
-    }
-
-    pub async fn subscribe(
-        &self,
-        scope: &ResourceScope,
-        process_id: ProcessId,
-    ) -> Result<ProcessSubscription, ProcessError> {
-        let runtime = self.process_services.process_runtime();
-        let journal_notify = runtime
-            .change_notifier()
-            .map(|notifier| notifier.subscribe(process_id))
-            .unwrap_or_else(|| Arc::new(Notify::new()));
-        let initial_record = self
-            .process_record(scope, process_id)
-            .await?
-            .ok_or(ProcessError::UnknownProcess { process_id })?;
-        Ok(ProcessSubscription {
-            runtime,
-            journal_notify,
-            scope: scope.clone(),
-            process_id,
-            poll_interval: self.poll_interval,
-            last_status: Some(initial_record.status),
-            pending_initial: Some(initial_record),
-            finished: false,
-        })
-    }
-}
-
-/// Scoped subscription over process lifecycle status changes.
-pub struct ProcessSubscription {
-    runtime: Arc<dyn ProcessRuntimePort>,
-    journal_notify: Arc<Notify>,
-    scope: ResourceScope,
-    process_id: ProcessId,
-    poll_interval: Duration,
-    last_status: Option<ProcessStatus>,
-    pending_initial: Option<ProcessRecord>,
-    finished: bool,
-}
-
-impl fmt::Debug for ProcessSubscription {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ProcessSubscription")
-            .field("scope", &self.scope)
-            .field("process_id", &self.process_id)
-            .field("last_status", &self.last_status)
-            .field(
-                "pending_initial_status",
-                &self.pending_initial.as_ref().map(|record| record.status),
-            )
-            .field("finished", &self.finished)
-            .finish()
-    }
-}
-
-impl ProcessSubscription {
-    pub async fn next(&mut self) -> Result<Option<ProcessRecord>, ProcessError> {
-        if let Some(record) = self.pending_initial.take() {
-            if record.status.is_terminal() {
-                self.finished = true;
-            }
-            return Ok(Some(record));
-        }
-
-        if self.finished {
-            return Ok(None);
-        }
-
-        loop {
-            let j_wait = self.journal_notify.notified();
-            tokio::pin!(j_wait);
-            j_wait.as_mut().enable();
-
-            let record = match self
-                .runtime
-                .get_process_snapshot(GetProcessSnapshotRequest {
-                    scope: self.scope.clone(),
-                    process_id: self.process_id,
-                })
-                .await
-            {
-                Ok(snapshot) => process_record_from_snapshot(snapshot)?,
-                Err(error) => return Err(map_process_journal_error(error)),
-            };
-            if Some(record.status) != self.last_status {
-                self.last_status = Some(record.status);
-                if record.status.is_terminal() {
-                    self.finished = true;
-                }
-                return Ok(Some(record));
-            }
-            tokio::select! {
-                () = &mut j_wait => {}
-                () = sleep(self.poll_interval) => {}
             }
         }
     }

@@ -141,14 +141,6 @@ impl ironclaw_llm::LlmProvider for RecordingLlmProvider {
             .expect("recording provider active-model lock poisoned")
             .clone()
     }
-
-    fn set_model(&self, model: &str) -> Result<(), ironclaw_llm::LlmError> {
-        *self
-            .active_model
-            .lock()
-            .expect("recording provider active-model lock poisoned") = model.to_string();
-        Ok(())
-    }
 }
 
 #[tokio::test]

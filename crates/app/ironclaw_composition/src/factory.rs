@@ -87,10 +87,10 @@ use ironclaw_extension_host::extension_lifecycle::{
 };
 use ironclaw_extension_host::{
     ActiveExtensionPublisher, AdminConfigurationCatalogUse, AdminConfigurationService,
-    AvailableExtensionCatalog, ChannelConfigService, ExtensionRemovalCleanupAdapter,
-    ExtensionRemovalCleanupRegistry, FilesystemAdminConfigurationStore, FirstPartyRegistrarContext,
-    ProviderInstanceReadinessPort, first_party_reserved_extension_ids, hosted_http_mcp_runtime,
-    product_extension_host_api_contract_registry, restore_extension_lifecycle_state,
+    AvailableExtensionCatalog, ChannelConfigService, FilesystemAdminConfigurationStore,
+    FirstPartyRegistrarContext, ProviderInstanceReadinessPort, first_party_reserved_extension_ids,
+    hosted_http_mcp_runtime, product_extension_host_api_contract_registry,
+    restore_extension_lifecycle_state,
 };
 use ironclaw_extension_manager::ironhub::{
     extend_builtin_first_party_package as extend_builtin_ironhub_package,

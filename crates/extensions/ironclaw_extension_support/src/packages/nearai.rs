@@ -1,5 +1,5 @@
 //! NEAR AI MCP package — hosted MCP tools over the NEAR AI cloud endpoint,
-//! API-key credential, host-mediated egress. Assets: one tool's input/output
+//! API-key credential, host-mediated egress. Assets: one tool's input
 //! JSON schemas and its prompt doc (no bundled WASM; dispatched via MCP). The
 //! asset directory is `nearai-mcp/` while the in-package schema/prompt paths use
 //! `nearai/` — the same asymmetry `notion.rs` carries.
@@ -82,7 +82,6 @@ fn assets() -> Vec<PackageAsset> {
     vec![
         bytes_asset(NEARAI_MANIFEST_ASSET_PATH, MANIFEST.as_bytes()),
         nearai_schema_asset!("web_search.input.v1.json"),
-        nearai_schema_asset!("web_search.output.v1.json"),
         nearai_prompt_asset!("web_search.md"),
     ]
 }
@@ -107,7 +106,6 @@ mod tests {
             vec![
                 "manifest.toml",
                 "schemas/nearai/web_search.input.v1.json",
-                "schemas/nearai/web_search.output.v1.json",
                 "prompts/nearai/web_search.md",
             ]
         );

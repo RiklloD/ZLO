@@ -9,24 +9,18 @@ use ironclaw_host_api::{
 };
 use ironclaw_network::is_rfc3986_unreserved_segment;
 use ironclaw_safety::redaction_values_for_secret;
-use ironclaw_secrets::{SecretMaterial, SecretStoreError, SecretStorePort};
+use ironclaw_secrets::SecretMaterial;
 use secrecy::{
     ExposeSecret,
     zeroize::{Zeroize, Zeroizing},
 };
-use std::sync::LazyLock;
 
 use crate::obligations::RuntimeSecretInjectionStore;
 
 #[derive(Clone, PartialEq, Eq)]
-enum CredentialCacheKey {
-    SecretStoreLease {
-        handle: SecretHandle,
-    },
-    StagedObligation {
-        capability_id: CapabilityId,
-        handle: SecretHandle,
-    },
+struct CredentialCacheKey {
+    capability_id: CapabilityId,
+    handle: SecretHandle,
 }
 
 struct CredentialCacheEntry {
@@ -39,73 +33,18 @@ struct CredentialCacheEntry {
     value: Option<SecretMaterial>,
 }
 
-enum CredentialSourceStrategy<'a> {
-    SecretStoreLease,
-    StagedObligation { capability_id: &'a CapabilityId },
-}
-
-impl<'a> CredentialSourceStrategy<'a> {
-    fn for_injection(injection: &'a RuntimeCredentialInjection) -> Self {
-        match &injection.source {
-            RuntimeCredentialSource::SecretStoreLease => Self::SecretStoreLease,
-            RuntimeCredentialSource::StagedObligation { capability_id } => {
-                Self::StagedObligation { capability_id }
-            }
-        }
-    }
-
-    fn validate_for_request(
-        &self,
-        request: &RuntimeHttpEgressRequest,
-    ) -> Result<(), RuntimeHttpEgressError> {
-        match self {
-            Self::SecretStoreLease => Err(RuntimeHttpEgressError::Credential {
-                // Production egress accepts one-shot staged obligations only;
-                // direct store leases are retained behind crate-local tests for
-                // legacy mapping coverage, not as a runtime path.
-                reason: "direct secret-store leases are unavailable for production runtime egress"
-                    .to_string(),
-            }),
-            Self::StagedObligation { capability_id }
-                if *capability_id != &request.capability_id =>
-            {
-                Err(RuntimeHttpEgressError::Credential {
-                    reason: "staged credential capability does not match request capability"
-                        .to_string(),
-                })
-            }
-            Self::StagedObligation { .. } => Ok(()),
-        }
-    }
-
-    fn cache_key(&self, injection: &RuntimeCredentialInjection) -> CredentialCacheKey {
-        match self {
-            Self::SecretStoreLease => CredentialCacheKey::SecretStoreLease {
-                handle: injection.handle.clone(),
-            },
-            Self::StagedObligation { capability_id } => CredentialCacheKey::StagedObligation {
-                capability_id: (*capability_id).clone(),
-                handle: injection.handle.clone(),
-            },
-        }
-    }
-
-    fn resolve<S>(
-        &self,
-        secrets: &S,
-        secret_injections: Option<&RuntimeSecretInjectionStore>,
-        request: &RuntimeHttpEgressRequest,
-        injection: &RuntimeCredentialInjection,
-    ) -> Result<Option<SecretMaterial>, RuntimeHttpEgressError>
-    where
-        S: SecretStorePort,
-    {
-        match self {
-            Self::SecretStoreLease => lease_secret_for_injection(secrets, request, injection),
-            Self::StagedObligation { capability_id } => {
-                staged_secret_for_injection(secret_injections, request, capability_id, injection)
-            }
-        }
+/// The capability whose staged obligation supplies this credential. Staged
+/// obligations are the only source; a request that names the secret store
+/// directly is refused.
+fn staged_capability(
+    injection: &RuntimeCredentialInjection,
+) -> Result<&CapabilityId, RuntimeHttpEgressError> {
+    match &injection.source {
+        RuntimeCredentialSource::StagedObligation { capability_id } => Ok(capability_id),
+        RuntimeCredentialSource::SecretStoreLease => Err(RuntimeHttpEgressError::Credential {
+            reason: "direct secret-store leases are unavailable for production runtime egress"
+                .to_string(),
+        }),
     }
 }
 
@@ -113,19 +52,20 @@ pub(crate) fn validate_sources_for_request(
     request: &RuntimeHttpEgressRequest,
 ) -> Result<(), RuntimeHttpEgressError> {
     for injection in &request.credential_injections {
-        CredentialSourceStrategy::for_injection(injection).validate_for_request(request)?;
+        if staged_capability(injection)? != &request.capability_id {
+            return Err(RuntimeHttpEgressError::Credential {
+                reason: "staged credential capability does not match request capability"
+                    .to_string(),
+            });
+        }
     }
     Ok(())
 }
 
-pub(crate) fn apply_credential_injections<S>(
-    secrets: &S,
+pub(crate) fn apply_credential_injections(
     secret_injections: Option<&RuntimeSecretInjectionStore>,
     request: &mut RuntimeHttpEgressRequest,
-) -> Result<Vec<String>, RuntimeHttpEgressError>
-where
-    S: SecretStorePort,
-{
+) -> Result<Vec<String>, RuntimeHttpEgressError> {
     let mut redaction_values = Vec::new();
     let mut credential_materials = Vec::new();
     let mut parsed_url = None;
@@ -143,7 +83,6 @@ where
     for injection in &credential_injections {
         let value = match credential_value_for_injection(
             &mut credential_materials,
-            secrets,
             secret_injections,
             request,
             injection,
@@ -158,7 +97,7 @@ where
         let Some(value) = value else {
             continue;
         };
-        // Borrow the leased plaintext only for the narrow window where the
+        // Borrow the plaintext only for the narrow window where the
         // egress code needs it (header/query injection + redaction-token
         // generation). The `SecretMaterial` stays inside the cache; the
         // exposed `&str` does not outlive this loop iteration. Plaintext
@@ -212,14 +151,11 @@ fn restore_staged_secrets(
         return;
     };
     for entry in cache.drain(..) {
-        let (
-            CredentialCacheKey::StagedObligation {
-                capability_id,
-                handle,
-            },
-            Some(material),
-        ) = (entry.key, entry.value)
-        else {
+        let CredentialCacheKey {
+            capability_id,
+            handle,
+        } = entry.key;
+        let Some(material) = entry.value else {
             continue;
         };
         if let Err(error) =
@@ -234,18 +170,17 @@ fn restore_staged_secrets(
     }
 }
 
-fn credential_value_for_injection<'cache, S>(
+fn credential_value_for_injection<'cache>(
     cache: &'cache mut Vec<CredentialCacheEntry>,
-    secrets: &S,
     secret_injections: Option<&RuntimeSecretInjectionStore>,
     request: &RuntimeHttpEgressRequest,
     injection: &RuntimeCredentialInjection,
-) -> Result<Option<&'cache SecretMaterial>, RuntimeHttpEgressError>
-where
-    S: SecretStorePort,
-{
-    let strategy = CredentialSourceStrategy::for_injection(injection);
-    let key = strategy.cache_key(injection);
+) -> Result<Option<&'cache SecretMaterial>, RuntimeHttpEgressError> {
+    let capability_id = staged_capability(injection)?;
+    let key = CredentialCacheKey {
+        capability_id: capability_id.clone(),
+        handle: injection.handle.clone(),
+    };
     if let Some(idx) = cache.iter().position(|entry| entry.key == key) {
         // Negative cache hit (missing optional credential on a prior pass)
         // must still error out if *this* injection marks the same handle as
@@ -258,7 +193,7 @@ where
         return Ok(cache[idx].value.as_ref());
     }
 
-    let value = strategy.resolve(secrets, secret_injections, request, injection)?;
+    let value = staged_secret_for_injection(secret_injections, request, capability_id, injection)?;
     let pushed_index = cache.len();
     cache.push(CredentialCacheEntry { key, value });
     Ok(cache[pushed_index].value.as_ref())
@@ -308,80 +243,6 @@ fn missing_runtime_credential(
         })
     } else {
         Ok(None)
-    }
-}
-
-fn lease_secret_for_injection<S>(
-    secrets: &S,
-    request: &RuntimeHttpEgressRequest,
-    injection: &RuntimeCredentialInjection,
-) -> Result<Option<SecretMaterial>, RuntimeHttpEgressError>
-where
-    S: SecretStorePort,
-{
-    match block_on_secret_store(async {
-        let metadata = secrets.metadata(&request.scope, &injection.handle).await?;
-        if metadata.is_none() {
-            return Ok(None);
-        }
-        let lease = secrets
-            .lease_once(&request.scope, &injection.handle)
-            .await?;
-        secrets.consume(&request.scope, lease.id).await.map(Some)
-    }) {
-        Ok(Some(material)) => Ok(Some(material)),
-        Ok(None) => missing_runtime_credential(injection.required),
-        Err(SecretStoreError::UnknownSecret { .. }) => {
-            missing_runtime_credential(injection.required)
-        }
-        Err(error) => Err(RuntimeHttpEgressError::Credential {
-            reason: sanitized_secret_error(&error),
-        }),
-    }
-}
-
-fn block_on_secret_store<T>(
-    future: impl std::future::Future<Output = Result<T, SecretStoreError>> + Send,
-) -> Result<T, SecretStoreError>
-where
-    T: Send,
-{
-    static SECRET_STORE_RUNTIME: LazyLock<Result<tokio::runtime::Runtime, SecretStoreError>> =
-        LazyLock::new(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .thread_name("runtime-http-secret-store")
-                .enable_all()
-                .build()
-                .map_err(|_| SecretStoreError::StoreUnavailable {
-                    reason: "secret store runtime unavailable".to_string(),
-                })
-        });
-    let runtime = SECRET_STORE_RUNTIME
-        .as_ref()
-        .map_err(|error| error.clone())?;
-    let joined = std::thread::scope(|scope| scope.spawn(move || runtime.block_on(future)).join());
-    joined.unwrap_or_else(|_| {
-        Err(SecretStoreError::StoreUnavailable {
-            reason: "secret store worker panicked".to_string(),
-        })
-    })
-}
-
-fn sanitized_secret_error(error: &SecretStoreError) -> String {
-    match error {
-        SecretStoreError::UnknownSecret { .. } => "credential is unavailable".to_string(),
-        SecretStoreError::UnknownLease { .. } => "credential lease is unavailable".to_string(),
-        SecretStoreError::LeaseConsumed { .. } => "credential lease was already used".to_string(),
-        SecretStoreError::LeaseRevoked { .. } => "credential lease was revoked".to_string(),
-        SecretStoreError::LeaseExpired { .. } | SecretStoreError::SecretExpired => {
-            "credential expired".to_string()
-        }
-        SecretStoreError::BackendMisconfigured { .. } => {
-            "credential store is misconfigured".to_string()
-        }
-        SecretStoreError::SecretMaterialUnreadable { .. }
-        | SecretStoreError::StoreUnavailable { .. } => "credential store unavailable".to_string(),
     }
 }
 
@@ -690,63 +551,6 @@ const _: fn(&CredentialCacheEntry) = |entry| {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironclaw_filesystem::{Fault, FaultInjecting, FilesystemOperation, InMemoryBackend};
-    use ironclaw_host_api::{
-        Timestamp,
-        action::{NetworkMethod, NetworkPolicy},
-        ids::{InvocationId, TenantId, UserId},
-        resource::ResourceScope,
-        runtime::RuntimeKind,
-    };
-    use ironclaw_secrets::{
-        SecretLease, SecretLeaseId, SecretMetadata, SecretStore, SecretStoreError,
-    };
-    use std::sync::Arc;
-
-    fn sample_scope() -> ResourceScope {
-        ResourceScope {
-            tenant_id: TenantId::new("tenant1").unwrap(),
-            user_id: UserId::new("user1").unwrap(),
-            agent_id: None,
-            project_id: None,
-            mission_id: None,
-            thread_id: None,
-            invocation_id: InvocationId::new(),
-        }
-    }
-
-    fn sample_request(scope: ResourceScope) -> RuntimeHttpEgressRequest {
-        RuntimeHttpEgressRequest {
-            runtime: RuntimeKind::Script,
-            scope,
-            capability_id: CapabilityId::new("runtime.http").unwrap(),
-            method: NetworkMethod::Post,
-            url: "https://api.example.test/v1/run".to_string(),
-            headers: vec![],
-            body: b"hello".to_vec(),
-            network_policy: NetworkPolicy {
-                allowed_targets: vec![],
-                deny_private_ip_ranges: true,
-                max_egress_bytes: Some(4096),
-            },
-            credential_injections: vec![],
-            response_body_limit: Some(4096),
-            save_body_to: None,
-            timeout_ms: None,
-        }
-    }
-
-    fn sample_injection(handle: SecretHandle) -> RuntimeCredentialInjection {
-        RuntimeCredentialInjection {
-            handle,
-            source: RuntimeCredentialSource::SecretStoreLease,
-            target: RuntimeCredentialTarget::Header {
-                name: "authorization".to_string(),
-                prefix: Some("Bearer ".to_string()),
-            },
-            required: true,
-        }
-    }
 
     /// `Mcp`/`Wasm`/`Sandbox` are multi-call runtimes: one invocation makes
     /// many outbound calls (a sandboxed shell running `npm install` hits the
@@ -761,310 +565,6 @@ mod tests {
         assert!(runtime_reuses_staged_credentials(RuntimeKind::Sandbox));
         assert!(!runtime_reuses_staged_credentials(RuntimeKind::Script));
     }
-
-    /// Exhaustive table of the pure `SecretStoreError -> sanitized reason`
-    /// mapping. These lease-lifecycle / misconfiguration variants are produced
-    /// by the secret store's OWN lease logic, not by a filesystem backend
-    /// fault, so they cannot be reproduced through `FaultInjecting` (which can
-    /// only ever surface as `StoreUnavailable` via `fs_to_secret_store_error`).
-    /// Testing the sanitizer directly is stronger than routing eight fake
-    /// stores through the caller and covers every branch.
-    #[test]
-    fn sanitized_secret_error_maps_every_variant_to_stable_reason() {
-        let scope = sample_scope();
-        let handle = SecretHandle::new("api-token").unwrap();
-        let lease_id = SecretLeaseId::new();
-        let cases = vec![
-            (
-                SecretStoreError::UnknownSecret {
-                    scope: Box::new(scope.clone()),
-                    handle: handle.clone(),
-                },
-                "credential is unavailable",
-            ),
-            (
-                SecretStoreError::UnknownLease {
-                    scope: Box::new(scope.clone()),
-                    lease_id,
-                },
-                "credential lease is unavailable",
-            ),
-            (
-                SecretStoreError::LeaseConsumed { lease_id },
-                "credential lease was already used",
-            ),
-            (
-                SecretStoreError::LeaseRevoked { lease_id },
-                "credential lease was revoked",
-            ),
-            (
-                SecretStoreError::LeaseExpired { lease_id },
-                "credential expired",
-            ),
-            (SecretStoreError::SecretExpired, "credential expired"),
-            (
-                SecretStoreError::SecretMaterialUnreadable {
-                    reason: "wrong key".to_string(),
-                },
-                "credential store unavailable",
-            ),
-            (
-                SecretStoreError::BackendMisconfigured {
-                    reason: "raw backend detail".to_string(),
-                },
-                "credential store is misconfigured",
-            ),
-            (
-                SecretStoreError::StoreUnavailable {
-                    reason: "raw store detail".to_string(),
-                },
-                "credential store unavailable",
-            ),
-        ];
-
-        for (store_error, expected_reason) in cases {
-            assert_eq!(sanitized_secret_error(&store_error), expected_reason);
-        }
-    }
-
-    /// Real `SecretStore` over a [`FaultInjecting`] backend armed to
-    /// fail the lease write. Replaces the whole-trait `FailingLeaseSecretStore`
-    /// fake for the one error the real store genuinely surfaces from a backend
-    /// fault: `lease_once` reads the seeded secret, then its `write_lease`
-    /// `put` hits the injected `FilesystemError::Backend`, which the store maps
-    /// (`fs_to_secret_store_error`) to `SecretStoreError::StoreUnavailable`, and
-    /// `lease_secret_for_injection` sanitizes to "credential store unavailable".
-    #[test]
-    fn lease_secret_surfaces_backend_lease_write_fault_as_store_unavailable() {
-        let scope = sample_scope();
-        let handle = SecretHandle::new("api-token").unwrap();
-        let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()));
-        let store = SecretStore::ephemeral_over(backend.clone());
-        // Seed the secret so metadata()/lease read succeed; the fault fires on
-        // the lease write, not the reads.
-        block_on_test(store.put(
-            scope.clone(),
-            handle.clone(),
-            SecretMaterial::from("sk-test-secret"),
-            None,
-        ))
-        .unwrap();
-        backend.add_fault(
-            Fault::on(FilesystemOperation::WriteFile)
-                .path("secrets")
-                .backend("injected lease write failure"),
-        );
-
-        let request = sample_request(scope);
-        let error = lease_secret_for_injection(&store, &request, &sample_injection(handle))
-            .expect_err("lease write fault must surface as a credential error");
-
-        assert_eq!(credential_reason(&error), "credential store unavailable");
-        assert!(
-            backend.count(FilesystemOperation::WriteFile) >= 2,
-            "seed write plus the faulted lease write must both reach the backend"
-        );
-    }
-
-    /// A required credential that is genuinely absent must surface as
-    /// "required credential is unavailable" through the real store: `metadata`
-    /// returns `Ok(None)`, so the caller short-circuits via
-    /// `missing_runtime_credential` before ever reaching `lease_once`.
-    #[test]
-    fn lease_secret_missing_required_credential_reports_unavailable() {
-        let scope = sample_scope();
-        let handle = SecretHandle::new("absent-token").unwrap();
-        let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()));
-        let store = SecretStore::ephemeral_over(backend);
-
-        let request = sample_request(scope);
-        let error = lease_secret_for_injection(&store, &request, &sample_injection(handle))
-            .expect_err("absent required credential must error");
-
-        assert_eq!(
-            credential_reason(&error),
-            "required credential is unavailable"
-        );
-    }
-
-    #[test]
-    fn lease_secret_runs_tokio_backed_secret_store_future() {
-        let scope = sample_scope();
-        let handle = SecretHandle::new("api-token").unwrap();
-        let store = TokioBackedSecretStore::new();
-        block_on_test(store.put(
-            scope.clone(),
-            handle.clone(),
-            SecretMaterial::from("sk-test-secret"),
-            None,
-        ))
-        .unwrap();
-
-        let material =
-            lease_secret_for_injection(&store, &sample_request(scope), &sample_injection(handle))
-                .expect("tokio-backed secret store should resolve through the sync bridge")
-                .expect("required credential should be present");
-
-        assert_eq!(material.expose_secret(), "sk-test-secret");
-    }
-
-    fn credential_reason(error: &RuntimeHttpEgressError) -> &str {
-        match error {
-            RuntimeHttpEgressError::Credential { reason } => reason,
-            other => panic!("expected credential error, got {other:?}"),
-        }
-    }
-
-    struct TokioBackedSecretStore {
-        inner: SecretStore<InMemoryBackend>,
-    }
-
-    impl TokioBackedSecretStore {
-        fn new() -> Self {
-            Self {
-                inner: SecretStore::ephemeral(),
-            }
-        }
-
-        async fn yield_to_tokio() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl SecretStorePort for TokioBackedSecretStore {
-        async fn put(
-            &self,
-            scope: ResourceScope,
-            handle: SecretHandle,
-            material: SecretMaterial,
-            expires_at: Option<Timestamp>,
-        ) -> Result<SecretMetadata, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.put(scope, handle, material, expires_at).await
-        }
-
-        async fn put_versioned(
-            &self,
-            scope: ResourceScope,
-            handle: SecretHandle,
-            material: SecretMaterial,
-            expires_at: Option<Timestamp>,
-            expected: ironclaw_secrets::SecretCasExpectation,
-        ) -> Result<ironclaw_secrets::SecretCasWriteOutcome, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner
-                .put_versioned(scope, handle, material, expires_at, expected)
-                .await
-        }
-
-        async fn read_versioned(
-            &self,
-            scope: &ResourceScope,
-            handle: &SecretHandle,
-        ) -> Result<Option<ironclaw_secrets::VersionedSecretMaterial>, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.read_versioned(scope, handle).await
-        }
-
-        async fn put_if_absent(
-            &self,
-            scope: ResourceScope,
-            handle: SecretHandle,
-            material: SecretMaterial,
-            expires_at: Option<Timestamp>,
-        ) -> Result<bool, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner
-                .put_if_absent(scope, handle, material, expires_at)
-                .await
-        }
-
-        async fn metadata(
-            &self,
-            scope: &ResourceScope,
-            handle: &SecretHandle,
-        ) -> Result<Option<SecretMetadata>, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.metadata(scope, handle).await
-        }
-
-        async fn metadata_for_scope(
-            &self,
-            scope: &ResourceScope,
-        ) -> Result<Vec<SecretMetadata>, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.metadata_for_scope(scope).await
-        }
-
-        async fn delete(
-            &self,
-            scope: &ResourceScope,
-            handle: &SecretHandle,
-        ) -> Result<bool, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.delete(scope, handle).await
-        }
-
-        async fn lease_once(
-            &self,
-            scope: &ResourceScope,
-            handle: &SecretHandle,
-        ) -> Result<SecretLease, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.lease_once(scope, handle).await
-        }
-
-        async fn consume(
-            &self,
-            scope: &ResourceScope,
-            lease_id: SecretLeaseId,
-        ) -> Result<SecretMaterial, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.consume(scope, lease_id).await
-        }
-
-        async fn revoke(
-            &self,
-            scope: &ResourceScope,
-            lease_id: SecretLeaseId,
-        ) -> Result<SecretLease, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.revoke(scope, lease_id).await
-        }
-
-        async fn leases_for_scope(
-            &self,
-            scope: &ResourceScope,
-        ) -> Result<Vec<SecretLease>, SecretStoreError> {
-            Self::yield_to_tokio().await;
-            self.inner.leases_for_scope(scope).await
-        }
-    }
-
-    #[test]
-    fn block_on_secret_store_maps_worker_panic_to_store_unavailable() {
-        let result = block_on_secret_store(async {
-            panic!("secret store worker test panic");
-            #[allow(unreachable_code)]
-            Ok::<(), SecretStoreError>(())
-        });
-
-        assert_eq!(
-            result,
-            Err(SecretStoreError::StoreUnavailable {
-                reason: "secret store worker panicked".to_string(),
-            })
-        );
-    }
-
-    fn block_on_test<T>(future: impl std::future::Future<Output = T>) -> T {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(future)
-    }
 }
 
 #[cfg(test)]
@@ -1077,7 +577,6 @@ mod path_placeholder_tests {
         resource::ResourceScope,
         runtime::RuntimeKind,
     };
-    use ironclaw_secrets::SecretStore;
 
     fn request_with_url(url: &str) -> RuntimeHttpEgressRequest {
         RuntimeHttpEgressRequest {
@@ -1113,31 +612,30 @@ mod path_placeholder_tests {
         placeholder: &str,
         secret_value: &str,
     ) -> Result<String, RuntimeHttpEgressError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let store = SecretStore::ephemeral();
+        let store = RuntimeSecretInjectionStore::default();
         let mut request = request_with_url(url);
         let handle = SecretHandle::new("path-credential").unwrap();
-        runtime
-            .block_on(store.put(
-                request.scope.clone(),
-                handle.clone(),
+        store
+            .insert(
+                &request.scope,
+                &request.capability_id,
+                &handle,
                 SecretMaterial::from(secret_value.to_string()),
-                None,
-            ))
+            )
             .unwrap();
         request
             .credential_injections
             .push(RuntimeCredentialInjection {
                 handle,
-                source: RuntimeCredentialSource::SecretStoreLease,
+                source: RuntimeCredentialSource::StagedObligation {
+                    capability_id: request.capability_id.clone(),
+                },
                 target: RuntimeCredentialTarget::PathPlaceholder {
                     placeholder: placeholder.to_string(),
                 },
                 required: true,
             });
-        apply_credential_injections(&store, None, &mut request)?;
+        apply_credential_injections(Some(&store), &mut request)?;
         Ok(request.url.clone())
     }
 
@@ -1146,33 +644,32 @@ mod path_placeholder_tests {
         pointer: &str,
         secret_value: &str,
     ) -> Result<Vec<u8>, RuntimeHttpEgressError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let store = SecretStore::ephemeral();
+        let store = RuntimeSecretInjectionStore::default();
         let mut request = request_with_url("https://vendor.example/api/setWebhook");
         request.body = body.to_vec();
         let handle = SecretHandle::new("body-credential").unwrap();
-        runtime
-            .block_on(store.put(
-                request.scope.clone(),
-                handle.clone(),
+        store
+            .insert(
+                &request.scope,
+                &request.capability_id,
+                &handle,
                 SecretMaterial::from(secret_value.to_string()),
-                None,
-            ))
+            )
             .unwrap();
         request
             .credential_injections
             .push(RuntimeCredentialInjection {
                 handle,
-                source: RuntimeCredentialSource::SecretStoreLease,
+                source: RuntimeCredentialSource::StagedObligation {
+                    capability_id: request.capability_id.clone(),
+                },
                 target: RuntimeCredentialTarget::BodyJsonPointer {
                     pointer: pointer.to_string(),
                     post_injection_body_limit_bytes: None,
                 },
                 required: true,
             });
-        apply_credential_injections(&store, None, &mut request)?;
+        apply_credential_injections(Some(&store), &mut request)?;
         Ok(request.body.clone())
     }
 

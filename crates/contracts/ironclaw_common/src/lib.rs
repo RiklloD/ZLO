@@ -26,7 +26,7 @@ pub mod pkce;
 pub mod provider_transcript;
 mod util;
 
-pub use attachment::{AttachmentKind, AttachmentRef, IncomingAttachment, normalize_mime_type};
+pub use attachment::{AttachmentKind, AttachmentRef, normalize_mime_type};
 // `attachment_format` is also a `pub mod`, but the registry query functions are
 // re-exported at the crate root because the whole attachment pipeline consumes
 // them as `ironclaw_common::is_supported_mime` / `kind_for_mime` / etc.

@@ -311,37 +311,6 @@ async fn validation_cache_revalidates_distinct_payloads_at_same_cursor() {
 }
 
 #[tokio::test]
-async fn product_thread_subscription_blocks_debug_live_updates() {
-    let scope = projection_scope("thread-a");
-    let source = Arc::new(InMemoryProjectionUpdateSource::new(8));
-    let manager = manager_with_source(scope.clone(), Arc::clone(&source));
-    let mut subscription = manager
-        .subscribe(subscribe_request(scope.clone(), None))
-        .await
-        .expect("authorized subscription");
-    assert!(matches!(
-        subscription.next().await,
-        Some(ProjectionStreamItem::Snapshot(_))
-    ));
-
-    source
-        .publish(ProductProjectionEnvelope::Debug(
-            ironclaw_event_streams::DebugProjectionPayload {
-                cursor: ProjectionCursor::for_scope(scope, EventCursor::new(11)),
-                redacted_summary: "redacted".to_string(),
-            },
-        ))
-        .expect("publish debug payload");
-
-    match subscription.next().await.expect("access marker") {
-        ProjectionStreamItem::Lagged { reason, .. } => {
-            assert_eq!(reason, LagReason::AccessBlocked);
-        }
-        other => panic!("expected access lag marker, got {other:?}"),
-    }
-}
-
-#[tokio::test]
 async fn product_thread_subscription_blocks_foreign_thread_live_payload() {
     let scope = projection_scope("thread-a");
     let source = Arc::new(InMemoryProjectionUpdateSource::new(8));
@@ -430,12 +399,9 @@ async fn live_forwarding_advances_cursor_and_reports_latest_reconnect_cursor() {
         )))
         .expect("publish duplicate live update");
     source
-        .publish(ProductProjectionEnvelope::Debug(
-            ironclaw_event_streams::DebugProjectionPayload {
-                cursor: ProjectionCursor::for_scope(scope, EventCursor::new(12)),
-                redacted_summary: "redacted".to_string(),
-            },
-        ))
+        .publish(ProductProjectionEnvelope::ThreadUpdates(replay_for_thread(
+            &scope, 12, 12, "thread-b",
+        )))
         .expect("publish blocked live update");
 
     match timeout(Duration::from_secs(1), subscription.next())
@@ -477,12 +443,9 @@ async fn terminal_lag_waits_for_already_buffered_update() {
         )))
         .expect("publish valid update");
     source
-        .publish(ProductProjectionEnvelope::Debug(
-            ironclaw_event_streams::DebugProjectionPayload {
-                cursor: ProjectionCursor::for_scope(scope.clone(), EventCursor::new(12)),
-                redacted_summary: "redacted".to_string(),
-            },
-        ))
+        .publish(ProductProjectionEnvelope::ThreadUpdates(replay_for_thread(
+            &scope, 12, 12, "thread-b",
+        )))
         .expect("publish blocked update");
     tokio::time::sleep(Duration::from_millis(100)).await;
 

@@ -161,11 +161,6 @@ pub const ADMIN_USER_PUT_SECRET_CAPABILITY_ID: &str = "builtin.admin_user_put_se
 pub const ADMIN_USER_PUT_SECRET_CAPABILITY: ProductCapabilityDescriptor =
     ProductCapabilityDescriptor::api_only(ADMIN_USER_PUT_SECRET_CAPABILITY_ID);
 
-pub const ADMIN_USER_DELETE_SECRET_CAPABILITY_ID: &str = "builtin.admin_user_delete_secret";
-
-pub const ADMIN_USER_DELETE_SECRET_CAPABILITY: ProductCapabilityDescriptor =
-    ProductCapabilityDescriptor::api_only(ADMIN_USER_DELETE_SECRET_CAPABILITY_ID);
-
 pub const ADMIN_USER_CREATE_COMMAND_ID: &str = "admin.user.create";
 
 pub const ADMIN_USER_CREATE_COMMAND: ProductSurfaceCommandDescriptor<

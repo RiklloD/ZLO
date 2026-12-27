@@ -1088,20 +1088,10 @@ pub trait LlmProvider: Send + Sync {
         })
     }
 
-    /// Get the currently active model name.
-    ///
-    /// May differ from `model_name()` if the model was switched at runtime
-    /// via `set_model()`. Default returns `model_name()`.
+    /// The model that answers now. A wrapper that routes, fails over or is
+    /// swapped at reload can differ from its `model_name()`.
     fn active_model_name(&self) -> String {
         self.model_name().to_string()
-    }
-
-    /// Switch the active model at runtime. Not all providers support this.
-    fn set_model(&self, _model: &str) -> Result<(), LlmError> {
-        Err(LlmError::RequestFailed {
-            provider: "unknown".to_string(),
-            reason: "Runtime model switching not supported by this provider".to_string(),
-        })
     }
 
     /// Cost multiplier for cache-creation tokens (Anthropic prompt caching).
@@ -1142,7 +1132,6 @@ ironclaw_host_api::test_double! {
                 requested_model: Option<&str>
             ) -> Result<ModelFallbackRoute, LlmError>;
             fn active_model_name(&self) -> String;
-            fn set_model(&self, model: &str) -> Result<(), LlmError>;
             fn cache_write_multiplier(&self) -> Decimal;
             fn cache_read_discount(&self) -> Decimal;
             async fn complete_streaming(

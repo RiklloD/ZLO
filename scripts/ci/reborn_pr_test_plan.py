@@ -230,13 +230,9 @@ QA_HARNESS_PREFIXES = (
     "scripts/live-canary/",
     "scripts/live_canary/",
     "scripts/reborn_webui_v2_live_qa/",
-    # The QA surface-inventory auditor and its self-test. Same footing as the
-    # two above: an offline reporting tool over the WebUI/OpenAI-compat route
-    # descriptors, run by hand and by the QA matrix, never by a `Tests (Reborn)`
-    # lane. Added 2026-08-04 (WS10) — before this, editing it raised
-    # `unmapped test or CI path` and failed `Detect Reborn test scope`, skipping
-    # every downstream Reborn lane. Same class as the `.claude/` gap this row
-    # already records.
+    # The parked QA workbook auditors (docs/internal/parked-features.md). The
+    # row stays so that the change that removes the folder, and one that brings
+    # it back, are both classified.
     "scripts/reborn_qa_matrix/",
     # The tool-discovery benchmark is a manual live-model harness. It records
     # QA evidence across disclosure modes and catalog sizes; no Reborn Rust

@@ -50,9 +50,6 @@ use managed_egress::{ManagedEgressBundle, ManagedEgressConfig, ManagedEgressRunt
 mod registry;
 mod user_key;
 
-use mounts::RebornSandboxMountSources;
-
-pub use broker::{RebornSandboxNetworkBroker, RebornSandboxSecretBroker};
 pub use connect::connect_docker_with_retry;
 pub use container_identity::{RebornSandboxContainerIdentity, RebornSandboxWorkspaceMode};
 pub use network_allowlist::{
@@ -125,7 +122,6 @@ impl ContainerWorkdir {
 #[derive(Debug, Clone)]
 pub struct RebornSandboxConfig {
     workspace_root: PathBuf,
-    mount_sources: RebornSandboxMountSources,
     image: String,
     default_timeout: Duration,
     idle_timeout: Duration,
@@ -133,8 +129,6 @@ pub struct RebornSandboxConfig {
     memory_bytes: u64,
     cpu_shares: u32,
     max_output_bytes: usize,
-    network_broker: Option<RebornSandboxNetworkBroker>,
-    secret_broker: Option<RebornSandboxSecretBroker>,
     managed_egress: Option<ManagedEgressConfig>,
     container_identity: RebornSandboxContainerIdentity,
 }
@@ -143,7 +137,6 @@ impl RebornSandboxConfig {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
             workspace_root: workspace_root.into(),
-            mount_sources: RebornSandboxMountSources::default(),
             image: std::env::var("IRONCLAW_REBORN_SANDBOX_IMAGE")
                 .or_else(|_| std::env::var("IRONCLAW_SANDBOX_IMAGE"))
                 .unwrap_or_else(|_| DEFAULT_IMAGE.to_string()),
@@ -153,8 +146,6 @@ impl RebornSandboxConfig {
             memory_bytes: DEFAULT_MEMORY_BYTES,
             cpu_shares: DEFAULT_CPU_SHARES,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-            network_broker: None,
-            secret_broker: None,
             managed_egress: None,
             container_identity: RebornSandboxContainerIdentity::workspace_owner(),
         }
@@ -176,11 +167,6 @@ impl RebornSandboxConfig {
     }
 
     pub fn with_managed_egress_proxy(mut self) -> Result<Self, RuntimeProcessError> {
-        if self.network_broker.is_some() {
-            return Err(RuntimeProcessError::ExecutionFailed(
-                "sandbox managed egress and network broker are mutually exclusive".to_string(),
-            ));
-        }
         let policy = sandbox_network_policy().map_err(|error| {
             RuntimeProcessError::ExecutionFailed(format!(
                 "sandbox managed egress policy is invalid: {error}"
@@ -190,45 +176,6 @@ impl RebornSandboxConfig {
             policy,
             self.workspace_root.join(".managed-egress"),
         )?);
-        Ok(self)
-    }
-
-    pub fn with_network_broker_unix_socket(
-        mut self,
-        host_socket: impl Into<PathBuf>,
-    ) -> Result<Self, RuntimeProcessError> {
-        if self.managed_egress.is_some() {
-            return Err(RuntimeProcessError::ExecutionFailed(
-                "sandbox managed egress and network broker are mutually exclusive".to_string(),
-            ));
-        }
-        self.network_broker = Some(RebornSandboxNetworkBroker::unix_socket(host_socket)?);
-        Ok(self)
-    }
-
-    pub fn with_secret_broker_url(
-        mut self,
-        broker_url: impl Into<String>,
-    ) -> Result<Self, RuntimeProcessError> {
-        self.secret_broker = Some(RebornSandboxSecretBroker::new(broker_url)?);
-        Ok(self)
-    }
-
-    pub fn with_secret_broker_unix_socket(
-        mut self,
-        host_socket: impl Into<PathBuf>,
-    ) -> Result<Self, RuntimeProcessError> {
-        self.secret_broker = Some(RebornSandboxSecretBroker::unix_socket(host_socket)?);
-        Ok(self)
-    }
-
-    pub fn with_local_mount_source(
-        mut self,
-        virtual_root: ironclaw_host_api::path::VirtualPath,
-        host_root: impl Into<PathBuf>,
-    ) -> Result<Self, RuntimeProcessError> {
-        self.mount_sources
-            .add_local_source(virtual_root, host_root)?;
         Ok(self)
     }
 
@@ -260,11 +207,7 @@ impl RebornSandboxConfig {
         extra_env: HashMap<String, String>,
     ) -> Result<Vec<String>, RuntimeProcessError> {
         let mut env = validate_env(&extra_env)?;
-        broker::push_broker_env(
-            self.network_broker.as_ref(),
-            self.secret_broker.as_ref(),
-            &mut env,
-        )?;
+        broker::push_disabled_broker_env(&mut env)?;
         Ok(env)
     }
 
@@ -284,7 +227,7 @@ impl RebornSandboxConfig {
             .map(|(name, value)| format!("{name}={value}"))
             .collect::<Vec<_>>();
         env.sort();
-        broker::push_broker_env(None, self.secret_broker.as_ref(), &mut env)?;
+        broker::push_disabled_broker_env(&mut env)?;
         let mode_prefix = format!("{}=", broker::REBORN_NETWORK_MODE_ENV);
         env.retain(|entry| !entry.starts_with(&mode_prefix));
         env.extend(managed.user_environment(bundle)?);
@@ -296,19 +239,6 @@ impl RebornSandboxConfig {
             ));
         }
         Ok(env)
-    }
-
-    fn append_broker_binds(&self, binds: &mut Vec<String>) -> Result<(), RuntimeProcessError> {
-        if self.managed_egress.is_some() && self.network_broker.is_some() {
-            return Err(RuntimeProcessError::ExecutionFailed(
-                "sandbox managed egress and network broker are mutually exclusive".to_string(),
-            ));
-        }
-        broker::append_broker_binds(
-            self.network_broker.as_ref(),
-            self.secret_broker.as_ref(),
-            binds,
-        )
     }
 }
 
@@ -517,8 +447,6 @@ impl std::fmt::Debug for RebornScopedSandboxCommandTransport {
             .debug_struct("RebornScopedSandboxCommandTransport")
             .field("workspace_root", &self.config.workspace_root)
             .field("image", &self.config.image)
-            .field("network_broker", &self.config.network_broker)
-            .field("secret_broker", &self.config.secret_broker)
             .field("managed_egress", &self.managed_egress)
             .field("container_identity", &self.config.container_identity)
             .finish_non_exhaustive()
@@ -735,16 +663,7 @@ impl RebornScopedSandboxCommandTransport {
             .container_identity
             .container_user(&workspace)
             .await?;
-        let mut binds = self
-            .config
-            .mount_sources
-            .prepare_container_binds(&workspace, request.mounts.as_ref())
-            .await?
-            .into_iter()
-            .map(|bind| bind.into_docker_bind())
-            .collect::<Vec<_>>();
-        self.config.append_broker_binds(&mut binds)?;
-        binds.sort();
+        let binds = vec![mounts::workspace_bind(&workspace, request.mounts.as_ref())?];
         let activity = self.activity.begin(&user_key)?;
         let gate = self.activity.gate(&user_key).ok_or_else(|| {
             RuntimeProcessError::ExecutionFailed(
@@ -1264,33 +1183,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(config.container_network_mode().as_deref(), Some("none"));
-        assert!(config.network_broker.is_none());
         assert!(config.managed_egress.is_some());
-    }
-
-    #[test]
-    fn managed_egress_and_network_broker_are_mutually_exclusive_in_both_orders() {
-        let broker_then_managed = RebornSandboxConfig::new("/tmp/reborn-sandbox")
-            .with_network_broker_unix_socket("/tmp/reborn-http-broker.sock")
-            .unwrap()
-            .with_managed_egress_proxy()
-            .unwrap_err();
-        assert!(
-            broker_then_managed
-                .to_string()
-                .contains("mutually exclusive")
-        );
-
-        let managed_then_broker = RebornSandboxConfig::new("/tmp/reborn-sandbox")
-            .with_managed_egress_proxy()
-            .unwrap()
-            .with_network_broker_unix_socket("/tmp/reborn-http-broker.sock")
-            .unwrap_err();
-        assert!(
-            managed_then_broker
-                .to_string()
-                .contains("mutually exclusive")
-        );
     }
 
     #[test]
@@ -1328,75 +1221,8 @@ mod tests {
     }
 
     #[test]
-    fn unix_socket_network_broker_preserves_none_network_mode_and_mounts_socket() {
-        let config = RebornSandboxConfig::new("/tmp/reborn-sandbox")
-            .with_network_broker_unix_socket("/tmp/reborn-http-broker.sock")
-            .unwrap();
-        let env = config.command_env(HashMap::new()).unwrap();
-        let mut binds = Vec::new();
-        config.append_broker_binds(&mut binds).unwrap();
-
-        assert_eq!(config.container_network_mode(), Some("none".to_string()));
-        assert!(env.contains(&"IRONCLAW_REBORN_NETWORK_MODE=brokered".to_string()));
-        assert!(env.contains(
-            &"IRONCLAW_REBORN_HTTP_BROKER_SOCKET=/tmp/ironclaw-http-broker.sock".to_string()
-        ));
-        assert!(
-            env.contains(&"IRONCLAW_REBORN_HTTP_BROKER_URL=http://ironclaw-broker".to_string())
-        );
-        assert_eq!(
-            binds,
-            vec!["/tmp/reborn-http-broker.sock:/tmp/ironclaw-http-broker.sock:rw".to_string()]
-        );
-    }
-
-    #[test]
-    fn secret_broker_exposes_endpoint_without_secret_material() {
-        let config = RebornSandboxConfig::new("/tmp/reborn-sandbox")
-            .with_secret_broker_url("https://broker.internal/secrets")
-            .unwrap();
-        let env = config.command_env(HashMap::new()).unwrap();
-
-        assert!(env.contains(&"IRONCLAW_REBORN_SECRET_MODE=brokered".to_string()));
-        assert!(env.contains(
-            &"IRONCLAW_REBORN_SECRET_BROKER_URL=https://broker.internal/secrets".to_string()
-        ));
-        assert!(
-            env.iter()
-                .all(|entry| !entry.contains("sk-") && !entry.contains("token="))
-        );
-    }
-
-    #[test]
-    fn unix_socket_secret_broker_exposes_socket_without_secret_material() {
-        let config = RebornSandboxConfig::new("/tmp/reborn-sandbox")
-            .with_secret_broker_unix_socket("/tmp/reborn-secret-broker.sock")
-            .unwrap();
-        let env = config.command_env(HashMap::new()).unwrap();
-        let mut binds = Vec::new();
-        config.append_broker_binds(&mut binds).unwrap();
-
-        assert!(env.contains(&"IRONCLAW_REBORN_SECRET_MODE=brokered".to_string()));
-        assert!(env.contains(
-            &"IRONCLAW_REBORN_SECRET_BROKER_SOCKET=/tmp/ironclaw-secret-broker.sock".to_string()
-        ));
-        assert!(
-            env.iter()
-                .all(|entry| !entry.contains("sk-") && !entry.contains("token="))
-        );
-        assert_eq!(
-            binds,
-            vec!["/tmp/reborn-secret-broker.sock:/tmp/ironclaw-secret-broker.sock:rw".to_string()]
-        );
-    }
-
-    #[test]
     fn broker_env_rejects_all_caller_overrides_before_reserved_env_is_built() {
-        let config = RebornSandboxConfig::new("/tmp/reborn-sandbox")
-            .with_network_broker_unix_socket("/tmp/reborn-http-broker.sock")
-            .unwrap()
-            .with_secret_broker_url("https://broker.internal/secrets")
-            .unwrap();
+        let config = RebornSandboxConfig::new("/tmp/reborn-sandbox");
         for key in broker::RESERVED_BROKER_ENV_KEYS {
             assert!(
                 config
@@ -1444,32 +1270,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn broker_endpoints_reject_credentials_fragments_control_characters_and_bad_schemes() {
-        assert!(RebornSandboxSecretBroker::new("https://broker.internal/\nsecrets").is_err());
-        assert!(RebornSandboxSecretBroker::new("https://token@broker.internal/secrets").is_err());
-        assert!(RebornSandboxSecretBroker::new("https://broker.internal/secrets#token").is_err());
-        assert!(
-            RebornSandboxSecretBroker::new("https://broker.internal/secrets?token=abc").is_err()
-        );
-        assert!(RebornSandboxNetworkBroker::unix_socket("relative.sock").is_err());
-        assert!(RebornSandboxSecretBroker::unix_socket("/tmp/bad:path.sock").is_err());
-        assert!(RebornSandboxNetworkBroker::unix_socket("/tmp/bad\npath.sock").is_err());
-        assert!(RebornSandboxSecretBroker::unix_socket("/tmp/bad\tpath.sock").is_err());
-    }
-
     #[tokio::test]
-    async fn container_launch_config_applies_unix_socket_broker_env_binds_and_none_network() {
+    async fn container_launch_config_limits_resources_and_binds_only_the_workspace() {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
-        let network_socket = temp.path().join("network-broker.sock");
-        let secret_socket = temp.path().join("secret-broker.sock");
-        let config = RebornSandboxConfig::new(temp.path().join("workspaces"))
-            .with_network_broker_unix_socket(&network_socket)
-            .unwrap()
-            .with_secret_broker_unix_socket(&secret_socket)
-            .unwrap();
+        let config = RebornSandboxConfig::new(temp.path().join("workspaces"));
         let transport = test_support::transport(inert_docker_client(), config);
         // Config-shape tests inject an immutable identity directly; only the
         // real run path resolves the configured reference through Docker.
@@ -1479,17 +1285,7 @@ mod tests {
             .container_user(&workspace)
             .await
             .unwrap();
-        let mut binds = transport
-            .config
-            .mount_sources
-            .prepare_container_binds(&workspace, None)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|bind| bind.into_docker_bind())
-            .collect::<Vec<_>>();
-        transport.config.append_broker_binds(&mut binds).unwrap();
-        binds.sort();
+        let binds = vec![mounts::workspace_bind(&workspace, None).unwrap()];
         let launch = transport
             .user_container_launch_config(
                 &sandbox_scope(),
@@ -1541,21 +1337,9 @@ mod tests {
                 .as_deref()
                 .is_some_and(|user| !user.starts_with("0:"))
         );
-        assert!(env.contains(
-            &"IRONCLAW_REBORN_HTTP_BROKER_SOCKET=/tmp/ironclaw-http-broker.sock".to_string()
-        ));
-        assert!(env.contains(
-            &"IRONCLAW_REBORN_SECRET_BROKER_SOCKET=/tmp/ironclaw-secret-broker.sock".to_string()
-        ));
-        assert!(binds.contains(&format!("{}:/workspace:rw", workspace.display())));
-        assert!(binds.contains(&format!(
-            "{}:/tmp/ironclaw-http-broker.sock:rw",
-            network_socket.display()
-        )));
-        assert!(binds.contains(&format!(
-            "{}:/tmp/ironclaw-secret-broker.sock:rw",
-            secret_socket.display()
-        )));
+        assert!(env.contains(&"IRONCLAW_REBORN_NETWORK_MODE=disabled".to_string()));
+        assert!(env.contains(&"IRONCLAW_REBORN_SECRET_MODE=disabled".to_string()));
+        assert_eq!(binds, [format!("{}:/workspace:rw", workspace.display())]);
     }
 
     #[tokio::test]

@@ -772,9 +772,6 @@ jobs:
           cp -a .canonical-live-qa-harness/scripts/reborn_webui_v2_live_qa scripts/
           cp -a .canonical-live-qa-harness/scripts/live-canary scripts/
           cp .canonical-live-qa-harness/tests/e2e/pyproject.toml tests/e2e/pyproject.toml
-          mkdir -p tests/e2e/ironclaw_e2e.egg-info
-          cp .canonical-live-qa-harness/tests/e2e/ironclaw_e2e.egg-info/PKG-INFO tests/e2e/ironclaw_e2e.egg-info/PKG-INFO
-          cp .canonical-live-qa-harness/tests/e2e/ironclaw_e2e.egg-info/requires.txt tests/e2e/ironclaw_e2e.egg-info/requires.txt
           rm -rf .canonical-live-qa-harness
           echo "REBORN_WEBUI_V2_LIVE_QA_HARNESS_REF=${harness_ref}" >> "${GITHUB_ENV}"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

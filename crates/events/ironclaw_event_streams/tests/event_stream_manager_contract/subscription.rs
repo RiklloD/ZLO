@@ -52,21 +52,6 @@ async fn subscribe_rejects_actor_stream_user_mismatch_before_projection_or_live_
 }
 
 #[tokio::test]
-async fn debug_admin_view_is_denied_without_widening_product_thread_streams() {
-    let scope = projection_scope("thread-a");
-    let manager = manager(scope.clone());
-    let error = manager
-        .subscribe(ProjectionSubscribeRequest {
-            view: ProjectionViewClass::DebugSupport,
-            ..subscribe_request(scope, None)
-        })
-        .await
-        .expect_err("debug view denied");
-
-    assert!(matches!(error, ProjectionStreamError::AccessDenied));
-}
-
-#[tokio::test]
 async fn stale_cursor_after_valid_access_rebases_to_fresh_snapshot() {
     let scope = projection_scope("thread-a");
     let stale = ProjectionCursor::for_scope(scope.clone(), EventCursor::new(99));

@@ -52,10 +52,9 @@ at all** — every failure is terminal for the user.
 Stack note: this branch now sits on top of #5389 and #5390. #5389 changes
 model-fixable capability failures into model-visible tool errors that continue
 the loop instead of terminating it; the matrix asserts those recovered outcomes
-directly. #5390 adds the `FailureLane` / `RetryDisposition` classifiers keyed on
-the sanitized category string plus the run's `retryable` signal; this matrix PR
-does not own that classifier, but proves real failure paths emit the inputs that
-feed it.
+directly. #5390 added classifiers over the sanitized category string and the
+run's `retryable` signal. No product code called them and they were removed; the
+matrix still proves which category each real failure path emits.
 
 ## 3. The matrix
 
@@ -160,20 +159,12 @@ silently fixed:
    record, `TurnLifecycleEvent.detail`, and the failure explainer keep WHICH
    protocol rule was broken while the wire-stable category set is unchanged.
 
-## 6. Relationship to #5390 FailureLane
+## 6. Relationship to #5390 (removed)
 
-#5390 owns the pure classifier unit tests: `failure_lane(category, retryable)`
-and `retry_disposition(category, retryable)` are tested exhaustively against the
-canonical category list in `ironclaw_composition`.
-
-This matrix is complementary. It drives real executor/binary paths and proves
-the emitted sanitized categories and retryable checkpoint signal are the inputs
-the classifier expects. The actual `failure_lane()` / `retry_disposition()`
-calls live in the binary E2E test because `ironclaw_agent_loop` has no dependency
-on `ironclaw_composition`, and adding that dependency would be outside
-this test/doc-only change. Executor-tier rows still assert their real terminal
-or recovered loop outcome; binary rows assert the classifier alignment for the
-observed `(category, retryable)` pair.
+#5390 added `failure_lane(category, retryable)` and `retry_disposition(category,
+retryable)`. Only tests called them, so they were removed. This matrix drives
+real executor and binary paths and asserts the sanitized category and the
+retryable checkpoint signal they emit.
 
 ## 7. Definition of 100% coverage (acceptance)
 

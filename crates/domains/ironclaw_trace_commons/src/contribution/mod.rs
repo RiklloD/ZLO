@@ -30,7 +30,7 @@
 //! | `queue` | The on-disk queue: record, hold, telemetry and diagnostics types, the per-scope directory layout, policy and credential resolution | Network calls |
 //! | `remote` | The pinned HTTP sink, upload-claim minting and its issuer SSRF guards, community-profile and account APIs | Queue state transitions |
 //! | `submission` | Orchestration: submit, flush, status sync, revoke, and scoped credit views | New transport or new schema |
-//! | `notice` | The trace-credit notice state machine and its delivery outbox | Credit *computation* (that is `credit`) |
+//! | `notice` | The trace-credit notice state machine | Credit *computation* (that is `credit`) |
 //! | `maintenance` | Compaction, warnings, telemetry accounting, hold sidecars, path helpers, quarantine | Submission decisions |
 //!
 //! Two rules keep the charter honest:

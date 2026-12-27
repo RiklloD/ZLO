@@ -47,7 +47,7 @@ through `SandboxCommandTransport`; the script-runtime lane remains separate.
   broker and allowlist, managed egress, container identity, the sandbox root
   CA, mounts, scope/user keys, shell limit defaults, activity registry.
 - `script` — `ScriptRuntime`, the `ScriptExecutor`/`ScriptBackend` traits,
-  `DockerScriptBackend`, `ScriptRuntimeHttpAdapter`, and the normalized
+  `DockerScriptBackend`, and the normalized
   request/result/error types.
 
 ## Do not move in here

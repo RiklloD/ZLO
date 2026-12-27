@@ -64,11 +64,6 @@ const HOST_AUTHORITY_MODULES: &[(&str, &str, &str)] = &[
         "the generic host build and its bound snapshot",
     ),
     (
-        "activation_transaction.rs",
-        "ExtensionActivationOperations",
-        "activation transactions",
-    ),
-    (
         "extension_ingress.rs",
         "ChannelIngressRegistration",
         "the vendor-blind ingress router and verifier",

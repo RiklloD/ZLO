@@ -7,7 +7,6 @@
 //! transparently by the AWS SDK credential chain.
 
 use std::collections::HashMap;
-use std::sync::RwLock;
 
 use async_trait::async_trait;
 use aws_config::{BehaviorVersion, Region};
@@ -37,10 +36,8 @@ pub(crate) struct BedrockProvider {
     client: Client,
     /// Base model ID for display purposes (without prefix).
     display_model: String,
-    /// Cross-region prefix (e.g. "us.", "global.") or empty.
-    cross_region_prefix: String,
-    /// Active model ID (with cross-region prefix), switchable at runtime via `set_model()`.
-    active_model: RwLock<String>,
+    /// Active model ID (with cross-region prefix).
+    active_model: String,
     /// Converse prompt caching: explicit `cachePoint` blocks after the system
     /// prompt, the last tool, and the last message (cache-capable models
     /// only; see `prompt_cache`).
@@ -73,21 +70,9 @@ impl BedrockProvider {
         Ok(Self {
             client,
             display_model: config.model.clone(),
-            cross_region_prefix,
-            active_model: RwLock::new(model_id),
+            active_model: model_id,
             cache_retention: config.cache_retention,
         })
-    }
-
-    /// Get the currently active model ID (with cross-region prefix).
-    fn current_model_id(&self) -> String {
-        match self.active_model.read() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => {
-                tracing::warn!("active_model lock poisoned while reading; continuing");
-                poisoned.into_inner().clone()
-            }
-        }
     }
 }
 
@@ -107,7 +92,7 @@ impl LlmProvider for BedrockProvider {
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
-        let model_id = self.current_model_id();
+        let model_id = self.active_model.clone();
 
         let mut messages = request.messages;
         crate::provider::sanitize_tool_messages(&mut messages);
@@ -183,7 +168,7 @@ impl LlmProvider for BedrockProvider {
         &self,
         request: ToolCompletionRequest,
     ) -> Result<ToolCompletionResponse, LlmError> {
-        let model_id = self.current_model_id();
+        let model_id = self.active_model.clone();
 
         let mut messages = request.messages;
         crate::provider::sanitize_tool_messages(&mut messages);
@@ -270,33 +255,19 @@ impl LlmProvider for BedrockProvider {
 
     async fn model_metadata(&self) -> Result<ModelMetadata, LlmError> {
         Ok(ModelMetadata {
-            id: self.current_model_id(),
+            id: self.active_model.clone(),
             context_length: None,
         })
     }
 
     fn active_model_name(&self) -> String {
-        self.current_model_id()
+        self.active_model.clone()
     }
 
     fn effective_model_name(&self, _requested_model: Option<&str>) -> String {
         // Bedrock doesn't support per-request model overrides in Converse API;
         // the model is part of the request builder, not the message body.
         self.active_model_name()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        let new_id = format!("{}{}", self.cross_region_prefix, model);
-        match self.active_model.write() {
-            Ok(mut guard) => {
-                *guard = new_id;
-            }
-            Err(poisoned) => {
-                tracing::warn!("active_model lock poisoned while writing; continuing");
-                *poisoned.into_inner() = new_id;
-            }
-        }
-        Ok(())
     }
 }
 

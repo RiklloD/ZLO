@@ -32,36 +32,6 @@ pub struct CreditSummary {
     pub recent_explanations: Vec<String>,
 }
 
-pub fn trace_credit_notice_message(summary: &CreditSummary) -> String {
-    let mut message = format!(
-        "Trace contribution credit update: {} submitted, {} expired ({} total), pending +{:.2}, final confirmed +{:.2}, delayed ledger {:+.2}. Delayed credit can change after privacy review, replay/eval, duplicate checks, and downstream utility scoring.",
-        summary.submissions_submitted,
-        summary.submissions_expired,
-        summary.submissions_total,
-        summary.pending_credit,
-        summary.final_credit,
-        summary.delayed_credit_delta
-    );
-    if summary.credit_events_total > 0 {
-        message.push_str(&format!(
-            " {} credit event(s) recorded.",
-            summary.credit_events_total
-        ));
-    }
-    if !summary.recent_explanations.is_empty() {
-        let explanations = summary
-            .recent_explanations
-            .iter()
-            .take(2)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
-        message.push_str(" Recent factors: ");
-        message.push_str(&explanations);
-    }
-    message
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TraceCreditReport {
     pub submissions_total: u32,

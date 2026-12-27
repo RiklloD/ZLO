@@ -21,8 +21,8 @@ modes, and only one of them stores leases.
 ## Public surface
 
 - Authorizer ports and impls: `CapabilityDispatchAuthorizer` /
-  `TrustAwareCapabilityDispatchAuthorizer` traits, `GrantAuthorizer`,
-  `LeaseBackedAuthorizer` (`src/lib.rs`).
+  `TrustAwareCapabilityDispatchAuthorizer` traits, `GrantAuthorizer`
+  (`src/lib.rs`).
 - Lease state: `CapabilityLease` — carrying
   `invocation_fingerprint: Option<InvocationFingerprint>` (`src/lib.rs:187`) —
   `CapabilityLeaseStatus`, `CapabilityLeaseError`, the `CapabilityLeaseStore`

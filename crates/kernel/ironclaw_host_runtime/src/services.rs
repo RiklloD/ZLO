@@ -22,10 +22,7 @@ use ironclaw_event_log::{
     InMemoryAuditSink, InMemoryDurableAuditLog, InMemoryDurableEventLog, InMemoryEventSink,
     SecurityAuditSink,
 };
-use ironclaw_event_store::{
-    CoalescingEventSink, EventBatchConfig, RebornEventStoreConfig, RebornEventStoreError,
-    RebornEventStores, RebornProfile, build_reborn_event_stores,
-};
+use ironclaw_event_store::RebornEventStores;
 use ironclaw_extension_contracts::runtime::ExtensionRuntime;
 use ironclaw_extension_registry::{ExtensionRegistry, SharedExtensionRegistry};
 use ironclaw_filesystem::{DiskFilesystem, RootFilesystem, ScopedFilesystem};

@@ -1,11 +1,9 @@
 use super::*;
 
 /// Downgrade a requested cache retention to `None` for models without
-/// prompt-cache support. Shared by both Anthropic transports so the
-/// construction-time decision (rig `prompt_caching` flag, OAuth breakpoint
-/// application) always agrees with `with_cache_retention`'s validation. This
-/// is the single chokepoint for the downgrade decision and its logging —
-/// `with_cache_retention` delegates here instead of duplicating the check.
+/// prompt-cache support. This is the single place for the downgrade decision
+/// and its logging, shared by the native Anthropic transport and the
+/// OpenRouter marker.
 pub(crate) fn effective_cache_retention(
     retention: CacheRetention,
     model_name: &str,
@@ -175,37 +173,13 @@ pub(super) fn merge_additional_params(
 }
 
 /// Build a rig-core CompletionRequest from our internal types.
-///
-/// When `cache_retention` is not `None`, emits Anthropic cache markers
-/// (issue #6984):
-///
-/// - A top-level `cache_control` field via `additional_params` (rig-core's
-///   `AnthropicCompletionRequest` uses `#[serde(flatten)]` on
-///   `additional_params`, so the field lands at the request root). This is
-///   Anthropic's **automatic caching**: the API places a breakpoint at the
-///   last cacheable block and moves it forward as conversations grow.
-/// - An explicit breakpoint on the **last tool definition**, so the tool
-///   prefix stays cached even when later parts of the prompt change. rig's
-///   typed `ToolDefinition` cannot carry `cache_control`, so the last tool
-///   is moved into `additional_params.tools` in Anthropic's native shape —
-///   rig appends raw `additional_params.tools` entries after the typed
-///   tools, preserving order.
-///
-/// The system-prompt and last-message-block breakpoints are rig's own
-/// `prompt_caching` flag, set at provider construction for `Short` retention
-/// only: rig's typed markers are always plain 5m ephemeral, and a 5m block
-/// marker combined with a 1h automatic marker is rejected by the API (TTL
-/// conflict on the last block), so `Long` relies on the automatic marker for
-/// the conversation tail.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_rig_request(
     preamble: Option<String>,
     mut history: Vec<RigMessage>,
-    mut tools: Vec<RigToolDefinition>,
+    tools: Vec<RigToolDefinition>,
     tool_choice: Option<RigToolChoice>,
     temperature: Option<f32>,
     max_tokens: Option<u32>,
-    cache_retention: CacheRetention,
 ) -> Result<RigRequest, LlmError> {
     // rig-core requires at least one message in chat_history
     if history.is_empty() {
@@ -217,25 +191,6 @@ pub(super) fn build_rig_request(
         reason: format!("Failed to build chat history: {}", e),
     })?;
 
-    let additional_params = match cache_retention.cache_control_json() {
-        None => None,
-        Some(marker) => {
-            let mut params = serde_json::json!({ "cache_control": marker.clone() });
-            if let Some(last_tool) = tools.pop() {
-                // Anthropic-native tool shape: rig maps `parameters` →
-                // `input_schema` only for typed tools; raw entries pass
-                // through verbatim.
-                params["tools"] = serde_json::json!([{
-                    "name": last_tool.name,
-                    "description": last_tool.description,
-                    "input_schema": last_tool.parameters,
-                    "cache_control": marker,
-                }]);
-            }
-            Some(params)
-        }
-    };
-
     Ok(RigRequest {
         preamble,
         chat_history,
@@ -244,7 +199,7 @@ pub(super) fn build_rig_request(
         temperature: temperature.map(round_f32_to_f64),
         max_tokens: max_tokens.map(|t| t as u64),
         tool_choice,
-        additional_params,
+        additional_params: None,
         model: None,
         output_schema: None,
     })

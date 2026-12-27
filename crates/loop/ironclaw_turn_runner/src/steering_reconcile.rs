@@ -46,7 +46,7 @@ use ironclaw_processes::{
 use ironclaw_turns::{
     ActivateThreadRequest, CancelRunRequest, CancelRunResponse, GetRunStateRequest,
     ResumeTurnRequest, ResumeTurnResponse, RetryTurnRequest, RetryTurnResponse, SubmitTurnRequest,
-    SubmitTurnResponse, TurnCoordinator, TurnError, TurnRunId, TurnRunState, TurnScope,
+    SubmitTurnResponse, TurnCoordinator, TurnError, TurnRunId, TurnRunState,
 };
 use tracing::debug;
 
@@ -68,14 +68,6 @@ impl CancelReconcilingTurnCoordinator {
 
 #[async_trait]
 impl TurnCoordinator for CancelReconcilingTurnCoordinator {
-    async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        self.inner.prepare_turn(scope).await
-    }
-
-    async fn abort_prepared_turn(&self, run_id: TurnRunId) -> Result<(), TurnError> {
-        self.inner.abort_prepared_turn(run_id).await
-    }
-
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,
@@ -380,7 +372,7 @@ mod tests {
     use ironclaw_threads::ThreadMessageId;
     use ironclaw_turns::{
         AcceptedMessageRef, ActivateThreadRequest, ActivationProvenance, EventCursor,
-        IdempotencyKey, SanitizedCancelReason, TurnActor, TurnStatus,
+        IdempotencyKey, SanitizedCancelReason, TurnActor, TurnScope, TurnStatus,
     };
 
     use super::*;

@@ -169,6 +169,7 @@ mod tests {
     use ironclaw_turns::{TurnId, TurnRunId, TurnScope};
 
     use super::*;
+    use crate::skill_activation::SkillActivationMode;
 
     struct StaticSkillBundleSource {
         files: HashMap<(SkillSourceKind, String, String), Vec<u8>>,
@@ -324,5 +325,52 @@ mod tests {
 
             assert_eq!(error, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn read_file_for_activation_reads_by_bundle_id_and_rejects_bad_requests() {
+        let active = SkillBundleId::new(SkillSourceKind::User, "bundle-directory").unwrap();
+        let source = Arc::new(StaticSkillBundleSource::new().with_file(
+            &active,
+            "references/policy.md",
+            b"bundle policy",
+        ));
+        let reader = SkillBundleAssetReader::new(source, vec![active.clone()]);
+        let context = run_context().await;
+        // The manifest name differs from the bundle directory on purpose.
+        let activation = SkillActivationRequest {
+            name: "manifest-name".to_string(),
+            source: Some(SkillSourceKind::User),
+            bundle_id: Some(active),
+            mode: SkillActivationMode::ExplicitMention,
+        };
+
+        let asset = reader
+            .read_file_for_activation(&context, &activation, "references/policy.md")
+            .await
+            .expect("read by bundle id");
+        assert_eq!(asset.into_utf8().unwrap(), "bundle policy");
+
+        let escape = reader
+            .read_file_for_activation(&context, &activation, "../secret")
+            .await
+            .expect_err("path outside the bundle");
+        assert_eq!(escape, SkillBundleAssetReadError::InvalidPath);
+
+        let unresolved = SkillActivationRequest {
+            source: None,
+            bundle_id: None,
+            ..activation
+        };
+        let error = reader
+            .read_file_for_activation(&context, &unresolved, "references/policy.md")
+            .await
+            .expect_err("activation without a source");
+        assert_eq!(
+            error,
+            SkillBundleAssetReadError::UnresolvedActivation {
+                name: "manifest-name".to_string()
+            }
+        );
     }
 }

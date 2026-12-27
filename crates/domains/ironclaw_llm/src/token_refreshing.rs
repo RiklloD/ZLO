@@ -296,10 +296,6 @@ impl LlmProvider for TokenRefreshingProvider {
         self.inner.fallback_route(fallback_index, requested_model)
     }
 
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
-    }
-
     fn cache_write_multiplier(&self) -> Decimal {
         self.inner.cache_write_multiplier()
     }

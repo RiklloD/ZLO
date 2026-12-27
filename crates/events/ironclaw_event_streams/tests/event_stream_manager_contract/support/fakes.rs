@@ -579,17 +579,6 @@ impl ProjectionRedactionValidator for RejectLiveUpdateRedactionValidator {
     }
 }
 
-struct RejectSnapshotRedactionValidator;
-
-impl ProjectionRedactionValidator for RejectSnapshotRedactionValidator {
-    fn validate(&self, envelope: &ProductProjectionEnvelope) -> Result<(), ProjectionStreamError> {
-        match envelope {
-            ProductProjectionEnvelope::ThreadSnapshot(_) => Err(ProjectionStreamError::Redaction),
-            _ => Ok(()),
-        }
-    }
-}
-
 struct SourceFailingLiveUpdateValidator;
 
 impl ProjectionRedactionValidator for SourceFailingLiveUpdateValidator {

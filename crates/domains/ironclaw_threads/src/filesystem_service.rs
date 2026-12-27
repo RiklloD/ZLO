@@ -95,8 +95,8 @@ use crate::{
     SessionThreadRecord, SessionThreadService, StructuredFinalizationRecord, SummaryArtifact,
     ThreadHistory, ThreadHistoryPage, ThreadHistoryPageRequest, ThreadHistoryRequest,
     ThreadMessageId, ThreadMessageRange, ThreadMessageRangeRequest, ThreadMessageRecord,
-    ThreadScope, ToolResultRecordRead, ToolResultReferenceEnvelope, UpdateAssistantDraftRequest,
-    UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
+    ThreadScope, ToolResultRecordRead, ToolResultReferenceEnvelope, UpdateToolResultRecordRequest,
+    UpdateToolResultReferenceRequest,
 };
 use message_lookup_index::MessageLookupIndexStore;
 use message_read::{MessageReadBudget, MessageReadResult};
@@ -3574,37 +3574,6 @@ where
         )
         .await
         .map_err(map_cas_error)
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.read_thread_versioned(&request.scope, &request.thread_id)
-            .await?
-            .ok_or_else(|| SessionThreadError::UnknownThread {
-                thread_id: request.thread_id.clone(),
-            })?;
-        let now = Utc::now();
-        let updated = self
-            .apply_message_update(
-                &request.scope,
-                &request.thread_id,
-                request.message_id,
-                |message| {
-                    ensure_draft(message)?;
-                    message.content = Some(request.content.clone().into_text());
-                    // Keep content and attachments in lockstep (as redaction does):
-                    // a content update must not leave stale attachment refs behind.
-                    message.attachments = Vec::new();
-                    message.updated_at = Some(now);
-                    Ok(())
-                },
-            )
-            .await?;
-        self.touch_thread_updated_at_best_effort_at(&request.scope, &request.thread_id, now)
-            .await;
-        Ok(updated)
     }
 
     async fn finalize_assistant_message(

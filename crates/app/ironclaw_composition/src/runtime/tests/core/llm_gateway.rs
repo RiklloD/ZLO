@@ -622,46 +622,6 @@ impl Drop for RuntimeEnvGuard {
     }
 }
 
-#[tokio::test]
-async fn swappable_gateway_uses_current_active_model_for_requests() {
-    let provider = Arc::new(RecordingLlmProvider::new("boot-model"));
-    let raw: Arc<dyn ironclaw_llm::LlmProvider> = provider.clone();
-    let session =
-        ironclaw_llm::create_session_manager(ironclaw_llm::SessionConfig::default()).await;
-    let bundle = crate::runtime::wrap_swappable_gateway(raw, session, None, None, None)
-        .expect("gateway bundle");
-
-    bundle
-        .gateway
-        .stream_model(nearai_gateway_test_request())
-        .await
-        .expect("first request");
-    bundle
-        .reload
-        .reload_handle
-        .primary_provider()
-        .set_model("reloaded-model")
-        .expect("set active model");
-    bundle
-        .gateway
-        .stream_model(nearai_gateway_test_request())
-        .await
-        .expect("second request");
-
-    let requests = provider
-        .requests
-        .lock()
-        .expect("recording provider request lock poisoned");
-    assert_eq!(
-        *requests,
-        vec![
-            Some("boot-model".to_string()),
-            Some("reloaded-model".to_string())
-        ],
-        "production gateway must not keep sending the model selected at boot"
-    );
-}
-
 fn gateway_test_request_for_profile(profile: &str) -> HostManagedModelRequest {
     HostManagedModelRequest {
         model_profile_id: ironclaw_loop_contracts::ModelProfileId::new(profile)
@@ -824,17 +784,26 @@ async fn wrap_swappable_gateway_applies_provider_factory() {
     );
 }
 
-/// Provider wrapper that counts model calls and delegates to its inner — a
+/// Provider wrapper that records each requested model and delegates to its inner: a
 /// stand-in for the bench's instrumentation wrapper. Unlike
 /// `CountingOverrideProvider`, it wraps `inner` so swapping the inner (via a
 /// live reload of a `SwappableLlmProvider`) is observable through it.
-struct CountingWrapperProvider {
+struct RecordingWrapperProvider {
     inner: Arc<dyn ironclaw_llm::LlmProvider>,
-    calls: Arc<std::sync::atomic::AtomicUsize>,
+    requested_models: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+}
+
+impl RecordingWrapperProvider {
+    fn record(&self, model: &Option<String>) {
+        self.requested_models
+            .lock()
+            .expect("requested models lock")
+            .push(model.clone());
+    }
 }
 
 #[async_trait::async_trait]
-impl ironclaw_llm::LlmProvider for CountingWrapperProvider {
+impl ironclaw_llm::LlmProvider for RecordingWrapperProvider {
     fn model_name(&self) -> &str {
         self.inner.model_name()
     }
@@ -847,7 +816,7 @@ impl ironclaw_llm::LlmProvider for CountingWrapperProvider {
         &self,
         request: ironclaw_llm::CompletionRequest,
     ) -> Result<ironclaw_llm::CompletionResponse, ironclaw_llm::LlmError> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.record(&request.model);
         self.inner.complete(request).await
     }
 
@@ -855,7 +824,7 @@ impl ironclaw_llm::LlmProvider for CountingWrapperProvider {
         &self,
         request: ironclaw_llm::ToolCompletionRequest,
     ) -> Result<ironclaw_llm::ToolCompletionResponse, ironclaw_llm::LlmError> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.record(&request.model);
         self.inner.complete_with_tools(request).await
     }
 }
@@ -901,21 +870,21 @@ fn dead_endpoint_nearai_config(session_path: std::path::PathBuf) -> ironclaw_llm
 /// wraps the factory over the `SwappableLlmProvider`, so reloading — which
 /// swaps the swappable's *inner* — keeps the wrapper in the call path. If the
 /// factory were applied to the bare provider instead, the first reload would
-/// silently drop instrumentation and this test's post-reload count would stay
-/// at 1.
+/// silently drop instrumentation. The reload also changes the model, which the
+/// gateway must follow instead of sending the one selected at boot.
 #[tokio::test]
 async fn provider_factory_survives_live_reload() {
     let session_dir = tempfile::tempdir().expect("session tempdir");
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let calls_for_factory = Arc::clone(&calls);
+    let requested_models = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let models_for_factory = Arc::clone(&requested_models);
     let factory: ironclaw_operator::RebornProviderFactory = Arc::new(move |inner| {
-        Arc::new(CountingWrapperProvider {
+        Arc::new(RecordingWrapperProvider {
             inner,
-            calls: Arc::clone(&calls_for_factory),
+            requested_models: Arc::clone(&models_for_factory),
         }) as Arc<dyn ironclaw_llm::LlmProvider>
     });
 
-    let config = dead_endpoint_nearai_config(session_dir.path().join("session.json"));
+    let mut config = dead_endpoint_nearai_config(session_dir.path().join("session.json"));
     let session = ironclaw_llm::create_session_manager(config.session.clone()).await;
     let built = ironclaw_llm::build_static_provider_chain(&config, Arc::clone(&session))
         .await
@@ -924,24 +893,25 @@ async fn provider_factory_survives_live_reload() {
         .expect("gateway builds with the provider factory");
 
     // First model call routes through the instrumentation wrapper. The dead
-    // endpoint makes the underlying call error, but the wrapper counts before
+    // endpoint makes the underlying call error, but the wrapper records before
     // delegating, so the result is irrelevant — only that it was observed.
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "dead endpoint errors by design; only the wrapper's observation count matters"
+        reason = "dead endpoint errors by design; only what the wrapper observed matters"
     )]
     let _ = bundle
         .gateway
         .stream_model(nearai_gateway_test_request())
         .await;
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
+        *requested_models.lock().expect("requested models lock"),
+        vec![Some("config-model".to_string())],
         "the instrumentation wrapper should observe the first model call"
     );
 
     // Live config reload: rebuild the chain and atomically swap the
     // swappable's inner provider — exactly what the WebUI settings path does.
+    config.nearai.model = "reloaded-model".to_string();
     bundle
         .reload
         .reload_handle
@@ -951,16 +921,19 @@ async fn provider_factory_survives_live_reload() {
 
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "dead endpoint errors by design; only the wrapper's observation count matters"
+        reason = "dead endpoint errors by design; only what the wrapper observed matters"
     )]
     let _ = bundle
         .gateway
         .stream_model(nearai_gateway_test_request())
         .await;
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "the instrumentation wrapper must still observe model calls after a live reload"
+        *requested_models.lock().expect("requested models lock"),
+        vec![
+            Some("config-model".to_string()),
+            Some("reloaded-model".to_string()),
+        ],
+        "the instrumentation wrapper must still observe model calls after a live reload, and the gateway must send the reloaded model"
     );
 }
 
@@ -1111,12 +1084,9 @@ async fn swappable_gateway_binds_live_provider_for_primary_authenticated() {
     use ironclaw_product_contracts::operator_llm::NativeModelRoutes as _;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let home = RebornHome::resolve_from_env_parts(
-        Some(dir.path().as_os_str().to_os_string()),
-        None,
-        None,
-    )
-    .expect("valid reborn home");
+    let home =
+        RebornHome::resolve_from_env_parts(Some(dir.path().as_os_str().to_os_string()), None, None)
+            .expect("valid reborn home");
     let boot = RebornBootConfig::new(home, RebornProfile::Standalone);
     let standalone_root = dir.path().join("standalone");
     std::fs::create_dir_all(&standalone_root).expect("standalone root");
@@ -1131,8 +1101,9 @@ async fn swappable_gateway_binds_live_provider_for_primary_authenticated() {
     let secrets = crate::factory::open_standalone_secret_store(&standalone_root)
         .await
         .expect("secret store");
-    let keys =
-        ironclaw_operator::LlmKeyStore::new(crate::RuntimeOperatorSecretValueStore::shared(secrets));
+    let keys = ironclaw_operator::LlmKeyStore::new(crate::RuntimeOperatorSecretValueStore::shared(
+        secrets,
+    ));
     let session =
         ironclaw_llm::create_session_manager(ironclaw_llm::SessionConfig::default()).await;
     let routes = Arc::new(ironclaw_operator::RebornProviderRoutes::new(

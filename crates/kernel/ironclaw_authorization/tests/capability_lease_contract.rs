@@ -10,7 +10,6 @@ use ironclaw_host_api::{
     Timestamp,
     approval::InvocationFingerprint,
     capability::{CapabilityDescriptor, CapabilitySet, EffectKind, PermissionMode},
-    decision::{Decision, DenyReason},
     ids::{AgentId, CapabilityId, ExtensionId, ProjectId, TenantId},
     mount::{MountGrant, MountPermissions, MountView},
     path::{HostPath, MountAlias, VirtualPath},
@@ -20,7 +19,7 @@ use ironclaw_host_api::{
 };
 #[path = "support/shared.rs"]
 mod shared;
-use shared::{execution_context, grant_for, trust_decision};
+use shared::{execution_context, grant_for};
 
 /// The production `CapabilityLeaseStore` over a fresh in-memory backend
 /// — the drop-in for the deleted `InMemoryCapabilityLeaseStore`
@@ -51,7 +50,7 @@ fn dispatch_lease(
 }
 
 #[tokio::test]
-async fn lease_authorizer_allows_matching_active_lease_without_context_grant() {
+async fn issued_lease_is_active_for_its_context() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
@@ -59,12 +58,10 @@ async fn lease_authorizer_allows_matching_active_lease_without_context_grant() {
     let lease = dispatch_lease(&context, &descriptor);
     leases.issue(lease.clone()).await.unwrap();
 
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(decision, Decision::Allow { .. }));
+    assert_eq!(
+        leases.active_leases_for_context(&context).await,
+        vec![lease.clone()]
+    );
     assert_eq!(
         leases
             .get(&context.resource_scope, lease.grant.id)
@@ -75,69 +72,7 @@ async fn lease_authorizer_allows_matching_active_lease_without_context_grant() {
 }
 
 #[tokio::test]
-async fn lease_backed_authorizer_with_trust_denies_when_authority_ceiling_excludes_effect() {
-    let leases = in_memory_lease_store();
-    let context = execution_context(CapabilitySet::default());
-    let capability = CapabilityId::new("echo.say").unwrap();
-    let mut descriptor = descriptor(capability.clone());
-    descriptor.effects = vec![EffectKind::DispatchCapability, EffectKind::Network];
-
-    leases
-        .issue(CapabilityLease::new(
-            context.resource_scope.clone(),
-            grant_for(
-                capability,
-                Principal::Extension(context.extension_id.clone()),
-                vec![EffectKind::DispatchCapability, EffectKind::Network],
-            ),
-        ))
-        .await
-        .unwrap();
-    let trust = trust_decision(vec![EffectKind::DispatchCapability], None);
-
-    let decision = LeaseBackedAuthorizer::new(&leases)
-        .authorize_dispatch_with_trust(&context, &descriptor, &ResourceEstimate::default(), &trust)
-        .await;
-
-    assert_eq!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::PolicyDenied
-        }
-    );
-}
-
-#[tokio::test]
-async fn fingerprinted_approval_lease_does_not_authorize_plain_dispatch() {
-    let leases = in_memory_lease_store();
-    let context = execution_context(CapabilitySet::default());
-    let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let fingerprint = InvocationFingerprint::for_dispatch(
-        &context.resource_scope,
-        &descriptor.id,
-        &ResourceEstimate::default(),
-        &serde_json::json!({"message": "approved"}),
-    )
-    .unwrap();
-    let mut lease = dispatch_lease(&context, &descriptor);
-    lease.invocation_fingerprint = Some(fingerprint);
-    leases.issue(lease).await.unwrap();
-
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
-}
-
-#[tokio::test]
-async fn claim_marks_fingerprinted_lease_claimed_and_hides_it_from_authorizer() {
+async fn claimed_lease_is_no_longer_active() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
@@ -159,16 +94,7 @@ async fn claim_marks_fingerprinted_lease_claimed_and_hides_it_from_authorizer() 
         .unwrap();
 
     assert_eq!(claimed.status, CapabilityLeaseStatus::Claimed);
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
+    assert!(leases.active_leases_for_context(&context).await.is_empty());
 }
 
 #[tokio::test]
@@ -215,7 +141,7 @@ async fn claim_rejects_fingerprint_mismatch_without_mutating_lease() {
 }
 
 #[tokio::test]
-async fn lease_authorizer_hides_leases_across_tenant_scope() {
+async fn lease_store_hides_active_leases_across_tenant_scope() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let other_scope = ResourceScope {
@@ -241,17 +167,7 @@ async fn lease_authorizer_hides_leases_across_tenant_scope() {
         .await
         .unwrap();
 
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
+    assert!(leases.active_leases_for_context(&context).await.is_empty());
 }
 
 #[tokio::test]
@@ -295,7 +211,7 @@ async fn lease_store_hides_leases_across_project_scope() {
 }
 
 #[tokio::test]
-async fn lease_authorizer_denies_other_agent_context() {
+async fn lease_store_hides_active_leases_from_another_agent_context() {
     let leases = in_memory_lease_store();
     let mut context = execution_context(CapabilitySet::default());
     context.agent_id = Some(AgentId::new("agent-a").unwrap());
@@ -310,17 +226,12 @@ async fn lease_authorizer_denies_other_agent_context() {
     other_context.agent_id = Some(AgentId::new("agent-b").unwrap());
     other_context.resource_scope.agent_id = other_context.agent_id.clone();
 
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&other_context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
+    assert!(
+        leases
+            .active_leases_for_context(&other_context)
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -376,31 +287,7 @@ async fn revocation_is_scoped_to_tenant_and_user() {
 }
 
 #[tokio::test]
-async fn lease_authorizer_denies_invalid_context_before_grant_match() {
-    let leases = in_memory_lease_store();
-    let mut context = execution_context(CapabilitySet::default());
-    context.tenant_id = TenantId::new("tenant2").unwrap();
-    let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    leases
-        .issue(dispatch_lease(&context, &descriptor))
-        .await
-        .unwrap();
-
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::InternalInvariantViolation
-        }
-    ));
-}
-
-#[tokio::test]
-async fn one_off_lease_does_not_authorize_different_invocation_in_same_tenant() {
+async fn one_off_lease_is_not_active_for_another_invocation_in_the_same_tenant() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let mut next_invocation_context = execution_context(CapabilitySet::default());
@@ -414,21 +301,12 @@ async fn one_off_lease_does_not_authorize_different_invocation_in_same_tenant() 
     let lease = dispatch_lease(&context, &descriptor);
     leases.issue(lease).await.unwrap();
 
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(
-            &next_invocation_context,
-            &descriptor,
-            &ResourceEstimate::default(),
-        )
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
+    assert!(
+        leases
+            .active_leases_for_context(&next_invocation_context)
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -468,7 +346,7 @@ async fn consume_decrements_remaining_invocations_and_consumes_one_shot_lease() 
 }
 
 #[tokio::test]
-async fn consumed_lease_no_longer_authorizes_dispatch() {
+async fn consumed_lease_is_no_longer_active() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
@@ -486,17 +364,7 @@ async fn consumed_lease_no_longer_authorizes_dispatch() {
         .await
         .unwrap();
 
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
+    assert!(leases.active_leases_for_context(&context).await.is_empty());
 }
 
 #[tokio::test]
@@ -573,7 +441,7 @@ async fn fingerprinted_lease_without_invocation_limit_is_consumed_after_one_use(
 }
 
 #[tokio::test]
-async fn expired_lease_no_longer_authorizes_or_consumes() {
+async fn expired_lease_is_neither_active_nor_consumable() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
@@ -587,17 +455,7 @@ async fn expired_lease_no_longer_authorizes_or_consumes() {
     let lease_id = lease.grant.id;
     leases.issue(lease).await.unwrap();
 
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
+    assert!(leases.active_leases_for_context(&context).await.is_empty());
     assert!(matches!(
         leases.consume(&context.resource_scope, lease_id).await.unwrap_err(),
         CapabilityLeaseError::ExpiredLease { lease_id: id } if id == lease_id
@@ -1040,7 +898,7 @@ async fn filesystem_capability_lease_store_writes_tenant_id_indexed_projection()
 }
 
 #[tokio::test]
-async fn revoked_lease_no_longer_authorizes_dispatch() {
+async fn revoked_lease_is_no_longer_active() {
     let leases = in_memory_lease_store();
     let context = execution_context(CapabilitySet::default());
     let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
@@ -1052,17 +910,7 @@ async fn revoked_lease_no_longer_authorizes_dispatch() {
         .await
         .unwrap();
 
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
+    assert!(leases.active_leases_for_context(&context).await.is_empty());
 }
 
 fn descriptor(id: CapabilityId) -> CapabilityDescriptor {

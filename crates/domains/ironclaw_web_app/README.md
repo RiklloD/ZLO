@@ -11,9 +11,6 @@ mechanics behind the web app's browser-notification channel.
   (`ironclaw_auth::validate_registration_endpoint`), whose hosts composition
   resolves from the web-app manifest `[[channel.egress]]` entries — one
   source of truth with the egress path.
-- `WebAppSubscriptionStore` + the scoped-filesystem implementation — one
-  CAS-updated JSON document per (tenant, user), capped at
-  `MAX_SUBSCRIPTIONS_PER_USER` browsers.
 - RFC 8291 `aes128gcm` payload encryption (`encrypt_payload`), pinned to the
   RFC's Appendix A vector.
 - VAPID key material generation (`generate_vapid_key_material`) producing the

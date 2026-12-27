@@ -50,7 +50,7 @@ Use this mental model before touching files:
 Extension package
   -> lifecycle/discovery materializes it into the extension registry
   -> ironclaw_extension_registry parses the v3 manifest and projects descriptors
-  -> ironclaw_host_runtime publishes hot model-facing schemas/prompts
+  -> ironclaw_host_runtime publishes the visible tools with their input schemas
   -> model selects a visible capability
   -> ironclaw_capabilities performs authorization, approvals, obligations, run state
   -> host runtime selects the runtime adapter by RuntimeKind
@@ -367,7 +367,7 @@ prompt the user, mint approval leases, or resume turns directly.
 
 ## Schemas and prompts
 
-Schemas are part of the hot model-facing surface. They should make the desired
+Schemas are part of what the model sees. They should make the desired
 input shape obvious and reject ambiguous or unsafe input before side effects.
 
 Follow these rules:
@@ -643,13 +643,16 @@ manifest host API path.
 
 ## Publication to the model
 
-Hot model-facing publication happens in:
+Publication happens in:
 
-- `crates/kernel/ironclaw_host_runtime/src/capability_catalog.rs`
+- `crates/kernel/ironclaw_host_runtime/src/surface.rs`
 
-It resolves input schema refs, output schema refs, and optional prompt docs
-under the extension root. It does not grant authority and does not execute
-runtime code.
+It resolves each input schema ref under the extension root and publishes it with
+the tool's `description`. A tool whose schema is missing, too large or not a
+valid JSON Schema is left out. Output schemas and prompt docs are packaged and
+checked, but the model does not receive them: put what it must know in the
+`description` and in the schema's field descriptions. Publication grants no
+authority and executes no runtime code.
 
 Constraints to keep in mind:
 
@@ -715,7 +718,7 @@ Useful existing test areas:
 
 - `crates/extensions/ironclaw_extension_registry/tests/manifest_v3_contract.rs`
 - `crates/app/ironclaw_architecture_tests/tests/reborn_origin_gate_matrix_ratchet.rs`
-- `crates/kernel/ironclaw_host_runtime/src/capability_catalog.rs` tests
+- `crates/kernel/ironclaw_host_runtime/tests/tool_surface_contract.rs`
 
 ### Runtime behavior
 
@@ -785,8 +788,8 @@ extending it.
   `crates/extensions/ironclaw_extension_host/src/mcp.rs`
 - Notion OAuth provider wiring:
   `crates/app/ironclaw_composition/src/factory.rs`
-- Hot capability catalog:
-  `crates/kernel/ironclaw_host_runtime/src/capability_catalog.rs`
+- Tool publication to the model:
+  `crates/kernel/ironclaw_host_runtime/src/surface.rs`
 - Host HTTP egress service:
   `crates/kernel/ironclaw_host_runtime/src/egress/`
 - Manifest v3 contract (v2 remains the legacy/resolved model):

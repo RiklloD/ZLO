@@ -1,11 +1,4 @@
-//! Behavior pins for `TurnCoordinator::prepare_turn` reservations.
-//!
-//! The prepared-run-id path (`prepare_turn` → `submit_turn { requested_run_id }`)
-//! had no direct coverage: no production caller invokes `prepare_turn` today,
-//! and none of the reservation semantics — consume-once, the cross-scope
-//! `Unauthorized` rejection, the child-run exemption, `abort_prepared_turn`,
-//! the capacity cap — were pinned. Unbound turns lean on `submit_turn`
-//! admission, so these semantics are pinned FIRST, against unmodified code.
+//! Admission of unbound turns, whose declarations come from a prepared context.
 #![deny(clippy::let_underscore_must_use)]
 
 use async_trait::async_trait;
@@ -22,8 +15,8 @@ use ironclaw_loop_contracts::{
 };
 use ironclaw_turns::{
     AcceptedMessageRef, DefaultTurnCoordinator, GetRunStateRequest, IdempotencyKey,
-    SubmitTurnRequest, SubmitTurnResponse, TurnActor, TurnCapacityResource, TurnCoordinator,
-    TurnError, TurnRunId, TurnScope, test_support::in_memory_agent_turn_runtime,
+    SubmitTurnRequest, SubmitTurnResponse, TurnActor, TurnCoordinator, TurnError, TurnScope,
+    test_support::in_memory_agent_turn_runtime,
 };
 use std::sync::Arc;
 
@@ -76,15 +69,7 @@ fn scope(label: &str, thread: &str) -> TurnScope {
     )
 }
 
-fn coordinator() -> impl TurnCoordinator {
-    DefaultTurnCoordinator::new(Arc::new(in_memory_agent_turn_runtime()))
-}
-
-fn submit_request(
-    scope: TurnScope,
-    requested_run_id: Option<TurnRunId>,
-    idempotency_key: &str,
-) -> SubmitTurnRequest {
+fn submit_request(scope: TurnScope, idempotency_key: &str) -> SubmitTurnRequest {
     SubmitTurnRequest {
         subagent_activation_provenance: None,
         scope,
@@ -95,151 +80,11 @@ fn submit_request(
         requested_model: None,
         idempotency_key: IdempotencyKey::new(idempotency_key).expect("idempotency key"),
         received_at: Utc::now(),
-        requested_run_id,
+        requested_run_id: None,
         parent_run_id: None,
         subagent_depth: 0,
         spawn_tree_root_run_id: None,
         product_context: None,
-    }
-}
-
-/// A run id minted by `prepare_turn` submits under the scope it was prepared
-/// for, and the accepted run carries exactly that id.
-#[tokio::test]
-async fn prepared_run_id_submits_under_its_prepared_scope() {
-    let coordinator = coordinator();
-    let scope = scope("prepared-same", "thread-prepared-same");
-
-    let prepared = coordinator
-        .prepare_turn(scope.clone())
-        .await
-        .expect("prepare_turn mints a run id");
-    let SubmitTurnResponse::Accepted { run_id, .. } = coordinator
-        .submit_turn(submit_request(scope, Some(prepared), "prepared-same-key"))
-        .await
-        .expect("prepared id submits in its own scope");
-
-    assert_eq!(run_id, prepared, "the accepted run keeps the prepared id");
-}
-
-/// A prepared run id submitted under a DIFFERENT scope (without a parent run)
-/// is rejected `Unauthorized` — a prepared id cannot inject lineage into a
-/// foreign scope. The reservation is consumed by that first attempt: a repeat
-/// submit with the same id falls through to the store's duplicate-bound check
-/// (and succeeds here because no process was created).
-#[tokio::test]
-async fn prepared_run_id_rejects_cross_scope_submit_and_consumes_the_reservation() {
-    let coordinator = coordinator();
-    let prepared_scope = scope("prepared-a", "thread-prepared-a");
-    let foreign_scope = scope("prepared-b", "thread-prepared-b");
-
-    let prepared = coordinator
-        .prepare_turn(prepared_scope)
-        .await
-        .expect("prepare_turn mints a run id");
-
-    let rejected = coordinator
-        .submit_turn(submit_request(
-            foreign_scope.clone(),
-            Some(prepared),
-            "prepared-cross-key",
-        ))
-        .await;
-    assert!(
-        matches!(rejected, Err(TurnError::Unauthorized)),
-        "cross-scope submit of a prepared id must be Unauthorized, got {rejected:?}"
-    );
-
-    // Consume-once: the failed attempt spent the reservation, so the same
-    // submit now reaches the store unchecked (today's documented behavior).
-    let retried = coordinator
-        .submit_turn(submit_request(
-            foreign_scope,
-            Some(prepared),
-            "prepared-cross-key",
-        ))
-        .await;
-    assert!(
-        matches!(retried, Ok(SubmitTurnResponse::Accepted { .. })),
-        "the reservation is consumed on the first attempt, got {retried:?}"
-    );
-}
-
-/// The cross-scope check exempts child runs: subagent spawn legitimately
-/// prepares a run id under the parent scope and submits it under the child
-/// scope with `parent_run_id` set.
-#[tokio::test]
-async fn prepared_run_id_cross_scope_submit_is_exempt_for_child_runs() {
-    let coordinator = coordinator();
-    let parent_scope = scope("prepared-parent", "thread-prepared-parent");
-    let child_scope = scope("prepared-child", "thread-prepared-child");
-
-    let prepared = coordinator
-        .prepare_turn(parent_scope)
-        .await
-        .expect("prepare_turn mints a run id");
-
-    let mut request = submit_request(child_scope, Some(prepared), "prepared-child-key");
-    request.parent_run_id = Some(TurnRunId::new());
-
-    let response = coordinator.submit_turn(request).await;
-    assert!(
-        matches!(response, Ok(SubmitTurnResponse::Accepted { .. })),
-        "child-run submits bypass the cross-scope reservation check, got {response:?}"
-    );
-}
-
-/// `abort_prepared_turn` releases the reservation: a subsequent cross-scope
-/// submit of the (no longer reserved) id is not rejected by the coordinator.
-#[tokio::test]
-async fn abort_prepared_turn_releases_the_reservation() {
-    let coordinator = coordinator();
-    let prepared_scope = scope("prepared-abort", "thread-prepared-abort");
-    let foreign_scope = scope("prepared-abort-b", "thread-prepared-abort-b");
-
-    let prepared = coordinator
-        .prepare_turn(prepared_scope)
-        .await
-        .expect("prepare_turn mints a run id");
-    coordinator
-        .abort_prepared_turn(prepared)
-        .await
-        .expect("abort releases the reservation");
-
-    let response = coordinator
-        .submit_turn(submit_request(
-            foreign_scope,
-            Some(prepared),
-            "prepared-abort-key",
-        ))
-        .await;
-    assert!(
-        matches!(response, Ok(SubmitTurnResponse::Accepted { .. })),
-        "an aborted reservation no longer gates scope, got {response:?}"
-    );
-}
-
-/// The prepared-id cache is bounded: reservation 4097 is refused with a typed
-/// capacity error naming the submit-turn resource.
-#[tokio::test]
-async fn prepare_turn_reservations_are_capacity_bounded() {
-    let coordinator = coordinator();
-    let scope = scope("prepared-cap", "thread-prepared-cap");
-
-    for _ in 0..4096 {
-        coordinator
-            .prepare_turn(scope.clone())
-            .await
-            .expect("reservations under the cap succeed");
-    }
-
-    let over_cap = coordinator.prepare_turn(scope).await;
-    match over_cap {
-        Err(TurnError::CapacityExceeded { resource, cap }) => {
-            assert_eq!(resource, TurnCapacityResource::SubmitTurn);
-            assert_eq!(cap, 4096);
-        }
-        other => panic!("reservation over the cap must be CapacityExceeded, got {other:?}"),
     }
 }
 
@@ -275,7 +120,7 @@ async fn admission_persists_prepared_output_contract_for_unbound_submission() {
             },
         }));
     let scope = scope("prepared-output", "thread-prepared-output");
-    let request = submit_request(scope.clone(), None, "prepared-output-key");
+    let request = submit_request(scope.clone(), "prepared-output-key");
     let response = coordinator
         .submit_turn(request)
         .await
@@ -340,7 +185,7 @@ async fn admission_normalizes_matching_legacy_structured_profile_hint() {
             },
         }));
     let scope = scope("prepared-legacy", "thread-prepared-legacy");
-    let mut request = submit_request(scope.clone(), None, "prepared-legacy-key");
+    let mut request = submit_request(scope.clone(), "prepared-legacy-key");
     request.requested_run_profile = Some(
         ironclaw_host_api::turn::RunProfileRequest::new("unbound_structured")
             .expect("legacy profile request"),
@@ -373,7 +218,7 @@ async fn admission_rejects_legacy_structured_hint_for_assistant_message_declarat
         "prepared-legacy-assistant",
         "thread-prepared-legacy-assistant",
     );
-    let mut request = submit_request(scope, None, "prepared-legacy-assistant-key");
+    let mut request = submit_request(scope, "prepared-legacy-assistant-key");
     request.requested_run_profile = Some(
         ironclaw_host_api::turn::RunProfileRequest::new("unbound_structured")
             .expect("legacy profile request"),
@@ -408,7 +253,7 @@ async fn admission_rejects_conflicting_caller_output_contract() {
         "prepared-output-conflict",
         "thread-prepared-output-conflict",
     );
-    let mut request = submit_request(scope, None, "prepared-output-conflict-key");
+    let mut request = submit_request(scope, "prepared-output-conflict-key");
     request.output_contract = Some(OutputContract::AssistantMessage);
     assert!(
         matches!(
@@ -428,7 +273,7 @@ async fn explicit_ordinary_profile_does_not_depend_on_prepared_context_store() {
         "ordinary-profile-store-error",
         "thread-ordinary-profile-store-error",
     );
-    let mut request = submit_request(scope.clone(), None, "ordinary-profile-store-error-key");
+    let mut request = submit_request(scope.clone(), "ordinary-profile-store-error-key");
     request.requested_run_profile =
         Some(RunProfileRequest::new("default").expect("default profile request"));
     request.output_contract = Some(OutputContract::JsonSchema {
@@ -464,7 +309,6 @@ async fn scheduled_trigger_does_not_depend_on_prepared_context_store() {
             "scheduled-trigger-store-error",
             "thread-scheduled-trigger-store-error",
         ),
-        None,
         "scheduled-trigger-store-error-key",
     );
     request.product_context = Some(ironclaw_turns::product_context::resolve_inbound(
@@ -501,7 +345,7 @@ async fn hintless_scheduled_trigger_preserves_prepared_output_contract() {
         "scheduled-trigger-prepared-output",
         "thread-scheduled-trigger-prepared-output",
     );
-    let mut request = submit_request(scope.clone(), None, "scheduled-trigger-prepared-output-key");
+    let mut request = submit_request(scope.clone(), "scheduled-trigger-prepared-output-key");
     request.product_context = Some(ironclaw_turns::product_context::resolve_inbound(
         ironclaw_turns::product_context::InboundClassification::TrustedTrigger,
         RunOriginAdapter::new("scheduler").expect("scheduler adapter"),
@@ -538,7 +382,6 @@ async fn explicit_profile_still_validates_caller_output_contract_without_prepare
             "ordinary-invalid-contract",
             "thread-ordinary-invalid-contract",
         ),
-        None,
         "ordinary-invalid-contract-key",
     );
     request.requested_run_profile =

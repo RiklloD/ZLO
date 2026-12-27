@@ -454,23 +454,23 @@ async fn admin_users_are_available_as_product_views_and_capabilities() {
         Resolution::Done(outcome) if outcome.verdict.is_success()
     ));
 
-    let delete_secret_resolution = services
-        .invoke(
-            caller(),
-            CapabilityId::new(ADMIN_USER_DELETE_SECRET_CAPABILITY_ID).expect("capability id"),
-            serde_json::to_value(RebornAdminDeleteSecretProductRequest {
+    ProductSurface::invoke(
+        &services,
+        caller(),
+        ProductSurfaceInvokeRequest {
+            operation_id: ADMIN_USER_DELETE_SECRET_COMMAND
+                .capability_id()
+                .expect("command id"),
+            input: serde_json::to_value(RebornAdminDeleteSecretProductRequest {
                 user_id: target.clone(),
                 handle: "openai_api_key".to_string(),
             })
             .expect("admin secret delete input"),
-            ActivityId::new(),
-        )
-        .await
-        .expect("admin secret delete capability");
-    assert!(matches!(
-        delete_secret_resolution,
-        Resolution::Done(outcome) if outcome.verdict.is_success()
-    ));
+            activity_id: ActivityId::new(),
+        },
+    )
+    .await
+    .expect("admin secret delete command");
 
     let status_resolution = services
         .invoke(

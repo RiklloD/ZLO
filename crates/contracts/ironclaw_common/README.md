@@ -25,7 +25,7 @@ data, not behavior — it defines almost no traits.
   `McpServerName`, `ExternalThreadId` — the newtype-discipline anchor
   (`.claude/rules/types.md`), home of the persisted-compat exception.
 - `attachment` (re-exported): `AttachmentKind`, `AttachmentRef`,
-  `IncomingAttachment`, `normalize_mime_type`; plus `attachment_format`.
+  `normalize_mime_type`; plus `attachment_format`.
   Distinct from the channel-facing
   `ironclaw_extension_contracts::channel_adapter::ChannelAttachmentRef`.
 - `paths` (`ironclaw_base_dir`), `pkce`, `hashing`, `env_helpers`,

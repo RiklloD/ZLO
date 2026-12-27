@@ -39,10 +39,7 @@ impl InputDrainStrategy for DefaultInputDrainStrategy {
 
 #[cfg(test)]
 mod tests {
-    use ironclaw_host_api::turn::{LoopMessageRef, LoopResultRef};
-
     use super::*;
-    use crate::strategies::{CapabilityBatchTurnSummary, TurnEndKind, TurnSummary};
 
     #[tokio::test]
     async fn default_input_drain_strategy_returns_true_for_both_hooks() {
@@ -136,23 +133,5 @@ mod tests {
 
         assert!(strategy.drain_steering(&state).await);
         assert!(strategy.drain_followup(&state).await);
-    }
-
-    #[test]
-    fn turn_summary_round_trips_through_json() {
-        let summary = TurnSummary {
-            kind: TurnEndKind::AfterCapabilityBatch,
-            assistant_message_ref: Some(LoopMessageRef::new("msg:assistant-1").unwrap()),
-            batch_result_refs: vec![
-                LoopResultRef::new("result:call-1").unwrap(),
-                LoopResultRef::new("result:call-2").unwrap(),
-            ],
-            capability_batch: CapabilityBatchTurnSummary::default(),
-        };
-
-        let serialized = serde_json::to_string(&summary).unwrap();
-        let deserialized = serde_json::from_str::<TurnSummary>(&serialized).unwrap();
-
-        assert_eq!(deserialized, summary);
     }
 }

@@ -1,4 +1,4 @@
-//! Scoped credit views, queue diagnostics, and the credit-notice state machine and outbox.
+//! Scoped credit views, queue diagnostics, and the credit-notice state machine.
 
 use std::time::Duration;
 
@@ -513,8 +513,8 @@ fn legacy_credit_notice_timestamp_suppresses_until_interval() {
     let _ = std::fs::remove_dir_all(trace_contribution_dir_for_scope(Some(&scope)));
 }
 #[test]
-fn trace_credit_notice_outbox_enqueue_is_idempotent_per_fingerprint() {
-    let scope = format!("trace-credit-outbox-idempotent-test-{}", Uuid::new_v4());
+fn trace_credit_notice_is_due_again_after_the_interval() {
+    let scope = format!("trace-credit-notice-interval-test-{}", Uuid::new_v4());
     write_trace_policy_for_scope(
         Some(&scope),
         &StandingTraceContributionPolicy::default()
@@ -548,101 +548,9 @@ fn trace_credit_notice_outbox_enqueue_is_idempotent_per_fingerprint() {
     .expect("same fingerprint is due again after interval");
     assert_eq!(second.final_credit, 1.5);
 
-    let outbox = read_trace_credit_notice_outbox_for_scope(Some(&scope))
-        .expect("credit notice outbox reads");
-    assert_eq!(outbox.len(), 1);
-    assert_eq!(outbox[0].status, TraceCreditNoticeOutboxStatus::Pending);
-    assert_eq!(outbox[0].attempt_count, 0);
-    assert!(outbox[0].message.contains("pending +1.00"));
-
-    let pending = pending_trace_credit_notice_outbox_items_for_scope_at(Some(&scope), now)
-        .expect("pending outbox reads");
-    assert_eq!(pending.len(), 1);
-
     #[expect(
         clippy::let_underscore_must_use,
         reason = "test teardown of this test's own scope dir; a leftover dir cannot fail the test"
     )]
     let _ = std::fs::remove_dir_all(trace_contribution_dir_for_scope(Some(&scope)));
-}
-#[test]
-fn credit_notice_acknowledge_and_snooze_suppress_pending_outbox_items() {
-    let ack_scope = format!("trace-credit-outbox-ack-test-{}", Uuid::new_v4());
-    let snooze_scope = format!("trace-credit-outbox-snooze-test-{}", Uuid::new_v4());
-    for scope in [&ack_scope, &snooze_scope] {
-        write_trace_policy_for_scope(
-            Some(scope),
-            &StandingTraceContributionPolicy::default()
-                .set_enabled(true)
-                .set_ingestion_endpoint("https://trace.example.com/v1/traces".to_string())
-                .set_credit_notice_interval_hours(168),
-        )
-        .expect("policy writes");
-        write_local_trace_records_for_scope(
-            Some(scope),
-            &[submitted_credit_record(
-                1.0,
-                Some(2.0),
-                None,
-                vec!["Delayed utility credit posted.".to_string()],
-            )],
-        )
-        .expect("record writes");
-        mark_trace_credit_noticed_if_due_at_unlocked(Some(scope), 168, Utc::now())
-            .expect("notice check succeeds")
-            .expect("notice is due");
-    }
-
-    acknowledge_trace_credit_notice_for_scope_at_unlocked(Some(&ack_scope), Utc::now())
-        .expect("ack succeeds")
-        .expect("ack returns summary");
-    let ack_outbox =
-        read_trace_credit_notice_outbox_for_scope(Some(&ack_scope)).expect("outbox reads");
-    assert_eq!(
-        ack_outbox[0].status,
-        TraceCreditNoticeOutboxStatus::Acknowledged
-    );
-    assert!(
-        pending_trace_credit_notice_outbox_items_for_scope_at(Some(&ack_scope), Utc::now())
-            .expect("pending ack outbox reads")
-            .is_empty()
-    );
-
-    let now = Utc::now();
-    let snoozed_until = now + chrono::Duration::hours(4);
-    snooze_trace_credit_notice_for_scope_until_at_unlocked(Some(&snooze_scope), snoozed_until, now)
-        .expect("snooze succeeds")
-        .expect("snooze returns summary");
-    let snooze_outbox =
-        read_trace_credit_notice_outbox_for_scope(Some(&snooze_scope)).expect("outbox reads");
-    assert_eq!(
-        snooze_outbox[0].status,
-        TraceCreditNoticeOutboxStatus::Snoozed
-    );
-    assert_eq!(snooze_outbox[0].snoozed_until, Some(snoozed_until));
-    assert!(
-        pending_trace_credit_notice_outbox_items_for_scope_at(
-            Some(&snooze_scope),
-            now + chrono::Duration::hours(1)
-        )
-        .expect("pending snoozed outbox reads")
-        .is_empty()
-    );
-    assert_eq!(
-        pending_trace_credit_notice_outbox_items_for_scope_at(Some(&snooze_scope), snoozed_until)
-            .expect("pending after snooze reads")
-            .len(),
-        1
-    );
-
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "test teardown of this test's own scope dir; a leftover dir cannot fail the test"
-    )]
-    let _ = std::fs::remove_dir_all(trace_contribution_dir_for_scope(Some(&ack_scope)));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "test teardown of this test's own scope dir; a leftover dir cannot fail the test"
-    )]
-    let _ = std::fs::remove_dir_all(trace_contribution_dir_for_scope(Some(&snooze_scope)));
 }

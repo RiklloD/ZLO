@@ -324,7 +324,6 @@ fn push_stage_latency_table(output: &mut String, stages: &UserTurnStageLatencySu
         ("tool_wait", &stages.tool_wait),
         ("append_tool_result", &stages.append_tool_result),
         ("append_tool_preview", &stages.append_tool_preview),
-        ("update_assistant_draft", &stages.update_assistant_draft),
         ("resource_reconcile", &stages.resource_reconcile),
         ("resource_release", &stages.resource_release),
     ];

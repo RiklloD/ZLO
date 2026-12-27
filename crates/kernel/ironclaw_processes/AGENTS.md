@@ -18,13 +18,13 @@
 - Journal-native capability invocation state: `ProcessInvocationRecord`,
   `ProcessInvocationStatus`, `ProcessInvocationStatePort`, and
   `ProcessInvocationStore`.
-- Lifecycle types (`types`): `ProcessRecord`/`ProcessStatus`/`ProcessStart`/`ProcessExit`, `ProcessManager`, the `ProcessExecutor` trait and `ProcessExecutionRequest`/`ProcessExecutionResult`, `ProcessResultRecord`, and `ProcessError`/`ProcessExecutionError`.
+- Lifecycle types (`types`): `ProcessRecord`/`ProcessStatus`/`ProcessStart`, `ProcessManager`, the `ProcessExecutor` trait and `ProcessExecutionRequest`/`ProcessExecutionResult`, `ProcessResultRecord`, and `ProcessError`/`ProcessExecutionError`.
 - Stores: the row-native `ProcessJournalStore`, its lifecycle/dependency
   projections, and externalized `ProcessResultStore`.
 - Process dependencies: atomic child submission/open, settle, consume/abandon,
   scoped group queries, and unresolved recovery enumeration.
 - Cancellation (`cancellation`): `ProcessCancellationRegistry`, `ProcessCancellationToken`.
-- Host + background management: `ProcessHost`/`ProcessSubscription` (`host`);
+- Host + background management: `ProcessHost` (`host`);
   the compatibility `BackgroundProcessManager` registers
   `ProcessKind::CapabilityInvocation` with `ProcessSupervisor`.
 - Crate-local public API, tests, and fixtures needed to prove that ownership.

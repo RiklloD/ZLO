@@ -686,13 +686,6 @@ impl LlmProvider for OpenAiCodexProvider {
         }
     }
 
-    fn set_model(&self, _model: &str) -> Result<(), LlmError> {
-        Err(LlmError::RequestFailed {
-            provider: self.provider_label().to_string(),
-            reason: "Cannot change model on Codex provider at runtime".to_string(),
-        })
-    }
-
     fn effective_model_name(&self, requested_model: Option<&str>) -> String {
         self.request_model(requested_model).to_string()
     }

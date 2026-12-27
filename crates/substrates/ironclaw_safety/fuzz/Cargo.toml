@@ -20,11 +20,6 @@ path = "fuzz_targets/fuzz_safety_sanitizer.rs"
 doc = false
 
 [[bin]]
-name = "fuzz_safety_validator"
-path = "fuzz_targets/fuzz_safety_validator.rs"
-doc = false
-
-[[bin]]
 name = "fuzz_leak_detector"
 path = "fuzz_targets/fuzz_leak_detector.rs"
 doc = false

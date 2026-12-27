@@ -16,9 +16,9 @@ use crate::{
     error::ProjectionStreamError,
     redaction::{ProjectionRedactionValidator, ProjectionValidationCache},
     types::{
-        LagReason, ProductProjectionEnvelope, ProjectionFetchRequest, ProjectionFetchResponse,
-        ProjectionStreamItem, ProjectionSubscribeRequest, ProjectionSubscription, ProjectionTarget,
-        ProjectionViewClass, ThreadLiveProjectionItem, ThreadLiveProjectionUpdate,
+        LagReason, ProductProjectionEnvelope, ProjectionStreamItem, ProjectionSubscribeRequest,
+        ProjectionSubscription, ProjectionTarget, ProjectionViewClass, ThreadLiveProjectionItem,
+        ThreadLiveProjectionUpdate,
     },
     update_source::{ProjectionLiveUpdateRequest, ProjectionReplayOutcome, ProjectionUpdateSource},
 };
@@ -55,31 +55,6 @@ impl EventStreamManager {
             redaction_validator,
             validation_cache: ProjectionValidationCache::default(),
         }
-    }
-
-    pub async fn fetch_snapshot(
-        &self,
-        request: ProjectionFetchRequest,
-    ) -> Result<ProjectionFetchResponse, ProjectionStreamError> {
-        self.authorize(
-            &request.actor,
-            &request.scope,
-            request.view,
-            &request.target,
-        )
-        .await?;
-        validate_actor_stream_user(&request.actor, request.view, &request.scope)?;
-        validate_product_thread_view(request.view, &request.target, &request.scope)?;
-        let envelope = self
-            .snapshot_envelope(&request.scope, request.limit, true)
-            .await?;
-        validate_stream_envelope(&envelope, request.view, &request.target, &request.scope)?;
-        self.validation_cache
-            .validate(self.redaction_validator.as_ref(), &envelope)?;
-        Ok(ProjectionFetchResponse {
-            cursor: envelope.cursor(),
-            snapshot: envelope,
-        })
     }
 
     pub async fn subscribe(
@@ -620,7 +595,6 @@ fn envelope_is_truncated(envelope: &ProductProjectionEnvelope) -> bool {
         ProductProjectionEnvelope::ThreadSnapshot(snapshot) => snapshot.truncated,
         ProductProjectionEnvelope::ThreadUpdates(replay) => replay.truncated,
         ProductProjectionEnvelope::ThreadLiveUpdate(_) => false,
-        ProductProjectionEnvelope::DeliveryStatus(_) | ProductProjectionEnvelope::Debug(_) => false,
     }
 }
 
@@ -711,9 +685,6 @@ fn validate_product_thread_payload(
                 Err(ProjectionStreamError::AccessDenied)
             }
         }
-        ProductProjectionEnvelope::DeliveryStatus(_) | ProductProjectionEnvelope::Debug(_) => {
-            Err(ProjectionStreamError::AccessDenied)
-        }
     }
 }
 
@@ -730,12 +701,6 @@ fn validate_product_thread_view(
                 Err(ProjectionStreamError::AccessDenied)
             }
         }
-        (ProjectionViewClass::DebugSupport | ProjectionViewClass::AdminAudit, _) => {
-            Err(ProjectionStreamError::AccessDenied)
-        }
-        _ => Err(ProjectionStreamError::InvalidRequest {
-            reason: "projection view/target is not implemented in the first EventStreamManager slice",
-        }),
     }
 }
 

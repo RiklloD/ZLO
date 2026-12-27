@@ -141,10 +141,6 @@ impl LifecycleTurnCoordinator {
 
 #[async_trait]
 impl ironclaw_turns::TurnCoordinatorDouble for LifecycleTurnCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Ok(TurnRunId::new())
-    }
-
     async fn resume_turn(
         &self,
         request: ResumeTurnRequest,

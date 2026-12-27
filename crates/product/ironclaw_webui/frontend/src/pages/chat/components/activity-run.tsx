@@ -87,11 +87,8 @@ function ActivityItem({ item, activeRunId }: ActivityItemProps) {
     return <NoteItem kind="narration" content={item.content} />;
   }
 
-  if (item.role === "tool_activity" || hasToolCalls(item)) {
-    const activity = hasToolCalls(item)
-      ? { id: item.id, toolCalls: item.toolCalls }
-      : item;
-    return (<ToolActivity activity={activity} />);
+  if (item.role === "tool_activity") {
+    return (<ToolActivity activity={item} />);
   }
 
   return null;
@@ -117,8 +114,4 @@ function NoteItem({ kind, content, streaming = false }: NoteItemProps) {
       </div>
     </div>
   );
-}
-
-function hasToolCalls(item) {
-  return item?.toolCalls && item.toolCalls.length > 0;
 }

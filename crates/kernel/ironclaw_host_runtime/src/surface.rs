@@ -354,20 +354,28 @@ impl<'a> CapabilityCatalog<'a> {
             return Ok(descriptor);
         }
 
-        let Some(reference) = reference else {
-            return Ok(descriptor);
-        };
-        let Some(filesystem) = self.filesystem else {
-            return Ok(descriptor);
-        };
         let Some(package) = self.registry.get_extension(&descriptor.provider) else {
             return Ok(descriptor);
         };
         if package.descriptor_schema_mode
             == ironclaw_extension_registry::CapabilityDescriptorSchemaMode::InlineDynamic
         {
+            // A hosted MCP server wrote this schema: check it like a packaged
+            // one before the model sees it.
+            jsonschema::validator_for(&descriptor.parameters_schema).map_err(|error| {
+                HostRuntimeError::invalid_request(format!(
+                    "capability {} inline parameters_schema must contain valid JSON schema: {error}",
+                    descriptor.id
+                ))
+            })?;
             return Ok(descriptor);
         }
+        let Some(reference) = reference else {
+            return Ok(descriptor);
+        };
+        let Some(filesystem) = self.filesystem else {
+            return Ok(descriptor);
+        };
         descriptor.parameters_schema =
             resolve_package_input_schema_ref(filesystem, package, &descriptor.id, &reference)
                 .await?;
@@ -705,7 +713,14 @@ fn host_api_error(error: ironclaw_host_api::error::HostApiError) -> HostRuntimeE
 mod tests {
     use super::*;
     use ironclaw_authorization::GrantAuthorizer;
-    use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
+    use ironclaw_extension_contracts::hosted_mcp::{
+        HostedMcpDiscoveredTool, HostedMcpDiscoveredToolAnnotations,
+    };
+    use ironclaw_extension_registry::{
+        package_with_discovered_hosted_mcp_tools, test_support::UnverifiedContentsForTest as _,
+    };
+    use ironclaw_host_api::host_port::HostPortCatalog;
+    use ironclaw_host_api::path::VirtualPath;
     use ironclaw_host_api::{
         capability::PermissionMode,
         capability_surface::CapabilitySurfacePolicy,
@@ -741,6 +756,94 @@ mod tests {
             canonical_runtime_kinds(&[RuntimeKind::Sandbox]),
             vec!["sandbox"]
         );
+    }
+
+    const HOSTED_MCP_MANIFEST: &str = r#"
+schema_version = "reborn.extension_manifest.v2"
+id = "hosted-tool"
+name = "Hosted Tool"
+version = "1.0.0"
+description = "Hosted MCP provider"
+trust = "third_party"
+
+[runtime]
+kind = "mcp"
+transport = "http"
+url = "https://mcp.example.test/mcp"
+
+[[host_api]]
+id = "ironclaw.capability_provider/v1"
+section = "capability_provider.tools"
+
+[capability_provider.tools]
+
+[[capability_provider.tools.capabilities]]
+id = "hosted-tool.invoke"
+description = "Invoke the hosted tool"
+effects = ["dispatch_capability", "network"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/hosted-tool/invoke.input.json"
+"#;
+
+    fn hosted_mcp_package() -> ExtensionPackage {
+        let manifest = ironclaw_extension_registry::ExtensionManifest::parse(
+            HOSTED_MCP_MANIFEST,
+            ironclaw_extension_registry::ManifestSource::HostBundled,
+            &HostPortCatalog::default(),
+            &ironclaw_extension_registry::default_host_api_contract_registry()
+                .expect("default contracts"),
+        )
+        .expect("valid hosted MCP manifest");
+        ExtensionPackage::from_manifest(
+            manifest,
+            VirtualPath::new("/system/extensions/hosted-tool").expect("valid root"),
+        )
+        .expect("valid hosted MCP package")
+    }
+
+    /// A hosted MCP server's `tools/list` response is attacker-influenced, so
+    /// its inline schemas are validated before the model sees them.
+    #[tokio::test]
+    async fn inline_dynamic_schema_is_validated_before_publication() {
+        for (schema, valid) in [
+            (json!({"type": "object"}), true),
+            (json!({"type": "not-a-json-schema-type"}), false),
+        ] {
+            let discovered = package_with_discovered_hosted_mcp_tools(
+                &hosted_mcp_package(),
+                &[HostedMcpDiscoveredTool {
+                    name: "invoke".to_string(),
+                    description: "Invoke the hosted tool".to_string(),
+                    input_schema: schema,
+                    annotations: HostedMcpDiscoveredToolAnnotations::default(),
+                }],
+            )
+            .expect("build discovered package with inline schema");
+            let descriptor = discovered.capabilities[0].clone();
+            let mut registry = ExtensionRegistry::new();
+            registry.insert(discovered).expect("insert package");
+            let runtime_policy = test_runtime_policy();
+            let surface_version = CapabilitySurfaceVersion::new("surface-v1").unwrap();
+            let authorizer = GrantAuthorizer;
+            let catalog =
+                CapabilityCatalog::new(&registry, &authorizer, &surface_version, &runtime_policy);
+
+            let result = catalog.surface_descriptor(&descriptor).await;
+
+            if valid {
+                assert_eq!(
+                    result.unwrap().parameters_schema,
+                    descriptor.parameters_schema
+                );
+            } else {
+                assert!(
+                    matches!(&result, Err(HostRuntimeError::InvalidRequest { reason })
+                        if reason.contains("hosted-tool.invoke") && reason.contains("valid JSON schema")),
+                    "unexpected result: {result:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -917,8 +1020,8 @@ mod tests {
         DirEntry, FileStat, FilesystemError, FilesystemOperation, InMemoryBackend, RootFilesystem,
     };
     use ironclaw_host_api::{
-        capability::CapabilitySet, decision::Obligations, host_port::HostPortCatalog, ids::UserId,
-        mount::MountView, path::VirtualPath, resource::ResourceEstimate, scope::ExecutionContext,
+        capability::CapabilitySet, decision::Obligations, ids::UserId, mount::MountView,
+        resource::ResourceEstimate, scope::ExecutionContext,
     };
     use ironclaw_trust::{AuthorityCeiling, EffectiveTrustClass, TrustDecision, TrustProvenance};
 

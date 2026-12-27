@@ -10,8 +10,7 @@
 //!   ([`ProcessResultStorePort`], [`ProcessExecutor`],
 //!   [`ProcessManager`])
 //! - [`cancellation`] — cooperative cancellation tokens + per-process registry
-//! - [`host`] — read/poll/await/cancel surface ([`ProcessHost`],
-//!   [`ProcessSubscription`])
+//! - [`host`] — read/poll/await/cancel surface ([`ProcessHost`])
 //! - `journal` / `journal_store` — canonical lifecycle vocabulary and durable
 //!   materialization
 //! - `capability_process` / `invocation_state` — capability-facing projections
@@ -43,7 +42,7 @@ pub use capability_process::{
     capability_process_record, complete_capability_process, fail_capability_process,
     map_process_journal_error, process_record_from_snapshot, submit_capability_process,
 };
-pub use host::{ProcessHost, ProcessSubscription};
+pub use host::ProcessHost;
 #[cfg(any(test, feature = "test-support"))]
 pub use invocation_state::ProcessInvocationStateDouble;
 pub use invocation_state::{
@@ -100,8 +99,8 @@ pub use test_support::{
 };
 pub use types::{
     ProcessError, ProcessExecutionError, ProcessExecutionRequest, ProcessExecutionResult,
-    ProcessExecutor, ProcessExit, ProcessManager, ProcessRecord, ProcessResultRecord,
-    ProcessResultStorePort, ProcessStart, ProcessStatus, ProcessSubmissionLifecycle,
+    ProcessExecutor, ProcessManager, ProcessRecord, ProcessResultRecord, ProcessResultStorePort,
+    ProcessStart, ProcessStatus, ProcessSubmissionLifecycle,
 };
 
 /// Complete static-kernel process surface. Consumers should accept narrower

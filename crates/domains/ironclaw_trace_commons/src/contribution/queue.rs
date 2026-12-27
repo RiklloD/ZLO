@@ -89,49 +89,6 @@ impl TraceCreditNoticeState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct TraceCreditNoticeOutboxItem {
-    pub notice_id: String,
-    pub fingerprint: String,
-    pub summary: CreditSummary,
-    pub message: String,
-    pub status: TraceCreditNoticeOutboxStatus,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_attempt_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivered_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_attempt_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snoozed_until: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub attempt_count: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub delivery_attempts: Vec<TraceCreditNoticeDeliveryAttempt>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TraceCreditNoticeOutboxStatus {
-    Pending,
-    Delivered,
-    Acknowledged,
-    Snoozed,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TraceCreditNoticeDeliveryAttempt {
-    pub channel: String,
-    pub attempted_at: DateTime<Utc>,
-    pub succeeded: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_kind: Option<TraceQueueTelemetryFailureKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_hash: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeTraceSubmissionStatus {
@@ -1161,12 +1118,4 @@ pub(crate) fn trace_credit_notice_due_for_scope(
         policy.credit_notice_interval_hours,
         Utc::now(),
     )
-}
-
-#[cfg(test)]
-pub(crate) fn read_trace_credit_notice_outbox_for_scope(
-    scope: Option<&str>,
-) -> anyhow::Result<Vec<TraceCreditNoticeOutboxItem>> {
-    let _guard = lock_trace_scope_for_mutation_blocking(scope);
-    read_trace_credit_notice_outbox_for_scope_unlocked(scope)
 }

@@ -44,7 +44,7 @@ use ironclaw_threads::{
     SummaryContextMode, SummaryKind, SummaryModelContextPolicy, ThreadHistoryRequest,
     ThreadMessageId, ThreadScope, ToolResultIntrinsicOutcome, ToolResultRecordRead,
     ToolResultRecordSelection, ToolResultReferenceEnvelope, ToolResultSafeSummary,
-    UpdateAssistantDraftRequest, UpdateToolResultReferenceRequest,
+    UpdateToolResultReferenceRequest,
 };
 use tokio::{
     sync::{Barrier, Mutex, OwnedMutexGuard},
@@ -2664,15 +2664,6 @@ async fn durable_history_flow(service: &impl SessionThreadService, label: &str) 
         .unwrap();
     assert_eq!(draft.message_id, duplicate_draft.message_id);
     service
-        .update_assistant_draft(UpdateAssistantDraftRequest {
-            scope: scope.clone(),
-            thread_id: thread.thread_id.clone(),
-            message_id: draft.message_id,
-            content: MessageContent::text("partial plus more"),
-        })
-        .await
-        .unwrap();
-    service
         .finalize_assistant_message(
             &scope,
             &thread.thread_id,
@@ -4607,10 +4598,10 @@ async fn filesystem_thread_activity_burst_coalesces_index_touches_and_orders_aft
     backend.reset_thread_index_put_count();
 
     service
-        .update_assistant_draft(UpdateAssistantDraftRequest {
+        .append_assistant_draft(AppendAssistantDraftRequest {
             scope: request_scope.clone(),
             thread_id: older.thread_id.clone(),
-            message_id: draft.message_id,
+            turn_run_id: "run-coalesced-touch-next".into(),
             content: MessageContent::text("still working"),
         })
         .await
@@ -4702,12 +4693,12 @@ async fn filesystem_failed_deferred_thread_index_touch_is_retried() {
     );
 
     service
-        .update_assistant_draft(UpdateAssistantDraftRequest {
-            scope: request_scope.clone(),
-            thread_id: older.thread_id.clone(),
-            message_id: draft.message_id,
-            content: MessageContent::text("newest activity"),
-        })
+        .finalize_assistant_message(
+            &request_scope,
+            &older.thread_id,
+            draft.message_id,
+            MessageContent::text("newest activity"),
+        )
         .await
         .unwrap();
 

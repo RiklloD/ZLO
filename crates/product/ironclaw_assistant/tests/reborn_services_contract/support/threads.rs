@@ -484,13 +484,6 @@ impl SessionThreadService for ScriptedThreadService {
         scripted_stub_unreachable("update_tool_result_reference")
     }
 
-    async fn update_assistant_draft(
-        &self,
-        _request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        scripted_stub_unreachable("update_assistant_draft")
-    }
-
     async fn finalize_assistant_message(
         &self,
         _scope: &ThreadScope,

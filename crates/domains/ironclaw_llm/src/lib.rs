@@ -44,12 +44,10 @@ mod rig_adapter;
 pub mod runtime;
 pub mod session;
 pub mod smart_routing;
-pub mod speech;
 mod token_refreshing;
 pub(crate) mod tool_args;
 pub mod tool_schema;
 pub mod trace_binding;
-pub mod transcription;
 mod url_check;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1103,7 +1101,6 @@ async fn apply_decorator_chain_with_fallback(
             cheap,
             SmartRoutingConfig {
                 cascade_enabled: config.smart_routing_cascade,
-                ..SmartRoutingConfig::default()
             },
         ));
         single_attempt_llm = Arc::new(SmartRoutingProvider::new(
@@ -1111,7 +1108,6 @@ async fn apply_decorator_chain_with_fallback(
             single_attempt_cheap,
             SmartRoutingConfig {
                 cascade_enabled: config.smart_routing_cascade,
-                ..SmartRoutingConfig::default()
             },
         ));
         routed

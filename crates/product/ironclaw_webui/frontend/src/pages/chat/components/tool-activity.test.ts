@@ -64,35 +64,13 @@ test("a failed tool call is flagged with a subtle badge, not a red banner (#7302
     /--v2-danger-text/,
     "activity run summary should not paint the entire row with the danger color",
   );
-  // The tool-run collapse row keeps its neutral text and drops the ternary that
-  // swapped in the danger color on failure.
-  assert.doesNotMatch(
-    toolActivitySource,
-    /hasError \? "text-\[var\(--v2-danger-text\)\]"/,
-    "tool run summary should not swap the whole row to the danger color",
-  );
-
   // A subtle warning-tinted badge stands in for the red, gated on the failure
-  // flag in each summary row.
+  // flag in the summary row.
   assert.match(
     activityRunSource,
     /summary\.hasError &&[\s\S]{0,200}name="alert"[\s\S]{0,120}text-\[var\(--v2-warning-text\)\]/,
     "activity run summary should show a subtle warning badge when a tool failed",
   );
-  assert.match(
-    toolActivitySource,
-    /hasError &&[\s\S]{0,320}name="alert"[\s\S]{0,120}text-\[var\(--v2-warning-text\)\]/,
-    "tool run summary should show a subtle warning badge when a tool failed",
-  );
-
-  // The collapsed tool-run summary text omits the failure count, so the badge
-  // carries an accessible note for assistive tech.
-  assert.match(
-    toolActivitySource,
-    /className="sr-only"[\s\S]{0,160}activity\.failed/,
-    "collapsed tool-run badge should expose the failure to assistive technology",
-  );
-
   // The badge glyph must exist, or the Icon component silently falls back to
   // the default `spark` icon.
   assert.match(

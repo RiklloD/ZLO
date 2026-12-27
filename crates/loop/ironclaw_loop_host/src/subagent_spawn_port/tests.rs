@@ -654,11 +654,7 @@ impl LoopCapabilityPort for FailingBatchPort {
 }
 
 #[async_trait]
-impl ironclaw_turns::TurnCoordinatorDouble for StaticCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Ok(TurnRunId::new())
-    }
-}
+impl ironclaw_turns::TurnCoordinatorDouble for StaticCoordinator {}
 
 #[async_trait]
 impl TurnSpawnTreePort for StaticCoordinator {

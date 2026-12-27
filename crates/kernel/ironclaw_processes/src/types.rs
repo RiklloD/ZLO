@@ -87,18 +87,6 @@ pub struct ProcessStart {
     pub input: Value,
 }
 
-/// Terminal process state returned by host-facing await operations.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessExit {
-    pub process_id: ProcessId,
-    pub scope: ResourceScope,
-    pub extension_id: ExtensionId,
-    pub capability_id: CapabilityId,
-    pub runtime: RuntimeKind,
-    pub status: ProcessStatus,
-    pub error_kind: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProcessResultRecord {
     pub process_id: ProcessId,
@@ -107,21 +95,6 @@ pub struct ProcessResultRecord {
     pub output: Option<Value>,
     pub output_ref: Option<VirtualPath>,
     pub error_kind: Option<String>,
-}
-
-impl ProcessExit {
-    pub(crate) fn from_terminal(record: ProcessRecord) -> Self {
-        debug_assert!(record.status.is_terminal());
-        Self {
-            process_id: record.process_id,
-            scope: record.scope,
-            extension_id: record.extension_id,
-            capability_id: record.capability_id,
-            runtime: record.runtime,
-            status: record.status,
-            error_kind: record.error_kind,
-        }
-    }
 }
 
 #[derive(Debug, Error)]

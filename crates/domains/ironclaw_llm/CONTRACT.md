@@ -14,7 +14,6 @@ Multi-provider LLM integration with circuit breaker, retry, failover, and respon
 | `provider.rs` | `LlmProvider` trait, `ChatMessage`, `ToolCall`, `CompletionRequest`, `sanitize_tool_messages` |
 | `agent_message.rs` | Canonical parts-list message vocabulary (`AgentMessage`) with validity/pairing/bounds validation |
 | `nearai_chat.rs` | NEAR AI Chat Completions provider (dual auth: session token or API key) |
-| `nearai_tool_message_flattening.rs` | NEAR AI compatibility rewrite for tool-call history |
 | `codex_auth.rs` | Reads Codex CLI `auth.json`, extracts tokens, refreshes ChatGPT OAuth access tokens |
 | `codex_chatgpt.rs` | Custom Responses API provider for Codex ChatGPT backend (`/backend-api/codex`) |
 | `openai_codex_provider.rs` | OpenAI Responses API engine (native SSE streaming) for three routes: Codex ChatGPT backend (JWT + account header), Sign in with ChatGPT plan (subscription billing), and the `OPENAI_API_KEY` platform route (Bearer key, per-token billing); API-key wire tests in `openai_codex_provider/api_key_tests.rs` |
@@ -42,8 +41,6 @@ Multi-provider LLM integration with circuit breaker, retry, failover, and respon
 | `resolution.rs` | Full `LlmConfig` resolution for composition roots that select from `providers.json` and need dedicated providers plus the shared provider chain |
 | `tool_args.rs` | Shared sub-step primitives for provider tool-call parsing: fail-loud and silent-fallback JSON arg parsing (Layer 2 of RC3/M9 framework) |
 | `tool_schema.rs` | Tool schema normalization policies: `StrictOpenAi` for OpenAI strict-mode targets (OpenAI-compatible Chat Completions, OpenRouter `openai/*`, Responses API), `FlattenOnly` for NEAR AI, Anthropic, Gemini, Ollama, and non-OpenAI OpenRouter models |
-| `transcription/{mod,openai,chat_completions}.rs` | Audio transcription pipeline (Whisper / chat-completions back-ends) |
-| `speech/{mod,openai,elevenlabs}.rs` | Text-to-speech: the `SpeechSynthesisProvider` trait with OpenAI and ElevenLabs back-ends; nothing in the gateway wires it yet |
 | `vision_models.rs` | Vision-capable model registry for attachment routing |
 | `reasoning_models.rs` | Reasoning-capable model registry (Codex, R1, o-series, etc.) used for thinking-mode dispatch |
 | `reasoning_effort.rs` | Which reasoning efforts each model takes (`efforts_for`, what the model picker offers) and how each rig-backed protocol spells a routed effort on the wire |
@@ -68,7 +65,7 @@ owner, and a deleted one fails until its entry goes.
 | Sub-owner | Owns | Never contains | Files |
 |---|---|---|---|
 | `core-contract` | The `LlmProvider` trait, the request/response vocabulary, the error taxonomy, the config types, shared HTTP hardening, and the factory that assembles everything | A vendor protocol, or reliability behavior | `lib.rs`, `provider.rs`, `agent_message.rs`, `error.rs`, `config.rs`, `url_check.rs` |
-| `providers` | One concrete `LlmProvider` per vendor and the protocol shims used by that vendor alone | Cross-provider normalization (that is `normalization`), or credential lifecycle (that is `auth-sessions`) | `nearai_chat.rs`, `rig_adapter.rs`, `rig_adapter/convert.rs`, `rig_adapter/errors.rs`, `rig_adapter/live.rs`, `rig_adapter/live/answer.rs`, `rig_adapter/models_endpoint.rs`, `rig_adapter/provider_impl.rs`, `rig_adapter/request.rs`, `gemini_oauth.rs`, `codex_chatgpt.rs`, `bedrock.rs`, `openai_codex_provider.rs`, `anthropic_oauth.rs`, `anthropic_oauth/stream.rs`, `anthropic_oauth/prompt_cache.rs`, `bedrock/prompt_cache.rs`, `github_copilot.rs`, `github_copilot/tests.rs`, `nearai_tool_message_flattening.rs`, `responses_reasoning.rs`, `anthropic_thinking.rs` |
+| `providers` | One concrete `LlmProvider` per vendor and the protocol shims used by that vendor alone | Cross-provider normalization (that is `normalization`), or credential lifecycle (that is `auth-sessions`) | `nearai_chat.rs`, `rig_adapter.rs`, `rig_adapter/convert.rs`, `rig_adapter/errors.rs`, `rig_adapter/live.rs`, `rig_adapter/live/answer.rs`, `rig_adapter/models_endpoint.rs`, `rig_adapter/provider_impl.rs`, `rig_adapter/request.rs`, `gemini_oauth.rs`, `codex_chatgpt.rs`, `bedrock.rs`, `openai_codex_provider.rs`, `anthropic_oauth.rs`, `anthropic_oauth/stream.rs`, `anthropic_oauth/prompt_cache.rs`, `bedrock/prompt_cache.rs`, `github_copilot.rs`, `github_copilot/tests.rs`, `responses_reasoning.rs`, `anthropic_thinking.rs` |
 | `auth-sessions` | Acquiring, persisting, refreshing and revoking provider credentials | Request/response shaping | `auth.rs`, `session.rs`, `openai_codex_session.rs`, `chatgpt_plan.rs`, `github_copilot_auth.rs`, `codex_auth.rs`, `token_refreshing.rs` |
 | `registry` | The **provider** catalog: definitions, protocols, base-URL and api-key resolution | Model facts (that is `model-catalog`) | `registry.rs`, `resolution.rs`, `resolution/tests.rs` |
 | `decorators` | Anything that wraps `dyn LlmProvider` and is not credential work: retry, breaker, failover, cache, hot-reload, cost routing | Vendor protocol | `retry.rs`, `circuit_breaker.rs`, `failover.rs`, `response_cache.rs`, `runtime.rs`, `smart_routing.rs`, `provider_routing.rs` |
@@ -76,7 +73,6 @@ owner, and a deleted one fails until its entry goes.
 | `model-catalog` | Facts about **models**: what an endpoint lists, and which models see images or think natively | Provider identity or routing | `models.rs`, `reasoning_models.rs`, `reasoning_effort.rs`, `vision_models.rs` |
 | `recording` | Trace capture and replay, and binding recorded tool arguments to earlier results | Live provider behavior | `recording.rs`, `trace_binding.rs` |
 | `embeddings` | Text embeddings: the `EmbeddingProvider` trait (a **different trait** from `LlmProvider`), its request/response/limits/config vocabulary, registry resolution, and the OpenAI-compatible implementation over `ironclaw_network`'s policy egress | Chat vocabulary, a raw `reqwest` client, or credential lookup (the caller passes the key) | `embeddings/mod.rs`, `embeddings/openai_compatible.rs` |
-| `transcription` | Speech in and out: the `TranscriptionProvider` (speech-to-text) and `SpeechSynthesisProvider` (text-to-speech) traits and their implementations — **different traits** from `LlmProvider`, sharing only transports | Anything implementing `LlmProvider` | `transcription/mod.rs`, `transcription/chat_completions.rs`, `transcription/openai.rs`, `speech/mod.rs`, `speech/openai.rs`, `speech/elevenlabs.rs` |
 | `test-support` | Fixtures and fault injection, including the published `test-support` feature downstream harnesses consume | Production behavior | `testing/mod.rs`, `testing/embeddings.rs`, `codex_test_helpers.rs`, `rig_adapter/tests.rs`, `rig_adapter/tests/convert_tests.rs`, `rig_adapter/tests/error_tests.rs`, `rig_adapter/tests/models_endpoint_tests.rs`, `rig_adapter/tests/provider_tests.rs`, `rig_adapter/tests/request_tests.rs`, `rig_adapter/tests/schema_tests.rs`, `rig_adapter/tests/wire_tests.rs`, `rig_adapter/tests/finish_reason_tests.rs`, `rig_adapter/tests/timeout_tests.rs`, `anthropic_oauth/tests.rs`, `anthropic_oauth/tests/prompt_cache_tests.rs`, `anthropic_oauth/tests/api_key_tests.rs`, `openai_codex_provider/api_key_tests.rs`, `factory_tests.rs`, `live_answer_tests.rs`, `sse_test_server.rs` |
 
 Four placement calls worth stating, because each is a file whose *shape*
@@ -167,7 +163,7 @@ ID, migrate to it immediately. Advanced users can override headers via
 
 **Session renewal is interactive:** When `SessionExpired` triggers renewal, it blocks and prompts the user in the terminal (GitHub/Google OAuth or manual API key entry). This is unsuitable for headless/hosted deployments — set `NEARAI_SESSION_TOKEN` env var instead.
 
-**Tool message flattening:** Current NEAR AI cloud-api deployments support standard Chat Completions tool history, including assistant `tool_calls` followed by `role: "tool"` results. `nearai_chat.rs` therefore defaults `flatten_tool_messages = false`. The legacy compatibility rewrite remains opt-in via `NearAiChatProvider::new_with_options(..., true, ...)` for old OpenAI-compatible deployments that reject tool-role messages. That rewrite drops assistant messages that only carry provider tool-call protocol and turns tool results into user-side observations using the shared `ironclaw_common::provider_transcript` grammar (`Tool result from <name>: <content>`), which should not be used on compliant endpoints.
+**Tool history:** `nearai_chat.rs` sends standard Chat Completions tool history: assistant `tool_calls` followed by `role: "tool"` results.
 
 **Tool schema normalization:** `nearai_chat.rs` uses the provider-safe `FlattenOnly` policy from `tool_schema.rs`: it still flattens top-level `oneOf`/`anyOf`/`allOf`/`enum`/`not` schemas that OpenAI-compatible tool APIs reject, but it does not rewrite optional object fields into required-nullable strict mode. `openai_codex_provider.rs` uses the stricter OpenAI policy; `RigAdapter::convert_tools` applies the adapter's per-factory `ToolSchemaPolicy` (strict for OpenAI-compatible Chat Completions and OpenRouter `openai/*`, flatten-only for Gemini, Ollama, and other OpenRouter upstreams), and the Anthropic provider sends flatten-only `input_schema`s.
 
@@ -248,12 +244,11 @@ pub trait LlmProvider: Send + Sync {
     async fn model_metadata_for_route(&self, fallback_index: u32, requested_model: Option<&str>) -> Result<ModelMetadata, LlmError> { /* selected route */ }
     fn effective_model_name(&self, requested_model: Option<&str>) -> String { /* uses active */ }
     fn active_model_name(&self) -> String { self.model_name().to_string() }
-    fn set_model(&self, _model: &str) -> Result<(), LlmError> { /* Err: not supported */ }
 }
 ```
 
 Key notes:
-- `model_name()` returns the configured model name; `active_model_name()` returns the currently active model (may differ if `set_model()` was called — only `NearAiChatProvider` supports this).
+- `model_name()` returns the configured model name; `active_model_name()` returns the currently active model (a wrapper that routes, fails over or was swapped by a reload can answer with another one). Runtime switches rebuild the chain through `LlmReloadHandle::reload`; a single call overrides the model in its request.
 - `list_model_catalog()` is additive to `list_models()`: its default projects legacy model IDs with empty capability metadata. Provider decorators must delegate the detailed method so metadata survives the production chain. NEAR AI preserves recognized top-level or `architecture` input/output modalities from `/models`; unknown or absent modality values are ignored rather than failing discovery. Capabilities are display metadata only and never participate in routing or authorization.
 - `cost_per_token()` returns `(Decimal, Decimal)` using `rust_decimal`. Look up via `costs::model_cost()` in your constructor; fall back to `costs::default_cost()` for unknowns.
 - `RigAdapter` forwards per-request model overrides through rig-core's typed request model field. Do not put `model` in flattened `additional_params`, which would serialize a duplicate top-level JSON key.
@@ -270,7 +265,7 @@ To add a new provider:
 ## Embeddings
 
 `EmbeddingProvider` (`embeddings/mod.rs`) is the provider-neutral text-embedding
-contract. It is a separate trait from `LlmProvider`, like transcription:
+contract. It is a separate trait from `LlmProvider`:
 
 ```rust
 #[async_trait]
@@ -367,7 +362,6 @@ Default (plan mode): OpenAI's documented Sign in with ChatGPT route for open-sou
 - System messages are sent as `instructions` field, not in `input` array
 - Tool schemas are shaped by `tool_schema.rs`: `NearAiChatProvider` uses `FlattenOnly` so top-level combinators still get flattened for OpenAI-compatible chat-completions requests, while `OpenAiCodexProvider` uses the strict OpenAI policy that also rewrites optional object fields into required-nullable strict mode (`RigAdapter` picks per factory — see `rig_adapter.rs Details`)
 - `cost_per_token()` returns `(0, 0)` — subscription-based billing
-- `set_model()` returns error — model is fixed at construction time
 - Image attachments are silently dropped with a warning log
 
 **Env vars:** `OPENAI_CODEX_MODEL` (default: `gpt-5.5` — must be a model the ChatGPT account is entitled to; codex-only slugs like `gpt-5.3-codex` are rejected with HTTP 400 in subscription mode), `OPENAI_CODEX_CLIENT_ID`, `OPENAI_CODEX_AUTH_URL`, `OPENAI_CODEX_API_URL`.
@@ -440,10 +434,7 @@ close to the tail (`SECOND_BREAKPOINT_DISTANCE`). Every entry point
 — buffered and streamed, with and without tools — builds its request there, so
 streamed calls carry the same breakpoints as buffered ones (before the shared
 builder, the OAuth streamed paths sent none, and API keys went through rig's
-Anthropic client). The rig Anthropic marker logic in `rig_adapter/request.rs`
-(`build_rig_request`, automatic marker + last-tool marker) remains for callers
-that wrap rig-core's Anthropic client in `RigAdapter` themselves; no factory in
-this crate does.
+Anthropic client).
 
 Claude models behind other APIs: OpenRouter `anthropic/*` models get
 OpenRouter's top-level automatic `cache_control` marker under the same env
@@ -456,9 +447,9 @@ every Claude model supports caching except the documented-unsupported
 `claude-2*` and `claude-instant*` families, so a new model family (e.g.
 `claude-fable-5-1`) caches by default without needing an allowlist update.
 Downgrade-to-`none` decisions and their `tracing::warn!` go through the
-single `effective_cache_retention` chokepoint, shared by `with_cache_retention`
-and both transports' construction paths. Wire shape is pinned by
-capture-server tests in both files.
+single `effective_cache_retention` chokepoint, shared by the
+native transport and the OpenRouter marker. Wire shape is pinned by
+capture-server tests.
 
 **OpenAI Responses `prompt_cache_key`**: `openai_codex_provider.rs` and
 `codex_chatgpt.rs` set `prompt_cache_key` on the wire to whatever value

@@ -6,10 +6,9 @@ use ironclaw_event_projections::{
 };
 use ironclaw_host_api::turn::{TurnActor, TurnRunId};
 use ironclaw_host_api::{
-    ids::{CapabilityId, ExtensionId, InvocationId, MissionId, ProcessId, ThreadId},
+    ids::{CapabilityId, ExtensionId, InvocationId, ThreadId},
     runtime::RuntimeKind,
 };
-use ironclaw_outbound::ProjectionUpdateRef;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -18,21 +17,6 @@ use crate::{admission::ProjectionStreamAdmissionPermit, error::ProjectionStreamE
 const DEFAULT_SUBSCRIPTION_BUFFER: usize = 16;
 const MIN_SUBSCRIPTION_BUFFER: usize = 1;
 const MAX_SUBSCRIPTION_BUFFER: usize = 128;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectionFetchRequest {
-    pub actor: TurnActor,
-    pub scope: ProjectionScope,
-    pub view: ProjectionViewClass,
-    pub target: ProjectionTarget,
-    pub limit: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectionFetchResponse {
-    pub snapshot: ProductProjectionEnvelope,
-    pub cursor: ProjectionCursor,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectionSubscribeRequest {
@@ -73,21 +57,12 @@ impl SubscriberCapabilities {
 #[serde(rename_all = "snake_case")]
 pub enum ProjectionViewClass {
     ProductThread,
-    ProductMission,
-    ProductRun,
-    DeliveryStatus,
-    DebugSupport,
-    AdminAudit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectionTarget {
     Thread { thread_id: ThreadId },
-    Mission { mission_id: MissionId },
-    Run { invocation_id: InvocationId },
-    Process { process_id: ProcessId },
-    DeliveryStatus { thread_id: ThreadId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,8 +98,6 @@ pub enum ProductProjectionEnvelope {
     ThreadSnapshot(ProjectionSnapshot),
     ThreadUpdates(ProjectionReplay),
     ThreadLiveUpdate(ThreadLiveProjectionUpdate),
-    DeliveryStatus(DeliveryStatusProjectionPayload),
-    Debug(DebugProjectionPayload),
 }
 
 impl ProductProjectionEnvelope {
@@ -133,8 +106,6 @@ impl ProductProjectionEnvelope {
             Self::ThreadSnapshot(snapshot) => snapshot.next_cursor.clone(),
             Self::ThreadUpdates(replay) => replay.next_cursor.clone(),
             Self::ThreadLiveUpdate(update) => update.cursor.clone(),
-            Self::DeliveryStatus(payload) => payload.cursor.clone(),
-            Self::Debug(payload) => payload.cursor.clone(),
         }
     }
 
@@ -143,8 +114,6 @@ impl ProductProjectionEnvelope {
             Self::ThreadSnapshot(snapshot) => &snapshot.next_cursor.scope,
             Self::ThreadUpdates(replay) => &replay.next_cursor.scope,
             Self::ThreadLiveUpdate(update) => &update.cursor.scope,
-            Self::DeliveryStatus(payload) => &payload.cursor.scope,
-            Self::Debug(payload) => &payload.cursor.scope,
         }
     }
 }
@@ -224,27 +193,6 @@ pub enum ThreadLiveWorkSummaryPhase {
     Waiting,
     Retrying,
     Context,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeliveryStatusProjectionPayload {
-    pub cursor: ProjectionCursor,
-    pub delivery_ref: ProjectionUpdateRef,
-    pub status: DeliveryProjectionStatus,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryProjectionStatus {
-    Pending,
-    Delivered,
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DebugProjectionPayload {
-    pub cursor: ProjectionCursor,
-    pub redacted_summary: String,
 }
 
 pub struct ProjectionSubscription {

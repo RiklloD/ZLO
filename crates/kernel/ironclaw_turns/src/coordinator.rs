@@ -1,15 +1,12 @@
 use async_trait::async_trait;
 use ironclaw_observability::live_latency_started_at;
 use std::{
-    collections::HashMap,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Instant,
 };
 use tracing::debug;
-
-const MAX_PREPARED_RUN_IDS: usize = 4096;
 
 fn trace_coordinator_latency_ok(
     operation: &'static str,
@@ -61,8 +58,8 @@ use crate::{
     EventCursor, GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse, RetryTurnRequest,
     RetryTurnResponse, RunProfileId, RunProfileRequest, SYSTEM_WAKE_STREAK_CAP,
     SYSTEM_WAKE_WINDOW_OVERFETCH, SubmitChildRunRequest, SubmitTurnRequest, SubmitTurnResponse,
-    TurnCapacityResource, TurnError, TurnOriginKind, TurnRunId, TurnRunState, TurnScope,
-    TurnStatus, process_projection::AgentTurnProcessRuntime, system_wake_admitted,
+    TurnError, TurnOriginKind, TurnRunId, TurnRunState, TurnScope, TurnStatus,
+    process_projection::AgentTurnProcessRuntime, system_wake_admitted,
 };
 use ironclaw_host_api::prepared_context::{
     PreparedContextSource, PreparedTurnDeclarations, TurnLimits,
@@ -124,17 +121,6 @@ impl TurnAdmissionPolicy for AllowAllTurnAdmissionPolicy {
 
 #[async_trait]
 pub trait TurnCoordinator: Send + Sync {
-    /// Mint a run id without side effects. This intentionally has no default
-    /// implementation so every coordinator opts into prepared-run semantics.
-    async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError>;
-
-    /// Release a run id minted by `prepare_turn` when the caller fails before
-    /// submitting it. Coordinators without a prepared-id cache can treat this
-    /// as a no-op.
-    async fn abort_prepared_turn(&self, _run_id: TurnRunId) -> Result<(), TurnError> {
-        Ok(())
-    }
-
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,
@@ -147,7 +133,7 @@ pub trait TurnCoordinator: Send + Sync {
     /// must not silently create runs whose provenance the streak caps then
     /// cannot see. `DefaultTurnCoordinator` provides the real implementation;
     /// this default exists so the many test doubles of this trait need not
-    /// each restate it (the same reason `abort_prepared_turn` carries one).
+    /// each restate it.
     async fn activate(
         &self,
         _request: ActivateThreadRequest,
@@ -173,7 +159,6 @@ pub trait TurnCoordinator: Send + Sync {
 ironclaw_host_api::test_double! {
     /// A test double of [`TurnCoordinator`]; see [`ironclaw_host_api::test_double`].
     TurnCoordinatorDouble for TurnCoordinator {
-        async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError>;
         async fn submit_turn(
             &self,
             request: SubmitTurnRequest
@@ -186,7 +171,6 @@ ironclaw_host_api::test_double! {
         async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError>;
         async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError>;
         defaults {
-            async fn abort_prepared_turn(&self, run_id: TurnRunId) -> Result<(), TurnError>;
             async fn activate(
                 &self,
                 request: ActivateThreadRequest
@@ -216,11 +200,6 @@ pub struct DefaultTurnCoordinator<S: ?Sized> {
     // with its journaled declarations) or it is rejected fail-closed — the
     // guard against a conversation workflow silently losing its reply route.
     prepared_context_source: Option<Arc<dyn PreparedContextSource>>,
-    // Per-coordinator binding of run ids handed out by `prepare_turn` to the
-    // scope they were prepared under. `submit_turn` consumes the reservation
-    // when `requested_run_id` is set and rejects cross-scope submission so a
-    // prepared id cannot be used to inject lineage into a different scope.
-    prepared_run_id_scopes: Mutex<HashMap<TurnRunId, TurnScope>>,
 }
 
 impl<S> DefaultTurnCoordinator<S>
@@ -235,7 +214,6 @@ where
             wake_notifier: Arc::new(NoopTurnRunWakeNotifier),
             process_runtime: None,
             prepared_context_source: None,
-            prepared_run_id_scopes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -259,21 +237,6 @@ where
     pub fn with_process_runtime(mut self, runtime: AgentTurnProcessRuntime) -> Self {
         self.process_runtime = Some(runtime);
         self
-    }
-
-    fn record_prepared_run_id(&self, run_id: TurnRunId, scope: TurnScope) -> Result<(), TurnError> {
-        let mut prepared = match self.prepared_run_id_scopes.lock() {
-            Ok(prepared) => prepared,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if prepared.len() >= MAX_PREPARED_RUN_IDS {
-            return Err(TurnError::CapacityExceeded {
-                resource: TurnCapacityResource::SubmitTurn,
-                cap: MAX_PREPARED_RUN_IDS as u64,
-            });
-        }
-        prepared.insert(run_id, scope);
-        Ok(())
     }
 
     /// Unbound-profile derivation (unbound-turn design §4.2): admission
@@ -406,14 +369,6 @@ where
             Some(_) => return Err(profile_rejected()),
         }
         Ok((request, Some(declarations)))
-    }
-
-    fn consume_prepared_run_id(&self, run_id: TurnRunId) -> Option<TurnScope> {
-        let mut prepared = match self.prepared_run_id_scopes.lock() {
-            Ok(prepared) => prepared,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        prepared.remove(&run_id)
     }
 
     async fn submit_with_resolved_profile(
@@ -580,36 +535,11 @@ impl<S> TurnCoordinator for DefaultTurnCoordinator<S>
 where
     S: AgentTurnRuntimePort + ?Sized + 'static,
 {
-    async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        let run_id = TurnRunId::new();
-        self.record_prepared_run_id(run_id, scope)?;
-        Ok(run_id)
-    }
-
-    async fn abort_prepared_turn(&self, run_id: TurnRunId) -> Result<(), TurnError> {
-        self.consume_prepared_run_id(run_id);
-        Ok(())
-    }
-
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,
     ) -> Result<SubmitTurnResponse, TurnError> {
         let started_at = live_latency_started_at();
-        // If the caller passed a run id that came out of prepare_turn, verify
-        // it is being submitted under the same scope it was prepared under,
-        // unless this is a child run (parent_run_id set). Subagent spawn
-        // legitimately prepares a run id in the parent scope and submits it
-        // under a different child scope. Reservations are consumed on the
-        // first submit attempt; a second attempt with the same id falls back
-        // to the store's duplicate-bound check.
-        if let Some(requested) = request.requested_run_id
-            && let Some(prepared_scope) = self.consume_prepared_run_id(requested)
-            && request.parent_run_id.is_none()
-            && prepared_scope != request.scope
-        {
-            return Err(TurnError::Unauthorized);
-        }
         let (request, declared_limits) = self.derive_unbound_submission(request).await?;
         let narrowing_resolver = declared_limits
             .filter(|declarations| !declarations.limits.is_unlimited())
@@ -975,14 +905,6 @@ impl<C> TurnCoordinator for Arc<C>
 where
     C: TurnCoordinator + ?Sized,
 {
-    async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        self.as_ref().prepare_turn(scope).await
-    }
-
-    async fn abort_prepared_turn(&self, run_id: TurnRunId) -> Result<(), TurnError> {
-        self.as_ref().abort_prepared_turn(run_id).await
-    }
-
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,

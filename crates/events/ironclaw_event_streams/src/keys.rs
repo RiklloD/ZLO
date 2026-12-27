@@ -1,6 +1,6 @@
 use ironclaw_event_projections::ProjectionScope;
 use ironclaw_host_api::ids::{
-    AgentId, InvocationId, MissionId, ProcessId, ProjectId, TenantId, ThreadId, UserId,
+    AgentId, MissionId, ProcessId, ProjectId, TenantId, ThreadId, UserId,
 };
 
 use crate::types::ProjectionTarget;
@@ -25,10 +25,6 @@ pub(crate) struct ProjectionScopeKey {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ProjectionTargetKey {
     Thread(ThreadId),
-    Mission(MissionId),
-    Run(InvocationId),
-    Process(ProcessId),
-    DeliveryStatus(ThreadId),
 }
 
 pub(crate) fn scope_key(scope: &ProjectionScope, target: &ProjectionTarget) -> ScopeAdmissionKey {
@@ -53,13 +49,5 @@ pub(crate) fn projection_scope_key(scope: &ProjectionScope) -> ProjectionScopeKe
 fn target_key(target: &ProjectionTarget) -> ProjectionTargetKey {
     match target {
         ProjectionTarget::Thread { thread_id } => ProjectionTargetKey::Thread(thread_id.clone()),
-        ProjectionTarget::Mission { mission_id } => {
-            ProjectionTargetKey::Mission(mission_id.clone())
-        }
-        ProjectionTarget::Run { invocation_id } => ProjectionTargetKey::Run(*invocation_id),
-        ProjectionTarget::Process { process_id } => ProjectionTargetKey::Process(*process_id),
-        ProjectionTarget::DeliveryStatus { thread_id } => {
-            ProjectionTargetKey::DeliveryStatus(thread_id.clone())
-        }
     }
 }

@@ -18,8 +18,7 @@ use crate::{
     SessionThreadRecord, StructuredFinalizationRecord, SummaryArtifact, ThreadHistory,
     ThreadHistoryPage, ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageId,
     ThreadMessageRange, ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope,
-    ToolResultRecordRead, UpdateAssistantDraftRequest, UpdateToolResultRecordRequest,
-    UpdateToolResultReferenceRequest,
+    ToolResultRecordRead, UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
 };
 use crate::{
     ExternalThreadSummary, ExternalTranscriptCursor, ExternalTranscriptCursorRequest,
@@ -304,11 +303,6 @@ pub trait SessionThreadService: Send + Sync {
                 .to_string(),
         ))
     }
-
-    async fn update_assistant_draft(
-        &self,
-        request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError>;
 
     async fn finalize_assistant_message(
         &self,
@@ -665,10 +659,6 @@ ironclaw_host_api::test_double! {
             &self,
             request: UpdateToolResultReferenceRequest
         ) -> Result<ThreadMessageRecord, SessionThreadError>;
-        async fn update_assistant_draft(
-            &self,
-            request: UpdateAssistantDraftRequest
-        ) -> Result<ThreadMessageRecord, SessionThreadError>;
         async fn finalize_assistant_message(
             &self,
             scope: &ThreadScope,
@@ -946,13 +936,6 @@ where
         request: UpdateToolResultRecordRequest,
     ) -> Result<(), SessionThreadError> {
         self.as_ref().update_tool_result_record(request).await
-    }
-
-    async fn update_assistant_draft(
-        &self,
-        request: UpdateAssistantDraftRequest,
-    ) -> Result<ThreadMessageRecord, SessionThreadError> {
-        self.as_ref().update_assistant_draft(request).await
     }
 
     async fn finalize_assistant_message(

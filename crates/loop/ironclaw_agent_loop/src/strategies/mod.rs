@@ -5,7 +5,8 @@
 //! completed-turn observation, which updates `stop_state`, and terminal
 //! decision, which is state-read-only.
 //!
-//! Checkpoint/observability wire enums are `#[non_exhaustive]`; later
+//! The decision enums are in-process only (checkpoints store
+//! `LoopExecutionState`). Most are `#[non_exhaustive]`; later
 //! changes should extend them without forcing consumers to assume the current
 //! variants are closed.
 //!

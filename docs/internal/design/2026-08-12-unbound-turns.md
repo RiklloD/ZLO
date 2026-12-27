@@ -419,7 +419,7 @@ pub struct SubmitTurnRequest {
 | Operation | Status |
 |---|---|
 | `submit_turn` | **the one submission method, for everyone** — signature unchanged; binding refs become `Option` (conversations pass `Some` with today's values) |
-| `prepare_turn` / `get_run_state` / `cancel_run` / `resume_turn` / `retry_turn` / `submit_child_run` | unchanged (`resume_turn`'s binding refs optionalize alongside; `submit_child_run` stops faking refs) |
+| `get_run_state` / `cancel_run` / `resume_turn` / `retry_turn` / `submit_child_run` | unchanged (`resume_turn`'s binding refs optionalize alongside; `submit_child_run` stops faking refs) |
 | rich per-run `subscribe` | deliberately **not** on this trait — it composes product-tier projections, which a kernel trait must not depend on; it ships as a separate observation façade (§4.7). Today's equivalent is 250 ms polling of `get_run_state` |
 | per-run declarations (`system_prompt`, `tools`, `output`, `limits`) | never on the submit at all — they ride `accept_prepared_context` (§4.2), exactly where conversations put *their* per-request data (`accept_user_message`) |
 

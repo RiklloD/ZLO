@@ -125,12 +125,6 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
     FrozenPathCount {
         category: "dead-code",
         item_kind: "field",
-        path: "crates/ironclaw_hooks/src/self_authored.rs",
-        count: 2,
-    },
-    FrozenPathCount {
-        category: "dead-code",
-        item_kind: "field",
         path: "crates/ironclaw_composition/src/factory.rs",
         count: 1,
     },

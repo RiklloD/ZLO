@@ -875,8 +875,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # The sticky coverage comment upserts a PR comment via the issues API.
-      pull-requests: write
       # The changed-line gate reads the base commit's own merged-lcov artifact
       # to drop lines that were already uncovered before this PR. Without this
       # scope the lookup 403s, which fails closed (every changed line counts)
@@ -954,8 +952,7 @@ jobs:
         # re-attributes relocated code as new-and-uncovered, and because this
         # job runs last its verdict lands after the full hour of test lanes —
         # the worst feedback shape the program has. It still RUNS on both
-        # lanes for visibility (step summary, sticky comment, and this step's
-        # red annotation), and it ENFORCES on pushes to main, where
+        # lanes for visibility (step summary and this step's red annotation), and it ENFORCES on pushes to main, where
         # main-ci-slack-alerts.yml surfaces a breach. The aggregate and
         # per-crate coverage floors are untouched and still gate everywhere
         # they always did.
@@ -977,25 +974,6 @@ jobs:
             --fetch-base-coverage \
             --json reborn-changed-coverage.json \
             | tee -a "$GITHUB_STEP_SUMMARY"
-
-      # Surface the same %/hole-list as a sticky PR comment so it lives in the
-      # conversation, not just the job summary. PR-only, and non-fatal by
-      # design: fork PRs get a read-only GITHUB_TOKEN and the comment API
-      # 403s, which must never red the check. The comment itself never gates
-      # regardless of the ratchet's enforce bit (mirrors the retired
-      # reborn-coverage.yml workflow's comment step) — enforcement happens in
-      # the "Render Reborn coverage ratchet" step above, not here.
-      - name: Post sticky coverage comment
-        if: always() && github.event_name == 'pull_request'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: >
-          scripts/ci/reborn-coverage-comment.sh
-          reborn-integration-merged.lcov
-          tests/integration/coverage-exemptions.toml
-          tests/integration/coverage-floor.toml
 
       # The merged lcov is the full per-file detail behind the summary table —
       # the "real hole list" — kept as an artifact for offline inspection.

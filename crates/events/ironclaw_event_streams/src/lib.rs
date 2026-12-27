@@ -23,11 +23,9 @@ pub use error::ProjectionStreamError;
 pub use manager::EventStreamManager;
 pub use redaction::{NoExposureProjectionRedactionValidator, ProjectionRedactionValidator};
 pub use types::{
-    DebugProjectionPayload, DeliveryProjectionStatus, DeliveryStatusProjectionPayload, LagReason,
-    ProductProjectionEnvelope, ProjectionFetchRequest, ProjectionFetchResponse,
-    ProjectionStreamItem, ProjectionSubscribeRequest, ProjectionSubscription, ProjectionTarget,
-    ProjectionViewClass, SubscriberCapabilities, ThreadLiveProjectionItem,
-    ThreadLiveProjectionUpdate, ThreadLiveWorkSummaryPhase,
+    LagReason, ProductProjectionEnvelope, ProjectionStreamItem, ProjectionSubscribeRequest,
+    ProjectionSubscription, ProjectionTarget, ProjectionViewClass, SubscriberCapabilities,
+    ThreadLiveProjectionItem, ThreadLiveProjectionUpdate, ThreadLiveWorkSummaryPhase,
 };
 pub use update_source::{
     InMemoryProjectionUpdateSource, ProjectionLiveUpdateRequest, ProjectionReplayOutcome,

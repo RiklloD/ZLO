@@ -143,7 +143,7 @@ pub(crate) struct AnthropicProvider {
     adapter: ProductionModelAdapter,
     model: String,
     base_url: Option<String>,
-    active_model: std::sync::RwLock<String>,
+    active_model: String,
     /// Parameter names that this provider does not support.
     unsupported_params: HashSet<String>,
     /// Anthropic prompt-cache retention; drives the explicit `cache_control`
@@ -265,7 +265,7 @@ impl AnthropicProvider {
             adapter,
             model: config.model.clone(),
             base_url,
-            active_model: std::sync::RwLock::new(config.model.clone()),
+            active_model: config.model.clone(),
             unsupported_params: config.unsupported_params.iter().cloned().collect(),
             cache_retention,
             models_endpoint,
@@ -873,22 +873,7 @@ impl LlmProvider for AnthropicProvider {
     }
 
     fn active_model_name(&self) -> String {
-        match self.active_model.read() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        match self.active_model.write() {
-            Ok(mut guard) => {
-                *guard = model.to_string();
-            }
-            Err(poisoned) => {
-                *poisoned.into_inner() = model.to_string();
-            }
-        }
-        Ok(())
+        self.active_model.clone()
     }
 }
 

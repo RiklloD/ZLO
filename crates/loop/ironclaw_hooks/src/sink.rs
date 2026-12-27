@@ -23,8 +23,7 @@ use crate::kinds::gate::{BeforeCapabilityHookDecision, GateDecisionInner};
 use crate::kinds::mutator::{HookPatch, PatchOrdinalHint};
 use crate::kinds::observer::{NoteCategory, ObserverFact};
 use crate::points::{
-    AfterTurnHookContext, BeforeCapabilityHookContext, BeforePromptHookContext,
-    EventTriggeredHookContext, ObserverHookContext,
+    AfterTurnHookContext, BeforeCapabilityHookContext, BeforePromptHookContext, ObserverHookContext,
 };
 use crate::trust::HookTrustClass;
 
@@ -401,14 +400,6 @@ pub trait PrivilegedAfterTurnHook: Send + Sync {
     async fn on_turn(&self, ctx: &AfterTurnHookContext);
 }
 
-/// An event-triggered observer hook. Same observer-only authority as
-/// [`ObserverHook`], but the context includes the durable runtime event and
-/// replay cursor that caused the hook to fire.
-#[async_trait]
-pub trait EventTriggeredHook: Send + Sync {
-    async fn observe(&self, ctx: &EventTriggeredHookContext<'_>, sink: &mut dyn ObserverSink);
-}
-
 // ─── Dispatcher access to the internal decision ────────────────────────────
 
 impl BeforeCapabilityHookDecision {
@@ -533,50 +524,5 @@ mod tests {
             .await;
         assert_eq!(recording.patches.len(), 1);
         assert_eq!(recording.patches[0].snippet_byte_count(), 26);
-    }
-
-    #[tokio::test]
-    async fn event_triggered_sink_is_observer_only_at_type_level() {
-        // Compile-time check: the event-triggered hook trait takes
-        // `&mut dyn ObserverSink`, which exposes only the observer note
-        // surface. A call like `sink.deny("nope")` would fail to compile
-        // here, which is the invariant this test documents.
-        struct EventOnly;
-        #[async_trait]
-        impl EventTriggeredHook for EventOnly {
-            async fn observe(
-                &self,
-                _ctx: &EventTriggeredHookContext<'_>,
-                sink: &mut dyn ObserverSink,
-            ) {
-                sink.note(crate::kinds::observer::NoteCategory::HookFired, "observed");
-            }
-        }
-
-        let tenant = ironclaw_host_api::ids::TenantId::new("t".to_string()).expect("valid tenant");
-        let user = ironclaw_host_api::ids::UserId::new("u".to_string()).expect("valid user");
-        let invocation_id = ironclaw_host_api::ids::InvocationId::new();
-        let scope = ironclaw_host_api::resource::ResourceScope::local_default(user, invocation_id)
-            .expect("valid scope");
-        let event = ironclaw_event_log::RuntimeEvent::hook_failed(
-            scope,
-            ironclaw_host_api::ids::CapabilityId::new("hooks.failed").expect("valid capability"),
-            crate::identity::HookId::for_builtin("tests::event", crate::identity::HookVersion::ONE)
-                .to_hex(),
-            "panic",
-            "fail_isolated",
-            None,
-        );
-        let ctx = EventTriggeredHookContext {
-            tenant_id: tenant,
-            event: &event,
-            event_cursor: ironclaw_event_log::EventCursor::new(1),
-            is_replay: false,
-        };
-        let mut recording = RecordingObserverSink::new();
-        EventOnly
-            .observe(&ctx, &mut recording as &mut dyn ObserverSink)
-            .await;
-        assert_eq!(recording.facts.len(), 1);
     }
 }

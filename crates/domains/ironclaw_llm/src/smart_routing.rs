@@ -75,46 +75,8 @@ impl std::fmt::Display for Tier {
     }
 }
 
-/// Weights for each of the 13 scoring dimensions.
-#[derive(Debug, Clone)]
-pub struct ScorerWeights {
-    pub reasoning_words: f32,
-    pub token_estimate: f32,
-    pub code_indicators: f32,
-    pub multi_step: f32,
-    pub domain_specific: f32,
-    pub ambiguity: f32,
-    pub creativity: f32,
-    pub precision: f32,
-    pub context_dependency: f32,
-    pub tool_likelihood: f32,
-    pub safety_sensitivity: f32,
-    pub question_complexity: f32,
-    pub sentence_complexity: f32,
-}
-
-impl Default for ScorerWeights {
-    fn default() -> Self {
-        Self {
-            reasoning_words: 0.14,
-            token_estimate: 0.12,
-            code_indicators: 0.10,
-            multi_step: 0.10,
-            domain_specific: 0.10,
-            ambiguity: 0.05,
-            creativity: 0.07,
-            precision: 0.06,
-            context_dependency: 0.05,
-            tool_likelihood: 0.05,
-            safety_sensitivity: 0.04,
-            question_complexity: 0.07,
-            sentence_complexity: 0.05,
-        }
-    }
-}
-
 /// Default domain-specific keywords for complexity scoring.
-pub const DEFAULT_DOMAIN_KEYWORDS: &[&str] = &[
+const DEFAULT_DOMAIN_KEYWORDS: &[&str] = &[
     // Infrastructure
     "kubernetes",
     "k8s",
@@ -217,77 +179,6 @@ pub const DEFAULT_DOMAIN_KEYWORDS: &[&str] = &[
     "ironclaw",
 ];
 
-/// Configuration for the complexity scorer.
-#[derive(Debug, Clone, Default)]
-pub struct ScorerConfig {
-    /// Weights for each scoring dimension.
-    pub weights: ScorerWeights,
-    /// Custom domain-specific keywords (overrides defaults if provided).
-    /// Each entry is a word or regex pattern fragment.
-    pub domain_keywords: Option<Vec<String>>,
-}
-
-/// Build a domain regex from a keyword list, tolerating individual bad
-/// entries.
-///
-/// Keywords are *regex fragments* by design — the default list includes
-/// patterns like `sql.?injection` and `near.?sdk` where `.?` is an
-/// optional separator. We can't blindly `regex::escape()` them.
-///
-/// The previous implementation joined every keyword into a single
-/// alternation and let `Regex::new` accept-or-reject the whole thing.
-/// That meant one typo (e.g. an unclosed bracket) silently dropped the
-/// admin's *entire* keyword list and replaced it with a 3-keyword
-/// fallback (`api|code|deploy`). This new version validates each
-/// keyword in isolation, drops the broken ones with a warning, and
-/// builds the alternation from the survivors. If the joined pattern
-/// somehow still fails (or the user supplied no valid keywords), we
-/// fall back to the well-tested default list.
-fn build_domain_regex(keywords: &[&str]) -> Regex {
-    if keywords.is_empty() {
-        return RE_DOMAIN_DEFAULT.clone();
-    }
-
-    // Filter out keywords that aren't valid regex fragments in isolation.
-    // We compile them with the same `\b(…)\b` shroud they'll appear in,
-    // so issues like unbalanced parens are caught.
-    let valid: Vec<&str> = keywords
-        .iter()
-        .copied()
-        .filter(|k| {
-            let probe = format!(r"(?i)\b({k})\b");
-            match Regex::new(&probe) {
-                Ok(_) => true,
-                Err(e) => {
-                    tracing::warn!(
-                        keyword = k,
-                        error = %e,
-                        "Domain keyword is not a valid regex fragment, dropping it"
-                    );
-                    false
-                }
-            }
-        })
-        .collect();
-
-    if valid.is_empty() {
-        tracing::warn!(
-            "All custom domain keywords were invalid; falling back to default keyword list"
-        );
-        return RE_DOMAIN_DEFAULT.clone();
-    }
-
-    let pattern = format!(r"(?i)\b({})\b", valid.join("|"));
-    Regex::new(&pattern).unwrap_or_else(|e| {
-        tracing::warn!(
-            error = %e,
-            "Combined domain keyword pattern failed to compile despite per-keyword validation; \
-             falling back to default keyword list"
-        );
-        RE_DOMAIN_DEFAULT.clone()
-    })
-}
-
 /// Breakdown of complexity score by dimension.
 #[derive(Debug, Clone)]
 pub struct ScoreBreakdown {
@@ -378,8 +269,10 @@ static RE_TIER_HINT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Default domain regex, compiled once from `DEFAULT_DOMAIN_KEYWORDS`.
-static RE_DOMAIN_DEFAULT: LazyLock<Regex> =
-    LazyLock::new(|| build_domain_regex(DEFAULT_DOMAIN_KEYWORDS));
+static RE_DOMAIN_DEFAULT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)\b({})\b", DEFAULT_DOMAIN_KEYWORDS.join("|")))
+        .expect("DEFAULT_DOMAIN_KEYWORDS are valid regex fragments") // safety: hardcoded literals
+});
 
 // ---------------------------------------------------------------------------
 // Pattern overrides (fast-path before scoring)
@@ -448,40 +341,7 @@ fn count_matches(re: &Regex, text: &str) -> usize {
 /// Score a prompt's complexity across 13 dimensions.
 ///
 /// Returns a `ScoreBreakdown` with a total score (0-100) and per-dimension breakdown.
-pub fn score_complexity(prompt: &str) -> ScoreBreakdown {
-    score_complexity_with_config(prompt, &ScorerConfig::default())
-}
-
-/// Score with custom configuration (weights + domain keywords).
-///
-/// If you will call this repeatedly with the same config, prefer
-/// [`score_complexity_with_regex`] and pre-build the domain regex once.
-pub fn score_complexity_with_config(prompt: &str, config: &ScorerConfig) -> ScoreBreakdown {
-    let domain_regex = match &config.domain_keywords {
-        Some(custom) => {
-            let refs: Vec<&str> = custom.iter().map(|s| s.as_str()).collect();
-            build_domain_regex(&refs)
-        }
-        None => RE_DOMAIN_DEFAULT.clone(),
-    };
-    score_complexity_internal(prompt, &config.weights, &domain_regex)
-}
-
-/// Score with a pre-compiled domain regex (avoids rebuilding per call).
-pub fn score_complexity_with_regex(
-    prompt: &str,
-    weights: &ScorerWeights,
-    domain_regex: &Regex,
-) -> ScoreBreakdown {
-    score_complexity_internal(prompt, weights, domain_regex)
-}
-
-/// Internal scoring implementation.
-fn score_complexity_internal(
-    prompt: &str,
-    weights: &ScorerWeights,
-    domain_regex: &Regex,
-) -> ScoreBreakdown {
+fn score_complexity(prompt: &str) -> ScoreBreakdown {
     let mut hints = Vec::new();
     let mut components = HashMap::new();
 
@@ -549,7 +409,7 @@ fn score_complexity_internal(
     components.insert("context_dependency".to_string(), context_score);
 
     // Domain specific
-    let domain_count = count_matches(domain_regex, prompt);
+    let domain_count = count_matches(&RE_DOMAIN_DEFAULT, prompt);
     let domain_score = (domain_count * 50).min(100) as u32;
     components.insert("domain_specific".to_string(), domain_score);
     if domain_count >= 2 {
@@ -583,19 +443,19 @@ fn score_complexity_internal(
 
     // Calculate weighted total using data-driven iteration
     let total: f32 = [
-        ("reasoning_words", weights.reasoning_words),
-        ("token_estimate", weights.token_estimate),
-        ("code_indicators", weights.code_indicators),
-        ("multi_step", weights.multi_step),
-        ("domain_specific", weights.domain_specific),
-        ("ambiguity", weights.ambiguity),
-        ("creativity", weights.creativity),
-        ("precision", weights.precision),
-        ("context_dependency", weights.context_dependency),
-        ("tool_likelihood", weights.tool_likelihood),
-        ("safety_sensitivity", weights.safety_sensitivity),
-        ("question_complexity", weights.question_complexity),
-        ("sentence_complexity", weights.sentence_complexity),
+        ("reasoning_words", 0.14),
+        ("token_estimate", 0.12),
+        ("code_indicators", 0.10),
+        ("multi_step", 0.10),
+        ("domain_specific", 0.10),
+        ("ambiguity", 0.05),
+        ("creativity", 0.07),
+        ("precision", 0.06),
+        ("context_dependency", 0.05),
+        ("tool_likelihood", 0.05),
+        ("safety_sensitivity", 0.04),
+        ("question_complexity", 0.07),
+        ("sentence_complexity", 0.05),
     ]
     .iter()
     .map(|(name, weight)| components.get(*name).copied().unwrap_or(0) as f32 * weight)
@@ -660,15 +520,12 @@ impl From<Tier> for TaskComplexity {
 pub struct SmartRoutingConfig {
     /// Enable cascade mode: retry with primary if cheap model response seems uncertain.
     pub cascade_enabled: bool,
-    /// Custom domain keywords for the scorer (None uses defaults).
-    pub domain_keywords: Option<Vec<String>>,
 }
 
 impl Default for SmartRoutingConfig {
     fn default() -> Self {
         Self {
             cascade_enabled: true,
-            domain_keywords: None,
         }
     }
 }
@@ -682,9 +539,6 @@ pub struct SmartRoutingProvider {
     primary: Arc<dyn LlmProvider>,
     cheap: Arc<dyn LlmProvider>,
     config: SmartRoutingConfig,
-    scorer_config: ScorerConfig,
-    /// Pre-compiled domain regex (built once at construction time).
-    domain_regex: Regex,
 }
 
 impl SmartRoutingProvider {
@@ -694,23 +548,10 @@ impl SmartRoutingProvider {
         cheap: Arc<dyn LlmProvider>,
         config: SmartRoutingConfig,
     ) -> Self {
-        let scorer_config = ScorerConfig {
-            weights: ScorerWeights::default(),
-            domain_keywords: config.domain_keywords.clone(),
-        };
-        let domain_regex = match &scorer_config.domain_keywords {
-            Some(custom) => {
-                let refs: Vec<&str> = custom.iter().map(|s| s.as_str()).collect();
-                build_domain_regex(&refs)
-            }
-            None => RE_DOMAIN_DEFAULT.clone(),
-        };
         Self {
             primary,
             cheap,
             config,
-            scorer_config,
-            domain_regex,
         }
     }
 
@@ -769,12 +610,8 @@ impl SmartRoutingProvider {
             }
         }
 
-        // Full 13-dimension scoring (uses pre-compiled domain regex)
-        let breakdown = score_complexity_with_regex(
-            last_user_msg,
-            &self.scorer_config.weights,
-            &self.domain_regex,
-        );
+        // Full 13-dimension scoring
+        let breakdown = score_complexity(last_user_msg);
         let complexity = TaskComplexity::from(breakdown.tier);
         tracing::trace!(
             score = breakdown.total,
@@ -991,10 +828,6 @@ impl LlmProvider for SmartRoutingProvider {
 
     fn active_model_name(&self) -> String {
         self.primary.active_model_name()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.primary.set_model(model)
     }
 }
 
@@ -1247,110 +1080,6 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Score complexity: custom domain keywords
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn score_custom_domain_keywords_override_defaults() {
-        // Default keywords should match "kubernetes"
-        let default_result = score_complexity("How do I deploy kubernetes?");
-        let default_domain = default_result
-            .components
-            .get("domain_specific")
-            .copied()
-            .unwrap_or(0);
-        assert!(
-            default_domain > 0,
-            "Default keywords should match 'kubernetes'"
-        );
-
-        // Custom keywords that DON'T include kubernetes
-        let config = ScorerConfig {
-            weights: ScorerWeights::default(),
-            domain_keywords: Some(vec!["mycompany".to_string(), "myproduct".to_string()]),
-        };
-        let custom_result = score_complexity_with_config("How do I deploy kubernetes?", &config);
-        let custom_domain = custom_result
-            .components
-            .get("domain_specific")
-            .copied()
-            .unwrap_or(0);
-        assert_eq!(
-            custom_domain, 0,
-            "Custom keywords shouldn't match 'kubernetes'"
-        );
-
-        // Custom keywords should match their own terms
-        let custom_result2 =
-            score_complexity_with_config("Tell me about myproduct features", &config);
-        let custom_domain2 = custom_result2
-            .components
-            .get("domain_specific")
-            .copied()
-            .unwrap_or(0);
-        assert!(
-            custom_domain2 > 0,
-            "Custom keywords should match 'myproduct'"
-        );
-    }
-
-    /// Regression test: a single broken keyword in the middle of an
-    /// otherwise valid list must NOT silently nuke the entire list. The
-    /// pre-fix implementation joined every keyword into one alternation,
-    /// so an unclosed bracket on one entry made `Regex::new()` fail and
-    /// the function fell back to a 3-keyword minimal pattern, dropping
-    /// every other keyword the admin had configured.
-    #[test]
-    fn build_domain_regex_drops_only_invalid_keywords() {
-        // "[broken" has an unclosed bracket — the previous code rejected
-        // the whole alternation when this was present. The fix should
-        // drop only this entry and keep the others.
-        let keywords = vec![
-            "valid_one".to_string(),
-            "[broken".to_string(),
-            "valid_two".to_string(),
-        ];
-        let config = ScorerConfig {
-            weights: ScorerWeights::default(),
-            domain_keywords: Some(keywords),
-        };
-
-        // valid_one and valid_two must still match.
-        let r1 = score_complexity_with_config("This is about valid_one stuff", &config);
-        assert!(
-            r1.components.get("domain_specific").copied().unwrap_or(0) > 0,
-            "valid_one should still score after a sibling keyword failed to compile"
-        );
-
-        let r2 = score_complexity_with_config("Talking about valid_two here", &config);
-        assert!(
-            r2.components.get("domain_specific").copied().unwrap_or(0) > 0,
-            "valid_two should still score after a sibling keyword failed to compile"
-        );
-    }
-
-    /// If every custom keyword is broken, fall back to the default list
-    /// (which is rich and well-tested) rather than the previous 3-keyword
-    /// `(api|code|deploy)` minimal stub.
-    #[test]
-    fn build_domain_regex_falls_back_to_defaults_when_all_invalid() {
-        let keywords = vec!["[bad1".to_string(), "(unclosed".to_string()];
-        let config = ScorerConfig {
-            weights: ScorerWeights::default(),
-            domain_keywords: Some(keywords),
-        };
-
-        // "kubernetes" is in DEFAULT_DOMAIN_KEYWORDS, so the fallback
-        // should match it. Under the previous fallback (api|code|deploy),
-        // this assertion would fail.
-        let r = score_complexity_with_config("How do I deploy kubernetes?", &config);
-        assert!(
-            r.components.get("domain_specific").copied().unwrap_or(0) > 0,
-            "kubernetes should match the default keyword fallback"
-        );
-    }
-
-    // -----------------------------------------------------------------------
     // Score complexity: edge cases
     // -----------------------------------------------------------------------
 
@@ -1479,27 +1208,6 @@ mod tests {
         // But it should still match actual time lookups
         assert!(lookup_override.regex.is_match("What time is it?"));
         assert!(lookup_override.regex.is_match("what's the date today?"));
-    }
-
-    #[test]
-    fn empty_domain_keywords_uses_defaults() {
-        // An empty custom keywords list should fall back to defaults, not produce
-        // a broken regex that matches empty strings everywhere.
-        let config = ScorerConfig {
-            domain_keywords: Some(vec![]),
-            ..ScorerConfig::default()
-        };
-        let result = score_complexity_with_config("deploy kubernetes to mainnet", &config);
-        // Should still detect domain keywords via the default fallback
-        assert!(
-            result
-                .components
-                .get("domain_specific")
-                .copied()
-                .unwrap_or(0)
-                > 0,
-            "Empty custom keywords should fall back to defaults"
-        );
     }
 
     // -----------------------------------------------------------------------
@@ -1760,7 +1468,6 @@ mod tests {
             cheap.clone(),
             SmartRoutingConfig {
                 cascade_enabled: false,
-                ..default_config()
             },
         );
 
@@ -1815,7 +1522,6 @@ mod tests {
             cheap.clone(),
             SmartRoutingConfig {
                 cascade_enabled: true,
-                ..default_config()
             },
         );
 
@@ -1843,7 +1549,6 @@ mod tests {
             cheap.clone(),
             SmartRoutingConfig {
                 cascade_enabled: true,
-                ..default_config()
             },
         );
 
@@ -2112,7 +1817,6 @@ mod tests {
             cheap.clone(),
             SmartRoutingConfig {
                 cascade_enabled: false,
-                ..default_config()
             },
         );
         let sink = Arc::new(ReplacingStreamSink::default());
@@ -2185,7 +1889,6 @@ mod tests {
             cheap.clone(),
             SmartRoutingConfig {
                 cascade_enabled: false,
-                ..default_config()
             },
         );
 
@@ -2222,7 +1925,6 @@ mod tests {
             cheap.clone(),
             SmartRoutingConfig {
                 cascade_enabled: false,
-                ..default_config()
             },
         );
 

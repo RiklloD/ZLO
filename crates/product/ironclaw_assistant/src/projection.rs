@@ -947,9 +947,7 @@ fn envelope_has_terminal_run_status(envelope: &ProductProjectionEnvelope) -> boo
     let runs = match envelope {
         ProductProjectionEnvelope::ThreadSnapshot(snapshot) => &snapshot.runs,
         ProductProjectionEnvelope::ThreadUpdates(replay) => &replay.runs,
-        ProductProjectionEnvelope::ThreadLiveUpdate(_)
-        | ProductProjectionEnvelope::DeliveryStatus(_)
-        | ProductProjectionEnvelope::Debug(_) => return false,
+        ProductProjectionEnvelope::ThreadLiveUpdate(_) => return false,
     };
     runs.iter()
         .any(|run| run.status != RunProjectionStatus::Running)

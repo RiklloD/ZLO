@@ -52,9 +52,9 @@ pub use self::installation::{
     ExtensionInstallation, ExtensionInstallationPersistedParts, InstallationOwner,
 };
 pub use self::manifest_record::ExtensionManifestRecord;
-pub use self::port::{ExtensionInstallationStorePort, MembershipDeactivation};
 #[cfg(any(test, feature = "test-support"))]
 pub use self::port::ExtensionInstallationStoreDouble;
+pub use self::port::{ExtensionInstallationStorePort, MembershipDeactivation};
 pub use self::store::ExtensionInstallationStore;
 
 use self::records::*;

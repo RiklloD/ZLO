@@ -13,7 +13,7 @@
 //!
 //! Enable by setting `IRONCLAW_RECORD_TRACE=1` at runtime.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -566,29 +566,6 @@ impl HttpInterceptor for ReplayingHttpInterceptor {
     }
 }
 
-/// Truncate a message to a stable prefix suitable for use as a replay hint.
-///
-/// The goal is to keep the part of the message that uniquely identifies the
-/// LLM call across runs, while dropping the part that changes (UUIDs,
-/// timestamps, mission IDs from prior tool calls). For tool result messages
-/// of the form `[Tool \`name\` returned: <json>]`, this truncates right
-/// after the colon, keeping the tool name. For other messages, it caps at
-/// 80 bytes on a UTF-8 char boundary.
-fn stable_hint_prefix(content: &str) -> String {
-    // Tool-result messages: keep everything up to and including the `:` so
-    // the tool name is preserved but the variable JSON payload is dropped.
-    // Both NEAR-AI's `[Tool \`name\` returned: ...]` and the safety-layer
-    // rewrite produced by `sanitize_tool_messages` follow this shape.
-    if content.starts_with("[Tool ")
-        && let Some(colon) = content.find(':')
-    {
-        // Include the colon so the hint stays unique vs other patterns.
-        return safe_truncate(content, colon + 1);
-    }
-    // Default: 80-byte cap on a char boundary.
-    safe_truncate(content, 80)
-}
-
 /// Truncate `content` to at most `max_bytes` bytes, snapping back to the
 /// nearest UTF-8 char boundary.
 fn safe_truncate(content: &str, max_bytes: usize) -> String {
@@ -613,216 +590,6 @@ fn safe_truncate(content: &str, max_bytes: usize) -> String {
 // original tool-call ID and an RFC 6901 JSON Pointer. Replay resolves those
 // references against the current run's result.
 
-#[derive(Default)]
-struct PriorToolLookup {
-    exact: Vec<ObservedToolResult>,
-    /// Legacy fallback for sanitized user messages that have lost call IDs.
-    legacy: HashMap<String, HashMap<String, String>>,
-}
-
-/// Build a lookup of every prior tool result in the conversation.
-///
-/// The recorder must handle two shapes of "prior tool result":
-///
-/// 1. **Native `Role::Tool` messages** — keyed by their `tool_call_id`.
-///    Used by providers that pass tool results through unmodified.
-/// 2. **Sanitized user messages** have no call ID. Those retain the legacy
-///    top-level `{{tool:name.field}}` fallback until the sanitizer preserves
-///    the original ID.
-fn build_prior_tool_lookup(messages: &[ChatMessage]) -> PriorToolLookup {
-    let mut lookup = PriorToolLookup::default();
-    for msg in messages {
-        // ── Shape 1: native Role::Tool with structured content. ──
-        if msg.role == Role::Tool {
-            let Some(call_id) = msg.tool_call_id.as_deref() else {
-                continue;
-            };
-            let content = unwrap_tool_output(&msg.content);
-            if let Some(parsed) = parse_tool_result_content(&content) {
-                lookup.exact.push(ObservedToolResult {
-                    tool_call_id: call_id.to_string(),
-                    content: parsed,
-                    structured_json_view: msg.tool_result_structured_json_view,
-                });
-            }
-            continue;
-        }
-        // ── Shape 2: Role::User rewrite of orphaned tool results. ──
-        if msg.role == Role::User
-            && let Some((tool_name, payload)) = parse_user_tool_result(&msg.content)
-        {
-            // Key as `tool:<name>` so it doesn't collide with call_ids
-            // and stays unique across multiple tool invocations.
-            let key = format!("tool:{tool_name}");
-            index_json_into(&mut lookup.legacy, &key, payload);
-        }
-    }
-    lookup
-}
-
-fn parse_tool_result_content(content: &str) -> Option<serde_json::Value> {
-    serde_json::from_str(content).ok().or_else(|| {
-        coerce_python_repr_to_json(content).and_then(|json| serde_json::from_str(&json).ok())
-    })
-}
-
-/// Parse a JSON object literal out of `content` and merge its top-level
-/// scalar fields into `lookup[key]`. If `content` is not valid JSON, falls
-/// back to a Python-dict-repr coercion (the engine v2 orchestrator emits
-/// tool results as `str(dict)` which uses single quotes and Python keyword
-/// literals — see [`coerce_python_repr_to_json`]).
-fn index_json_into(
-    lookup: &mut HashMap<String, HashMap<String, String>>,
-    key: &str,
-    content: &str,
-) {
-    let parsed: Option<serde_json::Value> = serde_json::from_str(content).ok().or_else(|| {
-        coerce_python_repr_to_json(content).and_then(|s| serde_json::from_str(&s).ok())
-    });
-    let Some(json) = parsed else { return };
-    let Some(obj) = json.as_object() else {
-        return;
-    };
-    let entry = lookup.entry(key.to_string()).or_default();
-    for (k, v) in obj {
-        if let Some(s) = json_value_as_scalar_string(v) {
-            entry.insert(k.clone(), s);
-        }
-    }
-}
-
-/// Best-effort coercion of a Python `repr(dict)` string into valid JSON.
-///
-/// The engine v2 Python orchestrator stringifies tool results with
-/// `str(output)`, which produces:
-///   * single-quoted strings instead of double-quoted ones
-///   * Python keyword literals: `True` / `False` / `None`
-///
-/// This helper walks the string character by character, tracking string
-/// state, and rewrites those into JSON form. It handles values that don't
-/// embed unescaped quote characters of the opposite kind — adequate for the
-/// shapes the orchestrator currently emits (UUIDs, names, statuses, ints).
-/// Returns `None` if the input is empty.
-fn coerce_python_repr_to_json(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    // ASCII-only fast path. The orchestrator's `str(output)` repr that this
-    // helper targets is structurally ASCII (UUIDs, names, statuses, ints).
-    // Multi-byte UTF-8 (CJK characters, emoji, etc.) would be corrupted by
-    // the byte-as-char casts below — each individual byte of a multi-byte
-    // sequence would be widened to a `char`, producing mojibake. Bail
-    // early instead and let the caller fall through to its raw-content
-    // path.
-    if !content.is_ascii() {
-        return None;
-    }
-    let mut out = String::with_capacity(content.len());
-    let bytes = content.as_bytes();
-    // 0 = outside string, 1 = inside single-quoted string, 2 = inside double-quoted string
-    let mut state: u8 = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        match state {
-            0 => match c {
-                b'\'' => {
-                    out.push('"');
-                    state = 1;
-                }
-                b'"' => {
-                    out.push('"');
-                    state = 2;
-                }
-                b'T' if bytes.get(i..i + 4) == Some(b"True") => {
-                    out.push_str("true");
-                    i += 4;
-                    continue;
-                }
-                b'F' if bytes.get(i..i + 5) == Some(b"False") => {
-                    out.push_str("false");
-                    i += 5;
-                    continue;
-                }
-                b'N' if bytes.get(i..i + 4) == Some(b"None") => {
-                    out.push_str("null");
-                    i += 4;
-                    continue;
-                }
-                _ => out.push(c as char),
-            },
-            1 => match c {
-                b'\\' if i + 1 < bytes.len() => {
-                    out.push('\\');
-                    out.push(bytes[i + 1] as char);
-                    i += 2;
-                    continue;
-                }
-                b'"' => {
-                    // Escape stray double quotes inside the original
-                    // single-quoted string so the JSON output stays valid.
-                    out.push('\\');
-                    out.push('"');
-                }
-                b'\'' => {
-                    out.push('"');
-                    state = 0;
-                }
-                _ => out.push(c as char),
-            },
-            2 => match c {
-                b'\\' if i + 1 < bytes.len() => {
-                    out.push('\\');
-                    out.push(bytes[i + 1] as char);
-                    i += 2;
-                    continue;
-                }
-                b'"' => {
-                    out.push('"');
-                    state = 0;
-                }
-                _ => out.push(c as char),
-            },
-            _ => unreachable!(),
-        }
-        i += 1;
-    }
-    if state != 0 {
-        // Unterminated string — probably not actually Python repr.
-        return None;
-    }
-    Some(out)
-}
-
-/// Parse the sanitize-rewrite format `[Tool \`name\` returned: <payload>]`.
-///
-/// Returns the tool name and the payload string (without the wrapping
-/// brackets and trailing `]`). Tolerates both backtick-quoted and bare names.
-fn parse_user_tool_result(content: &str) -> Option<(String, &str)> {
-    // Required prefix: `[Tool ` (literal `[` then word `Tool ` with a space).
-    let rest = content.strip_prefix("[Tool ")?;
-    // Optional opening backtick around the name.
-    let (name_start, after_name_quote) = if let Some(stripped) = rest.strip_prefix('`') {
-        (stripped, true)
-    } else {
-        (rest, false)
-    };
-    // Find the closing of the name. With a backtick, look for the closing
-    // backtick; without, look for the next space.
-    let (name, after_name) = if after_name_quote {
-        let close = name_start.find('`')?;
-        (&name_start[..close], &name_start[close + 1..])
-    } else {
-        let close = name_start.find(' ')?;
-        (&name_start[..close], &name_start[close..])
-    };
-    // After the name we expect ` returned: ` then the payload, then a final `]`.
-    let after_returned = after_name.trim_start().strip_prefix("returned:")?;
-    let payload = after_returned.trim_start();
-    let payload = payload.strip_suffix(']').unwrap_or(payload);
-    Some((name.to_string(), payload.trim()))
-}
-
 /// Strip the `<tool_output name="...">…</tool_output>` wrapper that the
 /// safety layer adds, returning the inner JSON if present.
 fn unwrap_tool_output(content: &str) -> std::borrow::Cow<'_, str> {
@@ -833,16 +600,20 @@ fn unwrap_tool_output(content: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Render a JSON value as a string only when it is a *scalar* (string,
-/// number, bool). Returns `None` for arrays/objects/null — those are too
-/// noisy to be useful as parameterization keys.
-fn json_value_as_scalar_string(v: &serde_json::Value) -> Option<String> {
-    match v {
-        serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
+/// The JSON result of every prior tool call in the conversation.
+fn prior_tool_results(messages: &[ChatMessage]) -> Vec<ObservedToolResult> {
+    messages
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .filter_map(|message| {
+            let content = unwrap_tool_output(&message.content);
+            Some(ObservedToolResult {
+                tool_call_id: message.tool_call_id.clone()?,
+                content: serde_json::from_str(&content).ok()?,
+                structured_json_view: message.tool_result_structured_json_view,
+            })
+        })
+        .collect()
 }
 
 /// Replace a string that uniquely matches a prior result with an exact
@@ -850,11 +621,11 @@ fn json_value_as_scalar_string(v: &serde_json::Value) -> Option<String> {
 ///
 /// Full-string replacement avoids corrupting incidental substrings. Ambiguous
 /// matches remain literal rather than guessing which tool call produced them.
-fn parameterize_value(value: &mut serde_json::Value, lookup: &PriorToolLookup) {
+fn parameterize_value(value: &mut serde_json::Value, results: &[ObservedToolResult]) {
     match value {
         serde_json::Value::String(s) => {
             let mut exact_matches = Vec::new();
-            for result in &lookup.exact {
+            for result in results {
                 let Some(payload) = canonical_tool_result_payload(result) else {
                     continue;
                 };
@@ -876,25 +647,16 @@ fn parameterize_value(value: &mut serde_json::Value, lookup: &PriorToolLookup) {
                         "pointer": pointer,
                     }
                 });
-                return;
-            }
-            for (call_id, fields) in &lookup.legacy {
-                for (field, recorded) in fields {
-                    if recorded == s {
-                        *s = format!("{{{{{call_id}.{field}}}}}");
-                        return;
-                    }
-                }
             }
         }
         serde_json::Value::Object(map) => {
             for v in map.values_mut() {
-                parameterize_value(v, lookup);
+                parameterize_value(v, results);
             }
         }
         serde_json::Value::Array(arr) => {
             for v in arr.iter_mut() {
-                parameterize_value(v, lookup);
+                parameterize_value(v, results);
             }
         }
         _ => {}
@@ -1155,7 +917,7 @@ impl RecordingLlm {
             .rev()
             .find(|m| m.role == Role::User)
             .map(|msg| {
-                let hint_text = stable_hint_prefix(&msg.content);
+                let hint_text = safe_truncate(&msg.content, 80);
                 RequestHint {
                     last_user_message_contains: Some(hint_text),
                     min_message_count: Some(current_count),
@@ -1201,7 +963,7 @@ impl RecordingLlm {
         &self,
         hint: Option<RequestHint>,
         tool_results: Vec<ExpectedToolResult>,
-        prior_tool_lookup: &PriorToolLookup,
+        prior_tool_results: &[ObservedToolResult],
         response: &ToolCompletionResponse,
     ) {
         let publication_guard = self.flush_lock.lock().await;
@@ -1233,7 +995,7 @@ impl RecordingLlm {
                         .iter()
                         .map(|tc| {
                             let mut args = tc.arguments.clone();
-                            parameterize_value(&mut args, prior_tool_lookup);
+                            parameterize_value(&mut args, prior_tool_results);
                             TraceToolCall {
                                 id: tc.id.clone(),
                                 name: tc.name.clone(),
@@ -1348,9 +1110,9 @@ impl LlmProvider for RecordingLlm {
         // Literal IDs from native Role::Tool results become exact call-ID /
         // JSON-Pointer references. Sanitized user messages that lost their
         // call ID retain the legacy template fallback.
-        let prior_tool_lookup = build_prior_tool_lookup(&request.messages);
+        let prior_results = prior_tool_results(&request.messages);
         let response = self.inner.complete_with_tools(request).await?;
-        self.record_tool_completion_response(hint, tool_results, &prior_tool_lookup, &response)
+        self.record_tool_completion_response(hint, tool_results, &prior_results, &response)
             .await;
         Ok(response)
     }
@@ -1361,12 +1123,12 @@ impl LlmProvider for RecordingLlm {
         sink: Arc<dyn CompletionStreamSink>,
     ) -> Result<ToolCompletionResponse, LlmError> {
         let (hint, tool_results) = self.capture_new_messages(&request.messages).await;
-        let prior_tool_lookup = build_prior_tool_lookup(&request.messages);
+        let prior_results = prior_tool_results(&request.messages);
         let response = self
             .inner
             .complete_with_tools_streaming(request, sink)
             .await?;
-        self.record_tool_completion_response(hint, tool_results, &prior_tool_lookup, &response)
+        self.record_tool_completion_response(hint, tool_results, &prior_results, &response)
             .await;
         Ok(response)
     }
@@ -1407,10 +1169,6 @@ impl LlmProvider for RecordingLlm {
 
     fn active_model_name(&self) -> String {
         self.inner.active_model_name()
-    }
-
-    fn set_model(&self, model: &str) -> Result<(), LlmError> {
-        self.inner.set_model(model)
     }
 }
 
@@ -2343,10 +2101,10 @@ mod tests {
             "google-drive__upload_file",
             r#"{"file":{"id":"fresh-file-id"}}"#,
         )];
-        let lookup = build_prior_tool_lookup(&messages);
+        let results = prior_tool_results(&messages);
         let mut arguments = serde_json::json!({"file_id": "fresh-file-id"});
 
-        parameterize_value(&mut arguments, &lookup);
+        parameterize_value(&mut arguments, &results);
 
         assert_eq!(
             arguments,
@@ -2375,35 +2133,12 @@ mod tests {
                 r#"{"file":{"id":"same-id"}}"#,
             ),
         ];
-        let lookup = build_prior_tool_lookup(&messages);
+        let results = prior_tool_results(&messages);
         let mut arguments = serde_json::json!({"file_id": "same-id"});
 
-        parameterize_value(&mut arguments, &lookup);
+        parameterize_value(&mut arguments, &results);
 
         assert_eq!(arguments, serde_json::json!({"file_id": "same-id"}));
-    }
-
-    #[test]
-    fn coerce_python_repr_to_json_handles_ascii() {
-        let input = "{'name': 'alice', 'count': 3, 'active': True, 'note': None}";
-        let out = coerce_python_repr_to_json(input).expect("ascii input should coerce");
-        // Round-trip through serde to confirm it's now valid JSON.
-        let value: serde_json::Value = serde_json::from_str(&out).expect("must be valid JSON");
-        assert_eq!(value["name"], "alice");
-        assert_eq!(value["count"], 3);
-        assert_eq!(value["active"], true);
-        assert!(value["note"].is_null());
-    }
-
-    #[test]
-    fn coerce_python_repr_to_json_bails_on_non_ascii() {
-        // Multi-byte UTF-8 (CJK + emoji) must NOT be coerced — the byte-level
-        // walker would mojibake the input. Bailing is the correct outcome;
-        // the caller falls through to its raw-content path.
-        assert_eq!(coerce_python_repr_to_json("{'name': '日本語'}"), None);
-        assert_eq!(coerce_python_repr_to_json("{'flag': '🚀'}"), None);
-        // Sanity: an empty string still returns None for an unrelated reason.
-        assert_eq!(coerce_python_repr_to_json(""), None);
     }
 
     #[test]

@@ -9,7 +9,14 @@ use std::sync::Arc;
 use crate::families::DEFAULT_FAMILY_DIGEST;
 use crate::family::{ComponentIdentity, LoopFamilyId};
 use crate::planner::{AgentLoopPlanner, AgentLoopPlannerInternal};
-use crate::strategies::{ActiveTaskPreservingCompactionStrategy, BudgetStrategy, CapabilityStrategy, CompactionStrategy, ContextStrategy, DefaultBudgetStrategy, DefaultCapabilityStrategy, DefaultContextStrategy, DefaultGateHandlingStrategy, DefaultInputDrainStrategy, DefaultModelStrategy, DefaultRecoveryStrategy, DefaultReplyAdmissionStrategy, DefaultStopConditionStrategy, GateHandlingStrategy, InputDrainStrategy, ModelStrategy, RecoveryStrategy, ReplyAdmissionStrategy, StopConditionStrategy};
+use crate::strategies::{
+    ActiveTaskPreservingCompactionStrategy, BudgetStrategy, CapabilityStrategy, CompactionStrategy,
+    ContextStrategy, DefaultBudgetStrategy, DefaultCapabilityStrategy, DefaultContextStrategy,
+    DefaultGateHandlingStrategy, DefaultInputDrainStrategy, DefaultModelStrategy,
+    DefaultRecoveryStrategy, DefaultReplyAdmissionStrategy, DefaultStopConditionStrategy,
+    GateHandlingStrategy, InputDrainStrategy, ModelStrategy, RecoveryStrategy,
+    ReplyAdmissionStrategy, StopConditionStrategy,
+};
 
 /// The reference planner: a concrete, Builtin-only strategy composition.
 #[derive(Clone)]
@@ -225,17 +232,26 @@ mod tests {
     use ironclaw_loop_contracts::{LoopPromptBundleRequest, PromptContextTokenBudget, PromptMode};
 
     use crate::family::{ComponentDigest, LoopFamilyId};
-    use crate::state::{CompactionPromptSnapshot, IndexedMessageKind, LoopExecutionState, MessageIndexEntry};
-    use crate::strategies::{ActiveTaskPreservingCompactionStrategy, CapabilityFilter, CompactionDecision, ContextPlan, ContextStrategy, DefaultCompactionStrategy};
+    use crate::state::{
+        CompactionPromptSnapshot, IndexedMessageKind, LoopExecutionState, MessageIndexEntry,
+    };
+    use crate::strategies::{
+        ActiveTaskPreservingCompactionStrategy, CapabilityFilter, CompactionDecision, ContextPlan,
+        ContextStrategy, DefaultCompactionStrategy,
+    };
 
     use super::*;
 
     fn assert_send_sync<T: Send + Sync>() {}
     fn assert_clone<T: Clone>() {}
 
-fn message_index_entry(sequence: u64, kind: IndexedMessageKind) -> MessageIndexEntry {
-    MessageIndexEntry { sequence, kind, estimated_tokens: 10 }
-}
+    fn message_index_entry(sequence: u64, kind: IndexedMessageKind) -> MessageIndexEntry {
+        MessageIndexEntry {
+            sequence,
+            kind,
+            estimated_tokens: 10,
+        }
+    }
 
     #[test]
     fn default_planner_is_send_sync_and_clone() {
@@ -340,5 +356,4 @@ fn message_index_entry(sequence: u64, kind: IndexedMessageKind) -> MessageIndexE
             }
         );
     }
-
 }

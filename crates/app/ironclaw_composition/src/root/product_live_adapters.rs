@@ -2,7 +2,7 @@
 //!
 //! This module does not cut app or gateway traffic over to Reborn. It provides
 //! the explicit adapter bundle the eventual app/gateway entrypoint can pass
-//! into `ironclaw_turn_runner::runtime::build_product_live_planned_runtime` once
+//! into `ironclaw_turn_runner::runtime::build_default_planned_runtime` once
 //! durable thread/checkpoint stores are selected by that caller.
 
 use std::collections::{BTreeMap, HashMap};
@@ -738,7 +738,7 @@ pub struct ProductLivePlannedRuntimeAdapterConfig {
     pub replay_payload_store: Arc<dyn ironclaw_capabilities::ReplayPayloadStorePort>,
 }
 
-/// Adapter bundle consumed by `build_product_live_planned_runtime`.
+/// Adapter bundle consumed by `build_default_planned_runtime`.
 #[derive(Clone)]
 pub struct ProductLivePlannedRuntimeAdapters {
     /// Capability port factory backed by the host runtime service.

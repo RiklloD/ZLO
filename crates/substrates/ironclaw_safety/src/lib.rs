@@ -20,7 +20,6 @@ mod provider_validation;
 mod redaction;
 mod sanitizer;
 pub mod sensitive_paths;
-mod validator;
 
 /// Wall-clock budget (ms) for the ReDoS / catastrophic-backtracking regression
 /// guards in the safety-crate test suites.
@@ -63,7 +62,6 @@ pub use provider_validation::{
 };
 pub use redaction::{redact_exact_values, redaction_values_for_secret};
 pub use sanitizer::{InjectionWarning, SanitizedOutput, Sanitizer};
-pub use validator::{ValidationResult, Validator};
 
 /// Interface for raw prompt-injection scans before untrusted text is wrapped
 /// into model-visible structural markup.
@@ -96,10 +94,9 @@ pub struct SafetyConfig {
     pub injection_check_enabled: bool,
 }
 
-/// Unified safety layer combining sanitizer, validator, and policy.
+/// Unified safety layer combining sanitizer, leak detector, and policy.
 pub struct SafetyLayer {
     sanitizer: Sanitizer,
-    validator: Validator,
     policy: Policy,
     leak_detector: LeakDetector,
     config: SafetyConfig,
@@ -110,7 +107,6 @@ impl SafetyLayer {
     pub fn new(config: &SafetyConfig) -> Self {
         Self {
             sanitizer: Sanitizer::new(),
-            validator: Validator::new(),
             policy: Policy::default(),
             leak_detector: LeakDetector::new(),
             config: config.clone(),
@@ -203,11 +199,6 @@ impl SafetyLayer {
         }
     }
 
-    /// Validate input before processing.
-    pub fn validate_input(&self, input: &str) -> ValidationResult {
-        self.validator.validate(input)
-    }
-
     /// Scan user input for leaked secrets (API keys, tokens, etc.).
     ///
     /// Returns `Some(warning)` if the input contains what looks like a secret,
@@ -262,11 +253,6 @@ impl SafetyLayer {
     /// Get the sanitizer for direct access.
     pub fn sanitizer(&self) -> &Sanitizer {
         &self.sanitizer
-    }
-
-    /// Get the validator for direct access.
-    pub fn validator(&self) -> &Validator {
-        &self.validator
     }
 
     /// Get the policy for direct access.

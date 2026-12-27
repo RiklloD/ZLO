@@ -28,7 +28,7 @@ where
     }
 
     fn cache_write_multiplier(&self) -> Decimal {
-        match self.priced_cache_retention() {
+        match self.automatic_cache_retention {
             CacheRetention::None => Decimal::ONE,
             CacheRetention::Short => Decimal::new(125, 2), // 1.25× (125% of input rate)
             CacheRetention::Long => Decimal::TWO,          // 2.0×  (200% of input rate)
@@ -36,7 +36,7 @@ where
     }
 
     fn cache_read_discount(&self) -> Decimal {
-        if self.priced_cache_retention() != CacheRetention::None {
+        if self.automatic_cache_retention != CacheRetention::None {
             dec!(10) // Anthropic: 90% discount (cost = input_rate / 10)
         } else {
             Decimal::ONE
@@ -64,7 +64,6 @@ where
             None,
             request.temperature,
             self.max_tokens_or_default(request.max_tokens),
-            self.cache_retention,
         )?;
         set_output_schema(
             &mut rig_req,
@@ -155,7 +154,6 @@ where
             tool_choice,
             request.temperature,
             self.max_tokens_or_default(request.max_tokens),
-            self.cache_retention,
         )?;
         set_output_schema(
             &mut rig_req,
@@ -252,16 +250,5 @@ where
         normalized_model_override(requested_model)
             .map(str::to_owned)
             .unwrap_or_else(|| self.active_model_name())
-    }
-
-    fn set_model(&self, _model: &str) -> Result<(), LlmError> {
-        // rig-core models are baked at construction time.
-        // Switching requires creating a new adapter.
-        Err(LlmError::RequestFailed {
-            provider: self.model_name.clone(),
-            reason: "Runtime model switching not supported for rig-core providers. \
-                     Restart with a different model configured."
-                .to_string(),
-        })
     }
 }

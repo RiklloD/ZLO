@@ -1,5 +1,9 @@
 # Successor PR: event-triggered hooks (Phase 5)
 
+> Parked. The dispatch code this note describes was removed; how to restore
+> it is in `docs/internal/parked-features.md`. The manifest kind stays and
+> the registrar refuses it.
+
 > Successor work from PR #3573. The current hook framework fires at
 > inline dispatch points (`before_capability`, `before_prompt`,
 > `after_model`, `after_capability`, `after_checkpoint`). Phase 5 of
@@ -123,9 +127,7 @@ emit_audit.summary = "polymarket hook failed"
 
 - The turn runner no longer has a consumer that feeds durable events to
   these hooks: the pull-driven durable-log subscription it carried was never
-  installed by composition and has been removed. The hook kind and its
-  dispatch API remain in this crate; nothing in the shipped runtime drives
-  them.
+  installed by composition and has been removed, and so has the dispatch API.
 - Hook dispatch receives the durable `RuntimeEvent` directly. `ironclaw_hooks`
   depends on `ironclaw_event_log` as of PR #3640 — the milestone projection in
   PR #3573 covered `ironclaw_turn_runner`'s milestone wiring, but the hook crate

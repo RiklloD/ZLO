@@ -13,9 +13,8 @@ use std::sync::{
 use async_trait::async_trait;
 use ironclaw_host_runtime::{
     CancelRuntimeWorkOutcome, CancelRuntimeWorkRequest, HostRuntime, HostRuntimeError,
-    HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalResume, RuntimeAuthResume,
-    RuntimeCapabilityOutcome, RuntimeInvocation, RuntimeStatusRequest,
-    VisibleCapabilityRequest as RuntimeVisibleCapabilityRequest,
+    HostRuntimeHealth, RuntimeApprovalResume, RuntimeAuthResume, RuntimeCapabilityOutcome,
+    RuntimeInvocation, VisibleCapabilityRequest as RuntimeVisibleCapabilityRequest,
     VisibleCapabilitySurface as RuntimeVisibleCapabilitySurface,
 };
 use tokio::sync::watch;
@@ -217,13 +216,6 @@ mod tests {
             _request: CancelRuntimeWorkRequest,
         ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
             panic!("test does not drive cancel_work");
-        }
-
-        async fn runtime_status(
-            &self,
-            _request: RuntimeStatusRequest,
-        ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-            panic!("test does not drive runtime_status");
         }
 
         async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {

@@ -11,7 +11,7 @@ use ironclaw_host_api::ids::{AgentId, TenantId, ThreadId, UserId};
 use ironclaw_host_api::product_adapter::{AdapterInstallationId, ProductAdapterId};
 use ironclaw_host_api::turn::{
     EventCursor, ReplyTargetBindingRef, RunProfileId, RunProfileVersion, SourceBindingRef, TurnId,
-    TurnRunId, TurnScope, TurnStatus,
+    TurnRunId, TurnStatus,
 };
 use ironclaw_loop_host::RejectingInputEnqueue;
 use ironclaw_product_contracts::inbound::{ProductRejectionKind, UserMessagePayload};
@@ -41,10 +41,6 @@ impl CapturingTurnCoordinator {
 
 #[async_trait]
 impl ironclaw_turns::TurnCoordinatorDouble for CapturingTurnCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Ok(TurnRunId::new())
-    }
-
     async fn submit_turn(
         &self,
         request: SubmitTurnRequest,

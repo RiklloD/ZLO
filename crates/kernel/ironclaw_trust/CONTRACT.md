@@ -70,8 +70,8 @@ Rules:
   treated as the same package. Trust is bound to
   `(package_id, source)` — see §4.
 - Identity drift across re-evaluation (`package_id`, `source`,
-  `digest`, `signer`) invalidates retained grants per AC #7. The
-  helpers `identity_changed` / `grant_retention_eligible` expose this.
+  `digest`, `signer`) invalidates retained grants per AC #7. This is
+  the rule a grant store has to apply; no store retains grants today.
 
 ---
 
@@ -331,7 +331,6 @@ All capability-authority surfaces are typed as
 
 - `TrustPolicyInput::requested_authority` (the type lives in `ironclaw_host_api::trust`)
 - `mutate_with`'s `requested_authority` parameter
-- `authority_changed` / `grant_retention_eligible`
 
 Rationale: capability authority is conceptually a set, not a
 multiset. A slice-based shape forced length-guarding against

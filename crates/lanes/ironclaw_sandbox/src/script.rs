@@ -13,7 +13,6 @@ mod lifecycle;
 mod orphans;
 
 use std::{
-    panic::AssertUnwindSafe,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -23,14 +22,9 @@ use std::{
 
 use async_trait::async_trait;
 
-use futures_util::FutureExt as _;
 use ironclaw_extension_contracts::runtime::ExtensionRuntime;
 use ironclaw_host_api::{
     capability::CapabilityDescriptor,
-    http::{
-        CapabilityHostHttpRequest, RuntimeHttpEgress, RuntimeHttpEgressError,
-        RuntimeHttpEgressResponse,
-    },
     ids::{CapabilityId, ExtensionId, ResourceReservationId},
     mount::MountView,
     resource::{
@@ -201,50 +195,6 @@ pub trait ScriptBackend: Send + Sync {
 pub struct ScriptExecutionResult {
     pub result: CapabilityHostResult,
     pub receipt: ResourceReceipt,
-}
-
-pub type ScriptHostHttpResponse = RuntimeHttpEgressResponse;
-
-#[derive(Debug, Error)]
-pub enum ScriptHostHttpError {
-    #[error("script host HTTP error: {reason}")]
-    Egress { reason: String },
-}
-
-#[derive(Debug, Clone)]
-pub struct ScriptRuntimeHttpAdapter<E> {
-    egress: E,
-}
-
-impl<E> ScriptRuntimeHttpAdapter<E>
-where
-    E: RuntimeHttpEgress,
-{
-    pub fn new(egress: E) -> Self {
-        Self { egress }
-    }
-
-    pub async fn request(
-        &self,
-        request: CapabilityHostHttpRequest,
-    ) -> Result<ScriptHostHttpResponse, ScriptHostHttpError> {
-        AssertUnwindSafe(
-            self.egress
-                .execute(request.into_runtime_request(RuntimeKind::Script)),
-        )
-        .catch_unwind()
-        .await
-        .map_err(|_| ScriptHostHttpError::Egress {
-            reason: "runtime_http_egress_panicked".to_string(),
-        })?
-        .map_err(script_http_error)
-    }
-}
-
-fn script_http_error(error: RuntimeHttpEgressError) -> ScriptHostHttpError {
-    ScriptHostHttpError::Egress {
-        reason: error.stable_runtime_reason().to_string(),
-    }
 }
 
 /// Script runtime failures.

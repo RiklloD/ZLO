@@ -12,10 +12,7 @@ use ironclaw_host_api::{
     action::{Action, NetworkPolicy, NetworkScheme, NetworkTargetPattern},
     approval::{ApprovalRequest, InvocationFingerprint},
     audit::{AuditEnvelope, AuditStage},
-    capability::{
-        CapabilityDescriptor, CapabilitySet, EffectKind, GrantConstraints, PermissionMode,
-    },
-    decision::{Decision, DenyReason},
+    capability::{EffectKind, GrantConstraints},
     ids::{
         ApprovalRequestId, CapabilityId, CorrelationId, ExtensionId, InvocationId, ProjectId,
         SecretHandle, TenantId, UserId,
@@ -23,8 +20,7 @@ use ironclaw_host_api::{
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
     resource::{ResourceCeiling, ResourceEstimate, ResourceScope},
-    runtime::{RuntimeKind, TrustClass},
-    scope::{ExecutionContext, Principal},
+    scope::Principal,
 };
 
 fn in_memory_backed_approval_request_store() -> ApprovalRequestStore<InMemoryBackend> {
@@ -364,44 +360,6 @@ async fn approving_pending_request_issues_no_lease_when_status_was_resolved_conc
         }
     ));
     assert_eq!(leases.leases_for_scope(&scope).await, Vec::new());
-}
-
-#[tokio::test]
-async fn lease_from_approved_request_is_resume_only_and_not_plain_authority() {
-    let approvals = in_memory_backed_approval_request_store();
-    let leases = in_memory_backed_capability_lease_store();
-    let resolver = ApprovalResolver::new(&approvals, &leases);
-    let context = execution_context(CapabilitySet::default());
-    let descriptor = descriptor(CapabilityId::new("echo.say").unwrap());
-    let approval = approval_request(context.invocation_id, descriptor.id.clone());
-    approvals
-        .save_pending(context.resource_scope.clone(), approval.clone())
-        .await
-        .unwrap();
-
-    resolver
-        .approve_dispatch(
-            &context.resource_scope,
-            approval.id,
-            LeaseApproval {
-                issued_by: Principal::User(context.user_id.clone()),
-                constraints: grant_constraints(descriptor.effects.clone(), None),
-            },
-        )
-        .await
-        .unwrap();
-
-    let authorizer = LeaseBackedAuthorizer::new(&leases);
-    let decision = authorizer
-        .authorize_dispatch(&context, &descriptor, &ResourceEstimate::default())
-        .await;
-
-    assert!(matches!(
-        decision,
-        Decision::Deny {
-            reason: DenyReason::MissingGrant
-        }
-    ));
 }
 
 #[tokio::test]
@@ -916,25 +874,6 @@ fn approval_request(invocation_id: InvocationId, capability: CapabilityId) -> Ap
     }
 }
 
-fn descriptor(id: CapabilityId) -> CapabilityDescriptor {
-    CapabilityDescriptor {
-        provider: ExtensionId::new(id.as_str().split('.').next().unwrap()).unwrap(),
-        id,
-        runtime: RuntimeKind::Wasm,
-        trust_ceiling: TrustClass::Sandbox,
-        description: "test".to_string(),
-        parameters_schema: serde_json::json!({"type": "object"}),
-        effects: vec![EffectKind::DispatchCapability],
-        default_permission: PermissionMode::Deny,
-        runtime_credentials: Vec::new(),
-        network_targets: Vec::new(),
-        max_egress_bytes: None,
-        resource_profile: None,
-        origin_gate_matrix: None,
-        standard_op: None,
-    }
-}
-
 fn sample_scope(invocation_id: InvocationId, tenant: &str, user: &str) -> ResourceScope {
     ResourceScope {
         tenant_id: TenantId::new(tenant).unwrap(),
@@ -949,30 +888,4 @@ fn sample_scope(invocation_id: InvocationId, tenant: &str, user: &str) -> Resour
 
 fn same_tenant_user_for_test(left: &ResourceScope, right: &ResourceScope) -> bool {
     left.tenant_id == right.tenant_id && left.user_id == right.user_id
-}
-
-fn execution_context(grants: CapabilitySet) -> ExecutionContext {
-    let invocation_id = InvocationId::new();
-    let resource_scope = sample_scope(invocation_id, "tenant1", "user1");
-    ExecutionContext {
-        run_id: None,
-        origin: None,
-        invocation_id,
-        correlation_id: CorrelationId::new(),
-        process_id: None,
-        parent_process_id: None,
-        tenant_id: resource_scope.tenant_id.clone(),
-        user_id: resource_scope.user_id.clone(),
-        authenticated_actor_user_id: None,
-        agent_id: None,
-        project_id: resource_scope.project_id.clone(),
-        mission_id: resource_scope.mission_id.clone(),
-        thread_id: resource_scope.thread_id.clone(),
-        extension_id: ExtensionId::new("caller").unwrap(),
-        runtime: RuntimeKind::Wasm,
-        trust: TrustClass::Sandbox,
-        grants,
-        mounts: MountView::default(),
-        resource_scope,
-    }
 }

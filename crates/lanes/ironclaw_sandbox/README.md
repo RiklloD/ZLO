@@ -31,7 +31,7 @@ the point of the crate.
   command dispatch, invocation cancellation, `RebornSandboxConfig`, and the
   broker/firewall/CA/identity types (`sandbox_process`).
 - Script lane: `ScriptRuntime`, `ScriptExecutor`/`ScriptBackend`,
-  `DockerScriptBackend`, `ScriptRuntimeHttpAdapter`, normalized
+  `DockerScriptBackend`, normalized
   request/result/error types (`script`).
 
 ## Production wiring and lifecycle
@@ -103,8 +103,8 @@ an absent public image before startup. Workers address the proxy by its stable
 per-user container name; transient Docker subnet addresses do not enter the
 persistent worker's compatibility stamp. Railway preview sandboxes retain a
 dedicated two-network shape inside Railway's private outer sandbox. Ad hoc
-transports remain fail-closed on `--network none` unless they receive an
-explicit host broker or managed-egress binding.
+transports remain fail-closed on `--network none` unless they receive a
+managed-egress binding.
 
 ## Depends on / consumed by
 

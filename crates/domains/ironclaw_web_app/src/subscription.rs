@@ -17,10 +17,6 @@ use crate::error::WebAppError;
 /// bytes; 1 KiB leaves headroom without accepting unbounded input.
 pub const MAX_ENDPOINT_BYTES: usize = 1024;
 
-/// Browsers enrolled per user. A user realistically holds a handful of
-/// browser profiles; the cap bounds fan-out and storage.
-pub const MAX_SUBSCRIPTIONS_PER_USER: usize = 16;
-
 const MAX_USER_AGENT_BYTES: usize = 256;
 /// Uncompressed P-256 point: 0x04 || x || y.
 const P256_UNCOMPRESSED_POINT_LEN: usize = 65;

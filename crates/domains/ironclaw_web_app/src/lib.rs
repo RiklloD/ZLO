@@ -1,4 +1,4 @@
-//! Web Push domain: subscription records and storage, RFC 8291 payload
+//! Web Push domain: subscription records, RFC 8291 payload
 //! encryption, VAPID key material generation, and push request planning for
 //! the web app's browser-notification channel.
 //!
@@ -10,15 +10,14 @@
 //! - **No secret custody.** VAPID material is generated here, stored by
 //!   composition through the channel credential path, and only ever read
 //!   back by the host egress injector.
-//! - **Storage** rides the scoped filesystem plane through the shared
-//!   bounded CAS path; composition chooses backends.
+//! - **No storage.** Enrolled subscriptions persist in the delivery
+//!   registration store of `ironclaw_auth`.
 #![deny(clippy::let_underscore_must_use)]
 
 pub mod crypto;
 pub mod error;
 pub mod grammar;
 pub mod message;
-pub mod store;
 pub mod subscription;
 pub mod vapid;
 
@@ -32,10 +31,5 @@ pub use message::{
     DEFAULT_TTL_SECONDS, PushUrgency, WebAppNotificationPayload, WebAppRequestPlan,
     build_push_request,
 };
-pub use store::{
-    FilesystemWebAppSubscriptionStore, PushSubscriptionUpsertOutcome, WebAppSubscriptionStore,
-};
-pub use subscription::{
-    MAX_SUBSCRIPTIONS_PER_USER, PushEndpoint, PushSubscriptionKeys, PushSubscriptionRecord,
-};
+pub use subscription::{PushEndpoint, PushSubscriptionKeys, PushSubscriptionRecord};
 pub use vapid::{GeneratedVapidKeyMaterial, generate_vapid_key_material, validate_vapid_subject};

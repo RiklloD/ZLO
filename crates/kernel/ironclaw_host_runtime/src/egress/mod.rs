@@ -171,10 +171,6 @@ impl<N, S> HostHttpEgressService<N, S> {
         &self.network
     }
 
-    pub(super) fn secrets(&self) -> &S {
-        &self.secrets
-    }
-
     pub(super) fn leak_detector(&self) -> &LeakDetector {
         &self.leak_detector
     }

@@ -6,17 +6,13 @@ import {
   formatProjectRole,
   formatProjectRelativeTime,
   formatProjectState,
-  formatThreadState,
-  formatThreadType,
   projectStateTone,
-  projectCount,
   summarizeOverview,
   threadPresentation,
 } from "./projects-presenters";
 
 const t = (key, params = {}) => {
   const translations = {
-    "projects.count.steps": "Steps: {count}",
     "projects.relative.hoursAgo": "{count} localized hours ago",
     "projects.relative.inMinutes": "in {count} localized minutes",
     "projects.relative.noActivity": "Localized no activity",
@@ -25,8 +21,6 @@ const t = (key, params = {}) => {
     "projects.projectRole.unknown": "Localized unknown project role",
     "projects.status.active": "Localized active",
     "projects.status.archived": "Localized archived project",
-    "projects.thread.type.missionRun": "Localized mission run",
-    "projects.threadState.done": "Localized done",
   };
   if (translations[key]) {
     return translations[key].replace(/\{(\w+)\}/g, (match, name) =>
@@ -45,9 +39,6 @@ test("project enum formatters localize API-backed state and role values", () => 
   assert.equal(formatProjectRole("unexpected", t), "unexpected");
   assert.equal(projectStateTone("active"), "success");
   assert.equal(projectStateTone("archived"), "muted");
-  assert.equal(formatThreadState("Done", t), "Localized done");
-  assert.equal(formatThreadType("mission_run", t), "Localized mission run");
-  assert.equal(formatThreadType("ad_hoc", t), "ad hoc");
 });
 
 test("project summary uses authoritative API lifecycle counts beyond the loaded page", () => {
@@ -89,9 +80,4 @@ test("date and relative-time formatters use localized fallback and count params"
   } finally {
     Date.now = originalNow;
   }
-});
-
-test("count formatter interpolates the count", () => {
-  assert.equal(projectCount(t, "steps", 7), "Steps: 7");
-  assert.equal(projectCount(t, "steps", undefined), "Steps: 0");
 });

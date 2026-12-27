@@ -2,19 +2,18 @@ use std::sync::Arc;
 
 use super::{
     AgentTurnRuntimePort, ApprovalRequestStore, ApprovalRequestStorePort, AuditSink,
-    CapabilityLeaseStorePort, CoalescingEventSink, DurableAuditLog, DurableAuditSink,
-    DurableEventLog, DurableEventSink, EffectiveRuntimePolicy, EventBatchConfig, EventSink,
-    FilesystemResourceGovernor, FirstPartyCapabilityRegistry, HostRuntimeServices, McpExecutor,
-    NetworkHttpEgress, ProcessBackendKind, ProcessExecutor, ProcessInvocationStatePort,
-    ProductionComponentType, ProductionImplementationReadiness, ProductionWiringComponent,
-    ProductionWiringIssueKind, ProductionWiringReport, RebornEventStoreConfig,
-    RebornEventStoreError, RebornEventStores, RebornProfile, ResourceGovernor, RootFilesystem,
-    RunProfileResolver, RuntimeBackendHealth, RuntimeCredentialAccountResolver, RuntimeHttpEgress,
-    RuntimeKind, RuntimeProcessPort, ScopedFilesystem, ScriptExecutor, SecretMode, SecretStorePort,
-    SecurityAuditSink, SharedSecretStore, TrustPolicy, TurnRunWakeNotifier, UserSandboxProcessPort,
-    WasmError, WasmRuntimeAdapter, WasmRuntimeCredentialProvider, WasmStagedRuntimeCredentials,
-    WitToolHost, WitToolRuntimeConfig, build_reborn_event_stores, production_wiring_report,
-    set_runtime_http_egress, set_tool_call_http_egress,
+    CapabilityLeaseStorePort, DurableAuditLog, DurableAuditSink, DurableEventLog, DurableEventSink,
+    EffectiveRuntimePolicy, EventSink, FilesystemResourceGovernor, FirstPartyCapabilityRegistry,
+    HostRuntimeServices, McpExecutor, NetworkHttpEgress, ProcessBackendKind, ProcessExecutor,
+    ProcessInvocationStatePort, ProductionComponentType, ProductionImplementationReadiness,
+    ProductionWiringComponent, ProductionWiringIssueKind, ProductionWiringReport,
+    RebornEventStores, ResourceGovernor, RootFilesystem, RunProfileResolver, RuntimeBackendHealth,
+    RuntimeCredentialAccountResolver, RuntimeHttpEgress, RuntimeKind, RuntimeProcessPort,
+    ScopedFilesystem, ScriptExecutor, SecretMode, SecretStorePort, SecurityAuditSink,
+    SharedSecretStore, TrustPolicy, TurnRunWakeNotifier, UserSandboxProcessPort, WasmError,
+    WasmRuntimeAdapter, WasmRuntimeCredentialProvider, WasmStagedRuntimeCredentials, WitToolHost,
+    WitToolRuntimeConfig, production_wiring_report, set_runtime_http_egress,
+    set_tool_call_http_egress,
 };
 use crate::HostProcessPort;
 use crate::RuntimeHttpBodyStore;
@@ -331,64 +330,17 @@ where
     /// Production composition seam for sharing one runtime-event sink with
     /// host dispatch, loop milestones, and product-host event producers.
     pub fn with_production_reborn_event_stores_and_sink(
-        self,
+        mut self,
         stores: RebornEventStores,
         event_sink: Arc<dyn EventSink>,
     ) -> Self {
-        self.with_reborn_event_stores_verified(stores, true, Some(event_sink))
-    }
-
-    fn with_reborn_event_stores_verified(
-        mut self,
-        stores: RebornEventStores,
-        production_verified: bool,
-        event_sink: Option<Arc<dyn EventSink>>,
-    ) -> Self {
-        if production_verified {
-            self.component_types.event_sink =
-                Some(ProductionComponentType::of::<RebornEventStores>());
-            self.component_types.audit_sink =
-                Some(ProductionComponentType::of::<RebornEventStores>());
-        } else {
-            // Prebuilt/Standalone/Test stores are useful for tests and lower-level
-            // composition, but must not silently satisfy production guardrails.
-            self.component_types.event_sink =
-                Some(ProductionComponentType::of::<DurableEventSink>());
-            self.component_types.audit_sink =
-                Some(ProductionComponentType::of::<DurableAuditSink>());
-        }
-        // Runtime events are best-effort observability whose append cursor is
-        // discarded at the sink, so route them through the write-behind
-        // coalescing sink unless composition supplied the one shared runtime
-        // sink for every producer over this log. The compliance audit log
-        // stays synchronous.
-        let event_sink = event_sink.unwrap_or_else(|| {
-            Arc::new(CoalescingEventSink::new(
-                stores.events,
-                EventBatchConfig::default(),
-            ))
-        });
+        self.component_types.event_sink = Some(ProductionComponentType::of::<RebornEventStores>());
+        self.component_types.audit_sink = Some(ProductionComponentType::of::<RebornEventStores>());
         self.process_lifecycle_store
             .set_event_sink(Arc::clone(&event_sink));
         self.event_sink = Some(event_sink);
         self.audit_sink = Some(Arc::new(DurableAuditSink::new(stores.audit)));
         self
-    }
-
-    /// Builds Reborn event/audit stores from profile/config and attaches them
-    /// to this service graph. Production JSONL/in-memory restrictions are
-    /// enforced by `build_reborn_event_stores` before sinks are installed.
-    pub async fn with_reborn_event_store_config(
-        self,
-        profile: RebornProfile,
-        config: RebornEventStoreConfig,
-    ) -> Result<Self, RebornEventStoreError> {
-        let stores = build_reborn_event_stores(profile, config).await?;
-        Ok(self.with_reborn_event_stores_verified(
-            stores,
-            profile == RebornProfile::Production,
-            None,
-        ))
     }
 
     pub fn with_secret_store<T>(mut self, secret_store: Arc<T>) -> Self

@@ -49,9 +49,8 @@ use ironclaw_host_api::{
 use ironclaw_host_runtime::RuntimeCapabilityOutcome;
 use ironclaw_host_runtime::{
     CancelRuntimeWorkOutcome, CancelRuntimeWorkRequest, CapabilitySurfaceVersion, HostRuntime,
-    HostRuntimeError, HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalResume,
-    RuntimeInvocation, RuntimeStatusRequest, VisibleCapability, VisibleCapabilityAccess,
-    VisibleCapabilityRequest, VisibleCapabilitySurface,
+    HostRuntimeError, HostRuntimeHealth, RuntimeApprovalResume, RuntimeInvocation,
+    VisibleCapability, VisibleCapabilityAccess, VisibleCapabilityRequest, VisibleCapabilitySurface,
 };
 use ironclaw_loop_contracts::RunProfileResolver;
 use ironclaw_loop_contracts::{
@@ -193,15 +192,6 @@ impl HostRuntime for StubHostRuntime {
             cancelled: Vec::new(),
             already_terminal: Vec::new(),
             unsupported: Vec::new(),
-        })
-    }
-
-    async fn runtime_status(
-        &self,
-        _request: RuntimeStatusRequest,
-    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
-        Ok(HostRuntimeStatus {
-            active_work: Vec::new(),
         })
     }
 

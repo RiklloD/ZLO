@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, test } from "vitest";
-import { ToolRun } from "./tool-activity";
+import { ToolActivity } from "./tool-activity";
 
 const roots = [];
 afterEach(() => {
@@ -11,25 +11,21 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function renderExpandedRun(tool) {
+async function renderExpandedCard(tool) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
   await act(async () => {
-    root.render(<ToolRun tools={[tool]} />);
+    root.render(<ToolActivity activity={tool} />);
   });
-  // The run header collapses by default; the card toggle sits inside it.
-  for (const selector of [
-    "button[aria-expanded='false']",
+  const toggle = container.querySelector<HTMLButtonElement>(
     "[data-testid='tool-activity-toggle'][aria-expanded='false']",
-  ]) {
-    const toggle = container.querySelector<HTMLButtonElement>(selector);
-    if (toggle) {
-      await act(async () => {
-        toggle.click();
-      });
-    }
+  );
+  if (toggle) {
+    await act(async () => {
+      toggle.click();
+    });
   }
   const panel = container.querySelector("[data-testid='tool-activity-detail']");
   assert.ok(panel, "the expanded card renders its detail panel");
@@ -50,12 +46,12 @@ const completedTool = {
 };
 
 test("an expanded tool card offers the tool's details and inputs, never its output", async () => {
-  const tabs = await renderExpandedRun(completedTool);
+  const tabs = await renderExpandedCard(completedTool);
   assert.deepEqual(tabs, ["tool.tabDetails", "tool.tabParameters"]);
 });
 
 test("a failed tool card still surfaces its error beside the inputs", async () => {
-  const tabs = await renderExpandedRun({
+  const tabs = await renderExpandedCard({
     ...completedTool,
     toolStatus: "error",
     toolError: "Invalid input: url — missing required field",

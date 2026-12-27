@@ -25,12 +25,9 @@ pub mod driver_registry;
 /// category→summary tables moved to `ironclaw_host_api::failure` with WS1.7
 /// (PROPOSAL §6.1.1), so this module is now private to the runner.
 mod failure_categories;
-pub mod failure_lane;
 /// The writer half of the checkpoint-rejection envelope; its reader and the
 /// summary tables live in `ironclaw_host_api::failure::summary`.
 mod failure_summary;
-pub mod hook_gate_refs;
-pub mod retry_disposition;
 
 pub mod loop_driver_host;
 pub mod loop_exit_applier;

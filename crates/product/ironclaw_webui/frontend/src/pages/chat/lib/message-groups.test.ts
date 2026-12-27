@@ -152,18 +152,6 @@ test("groupMessages: non-auxiliary messages break tool runs", () => {
   assert.equal(grouped[2].type, "activity-run");
 });
 
-test("groupMessages: toolCalls-bearing messages stay inside activity runs", () => {
-  const grouped = groupMessages([
-    { id: "a", role: "tool_activity" },
-    { id: "g", role: "assistant", toolCalls: [{ toolName: "read" }] },
-    { id: "b", role: "tool_activity" },
-  ]);
-
-  assert.equal(grouped.length, 1);
-  assert.equal(grouped[0].type, "activity-run");
-  assert.deepEqual(grouped[0].activity.map((item) => item.id), ["a", "g", "b"]);
-});
-
 test("groupMessages: final assistant renders after trailing activity", () => {
   const grouped = groupMessages([
     { id: "u", role: "user", content: "connect notion" },
@@ -441,20 +429,6 @@ test("groupMessages: system note after activity keeps original order", () => {
   assert.equal(grouped[1].type, "activity-run");
   assert.equal(grouped[2].type, "message");
   assert.equal(grouped[2].message.id, "s");
-});
-
-test("groupMessages: toolCalls assistant is hoisted as activity, not final reply", () => {
-  const grouped = groupMessages([
-    { id: "m", role: "assistant", content: "answer", isFinalReply: true },
-    { id: "a", role: "tool_activity", toolName: "read" },
-    { id: "g", role: "assistant", toolCalls: [{ toolName: "read" }] },
-  ]);
-
-  assert.equal(grouped.length, 2);
-  assert.equal(grouped[0].type, "activity-run");
-  assert.deepEqual(grouped[0].activity.map((item) => item.id), ["a", "g"]);
-  assert.equal(grouped[1].type, "message");
-  assert.equal(grouped[1].message.id, "m");
 });
 
 test("groupMessages: no reordering when timeline has no assistant reply", () => {

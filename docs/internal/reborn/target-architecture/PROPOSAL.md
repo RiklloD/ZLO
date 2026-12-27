@@ -523,7 +523,7 @@ Family entries answer: role, what belongs, what does not, allowed layer range, a
 #### 6.2.4 `crates/substrates/ironclaw_safety` — retain
 
 - **Purpose:** dependency-light prompt-injection detection, validation, leak scanning, credential detection, display redaction.
-- **Owns:** `SafetyLayer`, `Sanitizer`, `Validator`, `LeakDetector`, `credential_detect`, `sensitive_paths`, display redaction; fuzz harness stays. **Must never contain:** sandbox execution, credential storage, network policy, dispatch. Internal duplicate-pipeline cleanup (two redaction families + overlap with `prompt_envelope` and `host_api::credential_redaction`) is §12.10.
+- **Owns:** `SafetyLayer`, `Sanitizer`, `LeakDetector`, `credential_detect`, `sensitive_paths`, display redaction; fuzz harness stays. **Must never contain:** sandbox execution, credential storage, network policy, dispatch. Internal duplicate-pipeline cleanup (two redaction families + overlap with `prompt_envelope` and `host_api::credential_redaction`) is §12.10.
 - **Allowed deps:** none internal normal (dev pin on `secrets` placeholder prefix stays documented). **Boundary role:** security mechanism substrate. **Why a crate:** criteria 1,2 — 16 consumers; isolates the regex/Aho-Corasick cone. **Fed by:** itself.
 
 #### 6.2.5 `crates/substrates/ironclaw_observability` — retain as-is

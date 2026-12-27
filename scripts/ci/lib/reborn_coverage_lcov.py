@@ -4,9 +4,8 @@
 # that script and reborn-coverage-ratchet.sh share ONE lcov-parsing +
 # exemption-filtering + by-crate-aggregation implementation. Behavior-
 # preserving extraction: reborn-coverage-summary.sh's output is unchanged.
-# Regression proof lives in scripts/ci/test-reborn-coverage.sh's M/A/B/C
-# sections — they exercise this module transitively through
-# reborn-coverage-summary.sh and reborn-coverage-comment.sh, not directly.
+# Regression proof lives in scripts/ci/test-reborn-coverage.sh's M and A
+# sections, which exercise this module through reborn-coverage-summary.sh.
 #
 # Two entry points:
 #   load_exemptions(path) -> (exempt_modules, exempt_crates, exemptions)

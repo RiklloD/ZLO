@@ -15,76 +15,9 @@ fn caller_without_agent() -> ProductSurfaceCaller {
 struct RecordingAutomationService {
     list_calls: Mutex<Vec<ListAutomationCall>>,
     mutation_calls: Mutex<Vec<AutomationMutationCall>>,
-    run_updated: Option<bool>,
-    run_result: Option<RebornAutomationRunMutationResult>,
-}
-
-#[derive(Clone, Default)]
-struct RecordingProductResultInvoker {
-    outputs: Arc<Mutex<Vec<serde_json::Value>>>,
-}
-
-impl RecordingProductResultInvoker {
-    fn outputs(&self) -> Vec<serde_json::Value> {
-        self.outputs.lock().expect("lock").clone()
-    }
-}
-
-#[async_trait]
-impl ProductCapabilityInvoker for RecordingProductResultInvoker {
-    async fn invoke(
-        &self,
-        _caller: ProductSurfaceCaller,
-        _capability: CapabilityId,
-        _input: serde_json::Value,
-        _activity_id: ActivityId,
-    ) -> Result<Resolution, ProductSurfaceError> {
-        panic!("runtime-owned capability invocation is not expected")
-    }
-
-    async fn complete_product_result(
-        &self,
-        _caller: ProductSurfaceCaller,
-        output: serde_json::Value,
-        activity_id: ActivityId,
-        summary: &'static str,
-    ) -> Result<Resolution, ProductSurfaceError> {
-        let byte_len = serde_json::to_vec(&output)
-            .expect("recorded product result serializes")
-            .len() as u64;
-        self.outputs.lock().expect("lock").push(output);
-        Ok(Resolution::Done(Outcome {
-            refs: OutcomeRefs {
-                result: ResultRef::from_uuid(activity_id.as_uuid()),
-                byte_len,
-                preview: None,
-                preview_meta: ResultPreviewMeta::default(),
-                origin: None,
-                output_digest: None,
-            },
-            verdict: ToolVerdict::Success,
-            summary: SafeSummary::new(summary).expect("static summary is safe"),
-            progress: ResultProgress::MadeProgress,
-            terminate_hint: TerminateHint::Continue,
-        }))
-    }
 }
 
 impl RecordingAutomationService {
-    fn with_run_result(run_result: RebornAutomationRunMutationResult) -> Self {
-        Self {
-            run_result: Some(run_result),
-            ..Self::default()
-        }
-    }
-
-    fn with_missing_run_target() -> Self {
-        Self {
-            run_updated: Some(false),
-            ..Self::default()
-        }
-    }
-
     fn list_calls(&self) -> Vec<ListAutomationCall> {
         self.list_calls.lock().expect("lock").clone()
     }
@@ -166,12 +99,14 @@ impl AutomationProductService for RecordingAutomationService {
                 action: AutomationMutationAction::Run,
             });
         Ok(RebornAutomationMutationResponse {
-            updated: self.run_updated.unwrap_or(true),
-            automation: self
-                .run_updated
-                .unwrap_or(true)
-                .then(|| automation_info("trigger-running", "Daily status", "0 9 * * *", None)),
-            run_result: self.run_result.clone(),
+            updated: true,
+            automation: Some(automation_info(
+                "trigger-running",
+                "Daily status",
+                "0 9 * * *",
+                None,
+            )),
+            run_result: None,
         })
     }
 
@@ -515,27 +450,27 @@ async fn automation_rejects_missing_agent_id() {
     for (case, input, input_2) in [
         (
             "pause",
-            AUTOMATION_PAUSE_CAPABILITY_ID,
+            AUTOMATION_PAUSE_COMMAND.id,
             serde_json::json!({"automation_id": "trigger-alpha"}),
         ),
         (
             "run",
-            AUTOMATION_RUN_CAPABILITY_ID,
+            AUTOMATION_RUN_COMMAND.id,
             serde_json::json!({"automation_id": "trigger-alpha"}),
         ),
         (
             "resume",
-            AUTOMATION_RESUME_CAPABILITY_ID,
+            AUTOMATION_RESUME_COMMAND.id,
             serde_json::json!({"automation_id": "trigger-alpha"}),
         ),
         (
             "rename",
-            AUTOMATION_RENAME_CAPABILITY_ID,
+            AUTOMATION_RENAME_COMMAND.id,
             serde_json::json!({"automation_id": "trigger-alpha", "name": "Renamed"}),
         ),
         (
             "delete",
-            AUTOMATION_DELETE_CAPABILITY_ID,
+            AUTOMATION_DELETE_COMMAND.id,
             serde_json::json!({"automation_id": "trigger-alpha"}),
         ),
     ] {
@@ -546,7 +481,7 @@ async fn automation_rejects_missing_agent_id() {
         )
         .with_automation_product_service(automation_service.clone());
 
-        let err = invoke_json_product_capability(&services, caller_without_agent(), input, input_2)
+        let err = run_automation_command(&services, caller_without_agent(), input, input_2)
             .await
             .expect_err("missing agent id should fail closed");
 
@@ -567,192 +502,52 @@ async fn automation_mutations_forward_caller_scope_to_product_service() {
     let caller = caller();
     let expected_agent_id = caller.agent_id.clone().expect("agent id");
 
-    let pause = invoke_json_product_capability(
-        &services,
-        caller.clone(),
-        AUTOMATION_PAUSE_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "trigger-alpha".to_string(),
-        },
-    )
-    .await
-    .expect("pause automation");
-    assert!(matches!(
-        pause,
-        Resolution::Done(outcome) if outcome.verdict.is_success()
-    ));
-
-    let run = invoke_json_product_capability(
-        &services,
-        caller.clone(),
-        AUTOMATION_RUN_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "trigger-alpha".to_string(),
-        },
-    )
-    .await
-    .expect("run automation");
-    assert!(matches!(
-        run,
-        Resolution::Done(outcome) if outcome.verdict.is_success()
-    ));
-
-    let resume = invoke_json_product_capability(
-        &services,
-        caller.clone(),
-        AUTOMATION_RESUME_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "trigger-alpha".to_string(),
-        },
-    )
-    .await
-    .expect("resume automation");
-    assert!(matches!(
-        resume,
-        Resolution::Done(outcome) if outcome.verdict.is_success()
-    ));
-
-    let rename = invoke_json_product_capability(
-        &services,
-        caller.clone(),
-        AUTOMATION_RENAME_CAPABILITY_ID,
-        RebornRenameAutomationProductRequest {
-            automation_id: "trigger-alpha".to_string(),
-            name: Some("  Renamed status  ".to_string()),
-        },
-    )
-    .await
-    .expect("rename automation");
-    assert!(matches!(
-        rename,
-        Resolution::Done(outcome) if outcome.verdict.is_success()
-    ));
-
-    let delete = invoke_json_product_capability(
-        &services,
-        caller.clone(),
-        AUTOMATION_DELETE_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "trigger-alpha".to_string(),
-        },
-    )
-    .await
-    .expect("delete automation");
-    assert!(matches!(
-        delete,
-        Resolution::Done(outcome) if outcome.verdict.is_success()
-    ));
-
-    let calls = automation_service.mutation_calls();
-    assert_eq!(calls.len(), 5);
-    assert_eq!(calls[0].action, AutomationMutationAction::Pause);
-    assert_eq!(calls[0].automation_id, "trigger-alpha");
-    assert_eq!(calls[0].caller.tenant_id, caller.tenant_id);
-    assert_eq!(calls[0].caller.user_id, caller.user_id);
-    assert_eq!(calls[0].caller.agent_id, expected_agent_id);
-    assert_eq!(calls[0].caller.project_id, caller.project_id);
-    assert_eq!(calls[1].action, AutomationMutationAction::Run);
-    assert_eq!(calls[1].automation_id, "trigger-alpha");
-    assert_eq!(calls[1].caller.tenant_id, caller.tenant_id);
-    assert_eq!(calls[1].caller.user_id, caller.user_id);
-    assert_eq!(calls[1].caller.agent_id, expected_agent_id);
-    assert_eq!(calls[1].caller.project_id, caller.project_id);
-    assert_eq!(calls[2].action, AutomationMutationAction::Resume);
-    assert_eq!(calls[2].automation_id, "trigger-alpha");
-    assert_eq!(calls[2].caller.tenant_id, caller.tenant_id);
-    assert_eq!(calls[2].caller.user_id, caller.user_id);
-    assert_eq!(calls[2].caller.agent_id, expected_agent_id);
-    assert_eq!(calls[2].caller.project_id, caller.project_id);
-    assert_eq!(
-        calls[3].action,
-        AutomationMutationAction::Rename {
-            name: AutomationName::new("Renamed status").expect("valid automation name")
-        }
-    );
-    assert_eq!(calls[3].automation_id, "trigger-alpha");
-    assert_eq!(calls[3].caller.tenant_id, caller.tenant_id);
-    assert_eq!(calls[3].caller.user_id, caller.user_id);
-    assert_eq!(calls[3].caller.agent_id, expected_agent_id);
-    assert_eq!(calls[3].caller.project_id, caller.project_id);
-    assert_eq!(calls[4].action, AutomationMutationAction::Delete);
-    assert_eq!(calls[4].automation_id, "trigger-alpha");
-    assert_eq!(calls[4].caller.tenant_id, caller.tenant_id);
-    assert_eq!(calls[4].caller.user_id, caller.user_id);
-    assert_eq!(calls[4].caller.agent_id, expected_agent_id);
-    assert_eq!(calls[4].caller.project_id, caller.project_id);
-}
-
-#[tokio::test]
-async fn automation_run_capability_distinguishes_submitted_from_replayed() {
-    for (status, expected_summary) in [
+    let target = json!({"automation_id": "trigger-alpha"});
+    let renamed = json!({"automation_id": "trigger-alpha", "name": "  Renamed status  "});
+    for (command, input, action) in [
         (
-            RebornAutomationRunMutationStatus::Submitted,
-            "automation started",
+            AUTOMATION_PAUSE_COMMAND.id,
+            target.clone(),
+            AutomationMutationAction::Pause,
         ),
         (
-            RebornAutomationRunMutationStatus::Replayed,
-            "automation run was already submitted",
+            AUTOMATION_RUN_COMMAND.id,
+            target.clone(),
+            AutomationMutationAction::Run,
+        ),
+        (
+            AUTOMATION_RESUME_COMMAND.id,
+            target.clone(),
+            AutomationMutationAction::Resume,
+        ),
+        (
+            AUTOMATION_RENAME_COMMAND.id,
+            renamed,
+            AutomationMutationAction::Rename {
+                name: AutomationName::new("Renamed status").expect("valid automation name"),
+            },
+        ),
+        (
+            AUTOMATION_DELETE_COMMAND.id,
+            target,
+            AutomationMutationAction::Delete,
         ),
     ] {
-        let automation_service = Arc::new(RecordingAutomationService::with_run_result(
-            RebornAutomationRunMutationResult {
-                status,
-                run_id: TurnRunId::new(),
-            },
-        ));
-        let result_invoker = RecordingProductResultInvoker::default();
-        let services = RebornServices::new_with_product_ports(
-            Arc::new(InMemorySessionThreadService::default()),
-            Arc::new(FakeTurnCoordinator::default()),
-            result_invoker.clone(),
-            ironclaw_assistant::UnavailableRebornViewProvider,
-        )
-        .with_session_channel_directory(Arc::new(StaticSessionChannelDirectory {
-            session_channels: vec!["web-app"],
-        }))
-        .with_automation_product_service(automation_service);
+        let response = run_automation_command(&services, caller.clone(), command, input)
+            .await
+            .expect(command);
+        assert!(response.updated, "{command}");
 
-        let resolution = invoke_json_product_capability(
-            &services,
-            caller(),
-            AUTOMATION_RUN_CAPABILITY_ID,
-            RebornAutomationRequest {
-                automation_id: "trigger-alpha".to_string(),
-            },
-        )
-        .await
-        .expect("automation run capability");
-
-        let Resolution::Done(outcome) = resolution else {
-            panic!("automation run must return a completed outcome");
-        };
-        assert_eq!(outcome.summary.as_str(), expected_summary);
-        assert!(outcome.refs.byte_len > 0);
-        let outputs = result_invoker.outputs();
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0]["status"], json!(status));
-        assert!(outputs[0]["run_id"].as_str().is_some());
+        let calls = automation_service.mutation_calls();
+        let call = calls.last().expect(command);
+        assert_eq!(call.action, action, "{command}");
+        assert_eq!(call.automation_id, "trigger-alpha", "{command}");
+        assert_eq!(call.caller.tenant_id, caller.tenant_id, "{command}");
+        assert_eq!(call.caller.user_id, caller.user_id, "{command}");
+        assert_eq!(call.caller.agent_id, expected_agent_id, "{command}");
+        assert_eq!(call.caller.project_id, caller.project_id, "{command}");
     }
-
-    let services = session_services(
-        Arc::new(InMemorySessionThreadService::default()),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_automation_product_service(Arc::new(
-        RecordingAutomationService::with_missing_run_target(),
-    ));
-    let error = invoke_json_product_capability(
-        &services,
-        caller(),
-        AUTOMATION_RUN_CAPABILITY_ID,
-        RebornAutomationRequest {
-            automation_id: "missing-trigger".to_string(),
-        },
-    )
-    .await
-    .expect_err("a missing automation must not report a successful run");
-    assert_eq!(error.code, ProductSurfaceErrorCode::NotFound);
-    assert_eq!(error.status_code, 404);
+    assert_eq!(automation_service.mutation_calls().len(), 5);
 }
 
 #[tokio::test]
@@ -782,10 +577,10 @@ async fn rename_automation_validates_name_before_product_service() {
             ProductSurfaceValidationCode::TooLong,
         ),
     ] {
-        let err = invoke_json_product_capability(
+        let err = run_automation_command(
             &services,
             caller(),
-            AUTOMATION_RENAME_CAPABILITY_ID,
+            AUTOMATION_RENAME_COMMAND.id,
             RebornRenameAutomationProductRequest {
                 automation_id: "trigger-alpha".to_string(),
                 name: request.name,
@@ -974,22 +769,18 @@ async fn query_automations<S: ProductSurface + ?Sized>(
     AUTOMATIONS_VIEW.decode_page(page)
 }
 
-async fn invoke_json_product_capability<S, T>(
-    services: &S,
+async fn run_automation_command(
+    services: &impl ProductSurface,
     caller: ProductSurfaceCaller,
-    capability_id: &str,
-    input: T,
-) -> Result<Resolution, ProductSurfaceError>
-where
-    S: ProductSurface + ?Sized,
-    T: Serialize,
-{
+    command_id: &str,
+    input: impl Serialize,
+) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
     let response = services
         .invoke(
             caller,
             ironclaw_product_contracts::surface::ProductSurfaceInvokeRequest {
-                operation_id: CapabilityId::new(capability_id).expect("capability id"),
-                input: serde_json::to_value(input).expect("capability input"),
+                operation_id: CapabilityId::new(command_id).expect("command id"),
+                input: serde_json::to_value(input).expect("command input"),
                 activity_id: ActivityId::new(),
             },
         )

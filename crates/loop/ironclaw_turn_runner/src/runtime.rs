@@ -17,12 +17,10 @@ use ironclaw_loop_host::{
     HostInputQueue, HostInputQueueReconcile, HostManagedModelGateway,
     HostManagedPromptDiagnosticSink, HostSkillContextSource, HostUserProfileSource,
     LoopAttachmentReadPort, LoopCapabilityPortDecorator, LoopCapabilityPortFactory,
-    LoopCapabilityResultWriter, LoopToolImagePort, ModelRouteResolver,
-    ProductLiveCancellationReadiness, RunCancellationFactory, SpawnSubagentFlavorDescriptor,
-    SpawnSubagentInputCodec, SubagentDefinitionResolver, SubagentPromptComposer,
-    SubagentPromptMaterialSource, SubagentSpawnCapabilityPort, SubagentSpawnDeps,
-    SubagentSpawnLimits, ToolDisclosureCapabilityDecorator, ToolDisclosureMode,
-    verify_product_live_cancellation_probe,
+    LoopCapabilityResultWriter, LoopToolImagePort, ModelRouteResolver, RunCancellationFactory,
+    SpawnSubagentFlavorDescriptor, SpawnSubagentInputCodec, SubagentDefinitionResolver,
+    SubagentPromptComposer, SubagentPromptMaterialSource, SubagentSpawnCapabilityPort,
+    SubagentSpawnDeps, SubagentSpawnLimits, ToolDisclosureCapabilityDecorator, ToolDisclosureMode,
 };
 use ironclaw_memory::MemoryService;
 use ironclaw_outbound::ReplyAttachmentIntentPort;
@@ -43,7 +41,7 @@ use crate::{
         TextOnlyLoopHostConfig, apply_capability_surface_policy,
         capability_resolve_error_to_agent_host_error,
     },
-    loop_exit_applier::{AwaitDependentRunEvidenceStore, ThreadCheckpointLoopExitEvidencePort},
+    loop_exit_applier::AwaitDependentRunEvidenceStore,
     planned_driver_factory::{
         DefaultPlannedDriverRegistrationError, default_planned_run_profile_resolver,
         register_default_planned_driver, register_default_text_only_driver,
@@ -459,10 +457,8 @@ where
     /// after-turn recording rather than failing the turn (mirrors
     /// `memory_context_service`).
     pub after_turn_memory_writer: Option<Arc<dyn MemoryService>>,
-    /// Product-live readiness extensions. `RebornLoopDriverHostFactory`
-    /// defaults these to no-op implementations so helper tests keep compiling.
-    /// `build_product_live_planned_runtime` fails closed when any of them is
-    /// `None`, matching the cancellation/identity contract.
+    /// Optional host policies. `RebornLoopDriverHostFactory` falls back to
+    /// no-op implementations when they are `None`.
     pub model_policy_guard: Option<Arc<dyn LoopModelPolicyGuard>>,
     pub model_budget_accountant: Option<Arc<dyn LoopModelBudgetAccountant>>,
     pub safety_context: Option<InstructionSafetyContext>,
@@ -553,147 +549,6 @@ impl From<DefaultPlannedDriverRegistrationError> for DefaultPlannedRuntimeBuildE
     fn from(error: DefaultPlannedDriverRegistrationError) -> Self {
         Self::PlannedDriver(error)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProductLiveRuntimeReadinessComponent {
-    ModelRouteResolver,
-    InputQueue,
-    CancellationFactory,
-    IdentityContextSource,
-    ModelPolicyGuard,
-    ModelBudgetAccountant,
-    SafetyContext,
-}
-
-impl ProductLiveRuntimeReadinessComponent {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ModelRouteResolver => "model_route_resolver",
-            Self::InputQueue => "input_queue",
-            Self::CancellationFactory => "cancellation_factory",
-            Self::IdentityContextSource => "identity_context_source",
-            Self::ModelPolicyGuard => "model_policy_guard",
-            Self::ModelBudgetAccountant => "model_budget_accountant",
-            Self::SafetyContext => "safety_context",
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ProductLiveRuntimeBuildError {
-    Missing(ProductLiveRuntimeReadinessComponent),
-    Inert(ProductLiveRuntimeReadinessComponent),
-    Probe {
-        component: ProductLiveRuntimeReadinessComponent,
-        source: AgentLoopHostError,
-    },
-    Runtime(DefaultPlannedRuntimeBuildError),
-}
-
-impl fmt::Display for ProductLiveRuntimeBuildError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Missing(component) => {
-                write!(
-                    formatter,
-                    "product live runtime missing {}",
-                    component.as_str()
-                )
-            }
-            Self::Inert(component) => {
-                write!(
-                    formatter,
-                    "product live runtime has inert {}",
-                    component.as_str()
-                )
-            }
-            Self::Probe { component, source } => {
-                write!(
-                    formatter,
-                    "product live runtime could not probe {}: {}",
-                    component.as_str(),
-                    source,
-                )
-            }
-            Self::Runtime(error) => write!(formatter, "{error}"),
-        }
-    }
-}
-
-impl Error for ProductLiveRuntimeBuildError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Probe { source, .. } => Some(source),
-            Self::Runtime(error) => Some(error),
-            Self::Missing(_) | Self::Inert(_) => None,
-        }
-    }
-}
-
-pub fn build_product_live_planned_runtime<G>(
-    mut parts: DefaultPlannedRuntimeParts<G>,
-) -> Result<RebornRuntimeLoopComposition<dyn SessionThreadService, G>, ProductLiveRuntimeBuildError>
-where
-    G: HostManagedModelGateway + ?Sized + Send + Sync + 'static,
-{
-    if parts.model_route_resolver.is_none() {
-        return Err(ProductLiveRuntimeBuildError::Missing(
-            ProductLiveRuntimeReadinessComponent::ModelRouteResolver,
-        ));
-    }
-    if parts.input_queue.is_none() {
-        return Err(ProductLiveRuntimeBuildError::Missing(
-            ProductLiveRuntimeReadinessComponent::InputQueue,
-        ));
-    }
-    if parts.model_policy_guard.is_none() {
-        return Err(ProductLiveRuntimeBuildError::Missing(
-            ProductLiveRuntimeReadinessComponent::ModelPolicyGuard,
-        ));
-    }
-    if parts.model_budget_accountant.is_none() {
-        return Err(ProductLiveRuntimeBuildError::Missing(
-            ProductLiveRuntimeReadinessComponent::ModelBudgetAccountant,
-        ));
-    }
-    if parts.safety_context.is_none() {
-        return Err(ProductLiveRuntimeBuildError::Missing(
-            ProductLiveRuntimeReadinessComponent::SafetyContext,
-        ));
-    }
-    let Some(cancellation_factory) = parts.cancellation_factory.clone() else {
-        return Err(ProductLiveRuntimeBuildError::Missing(
-            ProductLiveRuntimeReadinessComponent::CancellationFactory,
-        ));
-    };
-    let readiness =
-        verify_product_live_cancellation_probe(cancellation_factory.as_ref()).map_err(|error| {
-            ProductLiveRuntimeBuildError::Probe {
-                component: ProductLiveRuntimeReadinessComponent::CancellationFactory,
-                source: error,
-            }
-        })?;
-    if readiness != ProductLiveCancellationReadiness::ExternallyControllable {
-        return Err(ProductLiveRuntimeBuildError::Inert(
-            ProductLiveRuntimeReadinessComponent::CancellationFactory,
-        ));
-    }
-    let agent_turn_runtime: Arc<dyn AgentTurnRuntimePort> =
-        Arc::new(parts.process_system.agent_turn_runtime());
-    let await_dependent_run_evidence: Arc<dyn AwaitDependentRunEvidenceStore> =
-        parts.subagent_await_edge_evidence.clone();
-    parts.loop_exit_evidence = Arc::new(
-        ThreadCheckpointLoopExitEvidencePort::new_with_thread_scope(
-            Arc::clone(&parts.thread_service),
-            agent_turn_runtime,
-            Arc::clone(&parts.loop_checkpoint_store),
-            await_dependent_run_evidence,
-            parts.thread_scope.clone(),
-        )
-        .with_cancellation_factory(cancellation_factory),
-    );
-    build_default_planned_runtime(parts).map_err(ProductLiveRuntimeBuildError::Runtime)
 }
 
 fn non_production_noop_safety_context() -> InstructionSafetyContext {

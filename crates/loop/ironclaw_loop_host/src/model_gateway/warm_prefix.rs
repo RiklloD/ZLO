@@ -37,10 +37,9 @@ use tracing::debug;
 
 use super::{
     ModelCallCacheUsage, PromptCacheCallScope, map_provider_completion_error,
-    missing_route_snapshot_error, redaction::redact_completion_request, request_model_override,
-    resolve_fallback_route, response_to_host_reply, slot_for_model_profile,
-    snapshot_from_host_request, system_prompt_cache_signature, tool_definitions_cache_signature,
-    validate_provider_model_binding_matches_route, with_model_diagnostic_evidence,
+    redaction::redact_completion_request, request_model_override, resolve_fallback_route,
+    response_to_host_reply, system_prompt_cache_signature, tool_definitions_cache_signature,
+    with_model_diagnostic_evidence,
 };
 use crate::{
     HostManagedCacheForkRequest, HostManagedModelError, HostManagedModelErrorKind,
@@ -594,40 +593,6 @@ where
     ensure_same_model(&recording, &selected)?;
     let result = complete_cache_fork(
         gateway.provider.as_ref(),
-        &recording,
-        cut,
-        request.tail_instruction,
-        Some(gateway.prompt_cache_scope(request.run_id)),
-    )
-    .await;
-    with_model_diagnostic_evidence(result, recording.fallback_index(), selected.model)
-}
-
-pub(super) async fn routed_cache_fork<P>(
-    gateway: &super::RoutedLlmProviderModelGateway<P>,
-    request: HostManagedCacheForkRequest,
-) -> Result<HostManagedModelResponse, HostManagedModelError>
-where
-    P: super::ModelRouteProviderPool + ?Sized + Send + Sync,
-{
-    let (recording, cut) = gateway.warm_prefix_cache.admit_fork(&request)?;
-    let slot = slot_for_model_profile(&request.model_profile_id)?;
-    let request_snapshot = request
-        .resolved_model_route
-        .as_ref()
-        .ok_or_else(missing_route_snapshot_error)?;
-    let policy_mode = gateway.validate_route_snapshot(slot, request_snapshot)?;
-    let snapshot = snapshot_from_host_request(slot, request_snapshot, policy_mode)?;
-    let provider = gateway.provider_pool.provider_for_route(&snapshot).await?;
-    validate_provider_model_binding_matches_route(snapshot.route(), provider.as_ref())?;
-    let selected = resolve_fallback_route(
-        provider.as_ref(),
-        request.fallback_index,
-        snapshot.route().model_id(),
-    )?;
-    ensure_same_model(&recording, &selected)?;
-    let result = complete_cache_fork(
-        provider.as_ref(),
         &recording,
         cut,
         request.tail_instruction,

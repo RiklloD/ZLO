@@ -163,21 +163,6 @@ impl ProductCapabilityInvoker for RuntimeProductCapabilityInvoker {
         ensure_matching_capability(&requested_capability, &outcome)?;
         product_resolution(results, &scope, invocation_id, outcome).await
     }
-
-    async fn complete_product_result(
-        &self,
-        caller: ProductSurfaceCaller,
-        output: serde_json::Value,
-        activity_id: ActivityId,
-        summary: &'static str,
-    ) -> Result<Resolution, ProductSurfaceError> {
-        let invocation_id = InvocationId::from_uuid(activity_id.as_uuid());
-        let scope = product_resource_scope(&caller, invocation_id);
-        if let Some(replayed) = self.results.replay(&scope, invocation_id).await? {
-            return Ok(replayed);
-        }
-        persist_product_output(&self.results, &scope, invocation_id, output, summary).await
-    }
 }
 
 fn product_execution_context(

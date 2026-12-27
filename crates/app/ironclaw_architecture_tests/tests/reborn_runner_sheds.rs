@@ -72,12 +72,9 @@ const HOOKS: &str = "ironclaw_hooks";
 const MOVED_ITEMS: &[(&str, &str)] = &[
     // --- model gateway (PROPOSAL §6.7.2 "gains: runner's model-gateway adapter")
     ("struct ", "LlmProviderModelGateway"),
-    ("struct ", "RoutedLlmProviderModelGateway"),
     ("struct ", "ThreadBackedLoopModelGateway"),
     ("struct ", "ThreadResolvingLoopModelGateway"),
     ("struct ", "LlmModelProfilePolicy"),
-    ("struct ", "StaticModelRouteProviderPool"),
-    ("trait ", "ModelRouteProviderPool"),
     // --- model routing vocabulary (had to travel: the gateway names eight of
     //     its types, so leaving it behind would have made `loop_host -> runner`
     //     a cycle against the pre-existing `runner -> loop_host` edge)
@@ -493,7 +490,7 @@ fn reborn_runner_sheds_definition_scanner_reads_real_definition_shapes() {
         pub struct LlmProviderModelGateway<P> { }
         pub(crate) enum ToolDisclosureMode { Off }
         pub(super) struct HostManagedLoopProgressPort;
-        trait ModelRouteProviderPool: Send + Sync { }
+        trait ModelRouteResolver: Send + Sync { }
         pub unsafe trait UnsafeRouteMarker { }
         pub struct ModelRouteErrorKind;
         impl LlmProviderModelGateway<()> { }
@@ -506,7 +503,7 @@ fn reborn_runner_sheds_definition_scanner_reads_real_definition_shapes() {
     assert!(defines(&cleaned, "struct ", "LlmProviderModelGateway"));
     assert!(defines(&cleaned, "enum ", "ToolDisclosureMode"));
     assert!(defines(&cleaned, "struct ", "HostManagedLoopProgressPort"));
-    assert!(defines(&cleaned, "trait ", "ModelRouteProviderPool"));
+    assert!(defines(&cleaned, "trait ", "ModelRouteResolver"));
     assert!(defines(&cleaned, "trait ", "UnsafeRouteMarker"));
 
     // Negative: an `impl` header is a reference, not a definition. The name is

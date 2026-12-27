@@ -151,7 +151,6 @@ function messageRenderKey(message) {
 function isFinalAssistantReply(msg) {
   return (
     msg.role === "assistant" &&
-    !hasToolCalls(msg) &&
     (msg.isFinalReply === true ||
       ((msg.kind === "assistant" || msg.kind === "assistant_message") &&
         msg.status === "finalized"))
@@ -165,7 +164,6 @@ function isAssistantReplyBoundary(msg) {
 function isStreamingAssistantText(msg) {
   return (
     msg?.role === "assistant" &&
-    !hasToolCalls(msg) &&
     msg.isFinalReply === false &&
     Boolean(turnRunIdForMessage(msg))
   );
@@ -177,14 +175,10 @@ function isEmptyIntermediateAssistantPhase(msg) {
   // separate runs or reserve a blank row between tool groups.
   const hasContent =
     typeof msg?.content === "string" && msg.content.trim().length > 0;
-  const hasAttachments =
-    msg?.images?.length > 0 ||
-    msg?.attachments?.length > 0 ||
-    msg?.generatedImages?.length > 0;
+  const hasAttachments = msg?.attachments?.length > 0;
   return (
     msg?.role === "assistant" &&
     msg.isFinalReply === false &&
-    !hasToolCalls(msg) &&
     !hasContent &&
     !hasAttachments &&
     !msg.error &&
@@ -196,13 +190,8 @@ function isActivity(msg) {
   return (
     msg.role === "thinking" ||
     msg.role === "narration" ||
-    msg.role === "tool_activity" ||
-    hasToolCalls(msg)
+    msg.role === "tool_activity"
   );
-}
-
-function hasToolCalls(msg) {
-  return msg?.toolCalls && msg.toolCalls.length > 0;
 }
 
 function turnRunIdForMessage(msg) {

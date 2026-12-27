@@ -70,7 +70,7 @@ use ironclaw_turn_runner::{
     loop_exit_applier::ThreadCheckpointLoopExitEvidencePort,
     runtime::{
         DefaultPlannedRuntimeConfig, DefaultPlannedRuntimeParts, ProcessRuntimeSystem,
-        RebornRuntimeLoopComposition, build_product_live_planned_runtime,
+        RebornRuntimeLoopComposition, build_default_planned_runtime,
     },
     subagent::await_edge::{
         boot_recovery::ScopeRecoveryDriver, resolver::AwaitEdgeResolver, store::AwaitEdgeStore,
@@ -383,7 +383,7 @@ impl ProductLiveAgentLoopHarness {
             Arc::clone(&await_edge_resolver),
             Arc::clone(&await_edge_store),
         ));
-        let composition = build_product_live_planned_runtime(DefaultPlannedRuntimeParts {
+        let composition = build_default_planned_runtime(DefaultPlannedRuntimeParts {
             attachment_read_port: None,
             tool_image_port: None,
             prompt_diagnostic_sink: None,
@@ -421,12 +421,10 @@ impl ProductLiveAgentLoopHarness {
                             dyn ironclaw_turn_runner::loop_exit_applier::AwaitDependentRunEvidenceStore,
                         >,
                     thread_scope.clone(),
-                ),
+                ).with_cancellation_factory(cancellation_factory.clone()),
             ),
             config: DefaultPlannedRuntimeConfig::default(),
             model_route_resolver: Some(model_route_resolver),
-            // Product-live composition must bind the applier evidence to the
-            // runtime cancellation source even if the supplied evidence is not.
             cancellation_factory: Some(cancellation_factory.clone()),
             skill_context_source: None,
             input_queue: Some(Arc::new(EmptyInputQueue)),
@@ -447,7 +445,7 @@ impl ProductLiveAgentLoopHarness {
         })
         .expect("product-live planned AgentLoop harness should build");
 
-        // The scheduler is started automatically inside build_product_live_planned_runtime.
+        // The scheduler is started automatically inside build_default_planned_runtime.
 
         Self {
             binding_service,

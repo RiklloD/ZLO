@@ -711,12 +711,6 @@ impl StaticTurnCoordinator {
 
 #[async_trait]
 impl TurnCoordinator for StaticTurnCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Err(TurnError::Unavailable {
-            reason: "test coordinator only supports get_run_state".to_string(),
-        })
-    }
-
     async fn submit_turn(
         &self,
         _request: ironclaw_turns::SubmitTurnRequest,
@@ -1138,12 +1132,6 @@ struct RecordingSubmitCoordinator {
 
 #[async_trait]
 impl TurnCoordinator for RecordingSubmitCoordinator {
-    async fn prepare_turn(&self, _scope: TurnScope) -> Result<TurnRunId, TurnError> {
-        Err(TurnError::Unavailable {
-            reason: "unused".to_string(),
-        })
-    }
-
     async fn submit_turn(
         &self,
         request: ironclaw_turns::SubmitTurnRequest,

@@ -34,7 +34,6 @@ pub mod libsql_backend;
 pub mod postgres_backend;
 pub mod registrar;
 pub mod registry;
-pub mod self_authored;
 pub mod sink;
 pub mod telemetry;
 pub mod trust;
@@ -46,9 +45,4 @@ pub use identity::{ExtensionId, HookId, HookLocalId, HookVersion};
 pub use ordering::{HookPhase, HookPriority};
 pub use registrar::HookRegistrar;
 pub use registry::{HookBinding, HookBindingScope, HookRegistry};
-pub use self_authored::{
-    GenerationTraceRef, SelfAuthoredBeforeCapabilityHook, SelfAuthoredEvaluator,
-    SelfAuthoredHookSink, SelfAuthoredHookSpec, SelfAuthoredReason, SelfAuthorshipProvenance,
-    UserRatificationProof,
-};
 pub use trust::HookTrustClass;

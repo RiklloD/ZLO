@@ -3,7 +3,7 @@
 //! ## What lives here
 //!
 //! Loop-facing adapters over the crate's own skill-bundle vocabulary
-//! (`skill_bundle_source`, `skill_bundle_context_source`, `skill_context`):
+//! (`skill_bundle_source`, `skill_context`):
 //! activation selection and its observer seam, the `ironclaw.skill.activate`
 //! capability, the bundle asset reader, and the scoped handles granted to
 //! bundled skill-context implementations. Concrete tool behavior stays in the
@@ -35,7 +35,7 @@ pub use composed_context::{
     filesystem_skill_context, skill_activation_selector_config, skill_selector_env,
 };
 pub use error::FirstPartySkillsExtensionError;
-pub use execution::{SkillExecutionAdapter, SkillExecutionAdapterError, SkillExecutionPlan};
+pub use execution::{SkillExecutionAdapter, SkillExecutionPlan};
 pub use execution_plan::{
     RebornSkillActivation, RebornSkillActivationMode, RebornSkillActivationSource,
     RebornSkillAsset, RebornSkillBundle, RebornSkillExecutionPlan,
