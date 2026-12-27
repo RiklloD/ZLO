@@ -184,7 +184,7 @@ async fn reading_tools_are_still_held_by_stop_and_take_over_and_write_no_file() 
     assert!(!log.contains("out_file"), "{log}");
     assert!(log.contains("\"keep\":1"), "{log}");
 
-    cu.take_over(&alice);
+    cu.take_over_as(&alice, "route");
     assert_eq!(
         run(cu, &alice, READING).await,
         ComputerUseOutcome::Refused(RefusalCode::HumanHasControl)

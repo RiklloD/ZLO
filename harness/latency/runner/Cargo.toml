@@ -25,7 +25,6 @@ ironclaw_trust = { path = "../../../crates/kernel/ironclaw_trust" }
 ironclaw_turns = { path = "../../../crates/kernel/ironclaw_turns" }
 ironclaw_webui = { path = "../../../crates/product/ironclaw_webui" }
 chrono = "0.4"
-libsql = { version = "0.9", default-features = false, features = ["core", "replication", "remote", "tls"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

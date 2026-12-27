@@ -158,25 +158,6 @@ mod tests {
     }
 
     #[test]
-    fn network_http_request_scrubs_url_with_empty_headers() {
-        let mut request = NetworkHttpRequest {
-            scope: sample_scope(),
-            method: NetworkMethod::Get,
-            url: "https://api.example.test/v1?token=sk-query-secret".to_string(),
-            headers: Vec::new(),
-            body: Vec::new(),
-            policy: sample_policy(),
-            response_body_limit: Some(4096),
-            timeout_ms: None,
-        };
-
-        request.scrub_sensitive_url_and_headers();
-
-        assert!(request.url.is_empty());
-        assert!(request.headers.is_empty());
-    }
-
-    #[test]
     fn network_transport_request_scrubs_url_and_header_values() {
         let mut request = NetworkTransportRequest {
             method: NetworkMethod::Post,

@@ -6,7 +6,6 @@ use ironclaw_host_api::{
 };
 use ironclaw_network::{
     NetworkRequest, StaticNetworkPolicyEnforcer, network_target_for_url, parse_host_pattern,
-    target_matches_pattern,
 };
 
 #[tokio::test]
@@ -81,19 +80,6 @@ async fn network_policy_supports_one_label_wildcard_hosts_only() {
     assert!(nested_subdomain.is_target_denied());
 }
 
-#[test]
-fn network_target_matching_supports_one_label_wildcard_hosts_only() {
-    let pattern = pattern(Some(NetworkScheme::Https), "*.example.test", Some(443));
-    assert!(target_matches_pattern(
-        &target(NetworkScheme::Https, "api.example.test", Some(443)),
-        &pattern
-    ));
-    assert!(!target_matches_pattern(
-        &target(NetworkScheme::Https, "deep.api.example.test", Some(443)),
-        &pattern
-    ));
-}
-
 #[tokio::test]
 async fn network_policy_supports_any_host_wildcard_with_private_ip_guard() {
     let enforcer = StaticNetworkPolicyEnforcer::new(NetworkPolicy {
@@ -124,19 +110,6 @@ async fn network_policy_supports_any_host_wildcard_with_private_ip_guard() {
         .unwrap_err();
 
     assert!(private_ip.is_private_target_denied());
-}
-
-#[test]
-fn network_target_matching_supports_any_host_wildcard() {
-    let pattern = pattern(None, "*", None);
-    assert!(target_matches_pattern(
-        &target(NetworkScheme::Https, "api.example.test", Some(443)),
-        &pattern
-    ));
-    assert!(target_matches_pattern(
-        &target(NetworkScheme::Http, "example.org", Some(80)),
-        &pattern
-    ));
 }
 
 #[test]

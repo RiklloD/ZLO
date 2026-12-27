@@ -683,18 +683,6 @@ fn placeholder_descriptors_from_manifest(
         .collect()
 }
 
-#[cfg(test)]
-fn resolve_package_root(
-    persisted: Option<&VirtualPath>,
-    extension_id: &str,
-) -> Result<VirtualPath, BindError> {
-    match persisted {
-        Some(root) => Ok(root.clone()),
-        None => VirtualPath::new(format!("/system/extensions/{extension_id}"))
-            .map_err(|error| load_error(format!("extension root invalid: {error}"))),
-    }
-}
-
 /// Entrypoint over a lane-bound tool adapter (wasm / mcp / script /
 /// first-party-registry packages). `adapter` is `None` for a resolved
 /// contract that declares no tool surface at all (e.g. a channel-only
@@ -1145,28 +1133,6 @@ input_schema_ref = "schemas/echo.input.json"
             CapabilitySurfaceVersion::new("surface-v1").expect("surface version"),
         )
         .extension_lane_tool_binder()
-    }
-
-    #[test]
-    fn resolve_package_root_uses_the_persisted_root_when_present() {
-        let persisted =
-            VirtualPath::new("/system/extensions/actually-persisted-root").expect("persisted root");
-        let resolved =
-            resolve_package_root(Some(&persisted), "foo").expect("persisted root resolves");
-        assert_eq!(
-            resolved, persisted,
-            "a persisted root must win over the fabricated fallback, even when \
-             it does not match the fabricated `/system/extensions/{{id}}` shape"
-        );
-    }
-
-    #[test]
-    fn resolve_package_root_fabricates_the_legacy_path_when_none() {
-        let resolved = resolve_package_root(None, "legacy-ext").expect("legacy fallback resolves");
-        assert_eq!(
-            resolved,
-            VirtualPath::new("/system/extensions/legacy-ext").expect("fabricated root")
-        );
     }
 
     /// H.5 / MIG-4: durable installation records hydrate into the generic

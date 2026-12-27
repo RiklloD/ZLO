@@ -290,7 +290,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[derive(Clone)]
 struct BackendContext {
     fs: Arc<dyn RootFilesystem>,
-    turn_state: Arc<dyn TurnLifecycleStore>,
+    turn_state: Arc<dyn AgentTurnRuntimePort>,
     trigger_repository: Arc<dyn TriggerRepository>,
     approval_requests: Arc<dyn ApprovalRequestStorePort>,
     secret_store: Arc<dyn SecretStorePort>,
@@ -309,13 +309,6 @@ struct WorkloadExecution {
     workload: Workload,
     path_depths: Arc<[usize]>,
     payload_bytes: Arc<[usize]>,
-}
-
-trait TurnLifecycleStore: AgentTurnRuntimePort {}
-
-impl<T> TurnLifecycleStore for T where
-    T: AgentTurnRuntimePort + Send + Sync
-{
 }
 
 struct WebuiRuntimeContext {
@@ -395,7 +388,7 @@ fn filesystem_turn_state_store<F>(
     fs: Arc<F>,
     backend: BackendName,
     postgres_pool_size: Option<usize>,
-) -> Result<Arc<dyn TurnLifecycleStore>, Box<dyn std::error::Error>>
+) -> Result<Arc<dyn AgentTurnRuntimePort>, Box<dyn std::error::Error>>
 where
     F: RootFilesystem + 'static,
 {

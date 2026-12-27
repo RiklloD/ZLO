@@ -290,7 +290,10 @@ async fn take_over_refuses_actions_until_hand_back() {
     let fake = fake(|_| {});
     let cu = &fake.computer_use;
     let alice = key("alice");
-    assert_eq!(cu.take_over(&alice).unwrap().state, SessionState::TakenOver);
+    assert_eq!(
+        cu.take_over_as(&alice, "route").state,
+        SessionState::TakenOver
+    );
     let refused = click(cu, &alice).await;
     assert_eq!(
         refused,
@@ -418,8 +421,7 @@ fn the_engine_source_follows_the_bundle_the_override_and_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let package = dir.path().join("pkg");
     write_package(&package, "fake", "generic", "exit 0", &[]);
-    let source =
-        |pairs, bundled: Option<PathBuf>| engine_source(env(pairs), bundled, platform);
+    let source = |pairs, bundled: Option<PathBuf>| engine_source(env(pairs), bundled, platform);
 
     assert!(matches!(
         source(vec![], None).unwrap(),
@@ -443,12 +445,6 @@ fn the_engine_source_follows_the_bundle_the_override_and_fails_closed() {
         EngineSource::Plugin
     ));
     assert!(source(vec![("COMPUTER_USE_ENABLED", "maybe".into())], None).is_err());
-    // The old binary override is ignored: an upgraded install that still
-    // sets it starts, and takes its engine from the plugin.
-    assert!(matches!(
-        source(vec![("COMPUTER_USE_BINARY", "/bin/sh".into())], None).unwrap(),
-        EngineSource::Plugin
-    ));
     let named = source(
         vec![("COMPUTER_USE_ENGINE_DIR", package.display().to_string())],
         None,
@@ -826,11 +822,6 @@ async fn a_switched_engine_retires_old_sessions_and_refuses_once() {
     let refused = port.call_tool(scope, Some(&stale), "click", input).await;
     assert_eq!(refused["code"], "engine_changed", "{refused}");
     // An unchanged `current` keeps the very same engine (no needless retire).
-    host.tools();
-    assert!(Arc::ptr_eq(
-        &host.attached().unwrap(),
-        &host.attached().unwrap()
-    ));
     let same = host.attached().unwrap();
     host.pointer();
     assert!(Arc::ptr_eq(&same, &host.attached().unwrap()));

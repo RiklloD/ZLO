@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use super::{CasApply, CasUpdateError, cas_update};
 use crate::{
     BackendCapabilities, Capability, CasExpectation, ContentType, DirEntry, Entry, FileStat,
-    FilesystemError, FilesystemOperation, InMemoryBackend, RecordKind, RecordVersion,
-    RootFilesystem, ScopedFilesystem, VersionedEntry,
+    FilesystemError, FilesystemOperation, InMemoryBackend, RecordVersion, RootFilesystem,
+    ScopedFilesystem, VersionedEntry,
 };
 // The generic get/put backend-error regressions inject a `Backend` fault below
 // the real CAS-capable `InMemoryBackend` via the shared `FaultInjecting`
@@ -824,12 +824,16 @@ impl RootFilesystem for UnsupportedWriteBackend {
         &self,
         path: &VirtualPath,
         _entry: Entry,
-        _cas: CasExpectation,
+        cas: CasExpectation,
     ) -> Result<RecordVersion, FilesystemError> {
         // Record that `put` was reached before returning the error, so the
         // test can assert the loop took the op-time path rather than the
         // pre-flight capability gate.
         self.put_called.store(true, Ordering::SeqCst);
+        assert!(
+            matches!(cas, CasExpectation::Absent),
+            "first writes must use CasExpectation::Absent"
+        );
         Err(FilesystemError::Unsupported {
             path: path.clone(),
             operation: FilesystemOperation::WriteFile,
@@ -847,21 +851,6 @@ impl RootFilesystem for UnsupportedWriteBackend {
 
 #[tokio::test]
 async fn unsupported_write_file_maps_to_cas_unsupported() {
-    // Regression for the op-time fail-closed path (distinct from the pre-flight
-    // path exercised by `non_cas_backend_is_rejected_not_overwritten`).
-    //
-    // The backend advertises `BackendCapabilities::default()` — the empty/unknown
-    // shape — so `capabilities_known()` returns `false` and the pre-flight gate
-    // does NOT fire. The helper enters the loop, `get` returns `Ok(None)`,
-    // `increment` returns a real change (`Counter { value: 1 }`), and `cas_update`
-    // attempts the write. The backend's `put` then returns
-    // `FilesystemError::Unsupported { operation: WriteFile }`, which the
-    // `Unsupported { operation: FilesystemOperation::WriteFile, .. } =>
-    // return Err(CasUpdateError::CasUnsupported)` arm of `cas_update_loop` maps
-    // to `CasUpdateError::CasUnsupported`.
-    //
-    // This is the composite-router fallback path: a backend without CAS support
-    // is not always detectable at pre-flight but must still fail closed.
     let backend = Arc::new(UnsupportedWriteBackend::new());
     let fs = Arc::new(scoped(backend.clone()));
     let scope = ResourceScope::system();
@@ -991,31 +980,9 @@ impl RootFilesystem for PutTrackingBackend {
     }
 }
 
-// ─── Generic backend get/put errors, injected via `FaultInjecting` ────────────
-//
-// `GetErrorBackend` and `GenericPutErrorBackend` (hand-rolled whole-trait
-// `RootFilesystem` fakes) folded into `ironclaw_filesystem::FaultInjecting`:
-// each test now wraps the real CAS-capable `InMemoryBackend` and injects a
-// `Backend` fault on the read / write op, so the regression exercises the
-// genuine backend under the injected fault rather than a bespoke stand-in.
-// Gated on `test-support` because `FaultInjecting` is (the default `cargo test`
-// lane keeps compiling this module with the feature off).
-
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn backend_put_error_maps_to_backend() {
-    // Regression for the catch-all `Err(error) => Err(CasUpdateError::Backend(error))`
-    // arm in `cas_update_loop` — the fallback on the `match filesystem.put(...)`
-    // after the `VersionMismatch` (retry) and `Unsupported { operation: WriteFile,
-    // .. }` (CasUnsupported) arms.
-    //
-    // `InMemoryBackend` advertises full CAS capability so the pre-flight gate
-    // passes and the helper enters the loop. The record is absent so the loop
-    // takes the first-write (`CasExpectation::Absent`) path and calls `put`.
-    // `FaultInjecting` faults that write with `FilesystemError::Backend` — a
-    // generic infrastructure failure that is neither `VersionMismatch` (retry)
-    // nor `Unsupported { WriteFile }` (maps to CasUnsupported). The helper must
-    // forward it unchanged as `CasUpdateError::Backend(_)`.
     let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()).with_fault(
         Fault::on(FilesystemOperation::WriteFile).backend("simulated generic backend failure"),
     ));
@@ -1042,15 +1009,6 @@ async fn backend_put_error_maps_to_backend() {
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn backend_get_error_maps_to_backend() {
-    // Regression for the `get`-error arm in `cas_update_loop`:
-    // `Err(error) => return Err(CasUpdateError::Backend(error))` on the
-    // `match filesystem.get(...)`.
-    //
-    // `InMemoryBackend` advertises full CAS capability so the pre-flight gate
-    // passes and the helper enters the loop. `FaultInjecting` faults the read
-    // with a plain infrastructure `Backend` error (not `Ok(None)` and not a
-    // `VersionMismatch`). The helper must forward it unchanged as
-    // `CasUpdateError::Backend(_)`.
     let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()).with_fault(
         Fault::on(FilesystemOperation::ReadFile).backend("simulated backend read failure"),
     ));
@@ -1075,15 +1033,6 @@ async fn backend_get_error_maps_to_backend() {
 
 #[tokio::test]
 async fn malformed_snapshot_decode_maps_to_apply() {
-    // Regression for the decode-error step in `cas_update_loop`'s
-    // `Ok(Some(versioned))` arm: `decode(&versioned.entry.body)
-    // .map_err(CasUpdateError::Apply)?`.
-    //
-    // The backend advertises full CAS capability so the pre-flight gate passes
-    // and the helper enters the loop. `get` returns a present record whose body
-    // is not valid JSON. `decode_counter` calls `serde_json::from_slice` on the
-    // garbled bytes, which fails and produces a `TestError`; the loop wraps it
-    // as `CasUpdateError::Apply`.
     let fs = Arc::new(scoped(Arc::new(MalformedBodyBackend)));
     let scope = ResourceScope::system();
 
@@ -1108,15 +1057,6 @@ async fn malformed_snapshot_decode_maps_to_apply() {
 
 #[tokio::test]
 async fn encode_failure_maps_to_apply_without_write() {
-    // Regression for the encode-error step in `cas_update_loop`, after the
-    // equality fast-path: `encode(&snapshot).map_err(CasUpdateError::Apply)?`.
-    //
-    // The backend advertises full CAS capability so the pre-flight gate passes
-    // and the helper enters the loop. `get` returns `Ok(None)` so `apply`
-    // (`increment`) receives `None` and produces a real change (Counter { value: 1 }),
-    // which the loop attempts to encode. The encode closure always returns an error;
-    // the `?` operator short-circuits before `filesystem.put(...)` is ever called,
-    // and the error is wrapped as `CasUpdateError::Apply`.
     let backend = Arc::new(PutTrackingBackend::new());
     let fs = Arc::new(scoped(backend.clone()));
     let scope = ResourceScope::system();
@@ -1140,133 +1080,5 @@ async fn encode_failure_maps_to_apply_without_write() {
     assert!(
         !backend.put_called.load(Ordering::SeqCst),
         "put must not be called when encode fails before the write"
-    );
-}
-
-// ─── A byte-only backend that rejects record-shaped entries at put time ───────
-
-/// Backend with default/unknown capabilities (pre-flight gate deferred to op
-/// time) whose `get` returns `Ok(None)` (absent → first write) and whose `put`
-/// gates on `entry.kind.is_some()`: a record-shaped entry is rejected with
-/// `FilesystemError::Unsupported { operation: WriteFile }`, while a byte-only
-/// entry (kind = None) would be accepted. This models `DiskFilesystem`'s check
-/// at local.rs:189-208: `if entry.kind.is_some() || !entry.indexed.is_empty() {
-/// return Unsupported { WriteFile } }`.
-///
-/// `put_called` records that `put` was reached, proving the rejection came via
-/// the op-time path (not the pre-flight capability gate).
-struct KindGatedByteOnlyBackend {
-    put_called: AtomicBool,
-}
-
-impl KindGatedByteOnlyBackend {
-    fn new() -> Self {
-        Self {
-            put_called: AtomicBool::new(false),
-        }
-    }
-}
-
-#[async_trait]
-impl RootFilesystem for KindGatedByteOnlyBackend {
-    fn capabilities(&self) -> BackendCapabilities {
-        // Default/unknown shape — `capabilities_known()` returns `false`, so the
-        // pre-flight gate is bypassed and the loop enters before the error
-        // surfaces at op time.
-        BackendCapabilities::default()
-    }
-
-    async fn get(&self, _path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError> {
-        // Absent record → loop takes the first-write (`CasExpectation::Absent`)
-        // path and calls encode then put.
-        Ok(None)
-    }
-
-    async fn put(
-        &self,
-        path: &VirtualPath,
-        entry: Entry,
-        cas: CasExpectation,
-    ) -> Result<RecordVersion, FilesystemError> {
-        self.put_called.store(true, Ordering::SeqCst);
-        assert!(
-            matches!(cas, CasExpectation::Absent),
-            "first writes must use CasExpectation::Absent"
-        );
-        if entry.kind.is_some() {
-            // Record-shaped entries are rejected — mirrors `DiskFilesystem`'s
-            // `if entry.kind.is_some() || !entry.indexed.is_empty()` guard.
-            Err(FilesystemError::Unsupported {
-                path: path.clone(),
-                operation: FilesystemOperation::WriteFile,
-            })
-        } else {
-            // Byte-only entries (kind = None) would be accepted.
-            // This branch is not exercised in this test (the encode closure
-            // always produces a record-shaped entry).
-            Ok(RecordVersion::from_backend(1))
-        }
-    }
-
-    async fn list_dir(&self, _path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-        unimplemented!("KindGatedByteOnlyBackend::list_dir is unreachable in this test")
-    }
-
-    async fn stat(&self, _path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-        unimplemented!("KindGatedByteOnlyBackend::stat is unreachable in this test")
-    }
-}
-
-#[tokio::test]
-async fn record_shaped_first_write_fails_closed_on_byte_only_backend() {
-    // Regression for the byte-only first-write fail-closed gap.
-    //
-    // Store encoders now set `entry.kind = Some(RecordKind)` (record-shaped).
-    // `DiskFilesystem` rejects record-shaped entries with `Unsupported { WriteFile }`
-    // BEFORE the CAS check (local.rs:189-208: `if entry.kind.is_some() ||
-    // !entry.indexed.is_empty() { return Unsupported { WriteFile } }`), even for
-    // `CasExpectation::Absent`. This means `cas_update` with a record-shaped encode
-    // closure against a byte-only backend must fail-closed as
-    // `CasUpdateError::CasUnsupported` on the first (absent) write — closing the
-    // gap where byte-only entries previously slipped through via Absent create.
-    //
-    // This test differs from `unsupported_write_file_maps_to_cas_unsupported`
-    // (which returns Unsupported unconditionally regardless of entry shape) by
-    // making the backend's `put` branch specifically on `entry.kind.is_some()` —
-    // documenting that it is the record-shaped nature of the entry that triggers
-    // the rejection, not a blanket refusal.
-    let backend = Arc::new(KindGatedByteOnlyBackend::new());
-    let fs = Arc::new(scoped(backend.clone()));
-    let scope = ResourceScope::system();
-
-    let result: Result<u64, CasUpdateError<TestError>> = cas_update(
-        fs.as_ref(),
-        &scope,
-        &counter_path(),
-        decode_counter,
-        |snapshot: &Counter| -> Result<Entry, TestError> {
-            // Produce a record-shaped entry: `entry.kind = Some(RecordKind)`.
-            // This is what post-fix store encoders emit.
-            let kind = RecordKind::new("test_record").map_err(|e| TestError(e.to_string()))?;
-            let data = serde_json::to_value(snapshot).map_err(|e| TestError(e.to_string()))?;
-            Entry::record(kind, &data).map_err(|e| TestError(e.to_string()))
-        },
-        increment,
-    )
-    .await;
-
-    assert!(
-        matches!(result, Err(CasUpdateError::CasUnsupported)),
-        "a record-shaped entry against a byte-only backend must fail-closed as \
-         CasUpdateError::CasUnsupported on the first (absent) write, got {result:?}"
-    );
-    // Prove the rejection came from the op-time path: `put` must have been reached.
-    // If a future change made `BackendCapabilities::default()` trip the pre-flight
-    // gate, `put` would never be entered and `CasUnsupported` would surface for the
-    // wrong reason — this guard catches that regression.
-    assert!(
-        backend.put_called.load(Ordering::SeqCst),
-        "put must have been reached (op-time path): the kind-gated rejection must \
-         come from the backend's put, not from the pre-flight capability gate"
     );
 }

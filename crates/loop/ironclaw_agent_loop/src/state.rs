@@ -232,10 +232,6 @@ pub struct PendingApprovalResume {
 }
 
 impl PendingApprovalResume {
-    pub(crate) fn activity_id_for_resume(&self) -> CapabilityActivityId {
-        self.activity_id
-    }
-
     /// Converts this pending resume into the neutral wire DTO used by the
     /// capability port.  Centralising the field-by-field mapping here removes
     /// the two manual conversion sites in the executor and ensures any new
@@ -312,12 +308,6 @@ pub struct PendingAuthResume {
     pub disposition: Option<ironclaw_host_api::turn::GateResumeDisposition>,
 }
 
-impl PendingAuthResume {
-    pub(crate) fn activity_id_for_resume(&self) -> CapabilityActivityId {
-        self.activity_id
-    }
-}
-
 /// Client-supplied ("external") tool call parked at a `BlockedExternalTool`
 /// checkpoint. Unlike auth/approval, external-tool resume carries no resume
 /// token: the run is re-dispatched as a plain invocation and the host's
@@ -342,12 +332,6 @@ pub struct PendingExternalToolResume {
     pub provider_replay: Option<ProviderToolCallReplay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition: Option<ironclaw_host_api::turn::GateResumeDisposition>,
-}
-
-impl PendingExternalToolResume {
-    pub(crate) fn activity_id_for_resume(&self) -> CapabilityActivityId {
-        self.activity_id
-    }
 }
 
 impl LoopExecutionState {
@@ -542,15 +526,6 @@ impl CheckpointKind {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CheckpointPayloadError {
-    #[error("checkpoint payload schema id mismatch: expected `{expected}`, got `{actual}`")]
-    SchemaMismatch { expected: String, actual: String },
-    #[error("checkpoint payload kind mismatch: expected `{expected:?}`, got `{actual:?}`")]
-    KindMismatch {
-        expected: CheckpointKind,
-        actual: CheckpointKind,
-    },
-    #[error("checkpoint payload missing required field `{field}`")]
-    MissingField { field: &'static str },
     #[error("checkpoint payload field `{field}` failed validation: {reason}")]
     InvalidField { field: &'static str, reason: String },
 }

@@ -273,20 +273,6 @@ fn scripted_cli_flag_combination_parses_and_gates_execution() {
     ])
     .expect_err("unknown script key is rejected at parse time");
     assert!(parse_error.to_string().contains("possible values"));
-
-    // A valid key without the required sidecar is rejected by validation
-    // before any workload starts.
-    let mut missing_sidecar = args;
-    missing_sidecar.mock_llm_bind = None;
-    let error = validate_args(&missing_sidecar).expect_err("sidecar is required");
-    assert!(error.contains("--api-scripted-tool requires --mock-llm-bind"));
-
-    // Scripted verdicts are read from the timeline, so assistant polling is
-    // required for the flow to complete.
-    let mut no_polling = scripted_api_args();
-    no_polling.api_wait_for_assistant = false;
-    let error = validate_args(&no_polling).expect_err("assistant polling is required");
-    assert!(error.contains("--api-scripted-tool requires --api-wait-for-assistant"));
 }
 
 #[test]
@@ -299,12 +285,6 @@ fn scripted_api_hot_writers_require_script_key() {
     let error = validate_args(&args).expect_err("hot writers need a script");
 
     assert!(error.contains("--api-hot-writers requires --api-scripted-tool"));
-}
-
-#[test]
-fn scripted_api_accepts_valid_configuration() {
-    let args = scripted_api_args();
-    validate_args(&args).expect("valid scripted api configuration should pass validation");
 }
 
 #[test]

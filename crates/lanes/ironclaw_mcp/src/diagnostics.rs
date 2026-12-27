@@ -133,17 +133,6 @@ pub(crate) enum McpInvalidToolListCause {
     OversizeInputSchema,
     InvalidAnnotations,
     InvalidCursor,
-    /// Retained for the diagnostic vocabulary, no longer raised: exhausting the page
-    /// budget now truncates, for the same reason as the tool and byte ceilings.
-    #[allow(dead_code)]
-    TooManyPages,
-    /// Retained for the diagnostic vocabulary, no longer raised: an over-large catalog
-    /// now truncates rather than failing the discovery pass, because discarding every
-    /// already-collected tool left the extension indistinguishable from an unreachable
-    /// one. Kept so existing log/metric consumers keying on `catalog_too_large` do not
-    /// break, and so a future hard limit has a name ready.
-    #[allow(dead_code)]
-    CatalogTooLarge,
 }
 
 impl McpInvalidToolListCause {
@@ -159,8 +148,6 @@ impl McpInvalidToolListCause {
             Self::OversizeInputSchema => "oversize_input_schema",
             Self::InvalidAnnotations => "invalid_annotations",
             Self::InvalidCursor => "invalid_cursor",
-            Self::TooManyPages => "too_many_pages",
-            Self::CatalogTooLarge => "catalog_too_large",
         }
     }
 }

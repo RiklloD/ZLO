@@ -73,7 +73,6 @@ mod tests;
 
 pub use client::COMPUTER_USE_TRANSPORT;
 pub use config::ComputerUseConfig;
-pub use descriptor::{EngineAsset, EngineDescriptor, engine_descriptor, engine_descriptors};
 pub use engine::{Engine, EngineError, EngineId, EnginePlatform};
 pub use error::ComputerUseError;
 pub use frame::Frame;

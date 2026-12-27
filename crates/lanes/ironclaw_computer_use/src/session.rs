@@ -98,7 +98,6 @@ struct Flags {
     process_running: bool,
     target: TargetState,
     frame: Option<Arc<Frame>>,
-    next_frame_seq: u64,
     /// The newest frames and the tool result each one belongs to, for the
     /// model (it keeps the last [`MODEL_FRAMES`] screenshots in context).
     recent: std::collections::VecDeque<(Arc<Frame>, Option<String>)>,
@@ -598,9 +597,6 @@ impl ComputerUse {
     /// The rest of retiring `session` (already out of the map and marked),
     /// with no state lock held.
     fn retire(&self, key: &ComputerUseSession, session: &Session) {
-        session
-            .retired
-            .store(true, std::sync::atomic::Ordering::SeqCst);
         session.stop.send_modify(|epoch| *epoch += 1);
         self.live.ended(key, session.id);
         // Idle: its process goes now. Busy: the call in flight is aborted by
@@ -1240,7 +1236,6 @@ impl ComputerUse {
             // Numbers unique across sessions: a late result of a session
             // that was replaced can never name the new session's frame.
             let seq = NEXT_FRAME.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            flags.next_frame_seq = seq;
             let non_empty = |text: &str| (!text.is_empty()).then(|| text.to_string());
             let frame = Arc::new(Frame {
                 seq,

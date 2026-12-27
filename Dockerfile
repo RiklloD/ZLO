@@ -73,9 +73,6 @@ COPY tools/ironclaw_stress/ tools/ironclaw_stress/
 COPY tools/ironclaw_blood/install_app.sh tools/ironclaw_blood/running.sh tools/ironclaw_blood/
 COPY skills/ skills/
 COPY tests/ tests/
-RUN mkdir -p src \
-    && printf 'fn main() {}\n' > src/main.rs \
-    && printf '\n' > src/lib.rs
 
 RUN cargo chef prepare --recipe-path recipe.json
 
@@ -102,9 +99,6 @@ COPY tools/ironclaw_stress/ tools/ironclaw_stress/
 COPY tools/ironclaw_blood/install_app.sh tools/ironclaw_blood/running.sh tools/ironclaw_blood/
 COPY skills/ skills/
 COPY tests/ tests/
-RUN mkdir -p src \
-    && printf 'fn main() {}\n' > src/main.rs \
-    && printf '\n' > src/lib.rs
 
 WORKDIR /app/crates/product/ironclaw_webui/frontend
 RUN pnpm install --frozen-lockfile

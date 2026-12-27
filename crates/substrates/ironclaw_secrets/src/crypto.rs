@@ -197,25 +197,9 @@ pub(crate) fn build_aad(domain: &[u8], parts: &[&[u8]]) -> Vec<u8> {
     aad
 }
 
-pub(crate) const AAD_DOMAIN_SECRET_RECORD: &[u8] = b"reborn/v1/secret_record";
 pub(crate) const AAD_DOMAIN_CREDENTIAL_ACCOUNT: &[u8] = b"reborn/v1/credential_account";
 pub(crate) const AAD_DOMAIN_CREDENTIAL_SESSION: &[u8] = b"reborn/v1/credential_session";
 pub(crate) const AAD_DOMAIN_FILESYSTEM_SECRET: &[u8] = b"reborn/v1/fs_secret_record";
-
-/// AAD for the secret-record AES-GCM payload, binding ciphertext to
-/// `(user_id, name)`.
-///
-/// Production storage code reaches this through the higher-level
-/// `SecretStorePort` / `SecretsStore` API and never needs to call it directly.
-/// It is `pub` so contract tests and integration fixtures that bypass the
-/// store and write directly to `reborn_secret_records` can construct
-/// ciphertext the production code will accept.
-pub fn secret_record_aad(user_id: &str, name: &str) -> Vec<u8> {
-    build_aad(
-        AAD_DOMAIN_SECRET_RECORD,
-        &[user_id.as_bytes(), name.as_bytes()],
-    )
-}
 
 /// Scope-derived key bytes used by credential AAD helpers.
 ///
@@ -334,10 +318,9 @@ pub fn credential_session_aad(scope: &ResourceScope, session_id: CredentialSessi
 /// AAD for the filesystem secret-material payload, binding ciphertext to
 /// `(scope, handle)`.
 ///
-/// Distinct domain from the DB-backed `secret_record_aad` because the
-/// filesystem store keys secrets by `(scope, SecretHandle)` rather than
-/// `(user_id, name)` — a swap between the two encodings must fail decryption
-/// even with an identical scope/user, which the domain separator enforces.
+/// Distinct domain from the credential account and session AADs: a swap
+/// between the encodings must fail decryption even with an identical
+/// scope/user, which the domain separator enforces.
 pub fn filesystem_secret_aad(scope: &ResourceScope, handle: &SecretHandle) -> Vec<u8> {
     // The filesystem secret store keys by *owner scope*
     // (`tenant/user/agent/project`) — see `secret_path` and

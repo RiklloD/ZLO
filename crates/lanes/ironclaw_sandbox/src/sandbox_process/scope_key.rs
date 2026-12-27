@@ -39,11 +39,6 @@ impl RebornSandboxScopeKey {
     pub fn workspace_path(&self, root: &Path) -> PathBuf {
         root.join("scopes").join(&self.digest)
     }
-
-    pub fn container_name_prefix(&self) -> String {
-        let digest_prefix = self.digest.get(..24).unwrap_or(self.digest.as_str());
-        format!("ironclaw-reborn-sandbox-{digest_prefix}")
-    }
 }
 
 #[cfg(test)]
@@ -88,17 +83,6 @@ mod tests {
         ));
 
         assert_ne!(left.workspace_path(root), right.workspace_path(root));
-        assert_ne!(left.container_name_prefix(), right.container_name_prefix());
-    }
-
-    #[test]
-    fn scope_key_uses_thread_when_project_is_absent() {
-        let root = Path::new("/tmp/reborn-sandbox");
-        let left = RebornSandboxScopeKey::from_scope(&scope("tenant", "user", None, Some("a")));
-        let right = RebornSandboxScopeKey::from_scope(&scope("tenant", "user", None, Some("b")));
-
-        assert_ne!(left.workspace_path(root), right.workspace_path(root));
-        assert_ne!(left.container_name_prefix(), right.container_name_prefix());
     }
 
     #[test]
@@ -147,6 +131,5 @@ mod tests {
         let right = RebornSandboxScopeKey::from_scope(&scope("tenant_a", "user", Some("p"), None));
 
         assert_ne!(left.workspace_path(root), right.workspace_path(root));
-        assert_ne!(left.container_name_prefix(), right.container_name_prefix());
     }
 }

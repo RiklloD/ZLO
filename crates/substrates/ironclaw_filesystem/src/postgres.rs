@@ -798,7 +798,7 @@ impl RootFilesystem for PostgresRootFilesystem {
         if matches!(
             self.exact_entry_with_client(&client, path).await?,
             Some((_, FileType::Directory, _))
-        ) || self.has_child_entry_with_client(&client, path).await?
+        ) || postgres_has_child_entry_with_client(&client, path).await?
         {
             return Err(directory_write_error(path.clone()));
         }
@@ -838,7 +838,7 @@ impl RootFilesystem for PostgresRootFilesystem {
         if matches!(
             self.exact_entry_with_client(&client, path).await?,
             Some((_, FileType::Directory, _))
-        ) || self.has_child_entry_with_client(&client, path).await?
+        ) || postgres_has_child_entry_with_client(&client, path).await?
         {
             return Err(directory_append_error(path.clone()));
         }
@@ -1296,22 +1296,6 @@ impl PostgresRootFilesystem {
                 ))
             })
             .collect()
-    }
-
-    async fn has_child_entry_with_client(
-        &self,
-        client: &deadpool_postgres::Object,
-        parent: &VirtualPath,
-    ) -> Result<bool, FilesystemError> {
-        let (prefix_lower, prefix_upper) = descendant_path_range(parent);
-        let row = cached_query_opt(
-            client,
-            "SELECT 1 FROM root_filesystem_entries WHERE path >= $1 AND path < $2 LIMIT 1",
-            &[&prefix_lower, &prefix_upper],
-        )
-        .await
-        .map_err(|error| db_error(parent.clone(), FilesystemOperation::Stat, error))?;
-        Ok(row.is_some())
     }
 
     /// Ranked full-text search: `ts_rank` over an OR `tsquery`.

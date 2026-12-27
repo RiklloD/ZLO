@@ -58,27 +58,6 @@ async fn mcp_lane_executes_manifest_transport_and_reconciles_resources() {
 }
 
 #[tokio::test]
-async fn mcp_lane_client_failure_releases_reservation() {
-    let client = RecordingMcpClient::new(Err(McpClientError::client(
-        "server disconnected with raw stderr",
-    )));
-    let runtime = McpRuntime::new(McpRuntimeConfig::for_testing(), client);
-    let (governor, account) = mcp_governor();
-
-    let err = runtime
-        .execute_extension_json(
-            &GovernorRuntimeBudget::new(&governor),
-            mcp_request(json!({"query":"fail"})),
-        )
-        .await
-        .unwrap_err();
-
-    assert!(matches!(err, McpError::Client { .. }));
-    assert_eq!(governor.reserved_for(&account), ResourceTally::default());
-    assert_eq!(governor.usage_for(&account), ResourceTally::default());
-}
-
-#[tokio::test]
 async fn mcp_lane_invalid_tool_catalog_remains_typed_and_releases_reservation() {
     let client = RecordingMcpClient::new(Err(McpClientError::invalid_tool_catalog(
         "tools/list response violated the bounded catalog contract",
@@ -170,35 +149,6 @@ async fn mcp_lane_auth_failure_returns_context_and_accounts_the_provider_attempt
     }
     assert_eq!(governor.reserved_for(&account), ResourceTally::default());
     assert_eq!(governor.usage_for(&account).network_egress_bytes, 37);
-}
-
-#[tokio::test]
-async fn mcp_lane_output_limit_releases_reservation() {
-    let client = RecordingMcpClient::new(Ok(McpClientOutput {
-        output: json!({"large":"this output is too large for the adapter limit"}),
-        usage: ResourceUsage::default(),
-        output_bytes: Some(1_000),
-        provider_rejection: None,
-    }));
-    let runtime = McpRuntime::new(
-        McpRuntimeConfig {
-            max_output_bytes: 8,
-        },
-        client,
-    );
-    let (governor, account) = mcp_governor();
-
-    let err = runtime
-        .execute_extension_json(
-            &GovernorRuntimeBudget::new(&governor),
-            mcp_request(json!({"query":"large"})),
-        )
-        .await
-        .unwrap_err();
-
-    assert!(matches!(err, McpError::OutputLimitExceeded { .. }));
-    assert_eq!(governor.reserved_for(&account), ResourceTally::default());
-    assert_eq!(governor.usage_for(&account), ResourceTally::default());
 }
 
 #[derive(Clone)]

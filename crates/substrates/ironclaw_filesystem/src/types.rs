@@ -4,7 +4,6 @@ use ironclaw_host_api::{
     error::HostApiError,
     path::{ScopedPath, VirtualPath},
 };
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::index::IndexName;
@@ -339,14 +338,12 @@ pub enum IndexPolicy {
 /// Transaction semantics are richer than a single bit (ordered: None → Cas →
 /// MultiKey) and live in [`TxnCapability`] alongside the bitmask.
 ///
-/// `read`/`write`/`append`/`list`/`stat`/`delete` predate the unified surface
-/// and are kept here so existing catalog metadata still round-trips; the
-/// mount-time validator in
+/// `read`/`write`/`append`/`list`/`stat`/`delete` predate the unified surface;
+/// the mount-time validator in
 /// [`CompositeRootFilesystem`](crate::CompositeRootFilesystem) only enforces
 /// the **new** capability axes (Records, Query, Index*, Events) until each
 /// backend opts into an accurate `capabilities()` override.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Capability {
     // Legacy bytes plane.
     Read,
@@ -372,8 +369,7 @@ impl Capability {
         1 << (self as u32)
     }
 
-    /// Iterator over every capability. Useful for serialization and
-    /// validation reporting.
+    /// Iterator over every capability. Useful for validation reporting.
     pub fn all() -> &'static [Capability] {
         &[
             Capability::Read,
@@ -397,8 +393,7 @@ impl Capability {
 ///
 /// Stores must work with `Cas` as the floor; richer backends opt into
 /// `MultiKey` for stronger guarantees, but consumers never *depend* on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TxnCapability {
     #[default]
     None,
@@ -524,44 +519,6 @@ impl BackendCapabilities {
             .with(Capability::List)
             .with(Capability::Stat)
             .with(Capability::Delete)
-    }
-}
-
-/// Serialize/deserialize as `{ caps: [...], txn: "..." }` so the on-the-wire
-/// shape stays readable rather than leaking the bitmask integer. Decoder
-/// silently ignores unknown capability strings — a backend that advertises a
-/// future variant against an older reader degrades to "missing" rather than
-/// failing parse.
-impl Serialize for BackendCapabilities {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Wire<'a> {
-            caps: Vec<Capability>,
-            txn: &'a TxnCapability,
-        }
-        Wire {
-            caps: self.iter().collect(),
-            txn: &self.txn,
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for BackendCapabilities {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Wire {
-            #[serde(default)]
-            caps: Vec<Capability>,
-            #[serde(default)]
-            txn: TxnCapability,
-        }
-        let wire = Wire::deserialize(deserializer)?;
-        let mut out = BackendCapabilities::empty().with_txn(wire.txn);
-        for cap in wire.caps {
-            out = out.with(cap);
-        }
-        Ok(out)
     }
 }
 

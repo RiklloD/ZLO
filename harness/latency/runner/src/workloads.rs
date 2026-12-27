@@ -321,7 +321,7 @@ fn resource_limits() -> ResourceLimits {
 }
 
 pub(super) async fn turn_lifecycle(
-    store: Arc<dyn TurnLifecycleStore>,
+    store: Arc<dyn AgentTurnRuntimePort>,
     backend: BackendName,
     postgres_pool_size: Option<usize>,
     run_id: &str,
