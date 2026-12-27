@@ -40,6 +40,9 @@ async fn local_yolo_policy_mounts_confirmed_host_home_as_host() {
         .expect("canonical host home")
         .to_string_lossy()
         .into_owned();
+    #[cfg(windows)]
+    let raw_host_home_alias =
+        ironclaw_host_os::shell::spelling(&raw_host_home_alias).expect("a path on a drive");
     let raw_host_home_mount =
         crate::factory::test_support::workspace_mounts_for_test(runtime_surfaces)
             .mounts

@@ -454,14 +454,13 @@ async fn a_moved_threads_git_work_lands_as_a_worktree_with_its_changes() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8(head.stdout).unwrap().trim(), commit);
-    assert_eq!(
-        std::fs::read_to_string(tree.join("a.txt")).unwrap(),
-        "edited\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(tree.join("c.txt")).unwrap(),
-        "new\n"
-    );
+    // Git for Windows is set up to end lines its own way.
+    let read = |file: &str| {
+        let text = std::fs::read_to_string(tree.join(file)).unwrap();
+        text.replace("\r\n", "\n")
+    };
+    assert_eq!(read("a.txt"), "edited\n");
+    assert_eq!(read("c.txt"), "new\n");
 }
 
 /// An inner surface with an empty timeline (the rows are carried ones).

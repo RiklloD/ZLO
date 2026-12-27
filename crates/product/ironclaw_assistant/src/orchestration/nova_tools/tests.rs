@@ -145,7 +145,10 @@ async fn house() -> House {
             None,
         )
         .with_mission_hints(Arc::clone(&hints))
-        .with_mission_gate_sources(MissionGateSources::default()),
+        .with_mission_gate_sources(MissionGateSources::default())
+        .with_home(crate::orchestration::ProfileHome::new(
+            dir.path().to_path_buf(),
+        )),
     );
     let handle = Arc::new(NovaSurfaceHandle::new());
     handle.bind(&surface);

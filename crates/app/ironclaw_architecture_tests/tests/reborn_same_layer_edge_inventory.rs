@@ -562,13 +562,6 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
         owner: "domains/",
         decided_in: "Windows port (2026-12-27)",
     },
-    SameLayerEdge {
-        crate_name: "ironclaw_config",
-        dependency_name: "ironclaw_host_os",
-        layer: "substrates",
-        owner: "app/",
-        decided_in: "Windows port (2026-12-27)",
-    },
     // Embedding calls go through the policy egress, never a raw client
     // (`ironclaw_llm::embeddings`); chat providers are unaffected.
     SameLayerEdge {
@@ -901,11 +894,11 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
 // 82 -> 83 (ZLO cross-device file reads, 2026-12-17): `ironclaw_orchestrator`
 // refuses credential paths in `t3_files` with `ironclaw_safety`'s denylist
 // rather than a second copy of it.
-// 83 -> 89 (Windows port, 2026-12-27): six substrate crates start processes,
+// 83 -> 88 (Windows port, 2026-12-27): five substrate crates start processes,
 // look up programs or read file identity, and each now asks the one new crate
 // that knows how Unix and Windows differ (`ironclaw_host_os`) rather than
 // holding its own copy of both halves.
-const SAME_LAYER_EDGE_BASELINE: usize = 89;
+const SAME_LAYER_EDGE_BASELINE: usize = 88;
 
 /// Sanity floors for the metadata walk. A gate that scans nothing must never
 /// read as success; these are deliberately far below the live values (✎ **65**

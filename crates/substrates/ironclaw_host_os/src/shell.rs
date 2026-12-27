@@ -38,6 +38,19 @@ pub fn program() -> io::Result<PathBuf> {
     }
 }
 
+/// A Windows path as the shell there writes it, `/c/Users/x`: the one spelling
+/// that is absolute wherever paths are Unix ones. `None` for anything that
+/// does not start at a drive.
+pub fn spelling(path: &str) -> Option<String> {
+    let (drive, rest) = path.split_once(':')?;
+    let letter = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    if !letter || !rest.starts_with(['/', '\\']) {
+        return None;
+    }
+    let rest = rest.replace('\\', "/");
+    Some(format!("/{}{rest}", drive.to_ascii_lowercase()))
+}
+
 /// A command for [`program`] whose script is given with [`Script::script`].
 pub trait Script {
     /// Have the shell run `script`. On Windows it is passed in the
@@ -120,6 +133,21 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn a_windows_path_is_spelled_as_the_shell_there_does() {
+        for (path, spelled) in [
+            (r"C:\Users\ana", Some("/c/Users/ana")),
+            ("d:/a b/c", Some("/d/a b/c")),
+            // On a drive, but not at its root: relative to who knows what.
+            (r"C:notes", None),
+            ("https://zlo.app/a", None),
+            ("/home/ana", None),
+            ("", None),
+        ] {
+            assert_eq!(spelling(path).as_deref(), spelled, "{path}");
+        }
     }
 
     #[test]

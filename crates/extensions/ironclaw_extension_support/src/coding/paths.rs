@@ -220,7 +220,16 @@ pub(super) fn is_filesystem_root_request(path: &str) -> bool {
     matches!(path.trim(), "/" | "//")
 }
 
+/// A Windows path as mounts are named: `C:\Users\ana\a.rs` is `/c/Users/ana/a.rs`
+/// and `src\a.rs` is `src/a.rs`.
+#[cfg(windows)]
+fn from_windows(path: &str) -> String {
+    ironclaw_host_os::shell::spelling(path).unwrap_or_else(|| path.replace('\\', "/"))
+}
+
 fn scoped_path_input(path: &str) -> String {
+    #[cfg(windows)]
+    let path = &from_windows(path);
     // `/` means the workspace, like `.` and `""`.
     //
     // It used to pass through, and `ScopedPath::new("/")` rejects the bare root -- so the tool failed
@@ -599,6 +608,22 @@ mod root_path_normalization_tests {
     }
 
     /// An absolute path under a real root is untouched.
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_named_as_mounts_are() {
+        for (path, named) in [
+            (r"C:\Users\ana\a.rs", "/c/Users/ana/a.rs"),
+            ("C:/Users/ana/a.rs", "/c/Users/ana/a.rs"),
+            (r"src\a.rs", "/workspace/src/a.rs"),
+            (r".\src\a.rs", "/workspace/src/a.rs"),
+        ] {
+            assert_eq!(scoped_path_input(path), named);
+        }
+        // What leaves the folder stays refused.
+        assert!(ScopedPath::new(scoped_path_input(r"C:\Users\ana\..\bob")).is_err());
+        assert!(ScopedPath::new(scoped_path_input(r"..\bob")).is_err());
+    }
+
     #[test]
     fn absolute_paths_are_passed_through() {
         assert_eq!(

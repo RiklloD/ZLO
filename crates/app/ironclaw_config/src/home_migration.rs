@@ -198,8 +198,8 @@ impl Paths {
         }
         // A relative or otherwise-spelled link: compare where both resolve.
         match (
-            ironclaw_host_os::file::real_path(&self.legacy),
-            ironclaw_host_os::file::real_path(&self.current),
+            dunce::canonicalize(&self.legacy),
+            dunce::canonicalize(&self.current),
         ) {
             (Ok(legacy), Ok(current)) => Ok(legacy == current),
             // A dangling link, or no `~/.zlo` yet: not linked to it.
@@ -336,7 +336,7 @@ impl Paths {
 
     /// Create `~/.ironclaw/reborn → ~/.zlo`, then drop the pending marker.
     fn link(&self) -> Result<(), RebornConfigError> {
-        ironclaw_host_os::file::link_dir(&self.current, &self.legacy).map_err(|error| {
+        link_dir(&self.current, &self.legacy).map_err(|error| {
             self.error(format_args!(
                 "the data is now in {} but linking {} to it failed: {error}",
                 self.current.display(),
@@ -345,6 +345,19 @@ impl Paths {
         })?;
         let marker = self.current.join(MIGRATION_PENDING_MARKER);
         fs::remove_file(&marker).map_err(|error| self.io_error("remove", &marker, error))
+    }
+}
+
+/// Make `link` lead to the folder `target`. A symbolic link; on Windows a
+/// junction, which unlike a symbolic link needs no special right there.
+fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        junction::create(target, link)
     }
 }
 

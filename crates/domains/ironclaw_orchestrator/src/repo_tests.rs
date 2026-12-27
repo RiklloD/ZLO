@@ -599,14 +599,22 @@ async fn console_until(
     f: &Fixture,
     done: impl Fn(&ThreadConsoleView) -> bool,
 ) -> ThreadConsoleView {
-    for _ in 0..200 {
+    // Starting a shell takes seconds on a busy Windows machine.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
         let view = f.engine.thread_console(&f.thread, None).await.unwrap();
         if done(&view) {
             return view;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "console never got there: {:?} running={} exit={:?}",
+            view.lines,
+            view.running,
+            view.exit_code
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("console never got there");
 }
 
 #[tokio::test]

@@ -3903,7 +3903,8 @@ dependencies = [
 name = "ironclaw_config"
 version = "0.1.0"
 dependencies = [
- "ironclaw_host_os",
+ "dunce",
+ "junction",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -4192,6 +4193,7 @@ dependencies = [
  "ironclaw_extractors",
  "ironclaw_filesystem",
  "ironclaw_host_api",
+ "ironclaw_host_os",
  "ironclaw_loop_contracts",
  "ironclaw_observability",
  "ironclaw_safety",

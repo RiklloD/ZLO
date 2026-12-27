@@ -23,9 +23,13 @@ impl Here {
         let mut names: Vec<String> = Vec::new();
         for name in [named, real].into_iter().flatten() {
             let name = name.to_string_lossy();
-            for name in spellings(name.trim_end_matches(SEPARATORS)) {
-                // `/` itself is nobody's own folder.
-                if name.len() > 1 && !names.contains(&name) {
+            let name = name.trim_end_matches(SEPARATORS);
+            // `/` itself is nobody's own folder, nor is a whole drive.
+            if name.is_empty() || (cfg!(windows) && name.ends_with(':')) {
+                continue;
+            }
+            for name in spellings(name) {
+                if !names.contains(&name) {
                     names.push(name);
                 }
             }
@@ -180,6 +184,9 @@ mod tests {
             assert_eq!(here.told(text), told);
         }
         assert_eq!(here.file(r"C:\Users\ana\.bashrc"), "\u{2026}/.bashrc");
+        let drive = Here::of(Path::new(r"C:\"));
+        assert_eq!(drive.file(r"C:\garden\a.md"), "\u{2026}/a.md");
+        assert!(!drive.is_left_by(r"C:\garden\a.md"));
         assert!(here.is_left_by("/c/Users/ana/notes") && !here.is_left_by(r"src\a.rs"));
     }
 }

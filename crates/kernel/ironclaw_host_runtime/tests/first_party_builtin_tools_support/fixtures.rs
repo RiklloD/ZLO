@@ -146,7 +146,7 @@ pub(crate) fn mounted_host_filesystem(
             HostPath::from_path_buf(path.to_path_buf()),
         )
         .unwrap();
-    let raw_alias = ironclaw_host_os::file::real_path(&path)
+    let raw_alias = ironclaw_host_os::file::real_path(path)
         .unwrap()
         .to_string_lossy()
         .into_owned();

@@ -3358,7 +3358,7 @@ async fn antigravity_turns_run_in_the_threads_folder_and_read_attachments() {
         .collect();
     let canonical: Vec<PathBuf> = expected
         .iter()
-        .map(|p| ironclaw_host_os::file::real_path(&p).unwrap())
+        .map(|p| ironclaw_host_os::file::real_path(p).unwrap())
         .collect();
     assert_eq!(cwds, canonical, "{log}");
     let opened: Vec<serde_json::Value> = frames(&log, "session/new")

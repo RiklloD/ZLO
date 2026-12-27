@@ -238,7 +238,7 @@ async fn a_setup_moves_to_a_fresh_computer_and_its_provider_key_still_decrypts()
         "service start accepts the token"
     );
     assert!(root.join("system/skills/demo/SKILL.md").is_file());
-    let new_folder = format!("{}/src/app", server.home.display());
+    let new_folder = format!("{}/src/app", server.home.display()).replace('\\', "/");
     assert_eq!(report.missing_folders, std::slice::from_ref(&new_folder));
     let db = ironclaw_composition::setup_transfer::standalone_database_file(&root);
     let settings = query_strings_for_test(&db, "SELECT settings FROM orch_profiles").await;

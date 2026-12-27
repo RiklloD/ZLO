@@ -283,7 +283,7 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
         };
         store.end_turn(&record, TurnState::Idle).await.unwrap();
         store
-            .inbox_mark(&owner, &id, InboxAction::Settle, None, now)
+            .inbox_mark(&owner, &id, InboxAction::Settle, None, now_ms())
             .await
             .unwrap();
     }
