@@ -9,7 +9,6 @@ on:
   push:
     branches:
       - main
-      - 'claude/clever-curie-tdg2rk'
     paths: &paths
       - 'crates/**'
       - 'Cargo.toml'

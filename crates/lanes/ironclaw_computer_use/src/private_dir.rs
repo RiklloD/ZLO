@@ -306,6 +306,7 @@ impl PrivateDir {
         use io::Read as _;
         use ironclaw_host_os::file as os_file;
 
+        let name = single_component(name)?;
         let mut options = std::fs::OpenOptions::new();
         let mut file = os_file::no_follow(options.read(true)).open(self.path.join(name))?;
         let meta = file.metadata()?;
@@ -326,6 +327,9 @@ impl PrivateDir {
 
     /// Delete `name` in this directory (a link there is removed itself).
     pub(crate) fn remove(&self, name: &str) -> io::Result<()> {
+        let name = single_component(name)?;
+        real_folder(&self.path, "capture directory")
+            .map_err(|error| io::Error::other(error.to_string()))?;
         std::fs::remove_file(self.path.join(name))
     }
 
@@ -355,6 +359,27 @@ impl PrivateDir {
                 (matches(&name) && meta.is_file() && age >= older_than).then_some(name)
             })
             .collect()
+    }
+}
+
+/// Require `name` to be a single relative filename with no separators,
+/// traversal, or NTFS stream/drive colons.
+#[cfg(windows)]
+fn single_component(name: &str) -> io::Result<&str> {
+    use std::path::Component;
+    if name.contains(':') || name.contains('/') || name.contains('\\') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid private directory entry name",
+        ));
+    }
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(name),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid private directory entry name",
+        )),
     }
 }
 

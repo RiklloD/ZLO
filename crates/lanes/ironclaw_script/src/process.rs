@@ -85,14 +85,9 @@ pub(crate) async fn run(
         .stderr(Stdio::piped());
     let started = Instant::now();
     let deadline = started + run.timeout;
-    let (mut child, mut group) = crate::spawn::spawn(command)
+    let (mut child, mut group) = crate::spawn::spawn_limited(command, run.timeout)
         .await
         .map_err(|error| internal("starting the script", &error))?;
-    // Before it gets its input, which it waits for.
-    #[cfg(windows)]
-    group
-        .limit(run.timeout)
-        .map_err(|error| internal("limiting the script", &error))?;
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {

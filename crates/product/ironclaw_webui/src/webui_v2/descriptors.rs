@@ -2075,7 +2075,6 @@ fn inspector_updates_descriptor() -> IngressRouteDescriptor {
     )
 }
 
-/// A read on the standard read budget that may reach the product surface.
 fn sse_route(route_id: &'static str, pattern: &'static str) -> IngressRouteDescriptor {
     let policy = read_policy(
         stream_rate_limit(),
@@ -2086,6 +2085,7 @@ fn sse_route(route_id: &'static str, pattern: &'static str) -> IngressRouteDescr
     descriptor(route_id, NetworkMethod::Get, pattern, policy)
 }
 
+/// A read on the standard read budget that may reach the product surface.
 fn read_route(
     route_id: &'static str,
     method: NetworkMethod,

@@ -68,8 +68,17 @@ function Install-Zlo {
             $manifest = Invoke-RestMethod -UseBasicParsing "$releases/zlo-latest/manifest.json"
             $artifact = $manifest.artifacts.$key
             if (-not $artifact) { throw "The latest ZLO release has no Windows build ($key)." }
-            if (-not $artifact.url.StartsWith("$releases/")) {
+            $uri = $null
+            if (-not [Uri]::TryCreate($artifact.url, [UriKind]::Absolute, [ref]$uri) -or
+                $uri.Scheme -ne 'https' -or
+                $uri.Host -ne 'github.com' -or
+                $uri.UserInfo -or
+                $artifact.url.Contains('..') -or
+                -not $uri.AbsolutePath.StartsWith("/$repo/releases/download/")) {
                 throw "The release names a download outside $repo; nothing was installed."
+            }
+            if ($artifact.sha256 -notmatch '^[0-9a-fA-F]{64}$') {
+                throw 'The release manifest has an invalid SHA-256 checksum; nothing was installed.'
             }
             $archive = Join-Path $work 'zlo.tar.gz'
             Say "downloading ZLO $($manifest.version) ($($manifest.commit.Substring(0, 9)))"

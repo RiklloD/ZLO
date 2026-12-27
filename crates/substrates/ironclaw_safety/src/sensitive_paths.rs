@@ -89,7 +89,15 @@ pub fn is_sensitive_path(path: &Path) -> bool {
 /// Use it for scoped/virtual paths where callers must not touch the host kernel.
 pub fn is_sensitive_path_str(path: &str) -> bool {
     let path_str = path.replace('\\', "/").to_ascii_lowercase();
-    let filename_lower = path_str.rsplit('/').next().unwrap_or(path_str.as_str());
+    let raw_filename = path_str.rsplit('/').next().unwrap_or(path_str.as_str());
+    // Strip Windows NTFS Alternate Data Stream suffixes (e.g. `.env::$DATA`)
+    // and trailing dots/spaces (e.g. `.env.`, `server.key.`) that Win32
+    // silently removes when opening files.
+    let filename_lower = raw_filename
+        .split(':')
+        .next()
+        .unwrap_or(raw_filename)
+        .trim_end_matches(['.', ' ']);
 
     // Block .env files (except safe suffixes like .env.example)
     // Must NOT match .envrc, .environment, etc. — only exact ".env" or ".env.<variant>"
@@ -153,6 +161,21 @@ mod tests {
         assert!(!is_sensitive_path_str(
             r"C:\Users\ana\AppData\Local\Temp\notes.txt"
         ));
+    }
+
+    #[test]
+    fn blocks_windows_ads_and_trailing_dot_bypasses() {
+        for path in [
+            r"C:\repo\.env::$DATA",
+            r"C:\repo\.env.",
+            r"C:\repo\.env. ",
+            r"C:\repo\id_rsa::$DATA",
+            r"C:\repo\server.key.",
+            r"C:\repo\cert.pem::$DATA",
+        ] {
+            assert!(is_sensitive_path_str(path), "{path} should be sensitive");
+        }
+        assert!(!is_sensitive_path_str(r"C:\repo\.env.example"));
     }
 
     #[test]

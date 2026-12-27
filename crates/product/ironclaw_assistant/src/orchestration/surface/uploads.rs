@@ -188,7 +188,11 @@ fn append(dest: &Path, offset: u64, total: u64, data: &[u8]) -> Result<Attachmen
             }
         })?;
     file.try_lock().map_err(Error::internal_from)?;
-    let len = file.metadata().map_err(Error::internal_from)?.len();
+    let meta = file.metadata().map_err(Error::internal_from)?;
+    if !meta.file_type().is_file() {
+        return Err(invalid());
+    }
+    let len = meta.len();
     let end = offset + data.len() as u64;
     if len > total || offset > len || (sealed && len != total) {
         return Err(invalid());

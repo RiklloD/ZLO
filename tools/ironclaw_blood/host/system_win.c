@@ -20,10 +20,21 @@ static bool runs(const wchar_t *path) {
 }
 
 uint64_t zlo_win_open(const uint8_t *what, size_t what_len) {
-  // Only a file's path has its slashes turned; in an address they stand.
-  bool link = false;
-  for (size_t i = 0; i + 2 < what_len; i++) if (what[i] == ':' && what[i + 1] == '/' && what[i + 2] == '/') { link = i > 1; break; }
-  if (what_len > 7 && _strnicmp((const char *)what, "mailto:", 7) == 0) link = true;
+  // Only allow safe web/mail URI schemes as links; arbitrary schemes (file://,
+  // ms-msdt:, etc.) or UNC paths would bypass the local executable check or
+  // leak credentials.
+  bool link = (what_len > 7 && _strnicmp((const char *)what, "http://", 7) == 0)
+    || (what_len > 8 && _strnicmp((const char *)what, "https://", 8) == 0)
+    || (what_len > 7 && _strnicmp((const char *)what, "mailto:", 7) == 0);
+  if (!link) {
+    if (what_len >= 2 && ((what[0] == '\\' && what[1] == '\\') || (what[0] == '/' && what[1] == '/'))) {
+      return ERROR_INVALID_PARAMETER;
+    }
+    for (size_t i = 0; i < what_len; i++) {
+      if (what[i] == '/' || what[i] == '\\') break;
+      if (what[i] == ':' && i != 1) return ERROR_INVALID_PARAMETER;
+    }
+  }
   wchar_t *w = link ? zlo_wide(what, what_len) : zlo_wide_path(what, what_len);
   if (!w || !*w) { free(w); return ERROR_INVALID_PARAMETER; }
   if (!link && runs(w)) { free(w); return zlo_win_show(what, what_len); }

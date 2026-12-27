@@ -487,6 +487,7 @@ ironclaw_host_api::test_double! {
                 cas: CasExpectation
             ) -> Result<RecordVersion, FilesystemError>;
             async fn get(&self, path: &VirtualPath) -> Result<Option<VersionedEntry>, FilesystemError>;
+            async fn subtree_mark(&self, path: &VirtualPath) -> Result<Option<String>, FilesystemError>;
             async fn query(
                 &self,
                 path: &VirtualPath,

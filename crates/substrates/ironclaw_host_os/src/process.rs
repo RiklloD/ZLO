@@ -98,6 +98,19 @@ pub fn group_of(child: &tokio::process::Child) -> Option<i32> {
     i32::try_from(pid).ok() // silent-ok: no platform hands out ids that large
 }
 
+/// Like [`group_of`], but applies `limits` to the job before letting the
+/// child run so no process can escape or allocate before limits take effect.
+#[cfg(windows)]
+pub fn group_of_limited(child: &tokio::process::Child, limits: Limits) -> io::Result<Option<i32>> {
+    let Some(pid) = child.id() else {
+        return Ok(None);
+    };
+    if let Some(handle) = child.raw_handle() {
+        imp::let_run_limited(pid, handle, limits)?;
+    }
+    Ok(i32::try_from(pid).ok()) // silent-ok: no platform hands out ids that large
+}
+
 /// [`group_of`] for a `std` child.
 pub fn group_of_std(child: &std::process::Child) -> Option<i32> {
     let pid = child.id();
@@ -267,6 +280,44 @@ mod imp {
         }
     }
 
+    /// Put a paused child into a limited job before resuming it. If creating
+    /// the job, applying limits, or resuming fails, terminate the paused child
+    /// and return the error.
+    pub(super) fn let_run_limited(
+        pid: u32,
+        handle: RawHandle,
+        limits: super::Limits,
+    ) -> io::Result<()> {
+        let job = match new_job(handle) {
+            Ok(job) => job,
+            Err(error) => {
+                // SAFETY: `handle` is the open handle of a paused child of this process.
+                unsafe { TerminateProcess(handle, 1) };
+                return Err(error);
+            }
+        };
+        let wanted = build_extended_limits(limits);
+        if let Err(error) = set_limits(&job, &wanted) {
+            // SAFETY: `handle` is the open handle of a paused child of this process.
+            unsafe { TerminateProcess(handle, 1) };
+            return Err(error);
+        }
+        {
+            let mut jobs = jobs();
+            let jobs = jobs.get_or_insert_default();
+            jobs.retain(|_, existing| !is_empty(existing));
+            jobs.insert(pid, job);
+        }
+        if let Err(error) = resume(pid) {
+            tracing::debug!(%error, pid, "a limited program could not be let run");
+            // SAFETY: `handle` is the open handle of a child of this process.
+            unsafe { TerminateProcess(handle, 1) };
+            let _ = end(i32::try_from(pid).unwrap_or(-1), true);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Let the threads of `pid` run. One that is not paused is left as it is.
     fn resume(pid: u32) -> io::Result<()> {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -357,7 +408,7 @@ mod imp {
         }
     }
 
-    pub(super) fn limit(group: i32, limits: super::Limits) -> io::Result<()> {
+    fn build_extended_limits(limits: super::Limits) -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
         use windows_sys::Win32::System::JobObjects::{
             JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
@@ -375,14 +426,39 @@ mod imp {
         wanted.BasicLimitInformation.PerProcessUserTimeLimit =
             i64::try_from(limits.cpu.as_nanos() / 100).unwrap_or(i64::MAX);
         wanted.ProcessMemoryLimit = usize::try_from(limits.memory).unwrap_or(usize::MAX);
+        wanted
+    }
+
+    pub(super) fn limit(group: i32, limits: super::Limits) -> io::Result<()> {
+        let wanted = build_extended_limits(limits);
         limit_job(group, &wanted)
     }
 
     pub(super) fn let_leave(group: i32) -> io::Result<()> {
+        use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+        let jobs = jobs();
+        let job = u32::try_from(group)
+            .ok() // silent-ok: the error below says it
+            .and_then(|pid| jobs.as_ref()?.get(&pid))
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        // Preserve any flags already set on this job (e.g. KILL_ON_JOB_CLOSE).
         // SAFETY: the structure is plain data for which all zeroes is valid.
         let mut wanted: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        wanted.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        limit_job(group, &wanted)
+        // SAFETY: the handle is open and `wanted` is valid for its size.
+        let queried = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_mut(&mut wanted).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if queried == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        wanted.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        set_limits(job, &wanted)
     }
 
     fn limit_job(group: i32, limits: &JOBOBJECT_EXTENDED_LIMIT_INFORMATION) -> io::Result<()> {
@@ -522,14 +598,30 @@ mod imp {
         }
     }
 
-    /// Put a running process, known only by its id, into a group of its own.
-    pub(super) fn adopt(pid: u32) -> io::Result<()> {
+    /// Put a running process, known only by its id, into a group of its own
+    /// and terminate it. Falls back to `TerminateProcess` if job assignment
+    /// fails so `kill_process` never silently succeeds without killing `pid`.
+    pub(super) fn kill_adopted(pid: u32) -> io::Result<()> {
         let process = open(
             pid,
             PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
         )?;
-        track(pid, process.as_raw_handle());
-        Ok(())
+        match new_job(process.as_raw_handle()) {
+            Ok(job) => {
+                // SAFETY: `job` is an open job handle owned by this function.
+                if unsafe { TerminateJobObject(job.as_raw_handle(), 1) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            }
+            Err(_) => {
+                // SAFETY: `process` is an open handle with PROCESS_TERMINATE.
+                if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -550,11 +642,7 @@ pub fn kill_process(pid: u32) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        imp::adopt(pid)?;
-        imp::end(
-            i32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
-            true,
-        )
+        imp::kill_adopted(pid)
     }
 }
 

@@ -276,9 +276,10 @@ static int64_t backend_write(Conn *c, const uint8_t *buf, size_t n, int64_t unti
   (void)until;
   Wire *w = c->tls;
   if (w->out.len) return w->cut ? cut_off(err, cap) : NEEDS_OUT;
+  if (w->cut) { w->took = 0; return cut_off(err, cap); }
   // The same data as before: it has all gone by now.
   if (w->took) { size_t took = w->took; w->took = 0; return (int64_t)(took < n ? took : n); }
-  if (w->cut || w->ended) { say(err, cap, "the other side closed the connection"); return CLOSED; }
+  if (w->ended) { say(err, cap, "the other side closed the connection"); return CLOSED; }
   if (n > w->sizes.cbMaximumMessage) n = w->sizes.cbMaximumMessage;
   size_t whole = w->sizes.cbHeader + n + w->sizes.cbTrailer;
   uint8_t *rec = malloc(whole);

@@ -53,3 +53,5 @@ it is `.github/workflows/windows.yml`; the desktop app's own notes are in
 - `zlo triage` does not offer to install a missing coding agent.
 - The service panel of the web interface says the service is unsupported. The
   commands (`zlo service …`) do the same work.
+- Blood scripts have no filesystem sandbox on Windows (only job-object resource
+  limits), so running them requires setting `ZLO_SCRIPT_ALLOW_UNSANDBOXED=1`.

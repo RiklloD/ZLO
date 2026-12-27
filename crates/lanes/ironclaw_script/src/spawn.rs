@@ -32,23 +32,6 @@ impl ProcessGroup {
             tracing::debug!(%error, "a script's processes could not be ended");
         }
     }
-
-    /// Hold the program to `timeout` of processor time and to the same
-    /// memory as on Unix, where it sets that on itself before it starts.
-    #[cfg(windows)]
-    pub(crate) fn limit(&self, timeout: std::time::Duration) -> io::Result<()> {
-        let Some(group) = self.group else {
-            return Ok(()); // silent-ok: it has ended already
-        };
-        process::limit_group(
-            group,
-            process::Limits {
-                memory: crate::sandbox::ADDRESS_SPACE_BYTES,
-                cpu: timeout,
-                processes: 1,
-            },
-        )
-    }
 }
 
 impl Drop for ProcessGroup {
@@ -58,7 +41,24 @@ impl Drop for ProcessGroup {
 }
 
 /// Start `command` as the leader of a new process group.
-pub(crate) async fn spawn(mut command: Command) -> io::Result<(Child, ProcessGroup)> {
+pub(crate) async fn spawn(command: Command) -> io::Result<(Child, ProcessGroup)> {
+    spawn_inner(command, None).await
+}
+
+/// Start `command` as the leader of a new process group, applying Windows job
+/// limits before the child is resumed so no process can escape or allocate
+/// before limits take effect.
+pub(crate) async fn spawn_limited(
+    command: Command,
+    timeout: std::time::Duration,
+) -> io::Result<(Child, ProcessGroup)> {
+    spawn_inner(command, Some(timeout)).await
+}
+
+async fn spawn_inner(
+    mut command: Command,
+    #[cfg_attr(not(windows), allow(unused_variables))] timeout: Option<std::time::Duration>,
+) -> io::Result<(Child, ProcessGroup)> {
     command.kill_on_drop(true);
     command.lead_group();
     #[cfg(target_os = "linux")]
@@ -77,11 +77,23 @@ pub(crate) async fn spawn(mut command: Command) -> io::Result<(Child, ProcessGro
     let (reply, started) = oneshot::channel();
     let job: Job = Box::new(move || {
         let _context = runtime.enter();
-        let result = command.spawn().map(|child| {
-            let group = ProcessGroup {
-                group: process::group_of(&child),
+        let result = command.spawn().and_then(|child| {
+            #[cfg(windows)]
+            let group_id = if let Some(timeout) = timeout {
+                process::group_of_limited(
+                    &child,
+                    process::Limits {
+                        memory: crate::sandbox::ADDRESS_SPACE_BYTES,
+                        cpu: timeout,
+                        processes: 1,
+                    },
+                )?
+            } else {
+                process::group_of(&child)
             };
-            (child, group)
+            #[cfg(not(windows))]
+            let group_id = process::group_of(&child);
+            Ok((child, ProcessGroup { group: group_id }))
         });
         // When nobody waits any more, the pair comes back and is dropped,
         // which kills the child.
