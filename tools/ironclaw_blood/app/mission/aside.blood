@@ -29,6 +29,8 @@ struct Chat {
     row: Option<u64> = .None
     /// Why the last question did not get through.
     why: str = ""
+    /// Its computer was away then: that is no news once it answers again.
+    was_away: bool = false
     /// What is written in the field and not asked.
     draft: str = ""
 }
@@ -233,6 +235,7 @@ fn answered(mut s: zlo.State, parent: str, move got: Result<zlo.client.wire.Subm
         c.waiting.clear()
         c.draft = std.text.join(words, "\n")
         c.why = why.clone()
+        c.was_away = silent(s, parent)
     }
     let (child, failed) = (c.child.clone(), !why.is_empty())
     s.mission.aside.chats.insert(parent.clone(), c)
@@ -299,7 +302,7 @@ priv fn put(on: zlo.client.Client, there: bool, channel: str, parent: str, child
 /// Why the last question did not get through, or the answer does not come in, over the field.
 pub fn trouble(s: zlo.State, parent: str) -> str {
     let c = chat(s, parent)
-    if !c.why.is_empty() { return c.why }
+    if !c.why.is_empty() && !(c.was_away && !silent(s, parent)) { return c.why }
     if silent(s, parent) { return "${zlo.mission.live.label(s, zlo.mission.live.runs_on(s, parent))} isn't answering." }
     let said = if zlo.chat.find(s, c.child) is .Some(i) { s.chat.talks[i].error.clone() } else { "" }
     if said.is_empty() { "" } else { zlo.mission.phrase.plain(said) }

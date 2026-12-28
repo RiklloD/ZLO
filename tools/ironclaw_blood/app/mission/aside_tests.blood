@@ -143,6 +143,17 @@ test "a project on a linked computer is asked there and an old one is not asked"
         assert !zlo.mission.aside.shown(s) && zlo.mission.sheet.thread(s) == .Some("box-bench") && zlo.chat.find(s, "box-bench") is .None
         for r in s.mission.live.sent { assert r is .MarkRead(_) | .MarkAttention(_) | .TurnedToNova(_) }
 
+        // It goes away: what was asked is in the field again, and the reason goes when it is back.
+        zlo.mission.sheet.on(mut s, .Aside)
+        zlo.mission.aside.on(mut s, .Asked { parent: "box-bench", got: .Ok(zlo.scenes.pane.ack()) })
+        let Option.Some(ix) = s.mission.live.at("fedora") else { assert false; return }
+        s.mission.live.sources[ix].gone = true
+        zlo.mission.aside.ask(mut s, "box-bench", "still there?")
+        zlo.mission.aside.on(mut s, .Asked { parent: "box-bench", got: .Err(zlo.client.Failure.of_kind(.NotThere)) })
+        assert zlo.mission.aside.trouble(s, "box-bench") == "Fedora isn't answering." && s.mission.sheet.reply.text == "still there?"
+        s.mission.live.sources[ix].gone = false
+        assert zlo.mission.aside.trouble(s, "box-bench").is_empty() && s.mission.sheet.reply.text == "still there?"
+
         let old = far(false)
         zlo.mission.sheet.on(mut old, .Aside)
         hands_on(mut old, "box-bench", "why?")
