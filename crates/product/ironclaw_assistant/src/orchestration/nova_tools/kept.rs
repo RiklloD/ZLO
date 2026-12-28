@@ -205,6 +205,7 @@ pub(super) fn found(state: &NovaState, given: &str) -> Option<Found> {
             profile_id: profile.profile_id.clone(),
             project_id: project.project_id.clone(),
             put_away: false,
+            side_chat: None,
         })
     })
 }

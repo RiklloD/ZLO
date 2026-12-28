@@ -5,9 +5,7 @@
 use std::collections::BTreeMap;
 
 use ironclaw_host_api::agent_plan::PlanEntryStatus;
-use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
-use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::model::{Millis, now_ms};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::ApprovalMode;
@@ -1618,7 +1616,8 @@ impl Garden<'_> {
     }
 
     /// Put the person's question to a project's side chat, in the words they
-    /// wrote. The app asks it there; the project itself hears nothing.
+    /// wrote. The app asks it on the computer the project is on; the project
+    /// itself hears nothing.
     async fn ask_aside(&self, computers: &[Computer], here: &Computer, reference: &str) -> Said {
         let not_there = |why: String| {
             Refusal::new(
@@ -1627,24 +1626,19 @@ impl Garden<'_> {
             )
         };
         let (computer, project) = self.find(computers, reference)?;
-        if !computer.is_here() {
-            let label = line(&computer.label, 40);
-            return Err(not_there(format!(
-                "That project is on {label}, and a side chat opens only for work on this computer."
-            )));
-        }
         let found: Found = self.ask(computer, NovaOp::Locate { project }).await?;
         if found.put_away {
             return Err(not_there("That project is put away.".to_string()));
         }
-        // A cloud's conversation cannot be branched.
-        let id = ThreadId::new(found.thread_id.as_str()).map_err(OrchestratorError::from)?;
-        let hosted = match self.engine.store().thread(&id).await? {
-            Some(thread) => self.engine.is_hosted(&thread)?,
-            None => false,
-        };
-        if hosted {
-            return Err(not_there("That project runs in a cloud.".to_string()));
+        match found.side_chat {
+            Some(true) => {}
+            Some(false) => return Err(not_there("That project runs in a cloud.".to_string())),
+            None => {
+                let label = line(&computer.label, 40);
+                return Err(not_there(format!(
+                    "ZLO on {label} is too old for side chats and needs an update."
+                )));
+            }
         }
         let question = self.question().await?;
         let shown = MissionPresentDirective {

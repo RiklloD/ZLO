@@ -234,6 +234,10 @@ pub(super) struct Found {
     /// The project it belongs to (itself, unless it is a task).
     pub project_id: String,
     pub put_away: bool,
+    /// Whether it can be asked in a side chat (a cloud's conversation cannot
+    /// be branched). `None` from an engine too old to keep one to answering.
+    #[serde(default)]
+    pub side_chat: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

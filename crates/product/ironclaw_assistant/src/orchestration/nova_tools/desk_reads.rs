@@ -222,6 +222,10 @@ impl Call<'_> {
 
     pub(super) async fn locate(&self, given: &str) -> Result<Found> {
         let (id, threads) = self.resolve(given).await?;
+        let side_chat = match self.engine.store().thread(&id).await? {
+            Some(thread) => Some(!self.engine.is_hosted(&thread)?),
+            None => Some(true),
+        };
         let map = self.raw_map().await?;
         if let Some((profile, project)) = projects(&map).find(|(_, p)| holds(p, id.as_str())) {
             return Ok(Found {
@@ -229,6 +233,7 @@ impl Call<'_> {
                 profile_id: profile.profile_id.clone(),
                 project_id: project.project_id.clone(),
                 put_away: false,
+                side_chat,
             });
         }
         Ok(Found {
@@ -236,6 +241,7 @@ impl Call<'_> {
             project_id: id.to_string(),
             thread_id: id.to_string(),
             put_away: true,
+            side_chat,
         })
     }
 

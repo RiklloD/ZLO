@@ -504,6 +504,10 @@ pub struct MissionMap {
     /// What the person had before them when they last turned to Nova.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub looked_at: Option<LookedAt>,
+    /// Whether this engine keeps a side chat to answering, so that another
+    /// computer may ask in one here. An older engine leaves it out.
+    #[serde(default)]
+    pub side_chats: bool,
 }
 
 /// A place in the garden: a project or task (`thread_id`), else a profile;
@@ -1081,6 +1085,7 @@ mod tests {
                 approval: None,
             }],
             nova_thread_id: Some("nova-root".into()),
+            side_chats: true,
             looked_at: Some(LookedAt {
                 place: GardenPlace {
                     profile_id: Some("zlo".into()),

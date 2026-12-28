@@ -2009,7 +2009,7 @@ async fn a_document_a_project_made_is_opened_by_its_name() {
 /// what a side chat cannot take is left to Nova.
 #[tokio::test]
 async fn a_question_about_a_project_goes_to_its_side_chat_as_it_was_asked() {
-    let (here, _there, _links) = two(PeerLinkAccess::Full, false).await;
+    let (here, there, links) = two(PeerLinkAccess::Full, false).await;
     let says = |all: Value| *here.inner.messages.lock().unwrap() = Some(all);
     says(json!([
         {"kind": "user", "content": "Find me flats"},
@@ -2036,10 +2036,21 @@ async fn a_question_about_a_project_goes_to_its_side_chat_as_it_was_asked() {
     assert!(!event.contains("Find me flats"), "{event}");
     assert!(here.asked(SUBMIT_TURN_COMMAND_ID).is_empty());
 
-    let far = here
-        .refused(MISSION_PRESENT_TOOL, ask("3f2a9c1e@robins-mac"))
+    // On another computer it is the same: the app here asks it there.
+    here.said(MISSION_PRESENT_TOOL, ask("3f2a9c1e@robins-mac"))
         .await;
-    assert_eq!(far.code, "no_side_chat");
+    let heard = tokio::time::timeout(std::time::Duration::from_secs(5), app.next())
+        .await
+        .unwrap();
+    let event = format!("{heard:?}");
+    for part in [
+        "open_side_chat",
+        THESIS,
+        "Why did it leave out the third one?",
+    ] {
+        assert!(event.contains(part), "{part} in {event}");
+    }
+    assert!(there.asked(SUBMIT_TURN_COMMAND_ID).is_empty());
     let alone = here.run(MISSION_PRESENT_TOOL, ask("97fe1a5b"), true).await;
     assert!(alone.is_err(), "a run nobody asked for asks nothing");
     says(
@@ -2048,6 +2059,11 @@ async fn a_question_about_a_project_goes_to_its_side_chat_as_it_was_asked() {
     );
     let file = here.refused(MISSION_PRESENT_TOOL, ask("97fe1a5b")).await;
     assert_eq!(file.code, "has_files");
+    links.gone.store(true, Ordering::SeqCst);
+    let away = here
+        .refused(MISSION_PRESENT_TOOL, ask("3f2a9c1e@robins-mac"))
+        .await;
+    assert_eq!(away.code, "peer_unreachable");
 }
 
 /// "What did the parser fix change?": Nova reads the change itself, wherever

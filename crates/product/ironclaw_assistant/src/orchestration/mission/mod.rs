@@ -914,6 +914,7 @@ pub(in crate::orchestration) async fn mission_map(
         attention,
         nova_thread_id,
         looked_at: mission_hints.looked_at(caller, now),
+        side_chats: true,
     })
 }
 
