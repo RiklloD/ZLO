@@ -212,6 +212,18 @@ pub fn Store.toggle_keep(mut st: Store, project_id: str) -> Option<bool> {
     .Some(keep)
 }
 
+/// Whether a profile is kept from Nova.
+pub fn Store.is_private(st: Store, profile_id: str) -> bool { st.map.profiles.any({ f => f.profile_id == profile_id && f.private_to_nova }) }
+
+/// Leaves a project to Nova (or takes it back), and says which.
+pub fn Store.toggle_nova(mut st: Store, project_id: str) -> Option<bool> {
+    st.touched()
+    let .Some(at) = st.find(project_id) else { return .None }
+    let hers = !st.map.profiles[at.profile].projects[at.project].with_nova()
+    st.map.profiles[at.profile].projects[at.project].nova = if hers { .Some(zlo.client.mission.NovaCare { state: .Known(.Looking) }) } else { .None }
+    .Some(hers)
+}
+
 /// Whether settling is allowed: unread work never settles, nor does a project with a task
 /// still open.
 pub fn Store.can_settle(st: Store, project_id: str) -> bool {

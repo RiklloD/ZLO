@@ -28,7 +28,7 @@ use ironclaw_product_contracts::surface::{
     ProductSurfaceQueryRequest,
 };
 use ironclaw_product_contracts::task_models::{
-    BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest, TaskCompletionResult,
+    BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest, TaskCompletionResult, TaskRoute,
 };
 
 use super::ahead;
@@ -238,6 +238,7 @@ impl Standings {
         let ask = TaskCompletionRequest {
             // The model that puts results in words puts them together too.
             task: BackgroundTask::Outcomes,
+            on: TaskRoute::Own,
             system: STANDING_SYSTEM_PROMPT.to_string(),
             prompt,
             max_tokens: NOTE_MAX_TOKENS,

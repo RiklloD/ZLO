@@ -33,7 +33,7 @@ use ironclaw_product_contracts::surface::{
     ProductSurfaceQueryRequest,
 };
 use ironclaw_product_contracts::task_models::{
-    BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest, TaskCompletionResult,
+    BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest, TaskCompletionResult, TaskRoute,
 };
 use serde::Deserialize;
 
@@ -461,6 +461,7 @@ impl OutcomeGenerator {
             let dates = super::ahead::known(&engine, thread).await;
             let completion = TaskCompletionRequest {
                 task: BackgroundTask::Outcomes,
+                on: TaskRoute::Own,
                 system: OUTCOME_SYSTEM_PROMPT.to_string(),
                 prompt: build_outcome_prompt(ask.as_deref(), answer_text, dates.as_deref()),
                 max_tokens: OUTCOME_MAX_TOKENS,

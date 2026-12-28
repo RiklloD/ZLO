@@ -412,6 +412,13 @@ pub fn toggle_keep(mut s: zlo.State, project_id: str) {
     zlo.mission.live.send(mut s, .Keep { thread_id: s.mission.store.map.profiles[at.profile].projects[at.project].lead_thread_id.clone(), keep })
 }
 
+/// Leave a project to Nova until it is finished, or take it back: here at once, and on its engine.
+pub fn toggle_nova(mut s: zlo.State, project_id: str) {
+    let .Some(hers) = s.mission.store.toggle_nova(project_id) else { return }
+    let .Some(at) = s.mission.store.find(project_id) else { return }
+    zlo.mission.live.send(mut s, .Nova { thread_id: s.mission.store.map.profiles[at.profile].projects[at.project].lead_thread_id.clone(), hers })
+}
+
 /// How far an item left unseen goes to reach the person.
 pub fn presence(s: zlo.State) -> zlo.client.mission.MissionPresenceMode { if zlo.mission.quiet.is_on(s) { .Quiet } else { s.prefs.mission_presence.read<zlo.client.mission.MissionPresenceMode>() ?? .Here } }
 

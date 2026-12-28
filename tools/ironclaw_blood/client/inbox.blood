@@ -153,6 +153,9 @@ pub enum InboxAction {
     /// The thread is a side chat of `side_chat_of`. An older engine refuses it.
     MarkSideChat
     UnmarkSideChat
+    /// Nova sees the project through from now on, or no longer.
+    HandToNova
+    TakeFromNova
 }
 
 @std.Json(rename_all: "snake_case")

@@ -43,7 +43,7 @@ const fn field(name: &'static str, ordinary: bool) -> ProfileField {
 }
 
 /// Every field of [`ProfileSettings`] (`tests` holds the two together).
-pub(super) const PROFILE_FIELDS: [ProfileField; 13] = [
+pub(super) const PROFILE_FIELDS: [ProfileField; 14] = [
     field("display_name", true),
     field("section", true),
     field("about", true),
@@ -57,6 +57,7 @@ pub(super) const PROFILE_FIELDS: [ProfileField; 13] = [
     field("supermemory", false),
     field("approval_mode", false),
     field("private_to_nova", false),
+    field("managed_by_hand", false),
 ];
 
 /// One setting.
@@ -329,6 +330,15 @@ impl Change {
             Edit::Profile { value, .. } if *value == json!("full_access") => {
                 Some("This profile's agents then do everything without asking you.")
             }
+            Edit::Profile {
+                field: "managed_by_hand",
+                value,
+                ..
+            } => Some(if *value == json!(false) {
+                "Nova then sees new projects of this profile through by herself, merging and pushing included."
+            } else {
+                "New projects of this profile then wait for you whenever they stop."
+            }),
             Edit::Profile { .. } if self.key.always_asks() => {
                 Some("This changes what the profile's agents are told or may reach.")
             }

@@ -580,6 +580,9 @@ impl Page<'_> {
         if let Some(verb) = verb {
             text.push_str(&format!(": {}", line(verb, chars)));
         }
+        if is_hers(project) {
+            text.push_str(". You look after it until it is finished");
+        }
         // Of its own work; what its tasks are at is counted below.
         if let Some(plan) = &project.plan {
             text.push_str(&format!(". {}", how_far(plan, self.now, chars.min(80))));
@@ -802,6 +805,12 @@ impl Page<'_> {
     }
 }
 
+/// Whether Nova sees it through ([`super::care`]).
+fn is_hers(project: &MapProject) -> bool {
+    let care = project.nova.as_ref();
+    care.is_some_and(|c| c.state == NovaCareState::Looking)
+}
+
 pub(in crate::orchestration) fn is_working(project: &MapProject) -> bool {
     matches!(
         project.state,
@@ -809,6 +818,7 @@ pub(in crate::orchestration) fn is_working(project: &MapProject) -> bool {
     ) && (project.working_since.is_some()
         || project.live_verb.is_some()
         || project.live_subagents > 0
+        || is_hers(project)
         || project
             .tasks
             .iter()

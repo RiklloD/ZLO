@@ -295,6 +295,18 @@ test "keep is pinned on the gateway and let go again" {
     assert ways == [true, false]
 }
 
+test "a project is left to Nova and taken back" {
+    let s = zlo.mission.stage.calm()
+    for hers in [true, false] {
+        zlo.mission.toggle_nova(mut s, "thesis-ch3")
+        let .Some(p) = s.mission.store.project("thesis-ch3") else { assert false; return }
+        assert p.with_nova() == hers
+    }
+    let ways: Vec<bool> = []
+    for r in s.mission.live.sent { if r is .Nova { hers, thread_id } { assert thread_id == "thesis-ch3"; ways.push(hers) } }
+    assert ways == [true, false]
+}
+
 test "settling all that is read leaves the rest and comes back in one go" {
     let map = calm_map()
     for id in ["done-1", "done-2"] { map.profiles[0].projects.push(zlo.scenes.data.project(id, id, .CompleteRead, [])) }

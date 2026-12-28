@@ -63,6 +63,8 @@ pub enum Msg {
     Resume { thread: str }
     MarkRead { project: str }
     Keep { project: str }
+    /// Nova sees it through from now on, or no longer.
+    Nova { project: str }
     /// Settled work comes back to the garden, to stay there or not.
     BringBack { thread: str, keep: bool }
     Doc(zlo.kit.DocSay)
@@ -95,6 +97,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Runs { from } => if thread(s) is .Some(id) { zlo.compose.runs_on(mut s, id, from) }
         .MarkRead { project } => zlo.mission.mark_read(mut s, project)
         .Keep { project } => zlo.mission.toggle_keep(mut s, project)
+        .Nova { project } => zlo.mission.toggle_nova(mut s, project)
         .BringBack { thread, keep } => if keep { zlo.mission.ledger.keep(mut s, thread) } else { zlo.mission.ledger.reopen(mut s, thread) }
         .Doc(say) => match move say {
             .Link { href } => { let id = thread(s) ?? ""; if !zlo.mission.made.follow(mut s, id, href) { s.acts.push(.OpenUrl { url: href }) } }
@@ -422,6 +425,8 @@ struct Facts {
     cloud: str = ""
     goal: str = ""
     keep: bool = false
+    /// Nova sees it through.
+    nova: bool = false
     unread: bool = false
     idle: bool = false
     live_subagents: u32 = 0
@@ -452,7 +457,7 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
     let sign = zlo.mission.sky.sign_of(s.mission.store.map, project)
     let out = Facts {
         profile_id: s.mission.store.map.profiles[at.profile].profile_id.clone(), project_id: project.project_id.clone()
-        goal: if project.goal is .Some(g) { g.objective.clone() } else { "" }, keep: project.keep
+        goal: if project.goal is .Some(g) { g.objective.clone() } else { "" }, keep: project.keep, nova: project.with_nova()
         unread: zlo.mission.model.project_state(project) is .CompleteUnread || project.tasks.any({ t => zlo.mission.model.task_state(t) is .NewResult })
     }
     if blocks == 1 { out.also.push("holding up a task") } else if blocks > 1 { out.also.push("holding up $blocks tasks") }
@@ -789,6 +794,7 @@ priv fn acts(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32, 
     let right: Vec<zlo.mission.pane.Word> = []
     if !f.project_id.is_empty() {
         if f.unread { right.push(zlo.mission.pane.Word { key: "mc-sheet-read", label: "Mark read", send: msg(.MarkRead { project: f.project_id.clone() }) }) }
+        if !s.mission.store.is_private(f.profile_id) { right.push(zlo.mission.pane.Word { key: "mc-sheet-nova", label: if f.nova { "Take back from Nova" } else { "Leave to Nova" }, send: msg(.Nova { project: f.project_id.clone() }), tip: if f.nova { "You decide again what comes next" } else { "She sees it through until it is merged and pushed" } }) }
         right.push(zlo.mission.pane.Word { key: "mc-sheet-keep", label: if f.keep { "Kept" } else { "Keep" }, send: msg(.Keep { project: f.project_id.clone() }), tip: "Kept work stays in the garden until you settle it" })
         if s.mission.store.can_settle(f.project_id) { right.push(zlo.mission.pane.Word { key: "mc-sheet-settle", label: "Settle", send: .Mission(.Settle { project_id: f.project_id.clone() }), tip: "Put it away into its planet  E" }) }
     } else if x.past is .Some(past) {

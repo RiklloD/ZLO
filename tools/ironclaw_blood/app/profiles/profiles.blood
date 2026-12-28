@@ -102,6 +102,8 @@ pub enum Msg {
     Soul(zlo.kit.EditorSay)
     Paste { text: str }
     Private
+    /// Whether Nova sees its projects through was switched.
+    ByHand
     PickFolder
     Folder(Result<Option<str>, str>)
     NoFolder
@@ -299,6 +301,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .Paste { text } => on(mut s, .Soul(.Edit(.Insert { text })))
         .Private => s.profiles.picks.private = !s.profiles.picks.private
+        .ByHand => s.profiles.picks.by_hand = !s.profiles.picks.by_hand
         .PickFolder => { let home = s.here.home.clone(); s.run("", .Profiles(.PickFolder { home })) }
         .Folder(got) => match move got {
             .Ok(.Some(path)) => s.profiles.picks.folder = .Some(path)

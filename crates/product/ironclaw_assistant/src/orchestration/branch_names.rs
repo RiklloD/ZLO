@@ -14,7 +14,7 @@ use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
 };
 use ironclaw_product_contracts::task_models::{
-    BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest, TaskCompletionResult,
+    BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest, TaskCompletionResult, TaskRoute,
 };
 
 use super::inbox::clip_chars;
@@ -79,6 +79,7 @@ async fn name(
     }
     let completion = TaskCompletionRequest {
         task: BackgroundTask::ThreadTitles,
+        on: TaskRoute::Own,
         system: BRANCH_SYSTEM_PROMPT.to_string(),
         prompt: format!("User message:\n{message}"),
         max_tokens: BRANCH_MAX_TOKENS,

@@ -155,6 +155,9 @@ pub(super) enum TidyAction {
     BringBack,
     Keep,
     Unkeep,
+    /// Nova sees it through from now on ([`super::care`]).
+    LookAfter,
+    LeaveToPerson,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +384,8 @@ pub(super) struct Call<'a> {
     pub scope: ThreadScope,
     /// The run is not the person's own message.
     pub unattended: bool,
+    /// Nova acts by herself on a project left to her ([`super::care`]).
+    pub hers: bool,
 }
 
 pub(super) fn request(code: &'static str, message: impl Into<String>) -> OrchestratorError {
@@ -480,7 +485,17 @@ impl<'a> Call<'a> {
             scope: super::super::surface::scope_of(&caller),
             caller,
             unattended,
+            hers: false,
         })
+    }
+
+    /// A new action's id; one of Nova's own is told by it.
+    pub(super) fn action_id(&self) -> String {
+        let id = uuid::Uuid::new_v4();
+        match self.hers {
+            true => format!("{}{id}", super::care::HER_ACTION),
+            false => id.to_string(),
+        }
     }
 
     pub(super) async fn run(&self, op: NovaOp) -> Result<Value> {
@@ -593,6 +608,12 @@ impl<'a> Call<'a> {
 
     pub(super) async fn raw_map(&self) -> Result<MissionMap> {
         self.query(MISSION_MAP_VIEW_ID, json!({})).await
+    }
+
+    /// With what waits in the projects Nova looks after as well.
+    pub(super) async fn whole_map(&self) -> Result<MissionMap> {
+        self.query(MISSION_MAP_VIEW_ID, json!({"whole": true}))
+            .await
     }
 }
 

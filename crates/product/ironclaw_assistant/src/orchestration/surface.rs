@@ -52,7 +52,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::deciding::Deciding;
+use super::deciding::{Deciding, is_hers};
 use super::external;
 use super::inbox;
 use super::parked;
@@ -1224,6 +1224,9 @@ impl ProductSurface for OrchestratedProductSurface {
                         "bind default route",
                         profiles::bind_default_route(&self.engine, &id).await,
                     );
+                    if !is_hers(body.client_action_id.as_deref()) {
+                        super::nova_tools::care::person_wrote(&self.engine, &scope, &id).await;
+                    }
                     soft("user prompt", self.engine.on_user_prompt(&id).await);
                     if let Some(words) = body.content.as_deref() {
                         soft(
