@@ -17,6 +17,8 @@ pub struct Held {
     /// The message, or what the new project is told.
     pub text: str
     @std.Json(omit_empty: true) pub start: Option<Start> = .None
+    /// Said to Nova: they are for her, wherever she runs by then.
+    pub nova: bool = false
 }
 
 /// A new project that waits.
@@ -66,14 +68,26 @@ priv fn has(held: [Held], id: str) -> bool {
 }
 
 /// Keeps `text` for `thread` until its computer is back. Kept already, it stays where it is
-/// in line.
-pub fn keep(mut s: zlo.State, id: str, thread: str, text: str) {
+/// in line. `nova`: they are for her.
+pub fn keep(mut s: zlo.State, id: str, thread: str, text: str, nova: bool = false) {
     let computer = zlo.mission.live.runs_on(s, thread)
     if computer.is_empty() { return }
     let held = all(s)
     if has(held, id) { return }
-    held.push(Held { id: id.clone(), computer, thread: thread.clone(), text: text.clone() })
+    held.push(Held { id: id.clone(), computer, thread: thread.clone(), text: text.clone(), nova })
     keep_all(mut s, held)
+}
+
+/// Takes out what was said to Nova and waits for a computer she does not run on any more. What is on its way there
+/// already is not said twice.
+pub fn left_behind(mut s: zlo.State) -> Vec<str> {
+    let held = all(s)
+    let going = s.mission.held.going.clone()
+    let out: Vec<str> = []
+    let rest: Vec<Held> = []
+    for h in held { if h.nova && going != .Some(h.id.clone()) && !zlo.computers.devices.is_hers(s, h.computer) { out.push(h.text.clone()) } else { rest.push(h.clone()) } }
+    if !out.is_empty() { keep_all(mut s, rest) }
+    out
 }
 
 /// Keeps `start` until `computer` is back. Kept already, it stays where it is in line.

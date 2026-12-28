@@ -13,8 +13,10 @@ namespace zlo.computers.devices
 pub struct Part {
     /// The last choice made here, until the maps say it.
     pub chosen: Option<zlo.client.device_roles.DeviceRoles> = .None
-    /// Which term each computer was handed last.
-    told: Map<str, u64> = Map.new()
+    /// What each computer was handed last.
+    told: Map<str, Told> = Map.new()
+    /// The app has chosen by itself once, and does not again: where that came to nothing the person is asked.
+    tried: bool = false
     /// Computers `chosen` is on its way to, and whether one has taken it.
     out: u64 = 0
     taken: bool = false
@@ -22,6 +24,13 @@ pub struct Part {
     /// Links being raised for the COO.
     pub linking: u64 = 0
 }
+
+/// The term a computer was handed, and until when it is not handed that again: for good once it took it.
+struct Told { term: u64, until_ns: u64 }
+
+/// A computer that refused the roles is asked again after this, or when it was away and is back.
+priv const AGAIN_NS: u64 = 600_000_000_000
+priv const FOR_GOOD: u64 = 0x7fff_ffff_ffff_ffff
 
 pub enum Msg {
     /// Nova runs on the computer `id` from now on.
@@ -133,7 +142,19 @@ fn all_here(s: zlo.State) -> bool {
 }
 
 /// Nobody chose yet where Nova runs, and only the person can say.
-pub fn asks(s: zlo.State) -> bool { roles(s).term == 0 && all_here(s) && only(s, false) is .None }
+pub fn asks(s: zlo.State) -> bool { roles(s).term == 0 && all_here(s) && (s.computers.devices.tried || obvious(s) is .None) }
+
+/// The one computer that stays on, when Nova can work from there as things are: it and every other reach each other
+/// fully. To widen what a link allows is the person's to say.
+fn obvious(s: zlo.State) -> Option<Candidate> {
+    let coo = only(s, false)?
+    for x in s.mission.live.sources {
+        let .Some(d) = said(s, x.who) else { continue }
+        if d.here == coo.id { for c in candidates(s) { if c.id != coo.id && !d.manages.contains(c.id) { return .None } } }
+        else if !x.gone && !d.manages.contains(coo.id) { return .None }
+    }
+    .Some(coo)
+}
 
 /// The one computer that is portable, or is not; none where that is not exactly one.
 fn only(s: zlo.State, portable: bool) -> Option<Candidate> {
@@ -166,7 +187,8 @@ pub fn homeward(mut s: zlo.State) {
 
 /// After every turn in the garden: home as soon as nothing is lost by it.
 pub fn rest(mut s: zlo.State) {
-    if s.fixture || !visiting(s) || zlo.mission.sheet.shown(s) || zlo.mission.talk.showing(s) || !s.mission.bar.input.text.is_empty() { return }
+    // The first setup goes on where it began.
+    if s.fixture || !visiting(s) || zlo.welcome.shown(s) || zlo.mission.sheet.shown(s) || zlo.mission.talk.showing(s) || !s.mission.bar.input.text.is_empty() { return }
     homeward(mut s)
 }
 
@@ -188,15 +210,18 @@ fn spread(mut s: zlo.State) {
     let now = roles(s)
     if now.term == 0 { return }
     let due: Vec<(str, zlo.client.Client)> = []
+    let away: Vec<str> = []
     for x in s.mission.live.sources {
-        let .Some(d) = said(s, x.who) else { continue }
-        if x.gone || !now.supersedes(d.roles()) { continue }
         let key = if x.who.is_empty() { s.computers.focus.key.clone() } else { x.who.clone() }
-        if s.computers.devices.told.lookup(key) == .Some(now.term) { continue }
+        if x.gone { away.push(key); continue }
+        let .Some(d) = said(s, x.who) else { continue }
+        if !now.supersedes(d.roles()) { continue }
+        if s.computers.devices.told.lookup(key) is .Some(t) { if t.term == now.term && s.now_ns < t.until_ns { continue } }
         if zlo.computers.peers.client(s, key) is .Some(c) { due.push((key, c)) }
     }
+    for key in away { let _ = s.computers.devices.told.shift_remove(key) }
     for (key, client) in due {
-        s.computers.devices.told.insert(key.clone(), now.term)
+        s.computers.devices.told.insert(key.clone(), Told { term: now.term, until_ns: FOR_GOOD })
         s.computers.devices.out += 1
         s.run("", .Computers(.Devices(.Write { key: key.clone(), client: client.clone(), roles: now.clone() })))
     }
@@ -207,9 +232,10 @@ pub fn heard(mut s: zlo.State) {
     if s.fixture { return }
     let now = roles(s)
     if now.term == 0 {
-        if !all_here(s) || s.computers.devices.chosen is .Some(_) { return }
+        if !all_here(s) || s.computers.devices.chosen is .Some(_) || s.computers.devices.tried { return }
         // The computer that is always on, when there is exactly one; the portable one is what the person works from.
-        let .Some(coo) = only(s, false) else { return }
+        let .Some(coo) = obvious(s) else { return }
+        s.computers.devices.tried = true
         let shell: Option<str> = if only(s, true) is .Some(c) { .Some(c.id) } else { .None }
         choose(mut s, .Some(coo.id), shell)
         zlo.pop.tell(mut s, zlo.pop.Toast { text: "Nova runs on ${coo.label} now", detail: "One Nova for all your computers. Settings, Computers has the choice." })
@@ -240,20 +266,19 @@ pub fn on(mut s: zlo.State, move m: Msg) {
                     spread(mut s)
                 } else { s.computers.devices.taken = true }
                 .Err(f) => {
-                    let _ = s.computers.devices.told.shift_remove(key)
+                    s.computers.devices.told.insert(key.clone(), Told { term: sent.term, until_ns: s.now_ns + AGAIN_NS })
                     s.computers.devices.error = "${zlo.computers.peers.label_of(s, key)} did not take the change: ${zlo.computers.roles.first_line(f.message)}"
                 }
             }
             if s.computers.devices.out > 0 { return }
             // Nobody has it: it was not chosen.
             if !s.computers.devices.taken && s.computers.devices.chosen is .Some(c) && c.term == sent.term { s.computers.devices.chosen = .None; zlo.mission.live.remerge(mut s) }
-            if s.computers.devices.taken { s.computers.devices.error = "" }
-            zlo.mission.live.refetch(mut s)
+            if s.computers.devices.taken { s.computers.devices.error = ""; zlo.mission.live.refetch(mut s) }
         }
         .Linked { a, b, why } => {
             s.computers.devices.linking = s.computers.devices.linking.saturating_sub(1)
             if !why.is_empty() { s.computers.devices.error = "Nova has no full access between $a and $b: $why" }
-            if s.computers.devices.linking == 0 { zlo.computers.linked.load(mut s); zlo.computers.agents.again(mut s) }
+            if s.computers.devices.linking == 0 { zlo.computers.linked.load(mut s); zlo.computers.agents.again(mut s); zlo.mission.live.refetch(mut s) }
         }
     }
 }

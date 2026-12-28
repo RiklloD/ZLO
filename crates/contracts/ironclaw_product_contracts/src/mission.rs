@@ -1099,6 +1099,7 @@ mod tests {
                 .expect("id"),
                 roles: Default::default(),
                 portable: Some(true),
+                manages: Vec::new(),
             }),
             nova_thread_id: Some("nova-root".into()),
             side_chats: true,

@@ -569,9 +569,11 @@ fn take(mut s: zlo.State, ix: u64) {
     zlo.mission.herald.heard(mut s, who)
     remerge(mut s)
     pay(mut s, who)
+    // Where Nova runs first: words for her do not go to a computer she has left.
+    zlo.computers.devices.heard(mut s)
+    zlo.mission.talk.readdress(mut s)
     zlo.mission.held.go_out(mut s, who)
     if !who.is_empty() { zlo.mission.afar.read(mut s) }
-    zlo.computers.devices.heard(mut s)
     zlo.mission.talk.reached(mut s, who)
 }
 
@@ -748,8 +750,8 @@ pub fn reaches(s: zlo.State, thread_id: str) -> bool {
 
 /// Whether the engine of `who` is one that a side chat can be asked on.
 pub fn takes_questions(s: zlo.State, who: str) -> bool {
-    if who.is_empty() { return true }
-    if map_of(s, who) is .Some(m) { m.side_chats } else { false }
+    // The one in use is asked before its map was read, too.
+    if map_of(s, who) is .Some(m) { m.side_chats } else { who.is_empty() }
 }
 
 /// Reads the last turns of a thread on a linked computer, for its sheet.
@@ -1011,5 +1013,5 @@ pub fn stand_in(mut s: zlo.State, key: str, label: str, gone: bool, move map: zl
     read_owed(mut s, key)
     zlo.mission.herald.heard(mut s, key)
     remerge(mut s)
-    if !gone { pay(mut s, key); zlo.mission.held.go_out(mut s, key) }
+    if !gone { pay(mut s, key); zlo.mission.talk.readdress(mut s); zlo.mission.held.go_out(mut s, key) }
 }

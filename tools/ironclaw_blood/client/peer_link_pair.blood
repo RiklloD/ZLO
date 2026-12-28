@@ -58,7 +58,8 @@ pub struct BothWays {
 pub fn link_both_ways(here: zlo.client.Client, there: zlo.client.Client, access: zlo.client.environment_access.PeerLinkAccess)
     -> BothWays needs { zlo.client.Wire } fails { zlo.client.Failure } { both_ways(here, there, .Some(access), false)? }
 
-/// The same with full access: a live link that may do less is made anew. For the computer the person put Nova on.
+/// The same with full access: a live link that is supervised is made anew. One that may only read stays, for that is
+/// never what the app makes by itself. For the computer the person put Nova on.
 pub fn raise_both_ways(here: zlo.client.Client, there: zlo.client.Client) -> BothWays needs { zlo.client.Wire } fails { zlo.client.Failure } { both_ways(here, there, .Some(.Full), true)? }
 
 /// What `link_both_ways` would find, making nothing: a direction without a live
@@ -110,7 +111,7 @@ pub fn reachable_urls(d: zlo.client.environment_access.EnvironmentDescriptor) ->
 }
 
 /// `holder` holds a live link to `target`, making one (when `access` is given) if
-/// it does not. `raise`: one that may do less than `access` counts as none.
+/// it does not. `raise`: a supervised one counts as none.
 priv fn ensure(
     holder: zlo.client.Client,
     target: zlo.client.Client,
@@ -123,7 +124,7 @@ priv fn ensure(
         f => return .Blocked(if f.is_not_found() { .HolderNeedsUpdate } else { .Failed(f.message.clone()) })
     }
     for link in list.links {
-        if link.environment_id == target_d.environment_id && live(link, now) && !(raise && link.access.known() != access) { return .Kept }
+        if link.environment_id == target_d.environment_id && live(link, now) && !(raise && link.access.known() == .Some(.Operate)) { return .Kept }
     }
     let .Some(grant) = access else { return .Blocked(.NotLinked) }
     if !target_d.peer_links { return .Blocked(.TargetNeedsUpdate) }

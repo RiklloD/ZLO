@@ -47,6 +47,7 @@ impl DeviceRolesService for Register {
             here: self.here.clone(),
             roles: self.roles.lock().unwrap().clone(),
             portable: None,
+            manages: Vec::new(),
         })
     }
     async fn offer(&self, offered: &DeviceRoles) -> Result<RolesOffered, DeviceRolesError> {

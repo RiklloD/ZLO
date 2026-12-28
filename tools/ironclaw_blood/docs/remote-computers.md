@@ -192,12 +192,12 @@ ZLO tries routes in order: the tailnet address first, then any direct address, t
 
 Two choices under **Settings → Computers** say what each computer is for:
 
-- **Nova runs on.** The one computer Nova works from. Her chat lives there and you talk to her from any of them. Best is one that stays on: she goes on while your laptop is closed. The first time all your computers are connected, ZLO picks the one without a battery and tells you; with several to choose from, Nova asks.
+- **Nova runs on.** The one computer Nova works from. Her chat lives there and you talk to her from any of them. Best is one that stays on: she goes on while your laptop is closed. The first time all your computers are connected, ZLO picks the one without a battery and tells you; with several to choose from, or when your computers don't have full access to each other yet, Nova asks.
 - **You work from.** The computer you sit at, usually the laptop. New work goes to the others, unless you pick it on the writing line, only it has the profile, or the others are full.
 
 When Nova's computer doesn't answer, her pane says so. What you write waits and goes out once it is back. **Run Nova on ...** moves her to the computer you are at; she doesn't move by herself, because a laptop that lost its network can't tell which side is gone, and there would be two of her. Her chat follows once the old computer answers. What you talked about with a Nova on another computer before stays in that computer's history.
 
-Choosing a computer for Nova gives it full access to your other computers and them to it, so she can work there. A computer you unlinked on purpose stays unlinked.
+Choosing a computer for Nova gives it full access to your other computers and them to it, so she can work there. A computer you unlinked on purpose stays unlinked, and one that may only read stays that way.
 
 ## Pairing other devices
 

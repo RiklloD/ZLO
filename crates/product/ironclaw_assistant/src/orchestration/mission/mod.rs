@@ -394,7 +394,7 @@ pub(in crate::orchestration) async fn mission_map(
         .map_err(map_orch_error)?;
     let moved = store.thread_moves(&owner).await.map_err(map_orch_error)?;
     let cares = store.care_for_owner(&owner).await.map_err(map_orch_error)?;
-    let devices = engine.devices().await.map_err(map_orch_error)?;
+    let devices = engine.map_devices().await.map_err(map_orch_error)?;
     // Hers is where she runs; elsewhere it is an old one.
     let nova_thread_id = match devices.as_ref().is_none_or(|d| d.nova_lives_here()) {
         true => store.nova_thread_id(&owner).await.map_err(map_orch_error)?,

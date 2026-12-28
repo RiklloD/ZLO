@@ -4,8 +4,9 @@ namespace zlo.computers.devices_tests
 const HERE: str = "env-here"
 const STUDIO: str = "env-studio"
 
+/// Each reaches the other fully.
 fn says(id: str, portable: Option<bool>, r: zlo.client.device_roles.DeviceRoles) -> zlo.client.device_roles.MapDevices {
-    zlo.client.device_roles.MapDevices { here: id.clone(), coo: r.coo.clone(), shell: r.shell.clone(), term: r.term, set_at: r.set_at, portable }
+    zlo.client.device_roles.MapDevices { here: id.clone(), coo: r.coo.clone(), shell: r.shell.clone(), term: r.term, set_at: r.set_at, portable, manages: [if id == HERE { STUDIO.clone() } else { HERE.clone() }] }
 }
 
 fn nova_on(id: str, term: u64) -> zlo.client.device_roles.DeviceRoles { zlo.client.device_roles.DeviceRoles { coo: .Some(id.clone()), shell: .Some(HERE.clone()), term, set_at: 1 } }
@@ -78,9 +79,48 @@ test "the computer that stays on becomes Nova's, and everyone is told once" {
         s.jobs.clear()
         zlo.computers.devices.heard(mut s)
         assert s.jobs.is_empty()
-        // Nobody took it: it was not chosen.
+        // Nobody took it: it was not chosen, and it is not tried over and over. The person is asked.
         for key in told { zlo.computers.on(mut s, .Devices(.Wrote { key: key.clone(), roles: zlo.computers.devices.roles(s), got: .Err(zlo.client.Failure.of_kind(.NotThere)) })) }
         assert zlo.computers.devices.roles(s).term == 0 && !s.computers.devices.error.is_empty()
+        s.jobs.clear()
+        zlo.computers.devices.heard(mut s)
+        assert !s.jobs.any({ t => t.job is .Computers(.Devices(.Write { .. })) }) && zlo.computers.devices.asks(s)
+    }
+}
+
+fn writes(s: zlo.State) -> u64 { let n: u64 = 0; for t in s.jobs { if t.job is .Computers(.Devices(.Write { .. })) { n += 1 } }; n }
+
+test "a computer that refuses the roles is not told over and over, one that was away is told again" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.fixture = true
+        zlo.mission.live.stand_in(mut s, "", "Fedora", false, map_of(HERE, .Some(true), nova_on(HERE, 2), .None))
+        zlo.mission.live.stand_in(mut s, STUDIO, "Studio", false, map_of(STUDIO, .Some(false), nova_on(STUDIO, 1), .None))
+        s.fixture = false
+        s.jobs.clear()
+        zlo.computers.devices.heard(mut s)
+        assert writes(s) == 1
+        s.jobs.clear()
+        zlo.computers.on(mut s, .Devices(.Wrote { key: STUDIO.clone(), roles: nova_on(HERE, 2), got: .Err(zlo.client.Failure.from_status(403u16, "not allowed")) }))
+        zlo.computers.devices.heard(mut s)
+        assert writes(s) == 0 && !s.jobs.any({ t => t.job is .Mission(.Live(.Read { .. })) })
+        let ix = zlo.computers.tests.need(s.mission.live.at(STUDIO))
+        s.mission.live.sources[ix].gone = true
+        zlo.computers.devices.heard(mut s)
+        s.mission.live.sources[ix].gone = false
+        zlo.computers.devices.heard(mut s)
+        assert writes(s) == 1
+    }
+}
+
+test "she is not put anywhere by itself where a link does not let her work" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(zlo.client.device_roles.DeviceRoles {})
+        assert !zlo.computers.devices.asks(s)
+        let short = map_of(STUDIO, .Some(false), zlo.client.device_roles.DeviceRoles {}, .Some("nova-studio"))
+        if short.devices is .Some(d) { short.devices = .Some(zlo.client.device_roles.MapDevices { manages: [], ..d.clone() }) }
+        zlo.mission.live.stand_in(mut s, STUDIO, "Studio", false, short)
+        assert zlo.computers.devices.asks(s)
     }
 }
 
@@ -114,12 +154,30 @@ test "words for Nova wait while her computer is away, and one press brings her h
         assert zlo.computers.devices.nova_away(s) == "" && zlo.mission.talk.passages(s, "where").is_empty()
 
         let off = garden(nova_on(STUDIO, 1), true)
+        zlo.mission.talk.say(mut off, zlo.compose.inline.words("What waits?"))
+        assert zlo.mission.held.all(off).len() == 1
         zlo.mission.talk.on(mut off, .Run { id: HERE.clone() })
+        // What waited for her goes with her, and not to the computer she left.
+        assert zlo.mission.held.all(off).is_empty() && zlo.mission.driving.last(off) is .NovaMessage(said) && said.text == "What waits?"
         let r = zlo.computers.devices.roles(off)
         assert r.coo == .Some(HERE.clone()) && r.term == 2 && zlo.computers.devices.nova_away(off) == "" && zlo.mission.talk.thread(off) == "nova-laptop"
         // She cannot be moved to a computer that does not answer.
         zlo.computers.on(mut off, .Devices(.Nova { id: STUDIO.clone() }))
         assert zlo.computers.devices.roles(off).coo == .Some(HERE.clone()) && off.computers.devices.error.contains("Studio isn't answering")
+    }
+}
+
+test "moved from another computer, she still gets what waits for her here" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(nova_on(STUDIO, 1), true)
+        zlo.mission.talk.say(mut s, zlo.compose.inline.words("What waits?"))
+        s.mission.live.sent.clear()
+        // Studio is back, and the one in use heard meanwhile that she runs on it.
+        zlo.mission.live.stand_in(mut s, "", "Laptop", false, map_of(HERE, .Some(true), nova_on(HERE, 2), .Some("nova-laptop")))
+        zlo.mission.live.stand_in(mut s, STUDIO, "Studio", false, map_of(STUDIO, .Some(false), nova_on(STUDIO, 1), .Some("nova-studio")))
+        assert zlo.mission.held.all(s).is_empty()
+        for r in s.mission.live.sent { assert !(r is .Message { .. }) }
+        assert s.mission.live.sent.any({ r => r is .NovaMessage(said) && said.text == "What waits?" })
     }
 }
 

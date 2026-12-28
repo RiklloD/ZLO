@@ -68,8 +68,10 @@ An engine that knows nothing of roles has no `devices` in its map and no
 2. Several, `term` 0: every engine keeps its own Nova, as before, until the app
    decides. It does so when every saved computer has answered: exactly one that
    is not portable (no battery) becomes COO, exactly one portable becomes the
-   shell, and the person is told in one line. Otherwise Nova's pane asks, with
-   the computers as buttons.
+   shell, and the person is told in one line. It does so once, and only when
+   that COO and every other computer hold `Full` links to each other
+   (`MapDevices.manages`). Otherwise Nova's pane asks, with the computers as
+   buttons. The computer a first choice is made at becomes the shell.
 3. Later: Settings → Computers, "Nova runs on" and "You work from". A portable
    COO is allowed and says that Nova rests while it sleeps.
 
@@ -88,7 +90,10 @@ So there is one mind and many hands: git, the transcript and the answer to a
 question stay on the computer with the project; the judgement and the model
 sign-in are the COO's alone. While the COO is away nothing is decided in its
 place. The project waits, and is looked at again after five minutes, or as soon
-as the COO is heard from. What the person said holds (rules) reaches the other
+as the COO is heard from. A link that does not let the COO decide
+(`peer_refused`, not linked, too old) is no absence: after four tries the
+project is handed back to the person with the reason, and a decision that took
+over 45 seconds counts as a try too. What the person said holds (rules) reaches the other
 computers from the COO's look at them (`NovaOp::Rules`), as only she looks.
 
 **The fence.** A request of Nova's (`NovaOp`) from another computer is taken
@@ -107,7 +112,8 @@ would be two Novas deciding on the same projects. Instead:
 
 - Nova's pane keeps what was read and says that her computer is not answering
   and since when. Words written to her wait on this computer and go out, once
-  and in order, when it is back.
+  and in order, when it is back. If she runs elsewhere by then they go to her
+  there: a map is read for its roles before anything held goes out.
 - Everything else goes on: projects on computers that answer, the garden,
   settings.
 - One press, **Run Nova here**, moves the role (`term` + 1). The former COO
@@ -139,11 +145,14 @@ takes with it, and are not run on A.
 
 - Linked computers already trust each other by link access and device tokens;
   roles add no new secret and no new door. The COO needs a `Full` link to every
-  computer it is to manage, and every computer one to the COO. Choosing a COO in
-  the app makes the links that are missing (it is signed in to both ends).
+  computer it is to manage, and every computer one to the COO. When the person
+  chooses a COO in the app it makes the links that are missing and raises the
+  supervised ones (`operate`), as the row says; it is signed in to both ends.
+  One that may only read stays, for the app never makes such a link by itself,
+  and so does one the person unlinked.
 - The link to the COO cannot be removed on another computer until she runs
   elsewhere.
-- A role never widens what a link allows. A computer linked `read_only` or
+- A role by itself never widens what a link allows. A computer linked `read_only` or
   `operate` is shown to Nova as not in view, as before.
 - Stream slots are counted per paired device, not per person: several apps of
   one person watch the COO at once.

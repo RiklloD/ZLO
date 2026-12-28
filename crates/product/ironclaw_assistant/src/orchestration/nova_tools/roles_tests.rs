@@ -86,6 +86,8 @@ struct Wire {
     theirs: Arc<dyn ProductSurface>,
     /// Computers that do not answer now, and cannot ask either.
     asleep: Arc<Mutex<BTreeSet<&'static str>>>,
+    /// How far both links reach.
+    access: Arc<Mutex<PeerLinkAccess>>,
 }
 
 impl Wire {
@@ -111,7 +113,8 @@ impl PeerLinkService for Wire {
         Ok((id(self.here.0), self.here.1.into()))
     }
     async fn links(&self) -> Result<Vec<PeerLinkSummary>, PeerLinkError> {
-        Ok(vec![link(self.there.0, self.there.1, PeerLinkAccess::Full)])
+        let access = *self.access.lock().unwrap();
+        Ok(vec![link(self.there.0, self.there.1, access)])
     }
     async fn link(&self, _: LinkEnvironmentRequest) -> Result<PeerLinkSummary, PeerLinkError> {
         Err(PeerLinkError::Unavailable)
@@ -138,7 +141,7 @@ impl PeerLinkService for Wire {
         let caller = PeerCaller {
             device_id: DeviceId::new("00112233445566778899aabbccddeeff").unwrap(),
             label: self.here.1.into(),
-            access: PeerLinkAccess::Full,
+            access: *self.access.lock().unwrap(),
             caller_key: request.caller_key.clone(),
             unattended: request.reads_unattended(),
             devices: request.devices,
@@ -206,6 +209,7 @@ struct Pair {
     fedora: House,
     mac: House,
     asleep: Arc<Mutex<BTreeSet<&'static str>>>,
+    access: Arc<Mutex<PeerLinkAccess>>,
 }
 
 /// fedora and the Mac, linked both ways. Nobody was chosen, and Nova was
@@ -213,6 +217,7 @@ struct Pair {
 async fn pair() -> Pair {
     let (fedora, mac) = tokio::join!(house(), house());
     let asleep: Arc<Mutex<BTreeSet<&'static str>>> = Arc::default();
+    let access = Arc::new(Mutex::new(PeerLinkAccess::Full));
     for (house, other, here, there) in [
         (&fedora, &mac, (FEDORA, "fedora"), (MAC, "Mac")),
         (&mac, &fedora, (MAC, "Mac"), (FEDORA, "fedora")),
@@ -224,6 +229,7 @@ async fn pair() -> Pair {
             ours: Arc::clone(&house.surface),
             theirs: Arc::clone(&other.surface),
             asleep: Arc::clone(&asleep),
+            access: Arc::clone(&access),
         }));
         let notes = SettingsNotes::new(Arc::new(InMemoryBackend::new()));
         house
@@ -242,6 +248,7 @@ async fn pair() -> Pair {
         fedora,
         mac,
         asleep,
+        access,
     }
 }
 
@@ -488,6 +495,34 @@ async fn a_project_is_decided_on_by_the_one_nova_and_waits_while_she_is_away() {
     assert_eq!(queue.len(), 1);
     assert!(queue[0].text.ends_with("Commit it."), "{}", queue[0].text);
     assert!(on_mac.asked.lock().unwrap().is_empty());
+}
+
+/// A link that does not let her decide is no sleep to wait out: the person
+/// hears of it. The map says beforehand whom a computer can manage.
+#[tokio::test]
+async fn a_link_that_reaches_too_short_is_said_and_not_waited_for() {
+    let pair = pair().await;
+    pair.nova_on_fedora().await;
+    let Pair { mac, .. } = &pair;
+    let manages = async || mac.map().await.devices.unwrap().manages;
+    assert_eq!(manages().await, vec![id(FEDORA)]);
+    *pair.access.lock().unwrap() = PeerLinkAccess::Operate;
+    assert!(manages().await.is_empty());
+
+    mac.project(FLATS, "lab", "Fix the parser").await;
+    mac.says_to_nova(FLATS, "Fix the parser").await;
+    mac.finished(FLATS, "Fixed. Shall I commit?").await;
+    let (keeper, on_mac) = keeper(mac, &["Do: done\nSay: The wrong one decided."]);
+    for _ in 0..12 {
+        keeper.pass().await;
+    }
+    assert!(
+        on_mac.asked.lock().unwrap().is_empty(),
+        "never in her place"
+    );
+    let care = mac.engine.store().care(&tid(FLATS)).await.unwrap().unwrap();
+    use ironclaw_orchestrator::care::CareState;
+    assert_ne!(care.state, CareState::Looking, "it waits on the person now");
 }
 
 /// Moved to the Mac, she goes on there with the chat she had, and with what

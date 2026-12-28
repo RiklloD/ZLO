@@ -108,6 +108,10 @@ pub struct MapDevices {
     /// It has a battery. `None`: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portable: Option<bool>,
+    /// The computers this one reaches with full access, as Nova needs. Said
+    /// on the map only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manages: Vec<EnvironmentId>,
 }
 
 impl MapDevices {
@@ -214,6 +218,7 @@ mod tests {
             here: id(1),
             roles: DeviceRoles::default(),
             portable: Some(false),
+            manages: Vec::new(),
         };
         assert!(devices.nova_lives_here());
         assert_eq!(

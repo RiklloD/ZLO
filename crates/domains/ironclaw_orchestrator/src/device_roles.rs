@@ -168,6 +168,19 @@ impl Engine {
         }
     }
 
+    /// The same for the map, with the computers this one can manage.
+    pub async fn map_devices(&self) -> Result<Option<MapDevices>> {
+        let Some(mut devices) = self.devices().await? else {
+            return Ok(None);
+        };
+        let links = self.usable_links().await?.into_iter();
+        devices.manages = links
+            .filter(|link| link.access == PeerLinkAccess::Full)
+            .filter_map(|link| EnvironmentId::new(link.environment_id).ok()) // silent-ok: an id no map names either
+            .collect();
+        Ok(Some(devices))
+    }
+
     /// Keep `offered` if it supersedes the record held here.
     pub async fn offer_device_roles(&self, offered: &DeviceRoles) -> Result<RolesOffered> {
         let roles = self.device_roles.get().ok_or_else(|| {

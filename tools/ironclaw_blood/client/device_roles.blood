@@ -27,6 +27,8 @@ pub struct MapDevices {
     pub set_at: i64 = 0
     /// It runs on a battery. None where it does not know.
     pub portable: Option<bool> = .None
+    /// The computers it reaches with full access, as Nova needs.
+    pub manages: Vec<str> = []
 }
 
 pub fn MapDevices.roles(d: MapDevices) -> DeviceRoles { DeviceRoles { coo: d.coo.clone(), shell: d.shell.clone(), term: d.term, set_at: d.set_at } }

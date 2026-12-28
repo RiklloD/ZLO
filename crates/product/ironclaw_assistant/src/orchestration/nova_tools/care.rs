@@ -76,6 +76,8 @@ const RETRY: Millis = 60_000;
 const TRIES: usize = 4;
 /// While the computer she runs on does not answer, unless it is heard from.
 const AWAY: Millis = 5 * 60_000;
+/// A computer that is away says so sooner than this.
+const SLOW: Millis = 45_000;
 /// The longest question another computer may put to her.
 const PROMPT_MAX: usize = 128 * 1024;
 /// Things she tells or answers before the person has to look at it.
@@ -356,7 +358,18 @@ impl Keeper {
                 }
                 // No try of hers failed: she was not asked.
                 HerWord::Away => return Ok(away.unwrap_or_else(now_ms)),
-                HerWord::NoModel if self.tries(key, false) < TRIES => return Ok(now_ms() + RETRY),
+                HerWord::NoModel | HerWord::Cut if self.tries(key, false) < TRIES => {
+                    return Ok(now_ms() + RETRY);
+                }
+                HerWord::Cut => {
+                    self.tries(key, true);
+                    Verdict::Person(
+                        "Nova runs on another computer, and the link between the two does not \
+                         let her decide here. Choose her computer again in Settings, Computers, \
+                         or say how to go on."
+                            .into(),
+                    )
+                }
                 HerWord::NoModel => {
                     self.tries(key, true);
                     Verdict::Person(
@@ -740,6 +753,8 @@ enum HerWord {
     NoModel,
     /// The computer she runs on did not.
     Away,
+    /// It is there and may not be asked: the link does not reach that far.
+    Cut,
 }
 
 /// Her answer to a question put by another computer ([`NovaOp::Decide`]).
@@ -760,13 +775,19 @@ async fn her_word(call: &Call<'_>, thread: &ThreadId, prompt: String) -> Result<
             .map_or(HerWord::NoModel, HerWord::Said));
     };
     let op = NovaOp::Decide { prompt };
+    let asked = now_ms();
     let said: std::result::Result<Decided, _> =
         super::garden::ask_there(call.engine, thread, coo.as_str(), op).await;
     Ok(match said {
         Ok(Decided { verdict }) => verdict.map_or(HerWord::NoModel, HerWord::Said),
         Err(refusal) => {
             tracing::debug!(why = %refusal.message, "Nova's computer did not decide");
-            HerWord::Away
+            match refusal.code.as_str() {
+                "not_linked" | "link_revoked" | "peer_refused" | "too_old" => HerWord::Cut,
+                // It was reached: a try of hers that took too long.
+                _ if now_ms() - asked > SLOW => HerWord::NoModel,
+                _ => HerWord::Away,
+            }
         }
     })
 }

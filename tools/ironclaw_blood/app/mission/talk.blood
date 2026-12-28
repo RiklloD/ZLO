@@ -127,6 +127,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Run { id } => {
             zlo.computers.devices.on(mut s, .Nova { id })
             s.mission.talk.failed = ""
+            gather(mut s)
             if thread(s).is_empty() { find(mut s) } else { let hers = thread(s); zlo.mission.thread.open(mut s, hers) }
             pass_on(mut s)
         }
@@ -318,6 +319,16 @@ pub fn stop(mut s: zlo.State) {
     zlo.chat.stop(mut s, id)
 }
 
+/// She runs somewhere else now: what waited for her where she was goes to her there.
+pub fn readdress(mut s: zlo.State) { if gather(mut s) { pass_on(mut s) } }
+
+priv fn gather(mut s: zlo.State) -> bool {
+    let words = zlo.mission.held.left_behind(mut s)
+    if words.is_empty() { return false }
+    s.mission.talk.waiting = zlo.compose.inline.join(zlo.compose.inline.words(std.text.join(words, "\n\n")), s.mission.talk.waiting)
+    true
+}
+
 priv fn pass_on(mut s: zlo.State) {
     if s.mission.talk.waiting.is_empty() { return }
     let id = thread(s)
@@ -331,7 +342,7 @@ priv fn pass_on(mut s: zlo.State) {
         if id.is_empty() || !out.files.is_empty() || zlo.computers.devices.nova(s) is .None { s.mission.talk.failed = why; return }
         s.mission.talk.waiting = zlo.compose.inline.Held {}
         let action = zlo.mission.next_action(mut s)
-        zlo.mission.held.keep(mut s, action, id, out.text)
+        zlo.mission.held.keep(mut s, action, id, out.text, true)
         return
     }
     if id.is_empty() { find(mut s) }

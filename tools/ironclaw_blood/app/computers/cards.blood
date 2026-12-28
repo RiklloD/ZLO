@@ -395,7 +395,8 @@ pub fn bare_hit() -> ui.Style { ui.Style { bg: .Some(ui.Color.clear()), hover_bg
 /// Where Nova runs, and which computer is the person's own to work from.
 pub fn roles_rows(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let d = s.computers.devices
-    if zlo.computers.devices.candidates(s).len() < 2 { return }
+    // With her computer gone only one is left, and that is when she has to be moved.
+    if zlo.computers.devices.candidates(s).len() < 2 && zlo.computers.devices.nova_away(s).is_empty() { return }
     let r = zlo.computers.devices.roles(s)
     let nova = if r.coo is .Some(id) { zlo.computers.devices.name_of(s, id) } else { "Each computer has its own" }
     let shell = if r.shell is .Some(id) { zlo.computers.devices.name_of(s, id) } else { "None" }
@@ -419,8 +420,8 @@ pub fn nova_words(s: zlo.State) -> str {
     let away = zlo.computers.devices.nova_away(s)
     if !away.is_empty() { return "$away isn't answering. What you write to her waits until it is back. You can move her to another computer." }
     let sleeps = zlo.computers.devices.candidates(s).any({ c => c.id == id && c.portable == .Some(true) })
-    if sleeps { "One chat with her, whichever computer you sit at. This one runs on a battery: Nova rests while it sleeps." }
-    else { "One chat with her, whichever computer you sit at. She goes on working there while the others sleep." }
+    if sleeps { "One chat with her, whichever computer you sit at, and full access to the others. This one runs on a battery: Nova rests while it sleeps." }
+    else { "One chat with her, whichever computer you sit at, and full access to the others. She goes on working there while they sleep." }
 }
 
 /// The app has no engine of its own: a computer is connected by working on it.

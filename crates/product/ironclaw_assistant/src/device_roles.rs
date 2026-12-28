@@ -122,6 +122,7 @@ impl DeviceRolesStore {
             here,
             roles,
             portable,
+            manages: Vec::new(),
         })
     }
 }
