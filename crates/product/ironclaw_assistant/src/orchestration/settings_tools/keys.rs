@@ -73,6 +73,7 @@ pub(super) enum Key {
     ModelPolicy,
     ModelPreference,
     TaskModel(BackgroundTask),
+    OwnWorktrees,
     SkillsLearned,
     SkillAutoActivate(String),
     SkillListing(String),
@@ -103,6 +104,7 @@ impl fmt::Display for Key {
             Self::ModelPreference => f.write_str("llm.model_preference"),
             Self::TaskModel(BackgroundTask::ThreadTitles) => f.write_str("llm.task.thread_titles"),
             Self::TaskModel(BackgroundTask::Outcomes) => f.write_str("llm.task.outcomes"),
+            Self::OwnWorktrees => f.write_str("threads.own_worktrees"),
             Self::SkillsLearned => f.write_str("skills.auto_activate_learned"),
             Self::SkillAutoActivate(name) => write!(f, "skill.{name}.auto_activate"),
             Self::SkillListing(name) => write!(f, "skill.{name}.listing"),
@@ -145,6 +147,7 @@ impl Key {
             "llm.model_preference" => Self::ModelPreference,
             "llm.task.thread_titles" => Self::TaskModel(BackgroundTask::ThreadTitles),
             "llm.task.outcomes" => Self::TaskModel(BackgroundTask::Outcomes),
+            "threads.own_worktrees" => Self::OwnWorktrees,
             "skills.auto_activate_learned" => Self::SkillsLearned,
             "notifications.channels" => Self::NotificationChannels,
             _ => {
@@ -194,7 +197,8 @@ impl Key {
                 | Self::Provider(_)
                 | Self::ModelPolicy
                 | Self::TaskModel(_)
-                // One switch for every person's turns.
+                // One switch for every person's work.
+                | Self::OwnWorktrees
                 | Self::SkillsLearned
                 | Self::Config(_)
         )
@@ -204,7 +208,7 @@ impl Key {
     /// the person allows each change themselves, on Full access too.
     pub(super) fn always_asks(&self) -> bool {
         match self {
-            Self::AutoApprove | Self::Tool(_) | Self::Provider(_) => true,
+            Self::AutoApprove | Self::Tool(_) | Self::Provider(_) | Self::OwnWorktrees => true,
             Self::Profile { field, .. } => !field.ordinary,
             Self::DefaultModel
             | Self::ModelPolicy
@@ -267,6 +271,7 @@ pub(super) enum Edit {
     ModelPolicy(SetUserModelPolicyRequest),
     ModelPreference(Option<String>),
     TaskModel(BackgroundTask, TaskPick),
+    OwnWorktrees(bool),
     SkillsLearned(bool),
     SkillAutoActivate(String, bool),
     SkillListing(RebornSkillListingPinRequest),
@@ -334,6 +339,12 @@ impl Change {
             }
             Edit::SaveProvider(_, ProviderEdit { base_url, .. }) if base_url.is_some() => {
                 Some("Your messages and the key kept for this provider are sent to that address.")
+            }
+            Edit::OwnWorktrees(true) => Some(
+                "New projects in a git repository then work in a worktree and branch of their own.",
+            ),
+            Edit::OwnWorktrees(false) => {
+                Some("New projects then work in the profile's folder itself, side by side.")
             }
             Edit::RemoveProvider(_) => Some("The key kept for this provider is deleted too."),
             Edit::Config(..) => Some("Takes effect when ZLO is started again."),
@@ -425,6 +436,7 @@ fn edit(key: &Key, value: &Value) -> Result<Edit, Refusal> {
             };
             Edit::TaskModel(*task, pick)
         }
+        Key::OwnWorktrees => Edit::OwnWorktrees(shaped(key, value, SWITCH)?),
         Key::SkillsLearned => Edit::SkillsLearned(shaped(key, value, SWITCH)?),
         Key::SkillAutoActivate(name) => {
             Edit::SkillAutoActivate(name.clone(), shaped(key, value, SWITCH)?)

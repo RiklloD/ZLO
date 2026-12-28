@@ -429,6 +429,7 @@ impl Engine {
             "providers": providers,
             "picker": settings.model_picker,
             "idleCompact": settings.idle_compact_claude,
+            "ownWorktrees": settings.own_worktrees,
         }))
     }
 
@@ -463,6 +464,16 @@ impl Engine {
             .set_settings(&json!({ "idle_compact_claude": enabled }))
             .await?;
         Ok(json!({ "ok": true, "idleCompact": settings.idle_compact_claude }))
+    }
+
+    /// Whether new projects in a git repository start in their own worktree
+    /// (engine-wide).
+    pub async fn set_own_worktrees(&self, enabled: bool) -> Result<Value> {
+        let settings = self
+            .store
+            .set_settings(&json!({ "own_worktrees": enabled }))
+            .await?;
+        Ok(json!({ "ok": true, "ownWorktrees": settings.own_worktrees }))
     }
 
     /// Replace the model picker's preferences (the whole document).

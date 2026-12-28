@@ -21,7 +21,13 @@ pub struct Held {
 
 /// A new project that waits.
 @derive(std.Json, std.Eq)
-pub struct Start { pub profile_id: str, pub goal: str, pub origin: zlo.client.mission.MissionOrigin }
+pub struct Start {
+    pub profile_id: str
+    pub goal: str
+    pub origin: zlo.client.mission.MissionOrigin
+    @std.Json(omit_empty: true) pub effort: Option<str> = .None
+    @std.Json(omit_empty: true) pub own_worktree: Option<bool> = .None
+}
 
 pub struct Part {
     /// The one that waited and is on its way now.
@@ -77,7 +83,7 @@ pub fn keep_start(mut s: zlo.State, computer: str, start: zlo.client.mission.Mis
     if has(held, id) { return }
     held.push(Held {
         id, computer: computer.clone(), text: start.prompt.clone()
-        start: .Some(Start { profile_id: start.profile_id.clone(), goal: (start.goal ?? start.prompt).clone(), origin: start.origin })
+        start: .Some(Start { profile_id: start.profile_id.clone(), goal: (start.goal ?? start.prompt).clone(), origin: start.origin, effort: start.effort.clone(), own_worktree: start.own_worktree })
     })
     keep_all(mut s, held)
 }
@@ -93,7 +99,7 @@ pub fn leave_start(mut s: zlo.State, revision: u64, directive: zlo.client.missio
     }
     keep_start(mut s, computer, zlo.client.mission.MissionStartRequest {
         profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone(), origin: .Nova, confirmed: true
-        client_action_id: .Some(same_id(revision, start.profile_id, start.prompt))
+        client_action_id: .Some(same_id(revision, start.profile_id, start.prompt)), effort: start.effort.clone(), own_worktree: start.own_worktree
     })
     // It came back in the meantime.
     if zlo.mission.live.is_there(s, computer) { go_out(mut s, computer) }
@@ -174,7 +180,7 @@ pub fn go_out(mut s: zlo.State, computer: str) {
                 on: computer.clone()
                 start: zlo.client.mission.MissionStartRequest {
                     profile_id: start.profile_id.clone(), prompt: h.text.clone(), goal: .Some(start.goal.clone()), origin: start.origin, confirmed: true
-                    client_action_id: .Some(h.id.clone())
+                    client_action_id: .Some(h.id.clone()), effort: start.effort.clone(), own_worktree: start.own_worktree
                 }
             })
         } else {

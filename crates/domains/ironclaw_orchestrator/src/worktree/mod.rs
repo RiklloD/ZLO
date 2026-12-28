@@ -29,6 +29,12 @@
 //! Every git and setup command runs through [`HostCommandRunner`], the
 //! host's process runtime (composition wires it); the engine never spawns.
 //! Git runs with the repository's hooks switched off.
+//!
+//! A new project of a profile whose folder is a repository gets a worktree by
+//! default ([`crate::engine::Engine::own_worktree`], `Settings::own_worktrees`),
+//! branched from `origin`'s newest default branch. A thread without a turn
+//! has nobody to approve setup hooks, so there they run only when they were
+//! approved before; the agent is told when they did not.
 
 mod config;
 pub(crate) mod git;

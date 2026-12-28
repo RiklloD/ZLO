@@ -246,6 +246,7 @@ pub struct AcpRuntime {
     catalog: tokio::sync::Mutex<Catalog>,
     /// Each thread's folder from its latest turn, for a restart.
     work_dirs: Mutex<HashMap<ThreadId, PathBuf>>,
+    efforts: crate::last_effort::LastEfforts,
 }
 
 impl AcpRuntime {
@@ -270,6 +271,7 @@ impl AcpRuntime {
             mcp_server: mcp_server_name().into(),
             catalog: tokio::sync::Mutex::default(),
             work_dirs: Mutex::default(),
+            efforts: Default::default(),
         })
     }
 
@@ -819,6 +821,8 @@ impl TurnRuntime for AcpRuntime {
             .work_dir
             .or(profile_dir)
             .unwrap_or_else(|| self.config.work_dir.clone());
+        self.efforts
+            .keep(&thread.thread_id, input.effort.as_deref());
         if let Ok(mut dirs) = self.work_dirs.lock() {
             dirs.insert(thread.thread_id.clone(), work_dir.clone());
         }
@@ -945,7 +949,7 @@ impl TurnRuntime for AcpRuntime {
             origin: TurnOrigin::UserPrompt,
             model: None,
             goal: None,
-            effort: None,
+            effort: self.efforts.of(&thread.thread_id),
             profile: None,
             files: Vec::new(),
             work_dir,

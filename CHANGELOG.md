@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **New projects in a repository get their own branch.** In a profile whose
+  folder is a git repository, a project starts in a worktree of its own, made
+  from the newest main. Nova sees which finished ones are not in main yet and
+  has one project bring them out together when you say so. Settings → Threads
+  turns it off, and the line you write a project on has the choice for one.
+- **Every model thinks at medium unless you pick a level.** Nova may give work
+  she starts high or extra high, never low or max.
 - **A profile brings its folder to another computer, once.** ZLO uses the
   checkout that is already there, clones the repository, or copies the files,
   and finds Google Drive, OneDrive and Dropbox where that system has them.

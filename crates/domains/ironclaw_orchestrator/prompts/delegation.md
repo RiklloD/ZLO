@@ -11,6 +11,7 @@ Ordinary tasks need no T3 tools. Every subagent is a T3 thread the person can se
 - A clarification or scope change for a running or finished child: `t3_thread` `action: "send"` with `thread` = its `childThreadId`.
 - Every review or re-check round is a new `t3_delegate` (full brief, prior findings, your objections, new `client_request_id`), never a send. Fix small review findings yourself; start no delegate for them.
 - Stop a task you replace or no longer need with `t3_task` cancel; it asks the child and the tasks it delegated to stop. Until the task shows cancelled it may still be working, and a task on another machine can show cancelled before its child has stopped there: start no replacement that edits the same files until you know it stopped. Told to go on without a delegate, or with fewer: cancel the extras and start no replacement.
+- A subagent thinks at medium. Set `target.reasoning_effort` to `high` or `xhigh` only for hard work; never lower than medium or `max` unless the person asked for it.
 - Check `status`, `provider`, `model` and `profile` in a result before you rely on which engine ran.
 - As a subagent, do the work yourself. Start no subagents unless your task says to.
 

@@ -3,6 +3,7 @@
 //! project of its own, named after it, that every run goes on with.
 
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_orchestrator::efforts::NOVA_EFFORTS;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::model::Millis;
 use ironclaw_product_contracts::orchestration::{
@@ -43,6 +44,9 @@ pub(super) struct RoutineChange {
     pub title: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// With `create`: the effort of its runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// In the schedule grammar of `t3_schedule`.
     #[serde(default)]
     pub schedule: Option<Value>,
@@ -198,6 +202,12 @@ impl Call<'_> {
         let schedule = change
             .schedule
             .ok_or_else(|| missing("at or every_minutes"))?;
+        let effort = change.effort;
+        if let Some(effort) = effort.as_deref()
+            && !NOVA_EFFORTS.contains(&effort)
+        {
+            return Err(super::desk::wrong_effort());
+        }
         if profile_id == NOVA_PROFILE_ID {
             return Err(OrchestratorError::invalid(
                 "a routine belongs to a profile that does the work",
@@ -229,6 +239,11 @@ impl Call<'_> {
             .or_else(|| created.pointer("/thread/thread_id")?.as_str())
             .ok_or_else(|| OrchestratorError::Store("the new thread has no id".into()))?;
         let home = ThreadId::new(home)?;
+        // Every run goes on in this thread, at its effort.
+        if let Some(effort) = effort {
+            let thread = self.engine.owned_thread(&home, &self.scope).await?;
+            self.engine.choose_effort(&thread, &effort).await?;
+        }
         let done = self
             .mutate(OrchestratorScheduleMutationRequest {
                 thread_id: Some(home.to_string()),

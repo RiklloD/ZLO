@@ -495,6 +495,9 @@ pub(in crate::orchestration) async fn mission_map(
             .collect()
     };
 
+    let own_worktrees = store.settings().await.map_err(map_orch_error)?;
+    let own_worktrees = own_worktrees.own_worktrees;
+
     // Prepare profile buckets.
     let mut profile_map: HashMap<String, MapProfile> = HashMap::new();
     for prof in &profiles_list {
@@ -502,13 +505,17 @@ pub(in crate::orchestration) async fn mission_map(
         if pid == NOVA_PROFILE_ID {
             continue;
         }
-        let (git_branch, folder, icon_revision) = match home {
+        let (git_branch, folder, icon_revision, own_worktree) = match home {
             Some(h) => {
                 let info = profiles::info(h, prof.clone());
-                let rev = super::profile_icon::revision(Path::new(&info.effective_folder));
-                (info.git_branch, Some(info.effective_folder), rev)
+                let folder = Path::new(&info.effective_folder);
+                let rev = super::profile_icon::revision(folder);
+                let own = engine
+                    .may_have_worktree(prof, folder)
+                    .then_some(own_worktrees);
+                (info.git_branch, Some(info.effective_folder), rev, own)
             }
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
         profile_map.insert(
             pid.clone(),
@@ -522,6 +529,7 @@ pub(in crate::orchestration) async fn mission_map(
                 dates: dates.remove(prof.profile_id.as_str()).unwrap_or_default(),
                 holds: holds(&prof.profile_id),
                 git_branch,
+                own_worktree,
                 folder,
                 last_activity_at: prof.last_used_at,
                 settled_count: 0,

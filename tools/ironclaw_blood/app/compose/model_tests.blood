@@ -33,27 +33,40 @@ fn thread() -> zlo.State {
     s
 }
 
-test "tab steps the thinking level and wraps past auto" {
+test "tab steps the thinking level and wraps" {
     let s = thread()
     assert effort(s) == "high"
     zlo.compose.model.on(mut s, .StepEffort { thread: "t1", back: false })
     assert effort(s) == "xhigh"
     zlo.compose.model.on(mut s, .StepEffort { thread: "t1", back: false })
-    assert effort(s) == "auto"
+    assert effort(s) == "low"
     zlo.compose.model.on(mut s, .StepEffort { thread: "t1", back: true })
     assert effort(s) == "xhigh"
 }
 
+test "nobody's pick is Medium, and Auto only where a model has none" {
+    let s = thread()
+    s.compose.pickers[0].effort = .None
+    assert s.compose.pickers[0].thinking() == .Some("Medium")
+    zlo.compose.model.on(mut s, .StepEffort { thread: "t1", back: false })
+    assert effort(s) == "high"
+    let route = s.compose.pickers[0].route.clone() ?? return
+    for i in 0..route.providers.len() { route.providers[i].efforts = ["high", "max"]; route.providers[i].model_efforts.by_model.clear() }
+    s.compose.pickers[0].route = .Some(route)
+    s.compose.pickers[0].effort = .None
+    assert s.compose.pickers[0].thinking() == .Some("Auto")
+}
+
 test "the thinking knob follows and snaps" {
     let s = thread()
-    // Stops: Auto, Low, Medium, High, Extra High.
+    // Stops: Low, Medium, High, Extra High.
     zlo.compose.model.on(mut s, .Knob { thread: "t1", at: 0.27, done: false, cancelled: false })
     assert effort(s) == "high"
     assert s.compose.pickers[0].drag is .Some(at) && std.f32.abs(at - 0.27) < 0.001
     zlo.compose.model.on(mut s, .Knob { thread: "t1", at: 0.27, done: true, cancelled: false })
-    assert effort(s) == "low"
+    assert effort(s) == "medium"
     zlo.compose.model.on(mut s, .Knob { thread: "t1", at: 0.9, done: true, cancelled: true })
-    assert effort(s) == "low"
+    assert effort(s) == "medium"
 }
 
 /// What the engine is asked to run the thread on: each model, and the level with it.

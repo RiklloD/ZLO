@@ -224,6 +224,9 @@ pub struct MapProfile {
     pub dates: Vec<MissionDate> = []
     pub holds: Vec<HeldWord> = []
     pub git_branch: Option<str> = .None
+    /// New work here can have a git worktree of its own; whether it gets one unasked. None: it
+    /// always works in the folder.
+    pub own_worktree: Option<bool> = .None
     pub folder: Option<str> = .None
     pub last_activity_at: Option<i64> = .None
     pub settled_count: u64 = 0
@@ -396,6 +399,8 @@ pub struct MissionPendingStart {
     @std.Json(omit_empty: true) pub goal: Option<str> = .None
     /// Environment id of the linked computer it is for.
     @std.Json(omit_empty: true) pub computer: Option<str> = .None
+    @std.Json(omit_empty: true) pub effort: Option<str> = .None
+    @std.Json(omit_empty: true) pub own_worktree: Option<bool> = .None
 }
 
 /// An action or place this version does not know is ignored by who draws it.
@@ -534,6 +539,10 @@ pub struct MissionStartRequest {
     pub confirmed: bool = false
     /// Sent again under the same id (its answer got lost), it is one start.
     @std.Json(omit_empty: true) pub client_action_id: Option<str> = .None
+    /// How hard it thinks; none for the default.
+    @std.Json(omit_empty: true) pub effort: Option<str> = .None
+    /// In a git worktree of its own, or in the profile's folder itself; none as the setting says.
+    @std.Json(omit_empty: true) pub own_worktree: Option<bool> = .None
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -542,6 +551,8 @@ pub struct MissionStartResponse {
     pub profile_id: str
     pub needs_confirmation: bool = false
     pub confirmation_reason: Option<str> = .None
+    /// The branch of the worktree it got.
+    pub worktree_branch: Option<str> = .None
 }
 
 @derive(std.Json, std.Eq, std.Show)

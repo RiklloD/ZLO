@@ -359,14 +359,24 @@ impl Engine {
     }
 
     /// Start a user thread in a new worktree of `source` (default: the
-    /// thread's working folder), branched from the repository's default
-    /// branch (`main`) rather than the checkout's current one, so every
+    /// thread's working folder), branched from the repository's newest
+    /// default branch (`main`, [`Git::newest_default`]) rather than the checkout's current one, so every
     /// thread's branch is its own. The thread must not have one yet.
     pub async fn start_worktree(
         &self,
         thread: &ThreadRecord,
         source: Option<PathBuf>,
     ) -> Result<Value> {
+        let binding = self.make_worktree(thread, source, None).await?;
+        self.worktree_view(&binding).await
+    }
+
+    async fn make_worktree(
+        &self,
+        thread: &ThreadRecord,
+        source: Option<PathBuf>,
+        label: Option<&str>,
+    ) -> Result<WorktreeBinding> {
         self.worktree_host()?;
         // Held across the check and the create: two starts cannot both pass.
         let _op = self.reserve_worktree(&thread.thread_id).await?;
@@ -382,15 +392,141 @@ impl Engine {
         // the shared checkout is on; a delegated child (not here) keeps its
         // parent's HEAD so it sees the parent's commits.
         let git = Git::new(self.worktree_host()?.runner.as_ref());
-        if let Some((_, commit)) = git.default_branch(&plan.repo_root).await? {
+        if let Some(commit) = git.newest_default(&plan.repo_root).await? {
             plan.base = commit;
         }
-        let label = thread.title.as_deref().unwrap_or(super::PLACEHOLDER_LABEL);
-        let binding = self
-            .create_worktree(&thread.thread_id, &plan, label, None, None)
-            .await?;
-        self.worktree_view(&binding).await
+        let label = label
+            .or(thread.title.as_deref())
+            .unwrap_or(super::PLACEHOLDER_LABEL);
+        self.create_worktree(&thread.thread_id, &plan, label, None, None)
+            .await
     }
+
+    /// Put a new project in a worktree of its own when `wanted` (`None`: when
+    /// the setting says so). Answers its branch, named after `label`. `None`:
+    /// it works in its profile's folder, because that is no repository, or
+    /// its agent cannot work elsewhere, or git could not make one; a start
+    /// never fails over it.
+    pub async fn own_worktree(
+        &self,
+        thread: &ThreadRecord,
+        wanted: Option<bool>,
+        label: Option<&str>,
+    ) -> Result<Option<WorktreeBranch>> {
+        // Started before (the same start sent again): it is where it is.
+        if let Some(binding) = self.store.worktree(&thread.thread_id).await?
+            && binding.state.has_folder()
+        {
+            return Ok(Some(binding.branch));
+        }
+        let wanted = match wanted {
+            Some(wanted) => wanted,
+            None => self.store.settings().await?.own_worktrees,
+        };
+        let fresh = thread.turn_started_at.is_none() && thread.last_user_at.is_none();
+        if !wanted
+            || !fresh
+            || self.worktree_host.get().is_none()
+            || !self.runtime(&thread.runtime_id)?.supports_work_dir()
+        {
+            return Ok(None);
+        }
+        let folder = self.turn_profile(&thread.thread_id).await;
+        let Some(folder) = folder.and_then(|p| p.folder) else {
+            return Ok(None);
+        };
+        if !is_repository(&folder) {
+            return Ok(None);
+        }
+        match self.make_worktree(thread, Some(folder), label).await {
+            Ok(binding) => Ok(Some(binding.branch)),
+            Err(error) => {
+                tracing::warn!(%error, thread = %thread.thread_id, "no worktree of its own; the project works in its profile's folder");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Whether new work of `profile` in `folder` could have a worktree of its
+    /// own, as far as its settings say.
+    pub fn may_have_worktree(
+        &self,
+        profile: &crate::profiles::ProfileRecord,
+        folder: &Path,
+    ) -> bool {
+        let named = profile.settings.default_provider.as_deref();
+        let runtime = named
+            .and_then(|provider| crate::model::RuntimeId::new(provider.trim()).ok()) // silent-ok: a provider no runtime is called after is one of the loop's own
+            .and_then(|id| self.runtime(&id).ok());
+        self.worktree_host.get().is_some()
+            && runtime.is_some_and(|runtime| runtime.supports_work_dir())
+            && is_repository(folder)
+    }
+
+    /// What the agent of a project in its own worktree is told each turn; a
+    /// child has it in its brief.
+    pub(crate) async fn own_worktree_note(&self, thread: &ThreadId) -> Option<String> {
+        let binding = match self.store.worktree(thread).await {
+            Ok(binding) => binding?,
+            Err(error) => {
+                tracing::debug!(%error, "worktree not read for the turn's note");
+                return None; // silent-ok: additive context, the turn still runs
+            }
+        };
+        if !binding.state.has_folder() || binding.task_id.is_some() {
+            return None;
+        }
+        let setup = match &binding.setup_log {
+            Some(log) => format!("\nProject setup:\n{}", tail(log, 2_000)),
+            None => String::new(),
+        };
+        Some(format!(
+            "## Your worktree\n\nYou work in a git worktree of your own: {path}, on branch \
+             {branch}, made from the newest main of {repo}. Other agents work on other branches \
+             of it. Stay in this folder. Commit your work here in small commits as you go: only \
+             what is committed can be brought into main later, together with other finished \
+             branches. Leave main alone and push nothing, unless you are asked to or the \
+             repository's own rules say otherwise. Files git ignores (dependencies, build output, \
+             local settings) are not here.{setup}",
+            path = binding.path.display(),
+            branch = binding.branch,
+            repo = binding.repo_root.display(),
+        ))
+    }
+
+    /// The projects (not their tasks) whose worktree branch has commits that
+    /// are not in the default branch yet, with that branch.
+    pub async fn unmerged_projects(&self) -> Result<Vec<(ThreadId, WorktreeBranch)>> {
+        let mut bindings = self.store.live_worktrees().await?;
+        bindings.retain(|b| b.task_id.is_none());
+        let Some(host) = self.worktree_host.get().filter(|_| !bindings.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let git = Git::new(host.runner.as_ref());
+        let repos: std::collections::BTreeSet<PathBuf> =
+            bindings.iter().map(|b| b.repo_root.clone()).collect();
+        let mut open = std::collections::HashSet::new();
+        for repo in repos {
+            match git.unmerged_branches(&repo).await {
+                Ok(branches) => {
+                    let branches = branches.unwrap_or_default();
+                    open.extend(branches.into_iter().map(|b| (repo.clone(), b)));
+                }
+                Err(error) => tracing::debug!(%error, "branches of a repository not read"),
+            }
+        }
+        bindings.retain(|b| open.contains(&(b.repo_root.clone(), b.branch.as_str().to_string())));
+        Ok(bindings
+            .into_iter()
+            .map(|b| (b.thread_id, b.branch))
+            .collect())
+    }
+}
+
+/// `folder` is the top of a git checkout, not a folder somewhere in one: a
+/// worktree is always the whole repository.
+fn is_repository(folder: &Path) -> bool {
+    folder.join(".git").exists()
 }
 
 /// Suffixes tried after a taken branch name (`-2` … `-50`).

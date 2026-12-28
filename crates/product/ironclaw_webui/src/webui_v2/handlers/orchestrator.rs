@@ -210,6 +210,8 @@ pub struct OrchestratorRouteBody {
     pub picker: Option<Value>,
     #[serde(default)]
     pub idle_compact: Option<bool>,
+    #[serde(default)]
+    pub own_worktrees: Option<bool>,
 }
 
 /// `POST /api/webchat/v2/threads/{thread_id}/route`
@@ -226,6 +228,7 @@ pub async fn orchestrator_thread_route_set(
         effort: body.effort,
         picker: body.picker,
         idle_compact: body.idle_compact,
+        own_worktrees: body.own_worktrees,
     };
     Ok(Json(
         invoke_product_command(

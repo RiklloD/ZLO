@@ -121,6 +121,13 @@ pub(super) fn parse_init_models(payload: &Value) -> (Vec<String>, BTreeMap<Strin
         }
     }
 
+    // A model listed without levels beside ones that have them has none; it
+    // must not get the first model's.
+    if !model_efforts.is_empty() {
+        for id in &models {
+            model_efforts.entry(id.clone()).or_default();
+        }
+    }
     (models, model_efforts)
 }
 
@@ -272,7 +279,7 @@ mod tests {
             efforts.get("claude-sonnet-5-6").unwrap(),
             &vec!["low", "medium", "high"]
         );
-        assert!(!efforts.contains_key("claude-haiku-4-5-20251001"));
+        assert!(efforts["claude-haiku-4-5-20251001"].is_empty());
     }
 
     #[test]

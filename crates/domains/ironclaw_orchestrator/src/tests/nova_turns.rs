@@ -1,5 +1,5 @@
 //! What a turn of Nova's thread starts with (`crate::mission_desk`): the
-//! state of things and a light effort, on no other thread.
+//! state of things, on no other thread; and the effort of any turn.
 
 use super::*;
 use crate::mission_desk::MissionDesk;
@@ -51,7 +51,7 @@ async fn threads(h: &Harness) -> (ThreadId, ThreadId) {
 }
 
 #[tokio::test]
-async fn novas_turns_start_knowing_and_light_and_no_others_do() {
+async fn novas_turns_start_knowing_and_every_turn_at_medium() {
     let h = harness().await;
     let cli = Arc::new(FakeRuntime {
         name: Some("shut"),
@@ -80,8 +80,8 @@ async fn novas_turns_start_knowing_and_light_and_no_others_do() {
     assert_eq!(
         given,
         [
-            (word("low"), word("all quiet, unattended false")),
-            (None, None),
+            (word("medium"), word("all quiet, unattended false")),
+            (word("medium"), None),
             (word("high"), word("all quiet, unattended true")),
         ]
     );

@@ -225,7 +225,7 @@ pub fn confirm_start(mut s: zlo.State) {
         on: start.computer ?? ""
         start: zlo.client.mission.MissionStartRequest {
             profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone()
-            origin: .Nova, confirmed: true, client_action_id: .Some(id)
+            origin: .Nova, confirmed: true, client_action_id: .Some(id), effort: start.effort.clone(), own_worktree: start.own_worktree
         }
     })
 }

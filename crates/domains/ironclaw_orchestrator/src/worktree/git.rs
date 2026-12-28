@@ -6,7 +6,10 @@
 //! with every network path closed: no lazy fetch of missing objects from a
 //! promisor remote, no transport of any protocol, no ssh, askpass or
 //! credential helper. None of these commands needs the network, so a
-//! missing object fails the command instead of reaching out.
+//! missing object fails the command instead of reaching out. The one
+//! exception is [`Git::fetch_branch`], which a new project's branch starts
+//! from: one branch of `origin`, for a few seconds at most, and never by a
+//! program the repository's own config names.
 //!
 //! Trusted: the repository's own local config (`.git/config`). Filters
 //! (smudge/clean, e.g. git-lfs) and merge drivers named by
@@ -25,6 +28,17 @@ use crate::error::OrchestratorError;
 type Result<T> = std::result::Result<T, OrchestratorError>;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+/// A start waits this long for the newest main; then the one here has to do.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+/// [`SAFE_CONFIG`] for the one command that may reach `origin`: with the
+/// person's own way of signing in, and nobody to answer a prompt.
+const FETCH_CONFIG: &str = "GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false \
+SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force git -c core.hooksPath=/dev/null \
+-c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false -c protocol.allow=never \
+-c protocol.https.allow=always -c protocol.ssh.allow=always -c protocol.file.allow=always";
+/// What in a repository's own config would have a fetch run a program of its
+/// choice, or read more config.
+const FETCH_PROGRAMS: &str = r"^(core\.(sshcommand|askpass|gitproxy)|credential\..*|remote\.origin\.(uploadpack|vcs|proxy)|include\..*|includeif\..*)$";
 /// Git output past this many bytes is cut in error messages.
 const MESSAGE_MAX: usize = 1_500;
 
@@ -216,9 +230,127 @@ impl<'a> Git<'a> {
         ))
     }
 
-    /// The repository's default branch and its commit: the local branch
-    /// `origin/HEAD` names, else `main`, else `master`. `None` when the
-    /// repository has none of them (callers then keep `HEAD`).
+    /// The commit `name` points at, `None` when there is no such ref.
+    async fn ref_commit(&self, dir: &Path, name: &str) -> Result<Option<CommitId>> {
+        let rev = format!("{name}^{{commit}}");
+        let out = self
+            .raw(dir, &["rev-parse", "-q", "--verify", &rev])
+            .await?;
+        out.success()
+            .then(|| CommitId::new(last_line(&out.output)))
+            .transpose()
+    }
+
+    /// Bring `origin`'s `branch` up to date. Best effort: offline, signed
+    /// out, or with a transport program in the repository's own config,
+    /// what is here stays as it is.
+    async fn fetch_branch(&self, dir: &Path, branch: &str) {
+        let origin = self
+            .raw(dir, &["config", "--get", "remote.origin.url"])
+            .await;
+        if !origin.is_ok_and(|out| out.success()) {
+            return; // silent-ok: a repository without a remote is an ordinary one
+        }
+        let programs = ["config", "--local", "--get-regexp", FETCH_PROGRAMS];
+        // Exit 1: no such key. Anything else is not known to be safe.
+        match self.raw(dir, &programs).await {
+            Ok(out) if out.exit_code == 1 => {}
+            _ => {
+                tracing::debug!("origin not fetched: the repository's config names programs");
+                return;
+            }
+        }
+        let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+        let mut command = String::from(FETCH_CONFIG);
+        for arg in [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--upload-pack=git-upload-pack",
+            "origin",
+            &refspec,
+        ] {
+            command.push(' ');
+            command.push_str(&sh_quote(arg));
+        }
+        let fetched = self
+            .runner
+            .run(HostCommand {
+                line: command,
+                workdir: dir.to_path_buf(),
+                timeout: FETCH_TIMEOUT,
+            })
+            .await;
+        match fetched {
+            Ok(out) if out.success() => {}
+            Ok(out) => tracing::debug!(exit = out.exit_code, "origin not fetched"),
+            Err(error) => tracing::debug!(%error, "origin not fetched"),
+        }
+    }
+
+    /// Where a new branch starts: `origin`'s default branch, fetched now,
+    /// unless the local one has commits that are not there. `None` when the
+    /// repository has no default branch (callers then keep `HEAD`).
+    pub(crate) async fn newest_default(&self, dir: &Path) -> Result<Option<CommitId>> {
+        let Some((name, _)) = self.default_branch(dir).await? else {
+            return Ok(None);
+        };
+        self.fetch_branch(dir, &name).await;
+        let local = self.ref_commit(dir, &format!("refs/heads/{name}")).await?;
+        let there = self
+            .ref_commit(dir, &format!("refs/remotes/origin/{name}"))
+            .await?;
+        Ok(match (local, there) {
+            (Some(local), Some(there)) => {
+                let behind = self
+                    .is_ancestor(dir, local.as_str(), there.as_str())
+                    .await?;
+                Some(if behind { there } else { local })
+            }
+            (local, there) => local.or(there),
+        })
+    }
+
+    /// The local branches with commits that neither the default branch here
+    /// nor `origin`'s has. `None` without a default branch.
+    pub(crate) async fn unmerged_branches(&self, dir: &Path) -> Result<Option<Vec<String>>> {
+        let Some((name, _)) = self.default_branch(dir).await? else {
+            return Ok(None);
+        };
+        let mut open: Option<Vec<String>> = None;
+        for main in [
+            format!("refs/heads/{name}"),
+            format!("refs/remotes/origin/{name}"),
+        ] {
+            if self.ref_commit(dir, &main).await?.is_none() {
+                continue;
+            }
+            let not_in = format!("--no-merged={main}");
+            let out = self
+                .run(
+                    dir,
+                    &[
+                        "for-each-ref",
+                        &not_in,
+                        "--format=%(refname:lstrip=2)",
+                        "refs/heads/zlo/",
+                    ],
+                )
+                .await?;
+            let these: Vec<String> = out.lines().map(|l| l.trim().to_string()).collect();
+            open = Some(match open {
+                Some(before) => before.into_iter().filter(|b| these.contains(b)).collect(),
+                None => these,
+            });
+        }
+        Ok(open)
+    }
+
+    /// The repository's default branch and its commit: the branch
+    /// `origin/HEAD` names, else `main`, else `master`, as it is here, else
+    /// as `origin` had it. `None` when the repository has none of them.
     pub(crate) async fn default_branch(&self, dir: &Path) -> Result<Option<(String, CommitId)>> {
         let origin = self
             .raw(
@@ -238,12 +370,10 @@ impl<'a> Git<'a> {
             .into_iter()
             .chain(["main".to_string(), "master".to_string()]);
         for name in candidates {
-            let rev = format!("refs/heads/{name}^{{commit}}");
-            let out = self
-                .raw(dir, &["rev-parse", "-q", "--verify", &rev])
-                .await?;
-            if out.success() {
-                return Ok(Some((name, CommitId::new(last_line(&out.output))?)));
+            for at in ["refs/heads", "refs/remotes/origin"] {
+                if let Some(commit) = self.ref_commit(dir, &format!("{at}/{name}")).await? {
+                    return Ok(Some((name, commit)));
+                }
             }
         }
         Ok(None)

@@ -231,6 +231,23 @@ async fn full_access_covers_a_name_and_never_the_permissions() {
     assert_eq!(said["now"], json!("Work"), "{said}");
 }
 
+/// Where new projects work is kept by the engine; the person allows a change
+/// of it themselves, on Full access too.
+#[tokio::test]
+async fn own_worktrees_are_on_and_asked_about() {
+    let rig = rig("u", "u").await;
+    let key = "threads.own_worktrees";
+    assert_eq!(rig.value(key).await, json!(true));
+    let (gate, said) = rig.answered(key, json!(false), GateAnswer::Approve).await;
+    let body = gate.body.unwrap();
+    assert!(body.contains("folder itself"), "{body}");
+    assert_eq!(
+        (&said["before"], &said["now"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(rig.value(key).await, json!(false));
+}
+
 /// Switched off by the person, the tool does nothing for a CLI either, on
 /// Full access and for what always asks, and nobody is asked.
 #[tokio::test]
@@ -532,6 +549,7 @@ fn keys_read_back_and_know_whether_they_always_ask() {
         ("llm.task.thread_titles", false),
         ("llm.task.outcomes", false),
         ("skills.auto_activate_learned", false),
+        ("threads.own_worktrees", true),
         ("skill.my.skill.auto_activate", false),
         ("skill.pdf.listing", false),
         ("extension.weather.notify.on_failure", false),

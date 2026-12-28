@@ -152,6 +152,8 @@ pub struct Engine {
     pub(crate) peer_links: OnceLock<Arc<dyn ironclaw_product_contracts::peer::PeerLinkService>>,
     /// Mission Control (`crate::mission_desk`), plugged in by the host.
     pub(crate) mission_desk: OnceLock<Arc<dyn crate::mission_desk::MissionDesk>>,
+    /// Which efforts the agent programs' models take (`crate::efforts`).
+    pub(crate) listed_efforts: StdMutex<HashMap<RuntimeId, crate::efforts::Listed>>,
     /// When the desk last looked at the linked computers unasked.
     pub(crate) looked_around: std::sync::atomic::AtomicI64,
     /// Which linked environments answered lately (`crate::linked_machines`).
@@ -255,6 +257,7 @@ impl Engine {
             goal_check_tasks: StdMutex::new(HashMap::new()),
             me: me.clone(),
             worktree_host: OnceLock::new(),
+            listed_efforts: StdMutex::new(HashMap::new()),
             worktree_ops: StdMutex::new(std::collections::HashSet::new()),
             child_settle_drains: StdMutex::new(std::collections::HashSet::new()),
             child_settle_retries: Default::default(),
@@ -793,6 +796,14 @@ impl Engine {
             origin == TurnOrigin::UserPrompt || (origin == TurnOrigin::QueueDrain && remember);
         // Read before the lock too: it asks the linked computers.
         let briefing = self.briefing_for(thread_id, unattended || !theirs).await;
+        // So does this: it can ask the agent's program what its models take.
+        let standard = match self.store.thread(thread_id).await? {
+            Some(t) if !t.is_running() => {
+                let effort = self.default_effort(&t).await;
+                Some((t.runtime_id, t.provider, t.model, effort))
+            }
+            _ => None,
+        };
         let _guard = self.dispatch.lock().await;
         if respect_hold && self.store.hold(thread_id).await?.is_some() {
             return Ok(false);
@@ -902,7 +913,17 @@ impl Engine {
                 None => text,
             }
         };
-        let effort = self.turn_effort(&thread).await?;
+        let effort = match self.store.thread_effort(thread_id).await? {
+            Some(picked) => Some(picked),
+            // Unless the thread was moved to another model meanwhile.
+            None => standard
+                .filter(|(runtime, provider, model, _)| {
+                    *runtime == thread.runtime_id
+                        && *provider == thread.provider
+                        && *model == thread.model
+                })
+                .and_then(|(.., effort)| effort),
+        };
         // Marked before the runtime starts it: its first tool call can never
         // come before the mark.
         let starting =
@@ -935,7 +956,12 @@ impl Engine {
                     holds: if hosted {
                         None
                     } else {
-                        self.rules_note(&thread).await
+                        let notes = [
+                            self.rules_note(&thread).await,
+                            self.own_worktree_note(thread_id).await,
+                        ];
+                        let notes: Vec<String> = notes.into_iter().flatten().collect();
+                        (!notes.is_empty()).then(|| notes.join("\n\n"))
                     },
                     briefing: briefing.filter(|_| !maintenance && !hosted),
                 },

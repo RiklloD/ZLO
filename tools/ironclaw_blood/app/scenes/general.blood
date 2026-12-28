@@ -8,7 +8,7 @@ priv const NOW: i64 = 1_797_940_800_000
 pub fn set(mut s: zlo.State, name: str) -> bool {
     let page: zlo.Page = match name {
         "settings" | "settings-updates" => .Settings
-        "settings-threads" => .Threads
+        "settings-threads" | "settings-threads-light" => .Threads
         "appearance" | "appearance-select-open" | "appearance-large-type" | "appearance-translucent" => .Appearance
         "permissions" => .Permissions
         "traces" => .Traces
@@ -27,6 +27,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     match name {
         "settings-updates" => updates(mut s)
         "appearance-select-open" => s.over.pop = .Some(zlo.pop.Pop { what: .General(.DarkTheme), at: ui.Rect { x: 1052.0, y: 476.0, w: 180.0, h: 28.0 }, placed: true, gap: 2.0, max_h: 208.0, list: true, w: 180.0 })
+        "settings-threads-light" => { s.prefs.scheme = "light"; s.l = s.look_now() }
         "appearance-translucent" => { s.prefs.translucent = true; s.l = s.look_now() }
         "appearance-large-type" => { s.prefs.ui_font_size = 20.0; s.l = s.look_now() }
         _ => {}
@@ -78,6 +79,7 @@ fn data(mut s: zlo.State) {
     s.general.tools.list = [zlo.tools.Tool { id: t.name.clone(), it: t.clone() } for t in tools]
     s.general.tools.unfolded = ["Files and documents", "Shell and web"]
     s.general.running.compact = .Some(true)
+    s.general.running.own = .Some(true)
     let import = std.json.decode<zlo.client.inbox.SessionImportStatus>(r#"{"sources":[
 {"source":"claude_code","label":"Claude Code","enabled":true,"available":true,"counts":{"found":42,"imported":3,"updated":1,"unchanged":38}},
 {"source":"codex","label":"Codex","enabled":false,"available":false}],

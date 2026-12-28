@@ -256,6 +256,7 @@ impl Page<'_> {
             parts.finished,
         );
         section(&mut out, "WORKING NOW", parts.working);
+        self.write_unmerged(&mut out, rows);
         if quiet {
             out.push_str("\nNothing waits, broke, finished or runs.\n");
         }
@@ -269,6 +270,55 @@ impl Page<'_> {
         self.write_profiles(&mut out, chars, rows <= 8, quiet_work);
         out.push_str(CLOSE);
         out
+    }
+
+    /// Finished work that only its own branch has, by the computer it is on:
+    /// what a project that ships has to gather.
+    fn write_unmerged(&self, out: &mut String, rows: usize) {
+        let mut list: Vec<String> = Vec::new();
+        let mut unread: Vec<String> = Vec::new();
+        for computer in self.computers {
+            let Some(state) = computer.state() else {
+                continue;
+            };
+            let Some(open) = &state.unmerged else {
+                // An away one's is as old as the rest of it.
+                if computer.is_here() {
+                    unread.push(line(&computer.label, 40));
+                }
+                continue;
+            };
+            for one in open.iter().filter(|u| self.shows(&u.profile_id)) {
+                list.push(format!(
+                    "{} · {} [{}], branch {}",
+                    line(name_of(&state.map, &one.profile_id), 40),
+                    line(&one.title, 60),
+                    computer.reference(&one.thread_id),
+                    line(&one.branch, 80)
+                ));
+            }
+        }
+        if !list.is_empty() {
+            out.push_str(&format!(
+                "\nOVER, BUT NOT IN MAIN YET: each only on its own branch ({})\n",
+                list.len()
+            ));
+            let more = list.len().saturating_sub(rows);
+            for text in list.into_iter().take(rows) {
+                out.push_str(&format!("- {text}\n"));
+            }
+            if more > 0 {
+                out.push_str(&format!(
+                    "- and {more} more: mission_read what=state shows them\n"
+                ));
+            }
+        }
+        if !unread.is_empty() {
+            out.push_str(&format!(
+                "\nWhich branches are not in main could not be read on {}.\n",
+                unread.join(", ")
+            ));
+        }
     }
 
     /// The days ahead, the soonest first; one that two computers know, once.

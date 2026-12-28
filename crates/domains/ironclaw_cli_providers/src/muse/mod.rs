@@ -161,6 +161,7 @@ pub struct MuseRuntime {
     /// Per-thread working folder (bound worktree, or profile folder), kept so
     /// steer restarts stay in the same folder.
     work_dirs: std::sync::Mutex<HashMap<ThreadId, PathBuf>>,
+    efforts: crate::last_effort::LastEfforts,
     #[cfg(test)]
     prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
@@ -187,6 +188,7 @@ impl MuseRuntime {
             steer_timeout: STEER_TIMEOUT,
             skills,
             work_dirs: std::sync::Mutex::new(HashMap::new()),
+            efforts: Default::default(),
             #[cfg(test)]
             prep_gate: None,
         })
@@ -1366,6 +1368,8 @@ impl TurnRuntime for MuseRuntime {
         let folder = input
             .work_dir
             .or_else(|| input.profile.as_ref().and_then(|p| p.folder.clone()));
+        self.efforts
+            .keep(&thread.thread_id, input.effort.as_deref());
         if let Ok(mut dirs) = self.work_dirs.lock() {
             match folder {
                 Some(dir) => dirs.insert(thread.thread_id.clone(), dir),
@@ -1457,7 +1461,8 @@ impl TurnRuntime for MuseRuntime {
         let delivery = self
             .sent
             .pending(&thread.thread_id, None, &Default::default(), false);
-        self.spawn_turn(claim, thread, text, None, None, delivery)
+        let effort = self.efforts.of(&thread.thread_id);
+        self.spawn_turn(claim, thread, text, None, effort.as_deref(), delivery)
             .await?;
         Ok(SteerOutcome::Restarted)
     }

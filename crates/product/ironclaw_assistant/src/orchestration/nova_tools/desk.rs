@@ -60,6 +60,10 @@ pub(super) enum NovaOp {
         profile_id: String,
         prompt: String,
         goal: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own_worktree: Option<bool>,
         /// Files of the person's message that go with it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<ProductInboundAttachment>,
@@ -189,10 +193,33 @@ pub(super) struct NovaState {
     pub load: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity: Option<ironclaw_orchestrator::placement::GardenCapacity>,
+    /// Projects over whose branch is not in main yet; `None` when that could
+    /// not be read, or an older ZLO does not say.
+    #[serde(default)]
+    pub unmerged: Option<Vec<Unmerged>>,
     /// What the person said holds, for the other computer to keep to as
     /// well ([`super::kept::look_around`]). No page shows it to Nova.
     #[serde(default)]
     pub rules: Vec<RuleRecord>,
+}
+
+/// A project whose own branch has commits that are not in main.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Unmerged {
+    pub thread_id: String,
+    pub profile_id: String,
+    pub title: String,
+    pub branch: String,
+}
+
+/// The branch a project works on in its own worktree, read as it is now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct OwnBranch {
+    pub name: String,
+    /// It has commits that are not in main yet.
+    pub unmerged: bool,
+    /// Files changed and not committed.
+    pub uncommitted: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +255,8 @@ pub(super) struct ProjectView {
     /// The documents its last answer hands over.
     #[serde(default)]
     pub made: Vec<MadeFile>,
+    #[serde(default)]
+    pub branch: Option<OwnBranch>,
     /// What its last turn changed in the code it works on.
     #[serde(default)]
     pub changed: Option<CodeChange>,
@@ -387,6 +416,14 @@ pub(super) fn request(code: &'static str, message: impl Into<String>) -> Orchest
     OrchestratorError::request(code, message)
 }
 
+pub(super) fn wrong_effort() -> OrchestratorError {
+    OrchestratorError::invalid(format!(
+        "effort is {}, or left out; the levels below and above those are the person's to pick, \
+         in the project itself",
+        ironclaw_orchestrator::efforts::NOVA_EFFORTS.join(", ")
+    ))
+}
+
 /// A product operation's refusal, in words Nova can pass on.
 fn refused(what: &str, error: ProductSurfaceError) -> OrchestratorError {
     tracing::debug!(?error, what, "mission request refused");
@@ -503,6 +540,8 @@ impl<'a> Call<'a> {
                 prompt,
                 goal,
                 work,
+                effort,
+                own_worktree,
                 files,
             } => {
                 self.start(MissionStartRequest {
@@ -510,6 +549,8 @@ impl<'a> Call<'a> {
                     profile_id,
                     prompt,
                     goal: Some(goal),
+                    effort,
+                    own_worktree,
                     attachments: files,
                     ..Default::default()
                 })

@@ -9,6 +9,8 @@
 namespace zlo.compose.model
 
 pub const NATIVE: str = "ironclaw"
+/// What a thread thinks at when nobody picked a level.
+pub const STANDARD: str = "medium"
 /// Picks shown first under "All".
 priv const RECENTS: u64 = 6
 
@@ -22,7 +24,7 @@ pub struct Picker {
     pub prefs: zlo.client.orchestration.PickerPrefs = zlo.client.orchestration.PickerPrefs {}
     /// Model "default" (a thread with no pick) reads as the profile's model.
     pub current: Option<Choice> = .None
-    /// None is the provider's own.
+    /// The one picked; none runs at the engine's own, `STANDARD` where the model has it.
     pub effort: Option<str> = .None
     pub rail: Rail = .All
     pub search: str = ""
@@ -100,11 +102,20 @@ pub fn Picker.current_model(p: Picker) -> Option<str> {
 /// The levels `model` takes; none when it has no such knob.
 pub fn Picker.efforts_of(p: Picker, provider: str, model: str) -> Vec<str> { if p.provider(provider) is .Some(x) { x.efforts_for(model) } else { [] } }
 
-/// Auto, then the current model's levels: the slider's stops.
+/// The current model's levels, the slider's stops; "Auto" before them on a model that has no
+/// standard one, where its provider decides.
 pub fn Picker.levels(p: Picker) -> Vec<Option<str>> {
-    let out: Vec<Option<str>> = [Option<str>.None]
-    for e in p.efforts_of(p.current_provider(), p.current_model() ?? "default") { out.push(.Some(e.clone())) }
+    let has = p.efforts_of(p.current_provider(), p.current_model() ?? "default")
+    let out: Vec<Option<str>> = if has.any({ e => e == STANDARD }) { [] } else { [Option<str>.None] }
+    for e in has { out.push(.Some(e.clone())) }
     out
+}
+
+/// The level it runs at: the pick, else the standard one.
+pub fn Picker.level(p: Picker) -> Option<str> {
+    if p.effort.is_some() { return p.effort.clone() }
+    let has = p.efforts_of(p.current_provider(), p.current_model() ?? "default")
+    if has.any({ e => e == STANDARD }) { .Some(STANDARD.clone()) } else { .None }
 }
 
 pub fn level_name(level: Option<str>) -> str { if level is .Some(e) { effort_label(e) } else { "Auto" } }
@@ -123,7 +134,7 @@ pub fn Picker.label(p: Picker) -> str {
     if p.provider(p.current_provider()) is .Some(x) && !x.models.is_empty() { zlo.providers.catalog.pretty_model(x.models[0]) } else { "Model" }
 }
 
-pub fn Picker.thinking(p: Picker) -> Option<str> { if p.levels().len() < 2 { .None } else { .Some(level_name(p.effort)) } }
+pub fn Picker.thinking(p: Picker) -> Option<str> { if p.levels().len() < 2 { .None } else { .Some(level_name(p.level())) } }
 
 /// The providers in the person's order; ones it does not name keep the catalog's.
 pub fn Picker.ordered(p: Picker, order: Vec<str>) -> Vec<zlo.client.orchestration.RouteProvider> {
@@ -294,7 +305,8 @@ fn on(mut s: zlo.State, move msg: Msg) {
             let all = s.compose.pickers[i].levels()
             let n = all.len()
             if n < 2 { return }
-            let now = all.find_index({ e => e == s.compose.pickers[i].effort }) ?? 0
+            let at_now = s.compose.pickers[i].level()
+            let now = all.find_index({ e => e == at_now }) ?? 0
             effort(mut s, thread, all[if back { (now + n - 1) % n } else { (now + 1) % n }])
         }
         .EffortSet { thread, effort_turn, was, why } => {
@@ -310,7 +322,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
             let all = s.compose.pickers[i].levels()
             if cancelled || all.len() < 2 { return }
             let to = all[std.f32.round(part * (all.len() - 1).to_f32()).to_u64()].clone()
-            if to != s.compose.pickers[i].effort { effort(mut s, thread, to) }
+            if to != s.compose.pickers[i].level() { effort(mut s, thread, to) }
         }
         .Star { thread, choice: c, on: starred } => {
             let .Some(i) = at(s, thread) else { return }

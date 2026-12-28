@@ -148,7 +148,7 @@ impl TurnRuntime for FakeRuntime {
                 authenticated: !self.signed_out,
                 current: false,
                 models: vec!["m1".into(), "m2".into()],
-                efforts: vec!["low".into(), "high".into()],
+                efforts: vec!["low".into(), "medium".into(), "high".into()],
                 model_efforts: [("m2".to_string(), vec!["low".to_string()])].into(),
                 brand: None,
                 launch: None,

@@ -205,6 +205,7 @@ pub struct CodexRuntime {
     /// Per-thread working folder (bound worktree and/or profile folder), kept
     /// so steers and review actions stay in the same folder.
     work_dirs: Mutex<HashMap<ThreadId, ThreadFolder>>,
+    efforts: crate::last_effort::LastEfforts,
     #[cfg(test)]
     prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
@@ -233,6 +234,7 @@ impl CodexRuntime {
                 &config_runtime_id,
             )),
             work_dirs: Mutex::new(HashMap::new()),
+            efforts: Default::default(),
             #[cfg(test)]
             prep_gate: None,
         })
@@ -1344,6 +1346,8 @@ impl TurnRuntime for CodexRuntime {
             .sent
             .pending(&thread.thread_id, session.as_ref(), &turn, false);
         let profile_dir = input.profile.as_ref().and_then(|p| p.folder.clone());
+        self.efforts
+            .keep(&thread.thread_id, input.effort.as_deref());
         if let Ok(mut dirs) = self.work_dirs.lock() {
             dirs.insert(
                 thread.thread_id.clone(),
@@ -1436,7 +1440,9 @@ impl TurnRuntime for CodexRuntime {
         let Some(claim) = self.admit(&thread.thread_id, false).await else {
             return Ok(SteerOutcome::Rejected);
         };
-        self.spawn_turn(thread, text, None, None, TurnKind::Prompt(None), claim)
+        let effort = self.efforts.of(&thread.thread_id);
+        let (effort, kind) = (effort.as_deref(), TurnKind::Prompt(None));
+        self.spawn_turn(thread, text, None, effort, kind, claim)
             .await?;
         Ok(SteerOutcome::Restarted)
     }

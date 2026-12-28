@@ -308,7 +308,25 @@ pub fn idle_compact(c: zlo.client.Client) -> bool needs { zlo.client.Wire } fail
     c.get<IdleCompactView>("${zlo.client.V2}/providers")?.idle_compact.read<bool>() ?? false
 }
 
-/// Switches that; answers what is stored. The setting is saved through the route
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+priv struct OwnWorktreesView { own_worktrees: zlo.client.Json = zlo.client.Json {} }
+
+@derive(std.Json, Copy)
+priv struct OwnWorktreesBody { own_worktrees: bool }
+
+/// Whether new projects in a git repository start in a worktree of their own; none from an engine
+/// that has no such setting.
+pub fn own_worktrees(c: zlo.client.Client) -> Option<bool> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<OwnWorktreesView>("${zlo.client.V2}/providers")?.own_worktrees.read<bool>()
+}
+
+/// Switches that; answers what is stored. It belongs to no thread, so none is named.
+pub fn set_own_worktrees(c: zlo.client.Client, enabled: bool) -> Option<bool> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post<OwnWorktreesBody, OwnWorktreesView>("${zlo.client.V2}/threads/-/route", OwnWorktreesBody { own_worktrees: enabled })?.own_worktrees.read<bool>()
+}
+
+/// Switches idle compaction; answers what is stored. The setting is saved through the route
 /// of one of the person's threads, so it needs one the engine knows.
 pub fn set_idle_compact(c: zlo.client.Client, enabled: bool) -> bool needs { zlo.client.Wire } fails { zlo.client.Failure } {
     let page = c.get<Threads>("${zlo.client.V2}/threads?limit=20")?

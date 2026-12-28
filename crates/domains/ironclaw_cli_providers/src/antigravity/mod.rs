@@ -262,6 +262,7 @@ pub struct AntigravityRuntime {
     /// Threads whose turns work in a folder of their own (their worktree,
     /// else their profile's folder), from their latest turn.
     work_dirs: Mutex<HashMap<ThreadId, PathBuf>>,
+    efforts: crate::last_effort::LastEfforts,
     #[cfg(test)]
     prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
@@ -291,6 +292,7 @@ impl AntigravityRuntime {
             skills,
             mcp_server: context::mcp_server_name().into(),
             work_dirs: Mutex::new(HashMap::new()),
+            efforts: Default::default(),
             #[cfg(test)]
             prep_gate: None,
         })
@@ -1940,6 +1942,8 @@ impl TurnRuntime for AntigravityRuntime {
             input.origin,
             TurnOrigin::UserPrompt | TurnOrigin::QueueDrain
         );
+        self.efforts
+            .keep(&thread.thread_id, input.effort.as_deref());
         let run_id = self
             .spawn_turn(claim, &thread, &input.text, input.effort, context, attended)
             .await?;
@@ -2003,7 +2007,8 @@ impl TurnRuntime for AntigravityRuntime {
             (None, None),
         );
         // A steer is the person's own message.
-        self.spawn_turn(claim, thread, text, None, context, true)
+        let effort = self.efforts.of(&thread.thread_id);
+        self.spawn_turn(claim, thread, text, effort, context, true)
             .await?;
         Ok(SteerOutcome::Restarted)
     }

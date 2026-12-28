@@ -29,6 +29,26 @@ test "the meter warns at four fifths of a known window" {
     assert ContextLevel.of(5, .None) == .Normal && ContextLevel.of(5, .Some(0)) == .Normal
 }
 
+test "own worktrees read and switch without a thread, and an older engine has no such setting" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/threads/-/route ", 200, r#"{"ok":true,"ownWorktrees":false}"#),
+                zlo.client.fake.route("/providers ", 200, r#"{"idleCompact":true,"providers":[]}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (own_worktrees(c) ?? .Some(true)) is .None
+            assert (set_own_worktrees(c, false) ?? .None) == .Some(false)
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[1].body == r#"{"own_worktrees":false}"#
+    }
+}
+
 test "an unknown thread has no numbers, and idle compaction finds a thread that takes it" {
     provide { zlo.client.fake.Loopback } {
         let c = zlo.client.fake.client()?

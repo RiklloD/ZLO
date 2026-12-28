@@ -408,6 +408,27 @@ test "a computer that sleeps as zlo starts shows what it last did and one unlink
     assert s.mission.store.task("box-run") is .None
 }
 
+test "a project in a repository says where it works, and the person can choose otherwise once" {
+    let s = linked(.Asleep)
+    let map = calm_map()
+    let id = map.profiles[0].profile_id.clone()
+    zlo.mission.bar.pick(mut s, id)
+    assert zlo.mission.bar.worktree(s) is .None
+    map.profiles[0].own_worktree = .Some(true)
+    stand_in(mut s, "", "Mac", false, move map)
+    assert zlo.mission.bar.worktree(s) == .Some(true)
+    zlo.mission.bar.on(mut s, .TurnWorktree)
+    assert zlo.mission.bar.worktree(s) == .Some(false)
+    s.mission.bar.input.set("Tidy the readme")
+    zlo.mission.bar.submit(mut s)
+    let chosen: Vec<Option<bool>> = []
+    for j in s.jobs { if j.job is .Mission(.Live(.Send { request, .. })) && request is .Start { start, .. } { chosen.push(start.own_worktree) } }
+    assert chosen == [Option<bool>.Some(false)]
+    // The next one is as the setting says again.
+    zlo.mission.bar.pick(mut s, id)
+    assert zlo.mission.bar.worktree(s) == .Some(true)
+}
+
 test "a project can start on every computer that has its profile and the one in use comes first" {
     let s = linked(.Asleep)
     let id = calm_map().profiles[0].profile_id.clone()

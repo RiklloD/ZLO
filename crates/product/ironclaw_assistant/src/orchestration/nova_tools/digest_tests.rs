@@ -62,6 +62,7 @@ fn computer(profiles: usize, each: usize) -> Computer {
                 purposes,
                 load: Some(12),
                 capacity: None,
+                unmerged: Some(Vec::new()),
                 rules: Vec::new(),
             }),
             Sight::Now,

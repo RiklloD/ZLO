@@ -25,10 +25,6 @@ use crate::peer::{caller_key, peer_error};
 /// The peer tool carrying one Mission Control request.
 pub const MISSION_PEER_TOOL: &str = "t3_mission";
 
-/// Reasoning effort of Nova's turns when nobody picked one: her answers are a
-/// few lines from a state she already has, and the person waits for them.
-const NOVA_EFFORT: &str = "low";
-
 /// Mission Control, for the engine.
 #[async_trait]
 pub trait MissionDesk: Send + Sync {
@@ -82,35 +78,6 @@ impl Engine {
             return None;
         }
         self.mission_desk.get()?.briefing(thread, unattended).await
-    }
-
-    /// The effort `thread`'s next turn runs at: the person's pick, else a
-    /// light one for Nova where her provider has it.
-    pub async fn turn_effort(&self, thread: &ThreadRecord) -> Result<Option<String>> {
-        let picked = self.store.thread_effort(&thread.thread_id).await?;
-        if picked.is_some() || !thread.host_tools_only() {
-            return Ok(picked);
-        }
-        let on = thread
-            .provider
-            .as_deref()
-            .unwrap_or(self.default_runtime.as_str());
-        let has_it = self
-            .catalog(&thread.scope)
-            .await
-            .into_iter()
-            .filter(|(runtime, p)| *runtime == thread.runtime_id && p.provider == on)
-            .any(|(_, p)| {
-                let of_model = thread
-                    .model
-                    .as_ref()
-                    .and_then(|model| p.model_efforts.get(model));
-                of_model
-                    .unwrap_or(&p.efforts)
-                    .iter()
-                    .any(|effort| effort == NOVA_EFFORT)
-            });
-        Ok(has_it.then(|| NOVA_EFFORT.to_string()))
     }
 
     /// The linked computers work can be reached on now (not revoked, not

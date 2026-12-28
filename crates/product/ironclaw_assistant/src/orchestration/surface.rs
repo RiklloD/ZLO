@@ -850,6 +850,10 @@ impl OrchestratedProductSurface {
                 let req: OrchestratorRouteRequest = decode(input)?;
                 answer(
                     async {
+                        // The engine's own setting: it belongs to no thread.
+                        if let Some(enabled) = req.own_worktrees {
+                            return engine.set_own_worktrees(enabled).await;
+                        }
                         let thread = self.owned(&req.thread_id, scope).await?;
                         if let Some(picker) = req.picker.clone() {
                             return engine.set_model_picker(picker).await;
@@ -1304,7 +1308,9 @@ impl ProductSurface for OrchestratedProductSurface {
                                 Err(error) => soft("profile default model", Err::<(), _>(error)),
                             }
                         }
-                        let effort = match self.engine.turn_effort(thread).await {
+                        let mut on = thread.clone();
+                        (on.provider, on.model) = (provider.clone(), model.clone());
+                        let effort = match self.engine.turn_effort(&on).await {
                             Ok(effort) => effort,
                             Err(error) => {
                                 soft("thread effort", Err::<(), _>(error));

@@ -143,6 +143,7 @@ pub struct ClaudeCliRuntime {
     /// Threads bound to their own git worktree (`TurnInput::work_dir`):
     /// their sessions run there, over the profile folder.
     work_dirs: Mutex<HashMap<ThreadId, PathBuf>>,
+    efforts: crate::last_effort::LastEfforts,
     /// Idle `/compact` timers, one per thread (see `compact.rs`).
     compactor: Arc<compact::IdleCompactor>,
     /// What each thread's CLI was sent, for the context meter.
@@ -229,6 +230,7 @@ impl ClaudeCliRuntime {
             active: Slots::default(),
             profiles: Mutex::new(HashMap::new()),
             work_dirs: Mutex::new(HashMap::new()),
+            efforts: Default::default(),
             compactor: Arc::default(),
             sent: Arc::default(),
             steer_ack_timeout: steer::ACK_TIMEOUT,
@@ -1208,6 +1210,8 @@ impl TurnRuntime for ClaudeCliRuntime {
         if let (Some(profile), Ok(mut profiles)) = (&input.profile, self.profiles.lock()) {
             profiles.insert(thread.thread_id.clone(), profile.clone());
         }
+        self.efforts
+            .keep(&thread.thread_id, input.effort.as_deref());
         if let Ok(mut dirs) = self.work_dirs.lock() {
             match &input.work_dir {
                 Some(dir) => dirs.insert(thread.thread_id.clone(), dir.clone()),
@@ -1286,7 +1290,9 @@ impl TurnRuntime for ClaudeCliRuntime {
             .ok()
             .and_then(|p| p.get(&thread.thread_id).cloned()); // silent-ok: a poisoned map only follows a panic elsewhere
         let context = (None, None, None);
-        self.spawn_turn(claim, thread, text, context, None, profile.as_ref())
+        let effort = self.efforts.of(&thread.thread_id);
+        let effort = effort.as_deref();
+        self.spawn_turn(claim, thread, text, context, effort, profile.as_ref())
             .await?;
         Ok(SteerOutcome::Restarted)
     }

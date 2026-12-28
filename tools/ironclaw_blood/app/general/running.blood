@@ -1,6 +1,6 @@
 /// Settings, Threads: how threads run. Follow-ups and the model picker; Mission Control's
 /// times; cleaning up worktrees; idle compaction; and importing terminal sessions. What only the
-/// Rune app's Classic view reads (its spelling marks, its details card, its new-thread worktrees,
+/// Rune app's Classic view reads (its spelling marks, its details card,
 /// which view opens first) has no switch here and keeps its value in the file.
 namespace zlo.running
 
@@ -11,6 +11,10 @@ pub struct Part {
     pub compact: Option<bool> = .None
     pub compact_saving: bool = false
     pub compact_error: str = ""
+    /// Whether new projects get a worktree of their own; nothing until the gateway answered.
+    pub own: Option<bool> = .None
+    pub own_saving: bool = false
+    pub own_error: str = ""
     pub import: Option<zlo.client.inbox.SessionImportStatus> = .None
     pub import_saving: bool = false
     pub import_error: str = ""
@@ -20,6 +24,9 @@ pub enum Msg {
     Compact { got: Result<bool, zlo.client.Failure> }
     SetCompact { on: bool }
     CompactStored { got: Result<bool, zlo.client.Failure> }
+    Own { got: Result<Option<bool>, zlo.client.Failure> }
+    SetOwn { on: bool }
+    OwnStored { got: Result<Option<bool>, zlo.client.Failure> }
     /// The import's status; `asked` for the answer to the person's own change.
     Import { got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> }
     /// Reads the import's status again: one runs.
@@ -33,6 +40,8 @@ pub enum Msg {
 pub enum Job {
     Compact
     SetCompact { on: bool }
+    Own
+    SetOwn { on: bool }
     ImportStatus
     AskImport { request: zlo.client.inbox.SessionImportRequest }
     Clean
@@ -43,6 +52,7 @@ priv const IMPORT_POLL_MS: u64 = 1_000
 
 pub fn refresh(mut s: zlo.State) {
     s.run("compaction", .General(.Running(.Compact)))
+    s.run("own-worktrees", .General(.Running(.Own)))
     s.run("session-import", .General(.Running(.ImportStatus)))
 }
 
@@ -61,6 +71,19 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .CompactStored { got } => {
             s.general.running.compact_saving = false
             on(mut s, .Compact { got })
+        }
+        .Own { got } => match move got {
+            .Ok(on_now) => { s.general.running.own = on_now; s.general.running.own_error = if on_now is .None { "This backend has no such setting yet." } else { "" } }
+            .Err(f) => s.general.running.own_error = f.message.clone()
+        }
+        .SetOwn { on: want } => {
+            if s.general.running.own_saving { return }
+            s.general.running.own_saving = true
+            s.run("own-worktrees", .General(.Running(.SetOwn { on: want })))
+        }
+        .OwnStored { got } => {
+            s.general.running.own_saving = false
+            on(mut s, .Own { got })
         }
         .Import { got } => {
             s.general.running.import_saving = false
@@ -105,6 +128,14 @@ pub fn run(move job: Job, c: zlo.client.Client) -> zlo.general.Msg needs { zlo.c
         .SetCompact { on: want } => {
             let got: Result<bool, zlo.client.Failure> = try { .Ok(zlo.client.usage.set_idle_compact(c, want)?) } catch { f => .Err(f) }
             .Running(.CompactStored { got })
+        }
+        .Own => {
+            let got: Result<Option<bool>, zlo.client.Failure> = try { .Ok(zlo.client.usage.own_worktrees(c)?) } catch { f => .Err(f) }
+            .Running(.Own { got })
+        }
+        .SetOwn { on: want } => {
+            let got: Result<Option<bool>, zlo.client.Failure> = try { .Ok(zlo.client.usage.set_own_worktrees(c, want)?) } catch { f => .Err(f) }
+            .Running(.OwnStored { got })
         }
         .ImportStatus => {
             let got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> = try { .Ok(zlo.client.inbox.session_import_status(c)?) } catch { f => .Err(f) }
@@ -203,7 +234,14 @@ priv fn mission(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
 
 priv fn worktrees(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let l = s.l
+    let r = s.general.running
+    let own = r.own ?? false
+    zlo.pages.status_line(mut v, l, "own-error", r.own_error, l.p.danger)
     zlo.pages.rows(mut v, l, "worktrees") { mut v =>
+        zlo.pages.setting(mut v, l, "New projects in their own worktree", "In a profile whose folder is a git repository, a new project starts on a branch of its own, in a folder of its own, made from the newest main. Finished branches go into main together when you say so. You can choose otherwise for one project where you write it.") { mut v =>
+            zlo.pages.toggle(mut v, l, "sw", "New projects in their own worktree", own, .General(.Running(.SetOwn { on: !own })), r.own is .None || r.own_saving)
+        }
+        zlo.pages.rule(mut v, l, "r1")
         zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, 150.0), "Clean up",
             "Removes thread worktrees and branches with no changes, ignored files or commits. Deleting a thread does this for its worktree; ones with work, or shared with a subagent, are kept.") { mut v =>
             zlo.pages.button(mut v, l, "clean", zlo.pages.Press { label: "Remove empty worktrees", look: .Outline, small: true, disabled: s.general.running.cleaning }, .General(.Running(.Clean)))

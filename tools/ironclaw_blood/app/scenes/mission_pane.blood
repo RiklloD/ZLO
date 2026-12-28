@@ -373,6 +373,13 @@ fn listen(mut s: zlo.State) {
     zlo.mission.bar.pick(mut s, "zlo")
 }
 
+/// ZLO's folder is a git repository: its projects get a worktree of their own.
+fn in_a_repository(mut s: zlo.State) {
+    let all = calm()
+    for i in 0..all.profiles.len() { if all.profiles[i].profile_id == "zlo" { all.profiles[i].own_worktree = .Some(true) } }
+    with(mut s, move all)
+}
+
 /// The MacBook is linked and asleep; what is written for ZLO starts there.
 fn on_the_macbook(mut s: zlo.State) {
     zlo.mission.live.stand_in(mut s, "macbook", "MacBook Pro", true, calm())
@@ -562,6 +569,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
             s.mission.talk.failed = "ZLO's engine isn't answering."
         }
         "mission-listen" => listen(mut s)
+        "mission-listen-worktree" => { listen(mut s); in_a_repository(mut s); zlo.mission.bar.focus(mut s, "Make the search twice as fast") }
         "mission-listen-long" => { listen(mut s); zlo.mission.bar.focus(mut s, "Measure what the skill index costs on a cold start with a warm disk and with an empty cache, then try the lazy build behind a flag. If it saves more than half a second, ship it to me first and keep the old path for a week. Write down what you measured and how, so that the next person can repeat it without asking.") }
         "mission-listen-who" => { listen(mut s); s.mission.bar.choosing = true }
         "mission-listen-on" => { listen(mut s); on_the_macbook(mut s); zlo.mission.bar.focus(mut s, "Back up the photos folder"); s.mission.bar.placing = true; s.mission.rig.still() }
