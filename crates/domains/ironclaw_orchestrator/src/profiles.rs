@@ -75,6 +75,9 @@ const MAX_SECTION_CHARS: usize = 40;
 /// The identity budget is 8,000 tokens (~32 KiB) shared with SYSTEM.md
 /// (~5 KiB); a larger SOUL.md would be dropped from the prompt whole.
 const MAX_SOUL_BYTES: usize = 24 * 1024;
+// Nova's prompt travels between linked computers as a soul: a longer one is
+// refused there, and with it the whole sync.
+const _: () = assert!(NOVA_SYSTEM_PROMPT.len() <= MAX_SOUL_BYTES);
 const MAX_LIST_ENTRIES: usize = 500;
 const MAX_ENTRY_BYTES: usize = 200;
 const MAX_TEXT_BYTES: usize = 4096;
