@@ -187,6 +187,8 @@ fn passed(mut s: zlo.State, key: str, over: zlo.computers.Ends, move pass: Pass)
                     for x in report.restart_required { if !row.restart.contains(x) { row.restart.push(x.clone()) } }
                     for x in report.restart_source { if !row.restart_here.contains(x) { row.restart_here.push(x.clone()) } }
                     profiles = report.applied.contains(.Profiles)
+                    // A profile that just arrived may wait for the files of its folder.
+                    if profiles { row.due = true }
                     .Synced(report.clone())
                 }
             }
@@ -194,7 +196,7 @@ fn passed(mut s: zlo.State, key: str, over: zlo.computers.Ends, move pass: Pass)
     }
     s.computers.sync.rows.insert(key.clone(), row)
     // Profiles written on either side show in the lists now.
-    if profiles { zlo.inbox.on(mut s, .Refresh); zlo.computers.peers.refresh(mut s) }
+    if profiles { zlo.inbox.on(mut s, .Refresh); zlo.computers.peers.refresh(mut s); sync(mut s) }
     // A pass may have brought a main computer chosen elsewhere.
     if s.page is .Computers { read_main(mut s) }
 }

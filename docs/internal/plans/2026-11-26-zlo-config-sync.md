@@ -857,3 +857,33 @@ computer** (Settings → Computers → Main computer); the others mirror it.
   still comes back from a mirror (these domains do not carry removals). A
   main computer that is removed from the Computers page stays chosen until
   the person picks another or none.
+
+## 7d. A profile's folder (2026-12-28)
+
+A profile's folder travels once, with the profile's arrival on a computer;
+no files are kept in sync after that. Code: `config_sync/profiles.rs`,
+`places.rs`, `profile_files.rs`.
+
+- **The folder is each computer's own.** It is on the wire and not in the
+  digest. A computer that has the profile with a folder keeps its folder,
+  whatever else of the profile changes. This replaces "Mac wins ... on
+  `working_folder`" in §3.4. A profile without a folder still takes one with
+  the next change of the profile.
+- **Where it goes.** `$HOME` is this computer's. A synced drive (Google Drive,
+  OneDrive, Dropbox) is looked up where this system has it, and `Movies` is
+  `Videos` outside macOS. A drive that is not there gives a warning and no
+  folder: its own app brings the files.
+- **What is in it.** When there is nothing at that place: the checkout of the
+  same `origin` already on the computer (in the home folder or one below it,
+  the one used last), else a clone, else a copy of the files. A clone that
+  fails falls back to the copy. A folder with something in it is never touched.
+- **The copy** is the itemized domain `profile_files`. A computer notes that
+  it waits for a folder; only those notes make the domain's digest. Files
+  gather in `<data folder>/arriving-folders/<profile>` and move to the folder
+  at the end; an interrupted copy goes on where it stopped. Left out: links,
+  `node_modules`, `.next`, `.turbo`, `.venv`, `venv`, `__pycache__`, and
+  `target` beside a `Cargo.toml`. A folder over 2 GB or 50,000 files, or one
+  that holds the home folder or ZLO's data, is not copied and says so.
+- **Known limits.** A clone brings what is on the remote, not uncommitted
+  work. A computer on an older ZLO still takes and sends the folder with every
+  change of a profile, and copies no files.

@@ -1,0 +1,3 @@
+GoogleDrive: Google Drive | GoogleDrive | google-drive | gdrive
+OneDrive: OneDrive
+Dropbox: Dropbox

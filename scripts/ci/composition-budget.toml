@@ -117,7 +117,10 @@ tolerance_bp = 30
 # beside the scripts module.
 # ✎ 2026-12-26 (unslop): 31656 -> 31231. Uncalled test seams and duplicate tests left
 # the crate; the ceiling plus tolerance equals the record in reborn_restructure_baselines.rs.
-loc_ceiling = 31231
+# ✎ 2026-12-28 (profile folders): 31231 -> 31272. 39 lines had landed on main over the
+# bound with the Game Bridge and the work beside it; 2 wire the `profile_files` sync
+# handler (observed 31572 = 31272 + 300, zero added headroom).
+loc_ceiling = 31272
 # Working slack for in-flight PRs. Sized so routine parallel module migrations
 # don't collide on this file while large unreviewed inflow still trips the gate.
 loc_tolerance = 300

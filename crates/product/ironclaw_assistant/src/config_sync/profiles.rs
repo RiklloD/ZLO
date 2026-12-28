@@ -5,10 +5,16 @@
 //!   `origin`.
 //! - Apply expands `$ZLO_HOME` / `$HOME` tokens to the target's folders,
 //!   upserts by `profile_id` (source wins on conflict), preserves target-only
-//!   profiles, and propagates archive (`archived_at`). A folder the target
-//!   lacks is made there: cloned from the origin when there is one (as t3code
-//!   adds a project from its remote), empty otherwise.
-//! - Canonical hash excludes volatile timestamps (`updated_at` / `created_at`)
+//!   profiles, and propagates archive (`archived_at`).
+//! - The folder travels once, with the profile's arrival. From then on it is
+//!   each computer's own, like a checkout's place: a later change to it stays
+//!   where it was made, and no change to the profile moves it.
+//! - A folder the target has nothing of is filled there: the checkout of the
+//!   same repository that is already on it, else a clone from the origin,
+//!   else (no origin, or it could not be cloned) a copy of the files
+//!   (`profile_files`). A folder on a synced drive is found where that
+//!   drive is (`places`).
+//! - Canonical hash excludes the folder, volatile timestamps (`updated_at` / `created_at`)
 //!   and derived fields (`last_used_at` / `thread_count`) so identical profile
 //!   sets hash identically across macOS and Linux.
 
@@ -30,6 +36,7 @@ use ironclaw_product_contracts::profiles::{DEFAULT_PROFILE_ID, ProfileSettings};
 
 use std::collections::BTreeMap;
 
+use super::places::{self, Place, is_bare, origin_url};
 use super::stamps::{self, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult,
@@ -45,13 +52,6 @@ pub struct ProfilesDomainHandler {
 impl ProfilesDomainHandler {
     pub fn new(engine: Arc<Engine>) -> Self {
         Self { engine }
-    }
-
-    fn owner(ctx: &ConfigSyncContext) -> ProfileOwner {
-        ProfileOwner {
-            tenant_id: ctx.caller.tenant_id.clone(),
-            user_id: ctx.caller.user_id.clone(),
-        }
     }
 
     fn scope(ctx: &ConfigSyncContext) -> ThreadScope {
@@ -102,10 +102,7 @@ impl ProfilesDomainHandler {
         let values: BTreeMap<String, serde_json::Value> = items
             .iter()
             .map(|item| {
-                let value = serde_json::json!({
-                    "archived": item.archived_at.is_some(),
-                    "settings": item.settings,
-                });
+                let value = shared(item);
                 (item.profile_id.clone(), value)
             })
             .collect();
@@ -144,15 +141,7 @@ impl ProfilesDomainHandler {
         ),
         ConfigSyncError,
     > {
-        let records = self
-            .engine
-            .store()
-            .list_profiles_for_sync(&Self::owner(ctx))
-            .await
-            .map_err(|error| ConfigSyncError::Store {
-                domain: DOMAIN,
-                reason: error.to_string(),
-            })?;
+        let records = records_of(&self.engine, ctx).await?;
         let (items, _) = Self::normalize_items(records, ctx);
         let (values, hints) = Self::as_items(&items);
         let held = stamps::hashes(DOMAIN, &values)?;
@@ -164,11 +153,9 @@ impl ProfilesDomainHandler {
         let canonical_rows: Vec<serde_json::Value> = items
             .iter()
             .map(|item| {
-                serde_json::json!({
-                    "profile_id": item.profile_id,
-                    "archived": item.archived_at.is_some(),
-                    "settings": item.settings,
-                })
+                let mut row = shared(item);
+                row["profile_id"] = item.profile_id.clone().into();
+                row
             })
             .collect();
         canonical_json_sha256(
@@ -176,6 +163,53 @@ impl ProfilesDomainHandler {
             &serde_json::Value::Array(canonical_rows),
         )
     }
+}
+
+fn owner(ctx: &ConfigSyncContext) -> ProfileOwner {
+    ProfileOwner {
+        tenant_id: ctx.caller.tenant_id.clone(),
+        user_id: ctx.caller.user_id.clone(),
+    }
+}
+
+/// Every profile of the caller, archived ones too.
+pub(super) async fn records_of(
+    engine: &Engine,
+    ctx: &ConfigSyncContext,
+) -> Result<Vec<ProfileSyncRecord>, ConfigSyncError> {
+    engine
+        .store()
+        .list_profiles_for_sync(&owner(ctx))
+        .await
+        .map_err(|error| ConfigSyncError::Store {
+            domain: DOMAIN,
+            reason: error.to_string(),
+        })
+}
+
+/// Where a profile works on this computer.
+pub(super) fn folder_of(ctx: &ConfigSyncContext, record: &ProfileSyncRecord) -> PathBuf {
+    match record.settings.working_folder.as_deref() {
+        Some(folder) => on_disk(ctx, folder),
+        None => own_folder(ctx, record.profile_id.as_str()),
+    }
+}
+
+/// The folder of a profile without a chosen one.
+fn own_folder(ctx: &ConfigSyncContext, id: &str) -> PathBuf {
+    Path::new(&ctx.home_dir).join(".ironclaw/profiles").join(id)
+}
+
+/// What the computers keep alike of a profile: all but its folder.
+fn shared(item: &ProfileSyncItem) -> serde_json::Value {
+    let settings = ProfileSettings {
+        working_folder: None,
+        ..item.settings.clone()
+    };
+    serde_json::json!({
+        "archived": item.archived_at.is_some(),
+        "settings": settings,
+    })
 }
 
 #[async_trait]
@@ -188,16 +222,7 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainDigest, ConfigSyncError> {
-        let owner = Self::owner(ctx);
-        let records = self
-            .engine
-            .store()
-            .list_profiles_for_sync(&owner)
-            .await
-            .map_err(|error| ConfigSyncError::Store {
-                domain: ConfigSyncDomain::Profiles,
-                reason: error.to_string(),
-            })?;
+        let records = records_of(&self.engine, ctx).await?;
         let (items, updated_at) = Self::normalize_items(records, ctx);
         let hash = Self::hash_items(&items)?;
         Ok(ConfigSyncDomainDigest {
@@ -279,8 +304,8 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
                 "expected profiles payload",
             ));
         };
-        let owner = Self::owner(ctx);
-        let (_, local, mut ledger) = self.local(ctx).await?;
+        let owner = owner(ctx);
+        let (held, local, mut ledger) = self.local(ctx).await?;
         let (incoming, _) = Self::as_items(&p.items);
         let merge = stamps::merge(&mut ledger, &local, &incoming, &p.stamps)?;
         if merge.changes.is_empty() {
@@ -288,10 +313,10 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             return Ok(DomainApplyResult::unchanged(p.items.len() as u64));
         }
         stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
-        let expand = ctx.from_tokens_rewrite();
         let mut records = Vec::with_capacity(merge.changes.len());
-        // One entry per folder: two profiles on one repo clone it once.
-        let mut folders = std::collections::BTreeMap::<PathBuf, Option<String>>::new();
+        // One entry per folder: two profiles on one repo fill it once.
+        let mut folders = BTreeMap::<PathBuf, (String, Option<String>)>::new();
+        let mut warnings = Vec::new();
         for item in p
             .items
             .iter()
@@ -300,18 +325,38 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             let profile_id = parse_profile_slug(&item.profile_id).map_err(|error| {
                 ConfigSyncError::validation("profiles.items", error.to_string())
             })?;
+            let here = held
+                .iter()
+                .find(|h| h.profile_id == item.profile_id && h.archived_at.is_none());
+            let own = here.and_then(|h| h.settings.working_folder.as_deref());
             let mut settings = item.settings.clone();
-            if let Some(folder) = settings.working_folder.as_deref() {
-                let folder = expanded(&expand, folder);
-                if let Some(folder) = folder.as_deref()
-                    && item.archived_at.is_none()
-                {
-                    let remote = folders.entry(on_disk(ctx, folder)).or_default();
-                    if remote.is_none() {
-                        *remote = item.git_remote.clone();
-                    }
+            if let Some(own) = own {
+                settings.working_folder = Some(ctx.from_tokens_rewrite().rewrite_or_keep(own));
+            } else if item.archived_at.is_none()
+                && let Some(folder) = settings.working_folder.as_deref()
+            {
+                let arrival = arrive(ctx, folder, item.git_remote.clone()).await?;
+                if arrival.drive == Some(false) {
+                    warnings.push(format!(
+                        "{} works in a synced drive that is not on {}: set the drive up there, or choose another folder for the profile",
+                        settings.display_name, ctx.here
+                    ));
                 }
-                settings.working_folder = folder;
+                if let Some(folder) = arrival.folder.as_deref()
+                    && arrival.drive.is_none()
+                {
+                    folders
+                        .entry(on_disk(ctx, folder))
+                        .or_insert_with(|| (item.profile_id.clone(), None))
+                        .1 = item.git_remote.clone();
+                }
+                settings.working_folder = arrival.folder;
+            }
+            if here.is_none() && item.archived_at.is_none() && settings.working_folder.is_none() {
+                folders.insert(
+                    own_folder(ctx, &item.profile_id),
+                    (item.profile_id.clone(), None),
+                );
             }
             records.push(ProfileSyncRecord {
                 profile_id,
@@ -333,13 +378,14 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             })?;
 
         ledger.save(ctx).await?;
-        for (path, remote) in folders {
-            prepare_folder(path, remote).await;
+        for (path, (id, remote)) in folders {
+            prepare_folder(ctx, id, path, remote).await?;
         }
         if counts.applied == 0 {
             return Ok(DomainApplyResult::unchanged(counts.skipped_unchanged));
         }
         let mut result = DomainApplyResult::applied(counts.applied, counts.skipped_unchanged);
+        result.outcome.warnings = warnings;
         // The default model that arrived is used here only once its
         // provider is signed in; until then threads take this computer's.
         if let Some(default) = records
@@ -357,6 +403,50 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
         }
         Ok(result)
     }
+}
+
+/// Where an arriving profile works here.
+struct Arrival {
+    folder: Option<String>,
+    drive: Option<bool>,
+}
+
+/// The place on this computer of the folder a profile arrived with; the
+/// checkout of its repository that is already here when that place is empty.
+async fn arrive(
+    ctx: &ConfigSyncContext,
+    folder: &str,
+    remote: Option<String>,
+) -> Result<Arrival, ConfigSyncError> {
+    let ctx = ctx.clone();
+    let folder = windows_home_token(folder).unwrap_or_else(|| folder.to_string());
+    tokio::task::spawn_blocking(move || {
+        let home = Path::new(&ctx.home_dir);
+        if let Some(Place { folder, drive }) =
+            places::here(&folder, home, cfg!(target_os = "macos"))
+        {
+            return Arrival {
+                folder: Some(folder),
+                drive,
+            };
+        }
+        let folder = expanded(&ctx.from_tokens_rewrite(), &folder);
+        let there = folder
+            .as_deref()
+            .is_some_and(|f| !is_bare(&on_disk(&ctx, f)));
+        let checkout = remote
+            .filter(|_| !there)
+            .and_then(|remote| places::checkout_of(&remote, home))
+            .map(|path| path.display().to_string());
+        Arrival {
+            folder: checkout.or(folder),
+            drive: None,
+        }
+    })
+    .await
+    .map_err(|error| ConfigSyncError::Unavailable {
+        reason: error.to_string(),
+    })
 }
 
 /// `folder` on this computer: tokens expanded, and a Windows home folder
@@ -419,23 +509,6 @@ fn on_disk(ctx: &ConfigSyncContext, folder: &str) -> PathBuf {
     }
 }
 
-/// The `origin` remote of the git checkout at `folder`.
-fn origin_url(folder: &Path) -> Option<String> {
-    let config = std::fs::read_to_string(folder.join(".git/config")).ok()?; // silent-ok: a folder that is not a git checkout has no origin
-    let mut in_origin = false;
-    for line in config.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_origin = line == "[remote \"origin\"]";
-        } else if in_origin
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "url"
-        {
-            return Some(value.trim().to_string());
-        }
-    }
-    None
-}
-
 /// Remotes git clones without running anything of the sender's choosing
 /// (never `ext::` and its kind).
 fn cloneable(remote: &str) -> bool {
@@ -445,54 +518,75 @@ fn cloneable(remote: &str) -> bool {
         || (remote.starts_with("git@") && remote.contains(':'))
 }
 
-/// Make a profile's folder this computer lacks: a clone of `remote` when
-/// there is one, cloned in the background (nothing waits on it; a clone
-/// that fails leaves the folder empty), an empty folder otherwise.
-async fn prepare_folder(path: PathBuf, remote: Option<String>) {
-    if path.exists() {
-        return;
+/// Fill a profile's folder this computer has nothing in: a clone of
+/// `remote`, in the background (nothing waits on it), and where there is
+/// none or it cannot be cloned (a private repository, not signed in here
+/// yet) the files as the other computer has them, with the next pass.
+async fn prepare_folder(
+    ctx: &ConfigSyncContext,
+    id: String,
+    path: PathBuf,
+    remote: Option<String>,
+) -> Result<(), ConfigSyncError> {
+    if !is_bare(&path) {
+        return Ok(());
     }
     let Some(remote) = remote.filter(|r| cloneable(r)) else {
-        if let Err(error) = tokio::fs::create_dir_all(&path).await {
-            tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
-        }
-        return;
+        return copy_later(ctx, &id, &path).await;
     };
+    let ctx = ctx.clone();
     tokio::spawn(async move {
-        if let Some(parent) = path.parent()
-            && let Err(error) = tokio::fs::create_dir_all(parent).await
-        {
-            tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
+        if clone(&remote, &path).await {
             return;
         }
-        // Nothing may prompt: no terminal, no askpass, ssh in batch mode
-        // (a fresh computer has not accepted the host key yet).
-        let mut clone = tokio::process::Command::new("git");
-        clone
-            .args(["clone", "--quiet", "--"])
-            .arg(&remote)
-            .arg(&path)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ASKPASS", "")
-            .env("SSH_ASKPASS", "")
-            .env(
-                "GIT_SSH_COMMAND",
-                "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new",
-            )
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        match tokio::time::timeout(CLONE_TIMEOUT, clone.status()).await {
-            Ok(Ok(status)) if status.success() => return,
-            Ok(Ok(status)) => tracing::debug!(%status, "config sync: profile folder not cloned"),
-            Ok(Err(error)) => tracing::debug!(%error, "config sync: profile folder not cloned"),
-            Err(_) => tracing::debug!("config sync: profile folder clone timed out"),
-        }
-        if let Err(error) = tokio::fs::create_dir_all(&path).await {
-            tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
+        if let Err(error) = copy_later(&ctx, &id, &path).await {
+            tracing::debug!(%error, "config sync: profile folder not asked for");
         }
     });
+    Ok(())
+}
+
+async fn copy_later(ctx: &ConfigSyncContext, id: &str, path: &Path) -> Result<(), ConfigSyncError> {
+    if let Err(error) = tokio::fs::create_dir_all(path).await {
+        tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
+        return Ok(());
+    }
+    super::profile_files::wait_for(ctx, id).await
+}
+
+/// Clone `remote` to `path`; whether it is there now.
+async fn clone(remote: &str, path: &Path) -> bool {
+    if let Some(parent) = path.parent()
+        && let Err(error) = tokio::fs::create_dir_all(parent).await
+    {
+        tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
+        return false;
+    }
+    // Nothing may prompt: no terminal, no askpass, ssh in batch mode
+    // (a fresh computer has not accepted the host key yet).
+    let mut clone = tokio::process::Command::new("git");
+    clone
+        .args(["clone", "--quiet", "--"])
+        .arg(remote)
+        .arg(path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new",
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(CLONE_TIMEOUT, clone.status()).await {
+        Ok(Ok(status)) if status.success() => return true,
+        Ok(Ok(status)) => tracing::debug!(%status, "config sync: profile folder not cloned"),
+        Ok(Err(error)) => tracing::debug!(%error, "config sync: profile folder not cloned"),
+        Err(_) => tracing::debug!("config sync: profile folder clone timed out"),
+    }
+    false
 }
 
 #[cfg(test)]

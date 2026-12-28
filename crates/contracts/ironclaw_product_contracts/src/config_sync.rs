@@ -85,6 +85,9 @@ pub enum ConfigSyncDomain {
     /// Which catalog extensions are installed (never a channel), installed
     /// on the other computer without a sign-in.
     Extensions,
+    /// The files of a profile's folder, once, to a computer the profile has
+    /// just arrived on and that has nothing there. Nothing after that.
+    ProfileFiles,
 }
 
 impl ConfigSyncDomain {
@@ -104,12 +107,16 @@ impl ConfigSyncDomain {
         Self::Automations,
         Self::McpServers,
         Self::Extensions,
+        Self::ProfileFiles,
     ];
 
     /// Sent in pages of items ([`ItemizedDomainPayload`]), one domain per
     /// export, so a large domain never needs one oversized snapshot.
     pub const fn itemized(self) -> bool {
-        matches!(self, Self::Skills | Self::Memory | Self::CliHome)
+        matches!(
+            self,
+            Self::Skills | Self::Memory | Self::CliHome | Self::ProfileFiles
+        )
     }
 
     /// Keeps, per other computer, what the two last agreed on, and brings
@@ -136,6 +143,7 @@ impl ConfigSyncDomain {
             Self::Automations => "automations",
             Self::McpServers => "mcp_servers",
             Self::Extensions => "extensions",
+            Self::ProfileFiles => "profile_files",
         }
     }
 
@@ -156,6 +164,7 @@ impl ConfigSyncDomain {
             "automations" => Some(Self::Automations),
             "mcp_servers" => Some(Self::McpServers),
             "extensions" => Some(Self::Extensions),
+            "profile_files" => Some(Self::ProfileFiles),
             _ => None,
         }
     }
@@ -574,6 +583,7 @@ pub enum ConfigSyncDomainPayload {
     Automations(DefinitionsDomainPayload),
     McpServers(DefinitionsDomainPayload),
     Extensions(DefinitionsDomainPayload),
+    ProfileFiles(ItemizedDomainPayload),
 }
 
 impl ConfigSyncDomainPayload {
@@ -594,6 +604,7 @@ impl ConfigSyncDomainPayload {
             Self::Automations(_) => ConfigSyncDomain::Automations,
             Self::McpServers(_) => ConfigSyncDomain::McpServers,
             Self::Extensions(_) => ConfigSyncDomain::Extensions,
+            Self::ProfileFiles(_) => ConfigSyncDomain::ProfileFiles,
         }
     }
 
@@ -605,7 +616,7 @@ impl ConfigSyncDomainPayload {
             Self::Prompts(p) => &p.hash,
             Self::Approvals(p) => &p.hash,
             Self::Profiles(p) => &p.hash,
-            Self::Skills(p) | Self::Memory(p) | Self::CliHome(p) => &p.hash,
+            Self::Skills(p) | Self::Memory(p) | Self::CliHome(p) | Self::ProfileFiles(p) => &p.hash,
             Self::SkillUsage(p) => &p.hash,
             Self::Providers(p) => &p.hash,
             Self::Keys(p) => &p.hash,

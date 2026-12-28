@@ -18,6 +18,7 @@ use ironclaw_assistant::config_sync::memory::MemoryDomainHandler;
 use ironclaw_assistant::config_sync::memory_base::SettingsMemorySyncBase;
 use ironclaw_assistant::config_sync::notes::SettingsNotes;
 use ironclaw_assistant::config_sync::orchestrator_settings::OrchestratorSettingsDomainHandler;
+use ironclaw_assistant::config_sync::profile_files::ProfileFilesDomainHandler;
 use ironclaw_assistant::config_sync::profiles::ProfilesDomainHandler;
 use ironclaw_assistant::config_sync::prompts::PromptsDomainHandler;
 use ironclaw_assistant::config_sync::providers::ProvidersDomainHandler;
@@ -150,7 +151,8 @@ impl RuntimeModule for ConfigSyncModule {
                 .with_handler(Arc::new(OrchestratorSettingsDomainHandler::new(
                     Arc::clone(engine),
                 )))
-                .with_handler(Arc::new(ProfilesDomainHandler::new(Arc::clone(engine))));
+                .with_handler(Arc::new(ProfilesDomainHandler::new(Arc::clone(engine))))
+                .with_handler(Arc::new(ProfileFilesDomainHandler::new(Arc::clone(engine))));
         }
         if let Some((storage_root, prompt_path)) = runtime.system_prompt_paths.clone() {
             service = service.with_handler(Arc::new(PromptsDomainHandler::new(

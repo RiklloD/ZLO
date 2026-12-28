@@ -143,7 +143,7 @@ fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
 
     cloud_group(s, mut v)
 
-    heading(mut v, l, "Workspace", "", 32.0)
+    heading(mut v, l, "Workspace", "Every computer keeps its own folder for a profile. Changing it here changes no other.", 32.0)
     zlo.pages.rows(mut v, l, "workspace") { mut v =>
         zlo.pages.setting(mut v, l, "Working folder", folder_words(p)) { mut v =>
             v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>

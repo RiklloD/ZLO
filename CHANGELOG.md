@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A profile brings its folder to another computer, once.** ZLO uses the
+  checkout that is already there, clones the repository, or copies the files,
+  and finds Google Drive, OneDrive and Dropbox where that system has them.
+  From then on each computer keeps its own folder for the profile.
 - **Scripts.** Agents can write a short program in Blood that calls tools,
   commands and web pages, and hands back only the answer (`zlo_script`), in
   place of one tool call after another. An automation can run such a script in

@@ -91,7 +91,7 @@ const WS0_COMPOSITION_SHARE_BP: usize = 642;
 /// composition could roughly quadruple untouched. `[gate].loc_ceiling` is the
 /// bound that actually constrains, and the assertion below keeps it armed and
 /// consistent the same way the share ceiling is kept.
-const COMPOSITION_ABSOLUTE_SRC_LOC: usize = 31_531;
+const COMPOSITION_ABSOLUTE_SRC_LOC: usize = 31_572;
 
 /// Composition dispatch, from the same `--print` run: "composition dispatch:
 /// 827 Arc<dyn> (governed prod, excl slack/extension_host)".

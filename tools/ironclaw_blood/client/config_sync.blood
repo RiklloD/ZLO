@@ -52,17 +52,19 @@ pub enum ConfigSyncDomain {
     McpServers
     /// Which catalog extensions are installed.
     Extensions
+    /// The files of a profile's folder, once, to a computer it has just arrived on.
+    ProfileFiles
 }
 
 /// Every domain in canonical (apply) order.
-pub const DOMAINS: [ConfigSyncDomain; 14] = [
+pub const DOMAINS: [ConfigSyncDomain; 15] = [
     .Config, .OrchestratorSettings, .Prompts, .Approvals, .Profiles, .Skills, .SkillUsage,
-    .Memory, .CliHome, .Providers, .Keys, .Automations, .McpServers, .Extensions,
+    .Memory, .CliHome, .Providers, .Keys, .Automations, .McpServers, .Extensions, .ProfileFiles,
 ]
 
 /// Sent in pages of items, one domain per export, so a large domain never needs
 /// one oversized snapshot.
-pub fn ConfigSyncDomain.itemized(d: ConfigSyncDomain) -> bool { d is .Skills | .Memory | .CliHome }
+pub fn ConfigSyncDomain.itemized(d: ConfigSyncDomain) -> bool { d is .Skills | .Memory | .CliHome | .ProfileFiles }
 
 /// Keeps, per other computer, what the two last agreed on, and brings that record
 /// up to date on a pass over matching content: gone over once per session even
@@ -86,6 +88,7 @@ pub fn ConfigSyncDomain.text(d: ConfigSyncDomain) -> str {
         .Automations => "automations"
         .McpServers => "mcp_servers"
         .Extensions => "extensions"
+        .ProfileFiles => "profile_files"
     }
 }
 

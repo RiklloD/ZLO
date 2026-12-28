@@ -151,6 +151,8 @@ For scripts, `--passphrase-file <file>` reads the passphrase from that file's fi
 
 **Paths.** Absolute paths that pointed into your Mac's home folder are moved to the server's: `/Users/you/src/app` becomes `/home/you/src/app`, and `/Users/you/.zlo/…` becomes the server's data folder. This covers profile working folders, worktree records and the paths in `config.toml`. Paths written as `~/…` stay as they are. Chat history is never changed.
 
+**A profile's folder, when computers sync.** The first time a profile reaches a computer, ZLO sets its folder up there: it uses the repository if that computer already has it, clones it if not, and copies the files of a folder that is no repository (up to 2 GB). After that nothing is copied again, and each computer keeps its own folder for the profile. Change it in the profile's settings on that computer.
+
 **Safety.**
 
 - `export` is safe while the backend runs: the database is copied with SQLite's own consistent snapshot.

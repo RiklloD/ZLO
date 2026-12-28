@@ -407,6 +407,7 @@ async fn only_the_asked_domains_are_applied() {
 // ── store-backed domains: profiles and orchestrator settings ─────────────
 
 use ironclaw_assistant::config_sync::orchestrator_settings::OrchestratorSettingsDomainHandler;
+use ironclaw_assistant::config_sync::profile_files::ProfileFilesDomainHandler;
 use ironclaw_assistant::config_sync::profiles::ProfilesDomainHandler;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::profiles::ProfileOwner;
@@ -441,6 +442,9 @@ async fn store_host(environment_id: &'static str) -> StoreHost {
         )),
     )
     .with_handler(Arc::new(ProfilesDomainHandler::new(Arc::clone(&engine))))
+    .with_handler(Arc::new(ProfileFilesDomainHandler::new(Arc::clone(
+        &engine,
+    ))))
     .with_handler(Arc::new(OrchestratorSettingsDomainHandler::new(
         Arc::clone(&engine),
     )));
@@ -620,4 +624,202 @@ async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_h
             "{domain}"
         );
     }
+}
+
+// ── a profile's folder: once, then each computer's own ───────────────────
+
+use ironclaw_product_contracts::config_sync_engine::{PassOptions, SyncEnd, SyncMemo, sync_pair};
+use serde_json::{Value, json};
+
+#[async_trait]
+impl SyncEnd for StoreHost {
+    type Error = String;
+
+    async fn manifest(&self, fresh: bool) -> Result<Value, String> {
+        let manifest = self.service.manifest(caller(), fresh).await;
+        serde_json::to_value(manifest.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+    async fn export(&self, request: &Value) -> Result<Value, String> {
+        let request = serde_json::from_value(request.clone()).map_err(|e| e.to_string())?;
+        let snapshot = self.service.export(caller(), request).await;
+        serde_json::to_value(snapshot.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+    async fn apply(&self, request: &Value) -> Result<Value, String> {
+        let request = serde_json::from_value(request.clone()).map_err(|e| e.to_string())?;
+        let report = self.service.apply(caller(), request).await;
+        serde_json::to_value(report.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+}
+
+/// Passes from `here` until one finds nothing to carry; every warning said.
+async fn settle(here: &StoreHost, other: &StoreHost) -> Vec<String> {
+    let mut memo = SyncMemo::new();
+    let mut warnings = Vec::new();
+    for _ in 0..5 {
+        let (report, settled) = sync_pair(here, other, memo, PassOptions::default())
+            .await
+            .expect("pass");
+        memo = settled;
+        let Some(report) = report else {
+            return warnings;
+        };
+        warnings.extend(report.warnings);
+    }
+    panic!("the passes never settled");
+}
+
+async fn save(host: &StoreHost, id: &str, settings: &ProfileSettings) {
+    let id = ironclaw_orchestrator::model::ProfileId::new(id).expect("profile id");
+    let store = host.engine.store();
+    if store.update_profile(&owner(), &id, settings).await.is_err() {
+        store
+            .create_profile(&owner(), &id, settings)
+            .await
+            .expect("profile");
+    }
+}
+
+fn put(root: &str, path: &str, bytes: &[u8]) {
+    let path = Path::new(root).join(path);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+    std::fs::write(path, bytes).expect("file");
+}
+
+/// Whichever computer's app carries, the one that lacks the folder is filled.
+async fn a_folder_arrives_once(box_carries: bool) {
+    let mac = store_host(MAC).await;
+    let boxed = store_host(BOX).await;
+    let folder = format!("{}/Documents/ESR", mac.home);
+    // More than a page holds, in several pieces.
+    let large: Vec<u8> = (0..5_000_000u32).map(|i| (i % 251) as u8).collect();
+    put(&folder, "sources/large.pdf", &large);
+    put(&folder, "sources-old.txt", b"old");
+    put(&folder, "proposal/é ü.md", b"text");
+    put(&folder, "empty", b"");
+    put(&folder, "node_modules/x/index.js", b"made again");
+    put(
+        &format!("{}/.ironclaw/profiles/esr-2", mac.home),
+        "notes.md",
+        b"two",
+    );
+    save(&mac, "esr", &profile("ESR", "", Some(folder.clone()))).await;
+    save(&mac, "esr-2", &profile("Second", "", None)).await;
+
+    let (here, other) = if box_carries {
+        (&boxed, &mac)
+    } else {
+        (&mac, &boxed)
+    };
+    assert_eq!(settle(here, other).await, Vec::<String>::new());
+    let there = Path::new(&boxed.home).join("Documents/ESR");
+    assert!(std::fs::read(there.join("sources/large.pdf")).expect("large") == large);
+    assert_eq!(read(&there.join("sources-old.txt")), "old");
+    assert_eq!(read(&there.join("proposal/é ü.md")), "text");
+    assert_eq!(read(&there.join("empty")), "");
+    assert!(!there.join("node_modules").exists());
+    let second = Path::new(&boxed.home).join(".ironclaw/profiles/esr-2/notes.md");
+    assert_eq!(read(&second), "two");
+
+    // From here on the files and the folder are each computer's own.
+    put(&folder, "later.txt", b"mac only");
+    let own = format!("{}/Uni/ESR", boxed.home);
+    save(&boxed, "esr", &profile("ESR", "", Some(own.clone()))).await;
+    settle(here, other).await;
+    let mac_words = profile("ESR", "Be brief.", Some(folder.clone()));
+    save(&mac, "esr", &mac_words).await;
+    settle(here, other).await;
+    let on_box = profile_of(&boxed, "esr").await.expect("esr");
+    assert_eq!(on_box.soul, "Be brief.");
+    assert_eq!(on_box.working_folder.as_deref(), Some(own.as_str()));
+    assert_eq!(profile_of(&mac, "esr").await, Some(mac_words));
+    assert!(!there.join("later.txt").exists());
+    assert!(!Path::new(&own).exists());
+}
+
+#[tokio::test]
+async fn a_profile_folder_arrives_once_when_its_own_computer_carries() {
+    a_folder_arrives_once(false).await;
+}
+
+#[tokio::test]
+async fn a_profile_folder_arrives_once_when_the_other_computer_carries() {
+    a_folder_arrives_once(true).await;
+}
+
+#[tokio::test]
+async fn a_profile_uses_the_checkout_that_is_already_there() {
+    let mac = store_host(MAC).await;
+    let boxed = store_host(BOX).await;
+    let config = b"[remote \"origin\"]\n\turl = https://git.invalid/ana/zlo.git\n";
+    put(&mac.home, "ironclaw/.git/config", config);
+    put(&boxed.home, "ZLO/.git/config", config);
+    let folder = format!("{}/ironclaw", mac.home);
+    save(&mac, "builder", &profile("Builder", "", Some(folder))).await;
+    // On a drive the box does not have: nothing is made up for it.
+    let drive = "Library/CloudStorage/GoogleDrive-ana@example.com/My Drive/Thesis";
+    put(&mac.home, &format!("{drive}/a.md"), b"a");
+    let folder = format!("{}/{drive}", mac.home);
+    save(&mac, "thesis", &profile("Thesis", "", Some(folder))).await;
+
+    let warnings = settle(&mac, &boxed).await;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("synced drive"));
+    let folder_of = |p: Option<ProfileSettings>| p.expect("profile").working_folder;
+    assert_eq!(
+        folder_of(profile_of(&boxed, "builder").await),
+        Some(format!("{}/ZLO", boxed.home))
+    );
+    assert!(!Path::new(&boxed.home).join("ironclaw").exists());
+    assert_eq!(
+        folder_of(profile_of(&boxed, "thesis").await),
+        Some(format!("{}/Google Drive/Thesis", boxed.home))
+    );
+    assert!(!Path::new(&boxed.home).join("Google Drive").exists());
+}
+
+#[tokio::test]
+async fn an_interrupted_folder_goes_on_and_a_clone_that_fails_is_copied() {
+    let mac = store_host(MAC).await;
+    let boxed = store_host(BOX).await;
+    let folder = format!("{}/Dev/game", mac.home);
+    let config = b"[remote \"origin\"]\n\turl = file:///nowhere/at/all.git\n";
+    put(&folder, ".git/config", config);
+    put(&folder, "a.bin", &vec![7u8; 4_000_000]);
+    put(&folder, "z.txt", b"last");
+    save(&mac, "game", &profile("Game", "", Some(folder))).await;
+    settle(&mac, &boxed).await;
+    // The clone fails in the background; then the box waits for the files.
+    let marker = format!("game/{}", '\u{10FFFF}');
+    let ask = json!({ "domains": ["profile_files"], "index_only": true });
+    let held = |index: &Value| {
+        index["domains"]["profile_files"]["items"][0]["hash"]
+            .as_str()
+            .map(str::to_string)
+    };
+    let mut wanted = None;
+    for _ in 0..200 {
+        wanted = held(&boxed.export(&ask).await.expect("index"));
+        if wanted.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(wanted.as_deref(), Some("wanted:"));
+    // One page arrives, then the connection goes.
+    let page = mac
+        .export(&json!({ "domains": ["profile_files"], "have": { marker: "wanted:" } }))
+        .await
+        .expect("page");
+    assert!(page["domains"]["profile_files"]["next"].is_string());
+    let body = json!({ "snapshot": page, "domains": ["profile_files"] });
+    boxed.apply(&body).await.expect("apply");
+    let there = Path::new(&boxed.home).join("Dev/game");
+    assert_eq!(std::fs::read_dir(&there).expect("folder").count(), 0);
+    let held = held(&boxed.export(&ask).await.expect("index")).expect("still waits");
+    assert!(held.starts_with("wanted:game/a.bin"), "{held:?}");
+
+    settle(&mac, &boxed).await;
+    assert!(std::fs::read(there.join("a.bin")).expect("a") == vec![7u8; 4_000_000]);
+    assert_eq!(read(&there.join("z.txt")), "last");
+    assert!(there.join(".git/config").exists());
 }

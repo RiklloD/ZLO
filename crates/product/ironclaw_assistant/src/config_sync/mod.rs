@@ -30,6 +30,8 @@ pub mod memory;
 pub mod memory_base;
 pub mod notes;
 pub mod orchestrator_settings;
+mod places;
+pub mod profile_files;
 pub mod profiles;
 pub mod prompts;
 pub mod providers;
