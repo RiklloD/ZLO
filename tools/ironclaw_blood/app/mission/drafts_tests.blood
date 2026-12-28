@@ -44,6 +44,22 @@ test "words go along only to who is picked for them" {
     }
 }
 
+test "where a project works is chosen for one draft, not for the next planet" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        zlo.mission.focus_profile(mut s, "zlo")
+        zlo.mission.bar.focus(mut s, "for zlo")
+        s.mission.bar.own_worktree = .Some(false)
+        zlo.mission.focus_profile(mut s, "thesis")
+        assert s.mission.bar.own_worktree is .None
+        zlo.mission.focus_profile(mut s, "zlo")
+        assert s.mission.bar.own_worktree == .Some(false)
+        // It goes along with words that are given to someone else.
+        zlo.mission.bar.pick(mut s, "thesis")
+        assert s.mission.bar.own_worktree == .Some(false)
+    }
+}
+
 test "an answer stays on the line, and the draft under it stays at its planet" {
     provide { std.sys.Random.Fixed } {
         let s = garden()

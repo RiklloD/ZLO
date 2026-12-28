@@ -319,7 +319,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     // With no line to write on the garden has the keys: they never fall to whichever button was pressed last.
     // A line that was just given them and is not drawn yet is still to get them. A garden that is not laid out itself (a
     // conversation has the window) does not ask: it would never get them, ask again, and have the window drawn all the while.
-    if scene.rect_of(viewport()) is .Some(_) && s.conn is .Ready && s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) {
+    if scene.rect_of(viewport()) is .Some(_) && s.conn is .Ready && s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) && !(s.mission.bar.beside && zlo.mission.listen.holds_keys(scene)) {
         s.focus = .Some(viewport())
         // It is given with the next message.
         s.later("mission-hands", 0, .Wake)

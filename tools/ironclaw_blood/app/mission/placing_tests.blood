@@ -1,0 +1,49 @@
+/// Who a new piece of work is for and where it runs, picked on the writing line with the pointer.
+namespace zlo.mission.placing_tests
+
+/// The empty line, for ZLO, with a second computer to choose.
+fn line(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
+    zlo.mission.live.stand_in(mut s, "macbook", "MacBook Pro", false, zlo.mission.driving.calm())
+    zlo.mission.bar.pick(mut s, "zlo")
+    zlo.hand.look(mut s, mut w)
+}
+
+fn press(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, key: str) {
+    // Not `zlo.hand.press`: it turns the wheel to reach what is this low, and over the garden that closes the line.
+    let r = w.rect_of(zlo.hand.find(w, [key.clone()])) ?? ui.Rect.zero()
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    zlo.hand.act(mut s, mut w, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    zlo.hand.look(mut s, mut w)
+}
+
+test "a press on the computer of an empty line offers the others, and a press on one takes it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        line(mut s, mut w)
+        press(mut s, mut w, "mc-bar-on")
+        assert zlo.mission.bar.places(s).len() == 2
+        press(mut s, mut w, "mc-place-1")
+        assert s.mission.bar.place == "macbook" && !s.mission.bar.placing
+        // The words go on where they were.
+        zlo.hand.types(mut s, mut w, "Hi")
+        assert s.mission.bar.input.text == "Hi"
+    }
+}
+
+test "a press on the name of an empty line offers everyone, and a press beside the line closes it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        line(mut s, mut w)
+        press(mut s, mut w, "mc-bar-to")
+        assert s.mission.bar.choosing
+        press(mut s, mut w, "mc-pick-thesis")
+        assert s.mission.bar.picked == .Some("thesis") && s.mission.bar.commanding()
+        zlo.hand.act(mut s, mut w, [.Move { x: 60.0, y: 700.0 }, .Down { x: 60.0, y: 700.0 }, .Up { x: 60.0, y: 700.0 }])
+        zlo.hand.look(mut s, mut w)
+        assert !s.mission.bar.commanding()
+    }
+}
