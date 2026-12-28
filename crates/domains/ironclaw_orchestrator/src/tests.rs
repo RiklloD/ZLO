@@ -300,6 +300,13 @@ pub(crate) struct Harness {
     pub(crate) rt: Arc<FakeRuntime>,
 }
 
+impl Harness {
+    /// Its folder by the real path, as a cloud record names a repository.
+    fn root(&self) -> std::path::PathBuf {
+        self._dir.path().canonicalize().unwrap()
+    }
+}
+
 pub(crate) fn scope() -> ThreadScope {
     ThreadScope {
         tenant_id: TenantId::new("t1").unwrap(),

@@ -77,7 +77,7 @@ impl Engine {
             )));
         };
         let offered = self.offered_efforts(thread).await;
-        let fits = NOVA_EFFORTS[..=most]
+        let fits = NOVA_EFFORTS[..=most] // safety: a list, cut at an index found in it
             .iter()
             .rev()
             .find(|level| offered.iter().any(|o| o == *level))

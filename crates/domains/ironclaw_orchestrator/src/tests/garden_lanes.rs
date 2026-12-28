@@ -22,7 +22,7 @@ fn pair(
     let profiles: Vec<_> = planets
         .iter()
         .map(|id| {
-            json!({"profile_id": id, "root": h._dir.path(), "code_model": "m1",
+            json!({"profile_id": id, "root": h.root(), "code_model": "m1",
                    "cloud_slots": if *id == "clara" { 1 } else { 9 }})
         })
         .collect();

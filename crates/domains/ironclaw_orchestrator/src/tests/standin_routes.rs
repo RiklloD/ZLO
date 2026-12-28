@@ -189,7 +189,7 @@ async fn garden_places_only_scoped_work_and_queues_without_duplicating_cloud_tur
     let local = cli("local", false);
     let policy = serde_json::from_value(json!({
         "tenant_id":"t1", "user_id":"u1", "local_slots":1, "cloud_slots":2,
-        "profiles":[{"profile_id":"builder","cloud_slots":1,"root":h._dir.path(),"code_model":"m1","review_model":"m2"}]
+        "profiles":[{"profile_id":"builder","cloud_slots":1,"root":h.root(),"code_model":"m1","review_model":"m2"}]
     })).unwrap();
     let cloud = Arc::new(FakeRuntime {
         name: Some("hosted"),
@@ -365,7 +365,7 @@ async fn garden_pressure_is_live_scoped_and_independent_of_quota() {
     let e = &h.engine;
     let settings = json!({
         "tenant_id":"t1","user_id":"u1","local_slots":2,"cloud_slots":2,
-        "profiles":[{"profile_id":"builder","root":h._dir.path()}]
+        "profiles":[{"profile_id":"builder","root":h.root()}]
     });
     let mut broken = settings.clone();
     broken["cloud_slots"] = json!(0);

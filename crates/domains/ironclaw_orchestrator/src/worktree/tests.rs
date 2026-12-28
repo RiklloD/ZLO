@@ -1,3 +1,4 @@
+// arch-exempt: large_file, one more case for the worktree suite, plan #0000
 //! Worktree isolation over real temporary git repositories, driven through
 //! the model-facing tools (`t3_delegate`, `t3_thread`) and turn events.
 

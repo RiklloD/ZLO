@@ -1462,7 +1462,7 @@ async fn garden_admits_a_cloud_review_once_and_protects_local_mentions() {
     let (dir, _db, engine, _catalog, _hints, surface) = setup().await;
     let hosted=Arc::new(Hosted{
         policy:serde_json::from_value(json!({"tenant_id":"t1","user_id":"u1","local_slots":1,"cloud_slots":1,
-            "profiles":[{"profile_id":"builder","root":dir.path(),"review_model":"claude-opus-5-5"}]})).unwrap(),
+            "profiles":[{"profile_id":"builder","root":dir.path().canonicalize().unwrap(),"review_model":"claude-opus-5-5"}]})).unwrap(),
         sent:Default::default()
     });
     engine.register_runtime(Arc::new(SignedInCli));

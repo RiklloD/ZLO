@@ -1,3 +1,4 @@
+// arch-exempt: large_file, one field and its two uses stay with the runtime that owns the turn, plan #0000
 //! The Claude CLI (`claude -p`, stream-json) as an orchestrator runtime.
 //!
 //! One process per turn: the first turn of a thread starts the session with
