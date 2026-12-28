@@ -138,11 +138,15 @@ fn stopped(s: zlo.State) -> Vec<zlo.mission.model.NodeId> {
     let far: Vec<zlo.mission.model.NodeId> = []
     for a in s.mission.store.map.attention {
         if !zlo.mission.model.is_broken(a) { continue }
-        let id: zlo.mission.model.NodeId = if s.mission.store.task(a.thread_id) is .Some(_) { .Task(a.thread_id.clone()) } else { .Project(a.root_thread_id.clone()) }
+        let id = what_broke(s, a)
         if s.mission.focus == .Some(a.profile_id.clone()) { near.push(id) } else { far.push(id) }
     }
     near.append_move(move far)
     near
+}
+
+fn what_broke(s: zlo.State, a: zlo.client.mission.AttentionItem) -> zlo.mission.model.NodeId {
+    if s.mission.store.task(a.thread_id) is .Some(_) { .Task(a.thread_id.clone()) } else { .Project(a.root_thread_id.clone()) }
 }
 
 /// Every result nobody has read, the nearest first: what Nova points at is nearest where the
@@ -151,15 +155,20 @@ fn unread(s: zlo.State) -> Vec<zlo.mission.model.NodeId> {
     let near: Vec<zlo.mission.model.NodeId> = []
     let far: Vec<zlo.mission.model.NodeId> = []
     for f in s.mission.store.map.profiles {
-        for p in f.projects {
-            let id: Option<zlo.mission.model.NodeId> = .None
-            if zlo.mission.model.project_state(p) is .CompleteUnread { id = .Some(.Project(p.project_id.clone())) }
-            else { for t in p.tasks { if zlo.mission.model.task_state(t) is .NewResult { id = .Some(.Task(t.thread_id.clone())); break } } }
-            if id is .Some(x) { if s.mission.focus == .Some(f.profile_id.clone()) { near.push(x) } else { far.push(x) } }
-        }
+        if s.mission.focus == .Some(f.profile_id.clone()) { near.append_move(unread_in(f)) } else { far.append_move(unread_in(f)) }
     }
     near.append_move(move far)
     near
+}
+
+/// Those of one profile.
+fn unread_in(f: zlo.client.mission.MapProfile) -> Vec<zlo.mission.model.NodeId> {
+    let out: Vec<zlo.mission.model.NodeId> = []
+    for p in f.projects {
+        if zlo.mission.model.project_state(p) is .CompleteUnread { out.push(.Project(p.project_id.clone())) }
+        else { for t in p.tasks { if zlo.mission.model.task_state(t) is .NewResult { out.push(.Task(t.thread_id.clone())); break } } }
+    }
+    out
 }
 
 /// Opens the next result nobody has read (`R`). False when there is none.
@@ -561,10 +570,9 @@ struct Intro {
 /// What goes on in `f` as it is this moment: what stopped, what is at work, what came in. Empty when nothing does. It
 /// changes only when work begins or ends, so that the garden does not move with every step (`doing_now` has those).
 fn happening(s: zlo.State, f: zlo.client.mission.MapProfile) -> str {
-    let broke = stopped(s)
-    broke.retain { id => zlo.mission.home(s, id) == .Some(f.profile_id.clone()) }
-    let fresh = unread(s)
-    fresh.retain { id => zlo.mission.home(s, id) == .Some(f.profile_id.clone()) }
+    // Asked with every frame, so only this profile is gone through.
+    let broke = [what_broke(s, a) for a in s.mission.store.map.attention if a.profile_id == f.profile_id && zlo.mission.model.is_broken(a)]
+    let fresh = unread_in(f)
     let busy = [zlo.mission.words.clip(p.title, SAYABLE * 2) for p in f.projects if is_at_it(p)]
     let say = Sentence {}
     trouble(s, mut say, broke)
