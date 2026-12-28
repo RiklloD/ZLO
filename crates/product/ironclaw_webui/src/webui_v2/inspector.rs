@@ -23,6 +23,7 @@ use ironclaw_product_contracts::{
 };
 use serde::Deserialize;
 
+use crate::device_scopes::{CallerGrant, device_of};
 use crate::webui_v2::{
     error::WebUiV2HttpError,
     router::{WebUiV2Capabilities, WebUiV2State},
@@ -185,6 +186,7 @@ pub async fn get_inspector_tool(
 pub async fn stream_inspector_updates(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
+    grant: Option<Extension<CallerGrant>>,
     Extension(capabilities): Extension<WebUiV2Capabilities>,
     Path(path): Path<InspectorRunPath>,
     headers: HeaderMap,
@@ -211,6 +213,7 @@ pub async fn stream_inspector_updates(
     let slot = match state.sse_capacity().try_acquire_ordered(
         &caller.tenant_id,
         &caller.user_id,
+        device_of(&grant),
         connection_id,
         connection_id.and(query.connection_generation),
     ) {
