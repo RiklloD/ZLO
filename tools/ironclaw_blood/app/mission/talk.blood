@@ -15,6 +15,8 @@ priv const NAME_MIN: u64 = 3
 priv const TOP_FADE: f32 = 56.0
 /// The newest messages that are read for an answer given while another conversation is open.
 priv const LATEST: u64 = 12
+/// How many of them are kept on this computer, to be read while hers is away.
+priv const KEPT: u64 = 40
 
 /// The last remark the camera left the conversation for, kept as a caption.
 pub struct Fold {
@@ -73,12 +75,18 @@ pub enum Msg {
     Doc { key: str, say: zlo.kit.DocSay }
     /// Nova's newest messages, read while another conversation is open.
     Overheard { page: Option<zlo.client.wire.TimelinePage> }
+    Recalled { thread: str, messages: Vec<zlo.client.wire.TimelineMessage> }
     /// She runs on the computer `id` from now on: hers does not answer, or nobody chose yet.
     Run { id: str }
 }
 
 /// `on`: her computer, when that is not the one in use.
-pub enum Job { Overhear { on: Option<zlo.client.Client>, thread: str } }
+pub enum Job {
+    Overhear { on: Option<zlo.client.Client>, thread: str }
+    /// The last of her chat is put down on this computer, and read back while hers is away.
+    Put { dir: str, thread: str, messages: Vec<zlo.client.wire.TimelineMessage> }
+    Recall { dir: str, thread: str }
+}
 
 /// What "Try again" does.
 @derive(Eq)
@@ -111,6 +119,11 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             .Over { href } => s.mission.hover = node(href)
         }
         .Overheard { page } => if move page is .Some(p) { overheard(mut s, answer_in(p.messages)) }
+        .Recalled { thread: of, messages } => if zlo.chat.find(s, of) is .Some(i) && !s.chat.talks[i].loaded && !messages.is_empty() {
+            let (first, first_sequence, count) = (messages[0].message_id.clone(), messages[0].sequence, messages.len())
+            s.chat.talks[i].t.take_newest([zlo.client.history.TimelineRead { cursor: .None, next: .None, first, first_sequence, count, messages: .Some(move messages) }], s.wall_ms)
+            zlo.chat.refold(mut s, i)
+        }
         .Run { id } => {
             zlo.computers.devices.on(mut s, .Nova { id })
             s.mission.talk.failed = ""
@@ -122,10 +135,16 @@ pub fn on(mut s: zlo.State, move m: Msg) {
 
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     let _ = cancel
-    let .Overhear { on: hers, thread } = move job
-    let on = if hers is .Some(x) { x.clone() } else if c is .Some(x) { x.clone() } else { return }
-    let page: Option<zlo.client.wire.TimelinePage> = try { .Some(zlo.client.threads.timeline(on, thread, LATEST)?) } catch { zlo.client.Failure { .. } => .None }
-    let _ = zlo.crew.tell(msgs, wake, msg(.Overheard { page }))
+    match move job {
+        .Overhear { on: hers, thread } => {
+            let on = if hers is .Some(x) { x.clone() } else if c is .Some(x) { x.clone() } else { return }
+            let page: Option<zlo.client.wire.TimelinePage> = try { .Some(zlo.client.threads.timeline(on, thread, LATEST)?) } catch { zlo.client.Failure { .. } => .None }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Overheard { page }))
+        }
+        // Only a copy: her computer has the chat itself, and the next read puts it down again.
+        .Put { dir, thread, messages } => zlo.mission.kept.keep_chat(dir, thread, messages) catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("could not keep the last of Nova's chat in $dir: ${kind.message()}") }
+        .Recall { dir, thread } => if zlo.mission.kept.chat(dir, thread) is .Some(messages) { let _ = zlo.crew.tell(msgs, wake, msg(.Recalled { thread, messages })) }
+    }
 }
 
 /// Nova's thread; empty until it is known.
@@ -205,7 +224,17 @@ pub fn open(mut s: zlo.State) {
     zlo.mission.bar.follow(mut s)
     zlo.mission.bar.focus(mut s, "")
     let id = thread(s)
-    if id.is_empty() { find(mut s) } else { zlo.mission.thread.open(mut s, id) }
+    if id.is_empty() { find(mut s); return }
+    zlo.mission.thread.open(mut s, id)
+    // Her computer is away: what she said last is read from this one.
+    if !zlo.computers.devices.nova_away(s).is_empty() && zlo.chat.find(s, id) is .Some(i) && !s.chat.talks[i].loaded { s.run("mission-nova-last", .Mission(.Talk(.Recall { dir: s.mission.cache_dir.clone(), thread: id }))) }
+}
+
+/// The newest messages of `thread` came in from another computer. Of Nova's chat the last ones are kept here.
+pub fn remember(mut s: zlo.State, of: str, newest: [zlo.client.wire.TimelineMessage]) {
+    if of != thread(s) || newest.is_empty() { return }
+    let from = newest.len().saturating_sub(KEPT)
+    s.run("mission-nova-keep", .Mission(.Talk(.Put { dir: s.mission.cache_dir.clone(), thread: of.clone(), messages: newest[from..].to_vec() })))
 }
 
 /// Asks for Nova's thread, once at a time: asked for twice at once it could be made twice.

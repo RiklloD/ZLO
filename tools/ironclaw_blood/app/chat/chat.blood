@@ -510,6 +510,7 @@ priv fn loaded(mut s: zlo.State, i: u64, asked: u64, move reads: Result<Vec<zlo.
         .Ok(all) => {
             if !s.chat.talks[i].accepts(asked) { return }
             forgive(mut s.chat.talks[i], true)
+            if !s.chat.talks[i].on.is_empty() && !all.is_empty() && all[0].messages is .Some(newest) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.talk.remember(mut s, thread, newest) }
             s.chat.talks[i].t.take_newest(move all, s.wall_ms)
             s.chat.talks[i].loaded = true
             refold(mut s, i)
