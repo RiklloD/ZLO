@@ -139,7 +139,6 @@ pub fn items(s: zlo.State, m: zlo.games.Menu) -> Vec<zlo.kit.Item> {
             out
         }
         .Launch => { let out: Vec<zlo.kit.Item> = []; if s.games.open is .Some(x) && x.project is .Some(p) && p.manifest is .Some(f) { for k in f.launch { out.push(zlo.kit.Item.new(k.name)) } }; out }
-        .Maker(k) => zlo.games.maker.items(s, k)
     }
 }
 
@@ -162,6 +161,5 @@ pub fn picked(mut s: zlo.State, m: zlo.games.Menu, ix: u64) {
         }
         .Tester => zlo.games.kept.send_tester(mut s, ix)
         .Launch => {}
-        .Maker(k) => zlo.games.maker.picked(mut s, k, ix)
     }
 }

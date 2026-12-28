@@ -654,6 +654,15 @@ impl GameBridge for Games {
         assets::raw(&dir, path)
     }
 
+    async fn folders(&self, path: &str) -> Value {
+        let path = path.to_string();
+        match tokio::task::spawn_blocking(move || setup::folders(&path)).await {
+            Ok(Ok(document)) => document,
+            Ok(Err(error)) => error.document(),
+            Err(error) => GameError::io("the folders", error).document(),
+        }
+    }
+
     async fn link(&self, message: Value) -> Result<Value, GameLinkError> {
         let key = message["key"].as_str().ok_or(GameLinkError::Malformed)?;
         let (game, _) = self

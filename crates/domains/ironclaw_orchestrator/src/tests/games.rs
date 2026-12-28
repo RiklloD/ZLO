@@ -23,6 +23,9 @@ impl GameBridge for Bridge {
     async fn watch(&self, _: &UserId, _: Option<&str>, _: u64, _: Duration) -> Value {
         Value::Null
     }
+    async fn folders(&self, _: &str) -> Value {
+        Value::Null
+    }
     async fn picture(
         &self,
         _: &UserId,

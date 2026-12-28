@@ -27,6 +27,9 @@ pub const GAME_TOOL: &str = "zlo_game";
 pub const GAMES_PATH: &str = "/api/webchat/v2/games";
 /// `POST {"action", "game"?, ...}`: one action, answered with its document.
 pub const GAMES_ACT_PATH: &str = "/api/webchat/v2/games/act";
+/// `GET ?path=`: the folders in a folder of this computer, by name, so that an
+/// app on another one can choose where a game goes.
+pub const GAMES_FOLDERS_PATH: &str = "/api/webchat/v2/games/folders";
 /// `GET ?after=<rev>`: one game in full.
 pub const GAME_PATH: &str = "/api/webchat/v2/games/{game_id}";
 /// `GET ?client=&after=<seq>`: the newest picture of the running game.
@@ -213,6 +216,10 @@ pub trait GameBridge: Send + Sync {
 
     /// A picture or sound inside the game's folder, with its media type.
     async fn file(&self, user: &UserId, game: &str, path: &str) -> Option<(String, Vec<u8>)>;
+
+    /// The folders in `path` (empty: where games are usually kept), or in the
+    /// nearest one above it that is there.
+    async fn folders(&self, path: &str) -> Value;
 
     /// What a running game says, and what it is to do next.
     async fn link(&self, message: Value) -> Result<Value, GameLinkError>;

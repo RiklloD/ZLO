@@ -187,6 +187,55 @@ test "a game that could not be added can be tried again" {
     assert !s.games.maker.busy && s.games.maker.error.contains("no such folder")
 }
 
+test "a new game gets a profile of its own, and its agent is that profile's" {
+    let s = state()
+    s.mission.store.map.profiles = [zlo.client.mission.MapProfile { profile_id: "field", display_name: "Game workshop" }]
+    s.games.agent = "field"
+    s.games.maker = zlo.games.maker.Part { open: true, name: "Tide Runner", dir: "/g", idea: "You surf\n a wave" }
+    zlo.games.on(mut s, .Maker(.Make))
+    let begun = false
+    for t in s.jobs { if t.job is .Games(.Maker(.Begin { name, had, .. })) { begun = name == "Tide Runner" && had.dir == "/g/tide-runner" } }
+    assert begun && s.games.maker.busy
+    let set = zlo.games.maker.settings("Tide Runner", "You surf\n a wave", "/g/tide-runner")
+    assert set.display_name == "Tide Runner" && set.working_folder == .Some("/g/tide-runner") && set.about == .Some("You surf a wave")
+    // The game was made and its profile was not: nothing goes to another one, and the next try goes on from there.
+    zlo.games.on(mut s, .Maker(.Began(zlo.games.maker.Begun { dir: "/g/tide-runner", game: "game-tide", why: "The engine is too old." })))
+    assert s.games.maker.open && !s.games.maker.busy && s.games.maker.error.contains("too old")
+    s.jobs.clear()
+    zlo.games.on(mut s, .Maker(.Make))
+    let again = false
+    for t in s.jobs { if t.job is .Games(.Maker(.Begin { had, .. })) { again = had.game == "game-tide" } }
+    assert again
+    let own = zlo.client.profile.ProfileInfo { profile_id: "tide-runner", settings: set, is_default: false, effective_folder: "/g/tide-runner", thread_count: 0, created_at: 0, updated_at: 0 }
+    zlo.games.on(mut s, .Maker(.Began(zlo.games.maker.Begun { dir: "/g/tide-runner", game: "game-tide", profile: .Some(own) })))
+    assert !s.games.maker.open && zlo.games.crew.profile_of(s, "game-tide") == "tide-runner"
+    assert zlo.games.crew.profile_name(s, "tide-runner") == "Tide Runner"
+}
+
+test "a game's folder is chosen in this computer's panel, or out of the other computer's folders" {
+    let s = state()
+    s.games.maker = zlo.games.maker.Part { open: true }
+    zlo.games.on(mut s, .Maker(.Pick))
+    let panel = false
+    for t in s.jobs { if t.job is .Games(.Maker(.Pick { .. })) { panel = true } }
+    assert panel && s.games.maker.look is .None
+    zlo.games.on(mut s, .Maker(.Picked(.Ok(.Some("/home/you/Games")))))
+    assert s.games.maker.dir == "/home/you/Games"
+    s.computers.focus.key = "far"
+    s.jobs.clear()
+    zlo.games.on(mut s, .Maker(.Pick))
+    let asked = false
+    for t in s.jobs { if t.job is .Games(.Maker(.Look { path })) { asked = path == "/home/you/Games" } }
+    assert asked
+    // An answer about a folder that was left says nothing.
+    zlo.games.on(mut s, .Maker(.Looked { asked: "/old", got: .Ok(zlo.client.games.Folders { path: "/old" }) }))
+    zlo.games.on(mut s, .Maker(.Take))
+    assert s.games.maker.dir == "/home/you/Games"
+    zlo.games.on(mut s, .Maker(.Looked { asked: "/home/you/Games", got: .Ok(zlo.client.games.Folders { path: "/home/you" }) }))
+    zlo.games.on(mut s, .Maker(.Take))
+    assert s.games.maker.dir == "/home/you" && s.games.maker.look is .None
+}
+
 test "from one studio it is one press into another" {
     let s = studio()
     s.fixture = false

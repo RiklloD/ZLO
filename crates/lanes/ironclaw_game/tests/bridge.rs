@@ -356,3 +356,20 @@ async fn a_launch_that_is_over_is_not_heard_again() {
     let variants = games.act(&agent, GameAction::Variants, json!({})).await;
     assert_eq!(variants["variants"], json!([]));
 }
+
+#[tokio::test]
+async fn an_app_elsewhere_sees_the_folders_a_game_can_go_into() {
+    let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for name in ["b", "A", ".git"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    std::fs::write(dir.path().join("notes.txt"), "").unwrap();
+    let games = Games::new(data.path());
+    // What is not there yet means the folder it would be made in.
+    let asked = dir.path().join("not/yet");
+    let seen = games.folders(&asked.to_string_lossy()).await;
+    assert_eq!(seen["path"], json!(dir.path()), "{seen}");
+    assert_eq!(seen["parent"], json!(dir.path().parent()));
+    assert_eq!(seen["folders"], json!(["A", "b"]));
+    assert_eq!(games.folders("Games").await["ok"], false);
+}

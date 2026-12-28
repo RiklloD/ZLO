@@ -23,6 +23,7 @@ game.
 | Route | Who | What |
 |---|---|---|
 | `GET /api/webchat/v2/games?after=&wait_ms=` | the app, operator only | every game, answered when something moved past `after`, or after 20 s |
+| `GET /api/webchat/v2/games/folders?path=` | the app, operator only | the names of the folders in one of this computer (hidden ones left out), to choose where a game goes from another computer |
 | `GET /api/webchat/v2/games/{id}?after=&wait_ms=` | the app, operator only | one game in full |
 | `POST /api/webchat/v2/games/act` | the app, operator only | `{"action", "game"?, …}`, answered with the action's document |
 | `GET /api/webchat/v2/games/{id}/frame?client=&after=` | the app, operator only | the newest picture past `after` |
@@ -30,7 +31,7 @@ game.
 | `POST /api/game/link` | a launched game | what it has to say; the answer is what it shall do, and waits for it |
 | `POST /api/game/link/frame` | a launched game | a line of JSON, then the picture |
 
-A paired device needs `OrchestrationRead` for the documents and the picture, `FilesystemRead` for `/file`, and `TerminalOperate`
+A paired device needs `OrchestrationRead` for the documents and the picture, `FilesystemRead` for `/file` and `/folders`, and `TerminalOperate`
 for `/act`, which runs commands (`device_scopes`).
 
 ## The link
@@ -64,7 +65,7 @@ Pictures (JPEG or PNG) are sent only while somebody watches or a recording needs
    (`trusted` and `named` in the game's record). A command with characters that hide or reorder what is read never runs. ZLO's own commands in a game it has just made are known.
 4. **Every action that changes something asks** as that agent's other calls do, on every way an agent has to it. Looking
    (`GameAction::reads_only`) does not.
-5. **Nothing outside the game's folder** is read or written, by the engine or by the development server it ships. Links are followed
+5. **Nothing outside the game's folder** is read or written (`/folders` names folders, for the person alone), by the engine or by the development server it ships. Links are followed
    before that is judged. A variant's copy, and the folder of an agent that works on the game, is a git worktree which the game's own
    repository lists and which points back at that entry (`variants::copy_around`). What a folder says of itself, an id or a `.git`
    file, counts for nothing: what was allowed for the game would run in it. A variant's branch is never set back.

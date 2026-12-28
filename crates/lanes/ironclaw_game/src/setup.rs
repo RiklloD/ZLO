@@ -179,6 +179,44 @@ fn link_page(dir: &Path) -> Result<Option<String>, GameError> {
     Ok(None)
 }
 
+/// The most folders one look names.
+const MOST_FOLDERS: usize = 500;
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+/// The folders in `path`, by name and without hidden ones. A path that is not
+/// there yet means the nearest folder above it; none means the person's
+/// `Games`, or their own folder.
+pub(crate) fn folders(path: &str) -> Answer {
+    let asked = match (path.trim(), home()) {
+        ("", Some(home)) => home.join("Games"),
+        ("", None) => return Err(GameError::invalid("this computer has no home folder")),
+        (path, _) => PathBuf::from(path),
+    };
+    if !asked.is_absolute() {
+        return Err(GameError::invalid("path must be a whole path"));
+    }
+    let dir = asked
+        .ancestors()
+        .find(|dir| dir.is_dir())
+        .ok_or_else(|| GameError::invalid(format!("{} is not there", asked.display())))?;
+    let entries = std::fs::read_dir(dir).map_err(|e| GameError::io(dir.display(), e))?;
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok()) // silent-ok: a folder that went away meanwhile is not named
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok()) // silent-ok: a name that is no text cannot be asked for
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    let more = names.len() > MOST_FOLDERS;
+    names.truncate(MOST_FOLDERS);
+    Ok(json!({
+        "ok": true, "path": dir, "parent": dir.parent(), "folders": names, "more": more,
+    }))
+}
+
 impl Inner {
     fn folder(&self, caller: &GameCaller, raw: &Value) -> Result<PathBuf, GameError> {
         let given = raw["dir"].as_str().map(str::trim).filter(|d| !d.is_empty());
@@ -197,9 +235,7 @@ impl Inner {
             (None, None) => return Err(GameError::invalid("dir is required: the game's folder")),
         };
         // Not a home folder or a drive: the whole of it would be the game.
-        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-        let is_home = home.is_some_and(|home| {
-            let home = PathBuf::from(home);
+        let is_home = home().is_some_and(|home| {
             dir == home || dir.canonicalize().ok() == home.canonicalize().ok() && dir.exists() // silent-ok: a folder that is not there is not the home folder
         });
         if dir.parent().is_none() || is_home {

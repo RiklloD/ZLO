@@ -92,7 +92,7 @@ pub fn required_scope(method: &Method, path: &str) -> Option<DeviceScope> {
             // An action may start what the game's folder names and write into
             // it, which is what a console does.
             "games" if !read => return Some(DeviceScope::TerminalOperate),
-            "games" if rest.split('/').nth(2) == Some("file") => {
+            "games" if rest == "games/folders" || rest.split('/').nth(2) == Some("file") => {
                 return Some(DeviceScope::FilesystemRead);
             }
             "threads" if rest.split('/').nth(2) == Some("console") => {
@@ -165,6 +165,11 @@ mod tests {
             (
                 Method::GET,
                 "/api/webchat/v2/games/g-1/file",
+                DeviceScope::FilesystemRead,
+            ),
+            (
+                Method::GET,
+                "/api/webchat/v2/games/folders",
                 DeviceScope::FilesystemRead,
             ),
             (
