@@ -378,6 +378,7 @@ impl Engine {
                 "Use mode='queue' to send a follow-up to this same thread.",
             ));
         }
+        self.refuse_from_side_chat(&ctx.thread_id, thread).await?;
         let record = self.owned_thread(thread, &ctx.scope).await?;
         // Every mode (send, steer, restart, queue) of a moved thread.
         self.refuse_moved(thread).await?;
@@ -710,6 +711,10 @@ impl Engine {
                 ));
             }
         };
+        if created_by != Author::User {
+            self.refuse_from_side_chat(&ctx.thread_id, &target_id)
+                .await?;
+        }
         self.refuse_moved(&target_id).await?;
         let target_thread = self.owned_thread(&target_id, &ctx.scope).await?;
         let messages = self.history(fork).await?;

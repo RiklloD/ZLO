@@ -666,6 +666,10 @@ impl Engine {
     /// Pending next-message context for `thread` (consumed once). Runtimes
     /// without hidden context injection prepend it to the user's message.
     pub async fn take_next_message_context(&self, thread_id: &ThreadId) -> Result<Option<String>> {
+        // A side chat without the news still has what it was made with.
+        if let Err(error) = self.catch_up_side_chat(thread_id).await {
+            tracing::warn!(%error, "a side chat was not told what its task did since");
+        }
         let mut texts = Vec::new();
         for x in self.store.pending_next_message(thread_id).await? {
             if self.store.consume_transfer(&x.id).await?
@@ -957,7 +961,7 @@ impl Engine {
                         None
                     } else {
                         let notes = [
-                            self.rules_note(&thread).await,
+                            self.holds_note(&thread).await,
                             self.own_worktree_note(thread_id).await,
                         ];
                         let notes: Vec<String> = notes.into_iter().flatten().collect();
