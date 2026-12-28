@@ -264,6 +264,10 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   wait for it, shutdown cancels it and boot runs it again. A folder that
   cannot be resolved blocks the check instead of falling back. At most four
   run at once.
+- `efforts` — the reasoning effort of a turn: the thread's pick
+  (`orch_thread_efforts`), else `medium` where its model offers it
+  (`DEFAULT_EFFORT`), on every runtime but a provider's cloud. Nova may set
+  one of `NOVA_EFFORTS` for work she starts, never the lightest or heaviest.
 - `worktree` — worktree isolation: `t3_delegate isolation='worktree'` (and
   `Engine::start_worktree` for a user thread) runs `git worktree add -b
   zlo/<slug>-<id>` from the thread folder's HEAD, records a
@@ -284,11 +288,20 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   (`Engine::set_worktree_host`; composition wires the host process port and
   the CLI bridge as approver). Shared children bind to the binding row
   (`orch_worktree_shares.owner_binding`), so a recreated worktree never
-  becomes theirs.
+  becomes theirs. A new project (`mission.start`) of a profile whose folder
+  is the top of a repository gets one by default (`Engine::own_worktree`,
+  `Settings::own_worktrees`, per start `own_worktree`), branched from
+  `origin`'s default branch, or from the local one when that has commits
+  `origin` lacks; where it cannot have one it starts in the folder. Its
+  agent is told each turn where it is. `Engine::unmerged_projects` lists the
+  ones whose branch is not in the default branch yet.
 - **Git trust boundary.** Orchestration git runs with the repository's hooks
   and fsmonitor off and with every network path closed
   (`GIT_NO_LAZY_FETCH=1`, `protocol.allow=never`, ssh/askpass/credential
-  helpers neutralized): a missing object fails the command. The
+  helpers neutralized): a missing object fails the command. The one
+  exception is a user thread's new worktree, which first fetches `origin`'s
+  default branch (8 s at most, best effort, no prompt, and not at all when
+  the repository's own config names a transport program). The
   repository's own local config (`.git/config`) is trusted: filters
   (smudge/clean, e.g. git-lfs) and merge drivers named in `.gitattributes`
   run as configured, because they can only be defined in that local config,

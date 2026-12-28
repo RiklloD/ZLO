@@ -33,6 +33,7 @@ mod hook_approval;
 mod hosted;
 pub mod interaction;
 mod journal;
+mod last_effort;
 pub mod muse;
 mod open_code;
 pub mod outside_agent;

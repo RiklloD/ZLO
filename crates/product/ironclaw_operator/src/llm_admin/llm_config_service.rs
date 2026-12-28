@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use ironclaw_config::{LlmSlotSelection, RebornBootConfig};
 use ironclaw_llm::models::{DiscoveredModel, ModelModality};
+use ironclaw_llm::provider_routing::ModelRoute;
 use ironclaw_llm::registry::{ProviderDefinition, ProviderProtocol, ProviderRegistry};
 use ironclaw_llm::{
     NearWalletSignedMessage, OpenAiCodexConfig, OpenAiCodexSessionManager, default_nearai_base_url,
@@ -37,10 +38,10 @@ use ironclaw_product_contracts::operator_llm::{
     LlmConfigSnapshot, LlmModelCatalogEntry, LlmModelModality, LlmModelsResult, LlmProbeRequest,
     LlmProbeResult, LlmProviderView, MODEL_SELECTION_POLICY_MAX_BYTES, ModelSelectionPolicy,
     ModelSelectionPolicyStore, ModelSelectionPolicyStoreError, ModelSelectionPolicyUpdateMode,
-    NearAiLoginRequest, NearAiLoginStart, NearAiWalletLoginRequest, NearAiWalletLoginResult,
-    SetActiveLlmRequest, SetUserModelPolicyRequest, SetUserModelPreferenceRequest,
-    UpsertLlmProviderRequest, UserModelCatalog, UserModelPreference, UserModelPreferenceStore,
-    UserModelPreferenceStoreError,
+    NativeModelRoute, NearAiLoginRequest, NearAiLoginStart, NearAiWalletLoginRequest,
+    NearAiWalletLoginResult, SetActiveLlmRequest, SetUserModelPolicyRequest,
+    SetUserModelPreferenceRequest, UpsertLlmProviderRequest, UserModelCatalog, UserModelPreference,
+    UserModelPreferenceStore, UserModelPreferenceStoreError,
 };
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use ironclaw_product_contracts::task_models::{
@@ -1109,6 +1110,20 @@ impl LlmConfigService for RebornLlmConfigService {
         caller: ProductSurfaceCaller,
         requested_model: Option<String>,
     ) -> Result<Option<String>, LlmConfigServiceError> {
+        // An effort without a provider names no other model than the policy's
+        // own: the model is resolved, and the effort put back on it.
+        if let Some(route) = requested_model.as_deref().and_then(ModelRoute::parse)
+            && route.provider_id().is_none()
+            && let Some(effort) = route.effort()
+        {
+            let plain = route.model().map(str::to_string);
+            let model = Box::pin(self.resolve_user_model(caller, plain)).await?;
+            return Ok(NativeModelRoute::turn_model(
+                None,
+                model.as_deref(),
+                Some(effort),
+            ));
+        }
         let Some(policy) = self.read_model_policy(&caller).await? else {
             return Ok(requested_model);
         };
@@ -2273,6 +2288,22 @@ mod tests {
                 .expect("allowed model"),
             Some("model-b".to_string()),
         );
+        // An effort alone keeps the policy's model, and never opens another.
+        for (asked, runs) in [
+            ("::::medium", "::model-a::medium"),
+            ("::model-b::high", "::model-b::high"),
+        ] {
+            let resolved = service
+                .resolve_user_model(caller(), Some(asked.to_string()))
+                .await;
+            assert_eq!(resolved.expect(asked).as_deref(), Some(runs));
+        }
+        for refused in ["::model-c::medium", "other::model-a::medium"] {
+            let resolved = service
+                .resolve_user_model(caller(), Some(refused.to_string()))
+                .await;
+            assert!(resolved.is_err(), "{refused}");
+        }
         assert!(matches!(
             service
                 .resolve_user_model(caller(), Some("model-c".to_string()))

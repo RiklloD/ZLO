@@ -537,6 +537,9 @@ pub struct Settings {
     /// Claude CLI threads idle for ~4.5 minutes send `/compact` while the
     /// prompt cache is still warm. Off by default.
     pub idle_compact_claude: bool,
+    /// A new project of a profile whose folder is a git repository starts in
+    /// a worktree of its own, on its own branch.
+    pub own_worktrees: bool,
 }
 
 /// One model of one provider, as the picker names it.
@@ -601,6 +604,7 @@ impl Default for Settings {
             handoff_bytes: 48_000,
             model_picker: ModelPickerPrefs::default(),
             idle_compact_claude: false,
+            own_worktrees: true,
         }
     }
 }

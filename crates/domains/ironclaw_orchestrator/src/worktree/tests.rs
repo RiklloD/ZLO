@@ -1082,6 +1082,57 @@ async fn a_user_thread_worktree_starts_from_the_default_branch() {
     assert_eq!(sh(&r.repo, "git branch --show-current"), "feat/side");
 }
 
+/// A user thread's worktree starts from what `origin` has now, from the local
+/// default branch when that has commits `origin` lacks or `origin` does not
+/// answer, and never by a program the repository's own config names.
+#[tokio::test]
+async fn a_new_branch_starts_from_the_newest_main_and_loses_no_commit() {
+    let r = repo(true).await;
+    let here = r.dir.path().join("clone");
+    let clone = format!("git clone -q '{}' '{}'", r.repo.display(), here.display());
+    sh(r.dir.path(), &clone);
+    let commit = |dir: &Path, name: &str| {
+        std::fs::write(dir.join(name), "x\n").unwrap();
+        commit_all(dir, name);
+        sh(dir, "git rev-parse HEAD")
+    };
+    let started = async |id: &str| {
+        let id = ThreadId::new(id).unwrap();
+        r.engine.ensure_thread(&id, &scope(), None).await.unwrap();
+        let thread = r.engine.store().thread(&id).await.unwrap().unwrap();
+        let view = r.engine.start_worktree(&thread, Some(here.clone())).await;
+        view.unwrap()["baseCommit"].as_str().unwrap().to_string()
+    };
+
+    let old = sh(&here, "git rev-parse main");
+    let newest = commit(&r.repo, "theirs.txt");
+    assert_eq!(started("behind").await, newest);
+    assert_eq!(
+        sh(&here, "git rev-parse main"),
+        old,
+        "main here is not moved"
+    );
+
+    // A program in the repository's own config is not run for it.
+    let marker = r.marker("uploadpack-ran");
+    let config = format!(
+        "git config remote.origin.uploadpack \"touch '{}'; git-upload-pack\"",
+        marker.display()
+    );
+    sh(&here, &config);
+    commit(&r.repo, "unseen.txt");
+    assert_eq!(started("not-asked").await, newest);
+    assert!(!marker.exists());
+    sh(&here, "git config --unset remote.origin.uploadpack");
+
+    // Commits nobody pushed are where work goes on from.
+    let mine = commit(&here, "mine.txt");
+    assert_eq!(started("ahead").await, mine);
+
+    sh(&here, "git remote set-url origin /nowhere/at/all");
+    assert_eq!(started("offline").await, mine);
+}
+
 /// Cleaning a thread's worktree removes it with its branch only while it
 /// holds no work; uncommitted changes or commits keep it.
 #[tokio::test]
@@ -1157,7 +1208,8 @@ async fn cleaning_removes_an_empty_unshared_worktree() {
     );
 }
 
-/// Orchestration git never reaches the network: a blobless clone whose
+/// Orchestration git never reaches the network by itself (a start asks
+/// `origin` for its default branch, and nothing else): a blobless clone whose
 /// promisor remote would run a transport program (here a repo-local
 /// `core.sshCommand` leaving a marker) fails closed on the missing objects.
 #[tokio::test]
@@ -1190,7 +1242,7 @@ async fn orchestration_git_never_reaches_the_network() {
     sh(
         &clone,
         &format!(
-            "git config core.sshCommand \"touch '{}'; false\" && git remote set-url origin ssh://example.invalid/repo",
+            "git config core.sshCommand \"touch '{}'; false\" && git remote rename origin upstream && git remote set-url upstream ssh://example.invalid/repo",
             marker.display()
         ),
     );
