@@ -37,7 +37,8 @@ pub fn has_battery() -> Option<bool> {
     None
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests {
     use super::has_battery_in;
 
