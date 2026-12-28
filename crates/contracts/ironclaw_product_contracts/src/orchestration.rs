@@ -73,6 +73,11 @@ pub struct OrchestratorForkRequest {
     /// branching the runtime's session (a fresh, smaller context).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub summary: bool,
+    /// The side chat of `thread_id`: the one it has, else a fork of its latest
+    /// run marked as that. Whoever asks for it first or at the same moment,
+    /// from whichever computer, gets the same one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub side_chat: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -160,6 +160,10 @@ pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
     }));
 }
 
+/// Which question goes to a side chat stands here and not in Nova's prompt:
+/// that one is synced as a profile's soul, which has a limit.
+const MISSION_PRESENT_WORDS: &str = include_str!("../../../prompts/mission_present_tool.md");
+
 /// Each tool's name, description and input schema.
 pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
     let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
@@ -317,7 +321,7 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
         ),
         (
             MISSION_PRESENT_TOOL,
-            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, a document a project made (file), what it changed in the code (change), put-away work (history), a place in the app, a project's side chat, which answers the question they just asked you about it (side_chat), or the walk through everything new, one thing at a time (catch_up).",
+            MISSION_PRESENT_WORDS,
             json!({
                 "type": "object",
                 "properties": {

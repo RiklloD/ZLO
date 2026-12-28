@@ -97,7 +97,6 @@ test "the calls hit their routes with the bodies the engine reads" {
             c.conn.base_url = zlo.client.fake.ready(port)
             assert (list(c) ?? InboxListResponse {}).rows.len() == 2
             assert (mutate(c, "t 1", .Snooze, .Some(9)) ?? InboxListResponse {}).rows.len() == 2
-            assert side_chat(c, "t2", .Some("t1")) ?? false
             assert (try thread_goal(c, "t 1")).is_ok()
             assert (try set_thread_goal(c, "t 1", .Some("Ship"), .None)).is_ok()
             assert (try set_thread_goal_check(c, "t 1", .None, .Some(GoalCheckSpec { command: "true", max_attempts: .Some(2) }))).is_ok()
@@ -112,7 +111,6 @@ test "the calls hit their routes with the bodies the engine reads" {
         assert lines == [
             "GET /api/webchat/v2/inbox HTTP/1.1",
             "POST /api/webchat/v2/inbox/t%201 HTTP/1.1",
-            "POST /api/webchat/v2/inbox/t2 HTTP/1.1",
             "GET /api/webchat/v2/threads/t%201/goal HTTP/1.1",
             "POST /api/webchat/v2/threads/t%201/goal HTTP/1.1",
             "POST /api/webchat/v2/threads/t%201/goal HTTP/1.1",
@@ -121,10 +119,9 @@ test "the calls hit their routes with the bodies the engine reads" {
             "GET /api/webchat/v2/llm/task-models HTTP/1.1",
         ]
         assert seen[1].body == r#"{"action":"snooze","until":9}"#
-        assert seen[2].body == r#"{"action":"mark_side_chat","side_chat_of":"t1"}"#
-        assert seen[5].body == r#"{"objective":null,"check":{"command":"true","max_attempts":2}}"#
-        assert seen[6].body == r#"{"check_action":"run_now","check_revision":7}"#
-        assert seen[7].body == r#"{"run":"background"}"#
+        assert seen[4].body == r#"{"objective":null,"check":{"command":"true","max_attempts":2}}"#
+        assert seen[5].body == r#"{"check_action":"run_now","check_revision":7}"#
+        assert seen[6].body == r#"{"run":"background"}"#
     }
 }
 
@@ -136,20 +133,18 @@ test "an older engine answers with its plain thread list" {
         let seen = scope {
             let t = fork { zlo.client.fake.run(port, [
                 zlo.client.fake.route("/threads?limit=100", 200, threads),
-                zlo.client.fake.route("/inbox/", 422, "unknown variant `mark_side_chat`"),
             ]) }
             c.conn.base_url = zlo.client.fake.ready(port)
             let l = list(c) ?? InboxListResponse {}
             assert [r.thread_id.clone() for r in l.rows] == ["a", "b", "c"]
             assert [r.last_activity_at for r in l.rows] == [1_797_973_278_000, 1_000, 0]
             assert l.rows[0].state.known() == .Some(.Inbox) && l.rows[0].profile_id == "default" && l.rows[0].engines.len() == 1
-            // Too old to know side chats, and to import sessions.
-            assert !(side_chat(c, "a", .None) ?? true)
+            // Too old to import sessions.
             assert (try session_import_tick(c, .Launch)).is_ok()
             zlo.client.fake.stop(c)
             std.tasks.Task.join_ok(move t)
         }
         std.sync.Channel.release(move port)
-        assert seen.len() == 4 && seen[2].body == r#"{"action":"unmark_side_chat","side_chat_of":null}"#
+        assert seen.len() == 3
     }
 }

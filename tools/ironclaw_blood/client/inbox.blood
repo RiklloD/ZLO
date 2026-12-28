@@ -464,27 +464,6 @@ pub fn mark(c: zlo.client.Client, thread_id: str, action: InboxAction, until: Op
     zlo.client.post_tagged(c, "${zlo.client.V2}/inbox/${zlo.client.seg(thread_id)}", MutateBody { action, until })?
 }
 
-@derive(std.Json)
-priv struct SideChatBody { action: InboxAction, side_chat_of: Option<str> }
-
-/// Records on the engine that `thread_id` is a side chat of `parent` (nothing:
-/// not one any more), so every client keeps it out of the inbox. False: the
-/// engine is too old to know side chats, nothing was recorded.
-pub fn side_chat(c: zlo.client.Client, thread_id: str, parent: Option<str>) -> bool
-    needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    let action: InboxAction = if parent is .Some(_) { .MarkSideChat } else { .UnmarkSideChat }
-    let path = "${zlo.client.V2}/inbox/${zlo.client.seg(thread_id)}"
-    try {
-        let _: InboxListResponse = zlo.client.post_document(c, path, SideChatBody { action, side_chat_of: parent.clone() })?
-        true
-    } catch {
-        f => {
-            if f.status != 400 && f.status != 422 { fail f.clone() }
-            false
-        }
-    }
-}
-
 /// Terminal session import: settings, last run, and whether one runs.
 pub fn session_import_status(c: zlo.client.Client) -> SessionImportStatus needs { zlo.client.Wire } fails { zlo.client.Failure } {
     zlo.client.get_document(c, "${zlo.client.V2}/session-imports")?

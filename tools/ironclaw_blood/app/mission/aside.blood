@@ -29,6 +29,8 @@ struct Chat {
     row: Option<u64> = .None
     /// Why the last question did not get through.
     why: str = ""
+    /// Its computer was away then: that is no news once it answers again.
+    was_away: bool = false
     /// What is written in the field and not asked.
     draft: str = ""
 }
@@ -154,8 +156,9 @@ priv fn follow(mut s: zlo.State, child: str) {
 // ── asking ───────────────────────────────────────────────────────────────
 
 /// Nova was asked about one project: the question goes on there in the person's own words, wherever they
-/// are, and its side chat opens for it in the garden.
-pub fn carried(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) {
+/// are, and its side chat opens for it in the garden. `revision` is the hint's: with the app open twice on her
+/// computer both ask under one id, which the engine takes once.
+pub fn carried(mut s: zlo.State, revision: u64, d: zlo.client.mission.MissionPresentDirective) {
     let (Option.Some(thread), Option.Some(words)) = (d.thread_id.clone(), d.message.clone()) else { return }
     let front = !s.window.active || s.page is .Mission
     if front && zlo.mission.live.node_for(s, thread) is .Some(id) {
@@ -165,15 +168,17 @@ pub fn carried(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) 
         // What Nova says to it herself is read under the garden.
         if answers { zlo.mission.talk.led(mut s, s.mission.focus.clone()) }
     }
-    ask(mut s, thread, words)
+    ask_as(mut s, thread, words, zlo.mission.held.same_id(revision, thread, words))
 }
 
 /// Asks `words` in the side chat of `parent`.
-pub fn ask(mut s: zlo.State, parent: str, words: str) {
+pub fn ask(mut s: zlo.State, parent: str, words: str) { let id = zlo.mission.next_action(mut s); ask_as(mut s, parent, words, id) }
+
+priv fn ask_as(mut s: zlo.State, parent: str, words: str, id: str) {
     if too_old(s, parent) is .Some(there) { zlo.mission.notice(mut s, update_first(there)); return }
     let c = chat(s, parent)
     c.why = ""
-    c.waiting.push(Question { id: zlo.mission.next_action(mut s), words: words.trim() })
+    c.waiting.push(Question { id: id.clone(), words: words.trim() })
     s.mission.aside.chats.insert(parent.clone(), c)
     go_on(mut s, parent)
 }
@@ -231,6 +236,7 @@ fn answered(mut s: zlo.State, parent: str, move got: Result<zlo.client.wire.Subm
         c.waiting.clear()
         c.draft = std.text.join(words, "\n")
         c.why = why.clone()
+        c.was_away = silent(s, parent)
     }
     let (child, failed) = (c.child.clone(), !why.is_empty())
     s.mission.aside.chats.insert(parent.clone(), c)
@@ -264,26 +270,19 @@ pub fn take_draft(mut s: zlo.State, parent: str) -> str {
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     match move job {
         .Ask { far, channel, parent, child, id, words } => {
-            let there = far is .Some(_)
             let on = if far is .Some(x) { x.clone() } else if c is .Some(x) { x.clone() } else { return }
-            put(on, there, channel, parent, child, zlo.client.threads.Outgoing { id, words }, msgs, wake)
+            put(on, channel, parent, child, zlo.client.threads.Outgoing { id, words }, msgs, wake)
         }
     }
 }
 
 /// Asks in the side chat `child` of `parent` on the computer `on`, which is made when there is none.
-priv fn put(on: zlo.client.Client, there: bool, channel: str, parent: str, child: str, out: zlo.client.threads.Outgoing, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+priv fn put(on: zlo.client.Client, channel: str, parent: str, child: str, out: zlo.client.threads.Outgoing, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     let got: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try {
         let to = child.clone()
-        // One made there, or from here before ZLO was opened, goes on: its list may not be read here yet.
-        if to.is_empty() && there {
-            to = last_of(zlo.client.inbox.list(on)?.rows, parent)
-            if !to.is_empty() { let _ = zlo.crew.tell(msgs, wake, msg(.Made { parent: parent.clone(), child: to.clone() })) }
-        }
+        // The engine knows of one made there, by another computer's app or before this one was opened.
         if to.is_empty() {
-            to = zlo.client.orchestration.fork_thread(on, parent, zlo.client.orchestration.ForkOptions { title: .Some(TITLE) })?.fork_thread_id
-            // Before anything is said in it: the mark is what makes it answer and nothing else.
-            if !zlo.client.inbox.side_chat(on, to, .Some(parent.clone()))? { fail zlo.client.Failure { kind: .Decode, message: "This engine is too old for side chats." } }
+            to = zlo.client.orchestration.fork_thread(on, parent, zlo.client.orchestration.ForkOptions { title: .Some(TITLE), side_chat: .Some(true) })?.fork_thread_id
             let _ = zlo.crew.tell(msgs, wake, msg(.Made { parent: parent.clone(), child: to.clone() }))
         }
         .Ok(zlo.client.threads.send_words(on, channel, to, out)?)
@@ -296,9 +295,10 @@ priv fn put(on: zlo.client.Client, there: bool, channel: str, parent: str, child
 /// Why the last question did not get through, or the answer does not come in, over the field.
 pub fn trouble(s: zlo.State, parent: str) -> str {
     let c = chat(s, parent)
-    if !c.why.is_empty() { return c.why }
+    if !c.why.is_empty() && !(c.was_away && !silent(s, parent)) { return c.why }
     if silent(s, parent) { return "${zlo.mission.live.label(s, zlo.mission.live.runs_on(s, parent))} isn't answering." }
-    if zlo.chat.find(s, c.child) is .Some(i) { zlo.mission.phrase.plain(s.chat.talks[i].error) } else { "" }
+    let said = if zlo.chat.find(s, c.child) is .Some(i) { s.chat.talks[i].error.clone() } else { "" }
+    if said.is_empty() { "" } else { zlo.mission.phrase.plain(said) }
 }
 
 /// It is on a linked computer that does not answer now.

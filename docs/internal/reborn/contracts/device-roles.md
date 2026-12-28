@@ -15,6 +15,11 @@ there is nothing to conflict.
 | A project, a task | the computer it was started on | streamed from there |
 | A project's side chat | the computer of its project | streamed from there |
 
+A project has one side chat. Its computer finds or makes it
+(`POST /threads/{id}/fork` with `side_chat: true`), so apps that ask at the same
+moment get the same one. A question Nova passes on reaches every open app; each
+puts it under the id of her hint, and the computer takes it once.
+
 What *is* the same on every computer (profiles, settings, skills, memory, keys)
 travels by configuration sync, as before. Supermemory is one store for all.
 

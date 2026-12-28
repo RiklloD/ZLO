@@ -400,6 +400,14 @@ impl Page<'_> {
                 said.join(", ")
             ));
         }
+        // Said here and not in her prompt: only where it can be mistaken.
+        if shell.is_some() && here.is_some_and(|c| !shell.is_some_and(|shell| c.is(shell.as_str())))
+        {
+            out.push_str(
+                "You run on this one. \"This computer\" in the person's words is the one they work \
+                 from; it is spared when you name none for new work.\n",
+            );
+        }
     }
 
     /// What the person had before them as they turned to Nova: "how is this

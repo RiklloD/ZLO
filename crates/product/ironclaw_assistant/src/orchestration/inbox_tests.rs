@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use ironclaw_host_api::ids::{ActivityId, CapabilityId, TenantId, UserId};
 use ironclaw_orchestrator::model::ThreadScope;
 use ironclaw_orchestrator::runtime::{TurnEventSink, TurnOutcome};
+use ironclaw_product_contracts::orchestration::ORCHESTRATOR_FORK_COMMAND_ID;
 use ironclaw_product_contracts::profiles::{PROFILE_ICON_VIEW, PROFILE_VIEW, ProfileIcon};
 use ironclaw_product_contracts::surface::{
     ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse, ProductSurfaceQueryPage,
@@ -354,6 +355,15 @@ async fn inbox_joins_sessions_automations_and_engine_threads_and_persists_marks(
     };
     assert_eq!(side(&marked, "auto").as_deref(), Some("chat"));
     assert_eq!(side(&marked, "chat"), None);
+    // Whoever asks for its side chat gets that one, not another.
+    let given = invoke(
+        &surface,
+        ORCHESTRATOR_FORK_COMMAND_ID,
+        json!({"thread_id": "chat", "side_chat": true, "title": "Side chat"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(given["forkThreadId"], "auto");
     // The parent is a thread of the caller's, and not the thread itself.
     for (parent, refusal) in [
         (json!("someone-else"), None),

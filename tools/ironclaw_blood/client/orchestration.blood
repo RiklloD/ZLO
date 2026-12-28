@@ -480,6 +480,8 @@ pub struct ForkOptions {
     /// `true` seeds the fork with a digest of the conversation (a fresh context)
     /// instead of branching the session.
     @std.Json(omit_empty: true) pub summary: Option<bool> = .None
+    /// The thread's one side chat: the one it has, else a new one. Whoever asks at the same moment gets the same.
+    @std.Json(omit_empty: true) pub side_chat: Option<bool> = .None
 }
 
 @std.Json(rename_all: "camelCase")

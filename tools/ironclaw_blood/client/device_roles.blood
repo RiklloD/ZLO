@@ -32,7 +32,7 @@ pub struct MapDevices {
 pub fn MapDevices.roles(d: MapDevices) -> DeviceRoles { DeviceRoles { coo: d.coo.clone(), shell: d.shell.clone(), term: d.term, set_at: d.set_at } }
 
 priv fn above(a: Option<str>, b: Option<str>) -> Option<bool> {
-    let (x, y) = (a ?? "", b ?? "")
+    let (x, y) = (a.clone() ?? "", b.clone() ?? "")
     if x == y { .None } else { .Some(x > y) }
 }
 

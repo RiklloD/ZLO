@@ -397,6 +397,8 @@ pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintE
         // Each app keeps what she was asked to leave, but not what another computer's says to its own.
         if hers && d.action is .Known(.HoldWords) { zlo.mission.held.leave(mut s, hint.revision, there) }
         else if hers && d.action is .Known(.HoldStart) { zlo.mission.held.leave_start(mut s, hint.revision, there) }
+        // Every app that hears her asks a question she passes on, wherever its answer is read: under one id, which the engine takes once.
+        else if d.action is .Known(.OpenSideChat) { if hers { zlo.mission.aside.carried(mut s, hint.revision, there) } }
         else { present(mut s, there) }
     }
     if again { schedule(mut s, who) }
@@ -412,8 +414,6 @@ pub fn node_for(s: zlo.State, thread_id: str) -> Option<zlo.mission.model.NodeId
 /// Carries out what Nova asked the screen to show. Navigation only: nothing here answers anything, and a
 /// suggestion is kept for questions alone.
 pub fn present(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) {
-    // A question is asked wherever its answer is read.
-    if d.action is .Known(.OpenSideChat) { zlo.mission.aside.carried(mut s, d); return }
     // Who reads a settings page in this very window is not moved behind their back.
     if s.window.active && !(s.page is .Mission) { return }
     let answers = zlo.mission.talk.answers(s)

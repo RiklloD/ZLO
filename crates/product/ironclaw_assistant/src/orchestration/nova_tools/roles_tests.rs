@@ -606,6 +606,7 @@ async fn the_computer_the_person_works_from_is_spared() {
             "{said:?}"
         );
         assert!(state.contains("the one the person works from"), "{state}");
+        assert!(state.contains("You run on this one."), "{state}");
     }
 }
 

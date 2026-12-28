@@ -33,8 +33,8 @@ use ironclaw_product_contracts::inbound_requests::{
     ProductResolveGateRequest, ProductSubmitTurnRequest, anchored_parts,
 };
 use ironclaw_product_contracts::inbox::{
-    INBOX_MUTATE_COMMAND_ID, INBOX_VIEW, InboxMutationRequest, THREAD_GOAL_SET_COMMAND_ID,
-    THREAD_GOAL_VIEW, ThreadGoalSetRequest,
+    INBOX_MUTATE_COMMAND_ID, INBOX_VIEW, InboxAction, InboxMutationRequest,
+    THREAD_GOAL_SET_COMMAND_ID, THREAD_GOAL_VIEW, ThreadGoalSetRequest,
 };
 // arch-exempt: large_file, OrchestratedProductSurface delegates mission logic to mission/ and only adds thin stream/notification hooks, plan #0000
 use ironclaw_product_contracts::mission::*;
@@ -100,6 +100,8 @@ pub struct OrchestratedProductSurface {
     inbox_hints: Arc<crate::inbox_hints::InboxHintBus>,
     /// The computed inbox per caller, until a hint or a command stales it.
     inbox_cache: inbox::InboxReadModel,
+    /// One side chat is looked for and made at a time, so a thread gets one.
+    side_chat_gate: tokio::sync::Mutex<()>,
     /// Caller-scoped Mission Control hints and ephemeral live verbs.
     mission_hints: Arc<crate::mission_hints::MissionHintBus>,
     /// Optional kernel/product gate readers for `mission.attention`.
@@ -122,6 +124,7 @@ impl OrchestratedProductSurface {
             triage_sessions: None,
             inbox_hints: Arc::new(crate::inbox_hints::InboxHintBus::new()),
             inbox_cache: Default::default(),
+            side_chat_gate: Default::default(),
             mission_hints: Arc::new(crate::mission_hints::MissionHintBus::new()),
             mission_gates: super::mission::MissionGateSources::default(),
         }
@@ -712,6 +715,69 @@ impl OrchestratedProductSurface {
         )
     }
 
+    /// The side chat of a thread: the one last spoken in, else a new one.
+    /// Several apps may put the first question at the same moment.
+    async fn side_chat(
+        &self,
+        caller: &ProductSurfaceCaller,
+        req: &OrchestratorForkRequest,
+        scope: &ThreadScope,
+    ) -> Result<Value, ProductSurfaceError> {
+        let _one = self.side_chat_gate.lock().await;
+        let (engine, home) = (&self.engine, self.home.as_ref());
+        let (cache, hints) = (&self.inbox_cache, &self.inbox_hints);
+        let list = inbox::list(engine, home, &self.inner, caller, cache, hints).await?;
+        let kept = list
+            .rows
+            .iter()
+            .filter(|row| row.side_chat_of.as_deref() == Some(req.thread_id.as_str()))
+            .max_by_key(|row| row.last_activity_at);
+        if let Some(chat) = kept {
+            return Ok(serde_json::json!({
+                "ok": true, "forkThreadId": chat.thread_id, "title": chat.title,
+            }));
+        }
+        let made = answer(
+            async {
+                let source = self.owned(&req.thread_id, scope).await?;
+                let ctx = Self::ctx(&source, scope);
+                engine
+                    .fork(
+                        &ctx,
+                        &source,
+                        None,
+                        req.title.as_deref(),
+                        None,
+                        Author::User,
+                    )
+                    .await
+            }
+            .await,
+        )?;
+        let Some(chat) = made["forkThreadId"].as_str() else {
+            return Ok(made); // Refused: the answer says why.
+        };
+        // Before anything is said in it: the mark is what makes it answer and nothing else.
+        let mark = InboxMutationRequest {
+            thread_id: chat.to_string(),
+            action: InboxAction::MarkSideChat,
+            until: None,
+            side_chat_of: Some(req.thread_id.clone()),
+        };
+        let marked = self
+            .inbox_command(
+                caller,
+                INBOX_MUTATE_COMMAND_ID,
+                serde_json::to_value(mark).map_err(ProductSurfaceError::internal_from)?,
+            )
+            .await?;
+        // A mark that was refused is an answer too.
+        Ok(match marked {
+            Some(refused) if refused.get("error").is_some() => refused,
+            _ => made,
+        })
+    }
+
     async fn orchestrator_command(
         &self,
         caller: &ProductSurfaceCaller,
@@ -877,6 +943,9 @@ impl OrchestratedProductSurface {
             }
             ORCHESTRATOR_FORK_COMMAND_ID => {
                 let req: OrchestratorForkRequest = decode(input)?;
+                if req.side_chat {
+                    return self.side_chat(caller, &req, scope).await.map(Some);
+                }
                 answer(
                     async {
                         let source = self.owned(&req.thread_id, scope).await?;

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **One Nova for all your computers.** Linked computers now work as one: one of
+  them runs Nova, and her chat is the same from each. ZLO picks the one without
+  a battery; Settings, Computers changes it. A project's conversation and its
+  side chat open in place, wherever they run, and nothing asks which computer to
+  use any more. While Nova's computer is off her chat can be read, words to her
+  wait, and one press runs her on another computer. All of them need this version.
+- **Ask about a project without disturbing it.** The chat sign on a project's
+  card opens its side chat, and a question to Nova about one project goes there
+  in your own words. It knows what the project did, takes follow-ups, and works
+  for projects on linked computers too: the question goes to that computer and
+  the answer is streamed from it. Both computers need this version.
 - **New projects in a repository get their own branch.** In a profile whose
   folder is a git repository, a project starts in a worktree of its own, made
   from the newest main. Nova sees which finished ones are not in main yet and

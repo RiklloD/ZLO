@@ -367,6 +367,9 @@ pub struct OrchestratorForkBody {
     /// Seed the fork with a digest instead of branching the session.
     #[serde(default)]
     pub summary: bool,
+    /// The thread's one side chat, made when there is none.
+    #[serde(default)]
+    pub side_chat: bool,
 }
 
 /// `POST /api/webchat/v2/threads/{thread_id}/fork`
@@ -383,6 +386,7 @@ pub async fn orchestrator_thread_fork(
         provider: body.provider,
         model: body.model,
         summary: body.summary,
+        side_chat: body.side_chat,
     };
     Ok(Json(
         invoke_product_command(state.services(), caller, ORCHESTRATOR_FORK_COMMAND, request)

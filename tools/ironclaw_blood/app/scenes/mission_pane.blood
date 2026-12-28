@@ -409,7 +409,7 @@ fn later(mut s: zlo.State) {
     for (profile, words) in [("zlo", "Back up the photos folder"), ("thesis", "Render the figures on the big screen")] {
         zlo.mission.held.keep_start(mut s, "macbook", zlo.client.mission.MissionStartRequest { profile_id: profile.clone(), prompt: words.clone(), origin: .Person, confirmed: true })
     }
-    s.mission.bar.place = ""
+    s.mission.bar.place = .None
     zlo.scenes.mission.dock(mut s)
     zlo.mission.notice(mut s, "Thesis starts on it as soon as MacBook Pro is back.")
     s.mission.rig.still()
