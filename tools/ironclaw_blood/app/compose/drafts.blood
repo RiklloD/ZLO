@@ -218,7 +218,11 @@ fn key_of(s: zlo.State, key: str) -> str { scoped(zlo.compose.scope(s), key) }
 
 /// Notes `key`'s draft on the computer in use; it is saved once typing pauses.
 fn record(mut s: zlo.State, key: str, move d: zlo.compose.inline.Held) {
-    let k = key_of(s, key)
+    keep(mut s, key_of(s, key), move d)
+}
+
+/// The same under its whole key, for a draft that is of no one computer.
+fn keep(mut s: zlo.State, k: str, move d: zlo.compose.inline.Held) {
     if s.compose.store.record(k, move d) { s.later("drafts", SAVE_AFTER_MS, .Compose(.SaveDrafts)) }
 }
 

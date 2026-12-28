@@ -95,7 +95,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
 
 /// Writes a step on the line, addressed: `Enter` gives it, and the person may say it better first.
 priv fn write_step(mut s: zlo.State, to: Option<str>, words: str) {
-    if to is .Some(id) { zlo.mission.bar.pick(mut s, id) }
+    if to is .Some(id) { zlo.mission.bar.turn_to(mut s, id) }
     if s.mission.bar.input.text.trim().is_empty() {
         s.mission.bar.input.set(words)
         zlo.mission.bar.focus(mut s, "")

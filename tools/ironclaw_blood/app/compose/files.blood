@@ -259,6 +259,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
             else if sheet is .Some(on) { zlo.mission.sheet.received(mut s, thread, on, move all, "") } else { stage(mut s, thread, move all) }
         }
         .Gone { thread, keys } => {
+            if thread == LINE { zlo.mission.bar.gone(mut s, keys); return }
             let .Some(i) = zlo.compose.at(s, thread) else { return }
             for k in keys { s.compose.boxes[i].edit.drop_pill(k) }
             zlo.compose.changed(mut s, thread)

@@ -182,6 +182,7 @@ pub fn open(mut s: zlo.State) {
     s.mission.talk.held = false
     s.mission.talk.feed.to_end()
     s.mission.bar.picked = .None
+    zlo.mission.bar.follow(mut s)
     zlo.mission.bar.focus(mut s, "")
     let id = thread(s)
     if id.is_empty() { find(mut s) } else { zlo.mission.thread.open(mut s, id) }
