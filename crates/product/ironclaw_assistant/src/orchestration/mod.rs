@@ -10,6 +10,7 @@ pub(crate) mod cli_attachments;
 mod cli_manager_bridge;
 mod cli_updates;
 mod deciding;
+mod devices;
 mod environments_bridge;
 mod external;
 #[cfg(test)]
@@ -152,6 +153,7 @@ pub fn orchestrate(
         let (mission, inbox) = (Arc::clone(&mission_hints), Arc::clone(&inbox_hints));
         crate::doing::follow_cli_turns(bridge, store, mission, inbox);
     }
+    devices::tell_apps(engine, &mission_hints);
     engine.start(std::time::Duration::from_secs(2));
     let surface: Arc<dyn ProductSurface> = Arc::new(
         OrchestratedProductSurface::new(inner, Arc::clone(engine), cli_bridge)

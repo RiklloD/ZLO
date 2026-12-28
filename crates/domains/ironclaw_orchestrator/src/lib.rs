@@ -37,6 +37,7 @@ pub mod context_report;
 pub mod dates;
 pub mod decisions;
 pub mod delegation;
+pub mod device_roles;
 pub mod efforts;
 pub mod engine;
 pub mod error;

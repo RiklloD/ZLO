@@ -6,7 +6,8 @@
 //! A linked computer's Nova sees the work of the whole computer, not only
 //! what its link started, so every call needs a full link. What it may change
 //! is what the person's own message asked for: a call from a run nobody
-//! started by hand only reads.
+//! started by hand only reads. Which computer's Nova is answered at all is
+//! `crate::device_roles`.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -111,20 +112,27 @@ impl Engine {
         unattended: bool,
         input: Value,
     ) -> Result<Value> {
-        let request = PeerToolRequest {
+        let origin_label = self.local_label().await;
+        let mut request = PeerToolRequest {
+            devices: self.as_sender(&input).await?,
             input,
             mode_limit: PeerLinkAccess::Full,
             caller_key: caller_key(thread),
-            origin_label: self
-                .local_label()
-                .await
-                .unwrap_or_else(|| "another machine".to_string()),
+            origin_label: origin_label.unwrap_or_else(|| "another machine".to_string()),
             unattended: Some(unattended),
         };
-        let outcome = self
-            .peers()?
-            .call_tool(environment_id, MISSION_PEER_TOOL, request)
+        let peers = self.peers()?;
+        let mut outcome = peers
+            .call_tool(environment_id, MISSION_PEER_TOOL, request.clone())
             .await;
+        if let Ok(answer) = &outcome
+            && self.is_still_coo(answer).await?
+        {
+            request.devices = self.devices().await?;
+            outcome = peers
+                .call_tool(environment_id, MISSION_PEER_TOOL, request)
+                .await;
+        }
         self.peer_liveness.record(environment_id, &outcome);
         outcome.map_err(peer_error)
     }
@@ -145,6 +153,9 @@ impl Engine {
                     caller.access.as_str()
                 ),
             ));
+        }
+        if let Some(roles) = self.check_sender(caller, &input).await? {
+            return Ok(roles);
         }
         let desk = self.mission_desk.get().ok_or_else(|| {
             OrchestratorError::request("unavailable", "Mission Control is not running here.")

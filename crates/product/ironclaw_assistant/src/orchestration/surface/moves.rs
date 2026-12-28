@@ -37,6 +37,7 @@ use ironclaw_orchestrator::model::{ThreadScope, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_orchestrator::thread_moves::{self, Landing, MAX_CARRIED_ROWS, MOVE_HOLD_TTL};
 use ironclaw_product_contracts::inbox::{InboxAction, InboxMovedTo};
+use ironclaw_product_contracts::mission::MissionHintKind;
 use ironclaw_product_contracts::product_wire::{RebornAttachmentBytes, RebornAttachmentRequest};
 use ironclaw_product_contracts::surface::{
     ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceErrorCode, ProductSurfaceErrorKind,
@@ -1225,6 +1226,7 @@ impl OrchestratedProductSurface {
             .await?;
         let thread = arrived.thread_id.clone();
         if arrived.existing && arrived.complete {
+            self.settle_novas_chat(&thread).await?;
             return Ok(ThreadMoveImportResponse {
                 thread_id: thread.to_string(),
                 already_here: true,
@@ -1288,12 +1290,22 @@ impl OrchestratedProductSurface {
             let end = store.carried_count(&thread).await?;
             store.put_carried_rows(&thread, end, &notes).await?;
             store.complete_arrival(&thread).await?;
+            self.settle_novas_chat(&thread).await?;
         }
         Ok(ThreadMoveImportResponse {
             thread_id: thread.to_string(),
             already_here: false,
             notes: arrived.notes,
         })
+    }
+
+    /// A thread is whole here: if it is Nova's chat, it goes on in it.
+    async fn settle_novas_chat(&self, thread: &ThreadId) -> Result<(), OrchestratorError> {
+        if self.engine.novas_chat_landed(thread).await? {
+            self.mission_hints
+                .notify_everybody(MissionHintKind::Structure);
+        }
+        Ok(())
     }
 
     async fn move_done(
@@ -1342,11 +1354,13 @@ impl OrchestratedProductSurface {
 
 /// The person's send to a moved thread, or one on its way, refused: 409
 /// with `field` `thread_moved` (the client names the computer from the
-/// thread's `moved_to`) or `thread_moving`; any other failure stays a
-/// sanitized 5xx.
-pub(super) fn refusal(error: OrchestratorError) -> ProductSurfaceError {
+/// thread's `moved_to`), `thread_moving`, or `nova_elsewhere` for Nova's
+/// where she does not run (the client names it from the map's `devices`);
+/// any other failure stays a sanitized 5xx.
+pub(in crate::orchestration) fn refusal(error: OrchestratorError) -> ProductSurfaceError {
     let code = error.code();
-    if code != "thread_moved" && code != "thread_moving" {
+    let closed = matches!(code, "thread_moved" | "thread_moving");
+    if !closed && !crate::orchestration::devices::is_elsewhere(&error) {
         return ProductSurfaceError::internal_from(error);
     }
     ProductSurfaceError {

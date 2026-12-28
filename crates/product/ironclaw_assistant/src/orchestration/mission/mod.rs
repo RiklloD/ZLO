@@ -300,6 +300,7 @@ fn caller_turn_scope(caller: &ProductSurfaceCaller, thread_id: &ThreadId) -> Tur
 
 fn map_orch_error(error: OrchestratorError) -> ProductSurfaceError {
     match error {
+        error if super::devices::is_elsewhere(&error) => super::surface::refusal(error),
         OrchestratorError::Request { code, .. } if code.contains("not_found") => {
             ProductSurfaceError::not_found()
         }
@@ -393,11 +394,13 @@ pub(in crate::orchestration) async fn mission_map(
         .map_err(map_orch_error)?;
     let moved = store.thread_moves(&owner).await.map_err(map_orch_error)?;
     let cares = store.care_for_owner(&owner).await.map_err(map_orch_error)?;
-    let nova_thread_id = store
-        .nova_thread_id(&owner)
-        .await
-        .map_err(map_orch_error)?
-        .map(|id| id.to_string());
+    let devices = engine.devices().await.map_err(map_orch_error)?;
+    // Hers is where she runs; elsewhere it is an old one.
+    let nova_thread_id = match devices.as_ref().is_none_or(|d| d.nova_lives_here()) {
+        true => store.nova_thread_id(&owner).await.map_err(map_orch_error)?,
+        false => None,
+    }
+    .map(|id| id.to_string());
 
     let (tasks, freed) = without_hidden_parents(tasks);
     let index = ThreadIndex::build(&threads, &tasks, &freed);
@@ -911,6 +914,7 @@ pub(in crate::orchestration) async fn mission_map(
     Ok(MissionMap {
         revision: mission_hints.revision(),
         profiles: profiles_out,
+        devices,
         attention,
         nova_thread_id,
         looked_at: mission_hints.looked_at(caller, now),

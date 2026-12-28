@@ -17,7 +17,8 @@ use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Utc;
-use ironclaw_host_api::ids::SecretHandle;
+use ironclaw_host_api::ids::{SecretHandle, TenantId, UserId};
+use ironclaw_product_contracts::device_roles::DEVICE_ROLES_VIEW_ID;
 use ironclaw_product_contracts::environment_access::{
     DeviceGrant, DeviceId, DeviceList, ENVIRONMENT_DESCRIPTOR_PATH, ENVIRONMENT_PROTOCOL_VERSION,
     EnvironmentAccessError, EnvironmentAccessService, EnvironmentDescriptor, EnvironmentIdentity,
@@ -30,6 +31,9 @@ use ironclaw_product_contracts::peer::{
     EnvironmentResources, PeerCaller, PeerLinkError, PeerLinkRecords, PeerLinkService,
     PeerLinkSummary, PeerToolHandler, PeerToolRequest, PeerToolSpec, peer_link_token_handle,
     peer_tool_path,
+};
+use ironclaw_product_contracts::surface::{
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
@@ -414,6 +418,47 @@ fn test_descriptor() -> EnvironmentDescriptor {
     }
 }
 
+/// This computer's own surface, which only knows who does what.
+struct Knows(Value);
+
+#[async_trait]
+impl ironclaw_product_contracts::surface::ProductSurfaceDouble for Knows {
+    async fn query(
+        &self,
+        _: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        assert_eq!(request.view_id, DEVICE_ROLES_VIEW_ID);
+        Ok(ProductSurfaceQueryPage {
+            items: vec![self.0.clone()],
+            next_cursor: None,
+        })
+    }
+}
+
+/// The computer Nova runs on stays linked until she runs on another one.
+#[tokio::test]
+async fn the_link_to_novas_computer_is_not_removed() {
+    let elsewhere = "9f9f9f9f-0000-4000-8000-000000000000";
+    for (coo, kept) in [(ENV, true), (elsewhere, false)] {
+        let (service, _, _, records) = linked_with(chrono::Duration::days(30)).await;
+        let knows = Knows(json!({"here": elsewhere, "coo": coo, "term": 2, "set_at": 1}));
+        let caller = ProductSurfaceCaller::new(
+            TenantId::new("t").unwrap(),
+            UserId::new("u").unwrap(),
+            None,
+            None,
+        );
+        service.set_local(Arc::new(knows), caller);
+        let answer = service.forget(ENV).await;
+        assert_eq!(records.get(ENV).await.unwrap().is_some(), kept);
+        match answer {
+            Err(refused) => assert!(kept && refused.to_string().contains("Nova runs on vps")),
+            Ok(removed) => assert!(removed && !kept),
+        }
+    }
+}
+
 /// Forgetting never leaves a per-environment lock behind — not even for an
 /// environment that was never linked — and drops the forgotten environment's
 /// verified addresses.
@@ -570,6 +615,7 @@ fn call(unattended: Option<bool>) -> PeerToolRequest {
         caller_key: "k".into(),
         origin_label: "laptop".into(),
         unattended,
+        devices: None,
     }
 }
 

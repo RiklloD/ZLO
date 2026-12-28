@@ -17,6 +17,13 @@ pub enum OrchestratorError {
         message: String,
         task_id: crate::model::TaskId,
     },
+    /// Only the computer Nova runs on is answered, or answers. Carries the
+    /// roles held here, for the side that holds older ones.
+    #[error("not_the_coo: {message}")]
+    NotTheCoo {
+        message: String,
+        roles: Box<ironclaw_product_contracts::device_roles::DeviceRoles>,
+    },
     #[error("orchestrator store failure: {0}")]
     Store(String),
     #[error("orchestrator store holds an unreadable row: {0}")]
@@ -45,6 +52,7 @@ impl OrchestratorError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Request { code, .. } | Self::StartFailed { code, .. } => code,
+            Self::NotTheCoo { .. } => ironclaw_product_contracts::device_roles::NOT_THE_COO,
             Self::Store(_) | Self::Corrupt(_) => "orchestration_error",
             Self::Runtime(error) => error.code(),
         }
@@ -53,7 +61,10 @@ impl OrchestratorError {
     pub fn is_correctable(&self) -> bool {
         matches!(
             self,
-            Self::Request { .. } | Self::StartFailed { .. } | Self::Runtime(_)
+            Self::Request { .. }
+                | Self::StartFailed { .. }
+                | Self::NotTheCoo { .. }
+                | Self::Runtime(_)
         )
     }
 
@@ -61,13 +72,18 @@ impl OrchestratorError {
     /// failures stay generic: their detail is logged, never shown.
     pub fn to_tool_json(&self) -> serde_json::Value {
         let message = match self {
-            Self::Request { message, .. } | Self::StartFailed { message, .. } => message.clone(),
+            Self::Request { message, .. }
+            | Self::StartFailed { message, .. }
+            | Self::NotTheCoo { message, .. } => message.clone(),
             Self::Runtime(error) => error.to_string(),
             Self::Store(_) | Self::Corrupt(_) => "orchestrator storage is unavailable".to_string(),
         };
         let mut body = json!({"ok": false, "error": self.code(), "message": message});
         if let Self::StartFailed { task_id, .. } = self {
             body["taskId"] = json!(task_id.as_str());
+        }
+        if let Self::NotTheCoo { roles, .. } = self {
+            body["roles"] = json!(roles);
         }
         body
     }

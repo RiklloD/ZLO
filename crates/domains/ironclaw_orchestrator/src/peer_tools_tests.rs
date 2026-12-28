@@ -78,6 +78,7 @@ impl PeerLinkService for Links {
             access: self.access.min(request.mode_limit),
             caller_key: request.caller_key.clone(),
             unattended: request.reads_unattended(),
+            devices: None,
         };
         Ok(receiver.call_peer_tool(caller, tool, request.input).await)
     }
@@ -123,6 +124,7 @@ async fn call_there(there: &Harness, access: PeerLinkAccess, tool: &str, input: 
         access,
         caller_key: "k".into(),
         unattended: false,
+        devices: None,
     };
     PeerReceiver::new(Arc::clone(&there.engine), scope())
         .call_peer_tool(caller, tool, input)
@@ -575,6 +577,26 @@ async fn silent_computers_show_offline_and_auto_skips_them() {
         Some("vps".to_string()),
         "the preferred but silent computer is skipped"
     );
+}
+
+/// The computer the person works from is taken last, however idle it is and
+/// from whichever computer the work comes; and the note says which is which.
+#[tokio::test]
+async fn auto_spares_the_computer_the_person_works_from() {
+    use crate::tests::nova_elsewhere::Register;
+    let here_id = "2d9e3b80-3c4d-4e5f-a0b1-223344556677";
+    for (shell, picked) in [(here_id, Some("vps")), (VPS, None)] {
+        let (here, _there) = linked(PeerLinkAccess::Full).await;
+        here.engine
+            .set_device_roles(Register::of(here_id, Some(VPS), Some(shell)));
+        let auto = here.engine.pick_environment(&ctx("caller")).await.unwrap();
+        assert_eq!(auto.map(|link| link.label).as_deref(), picked);
+        let note = here.engine.linked_machines_note().await.unwrap();
+        assert!(note.contains(", where Nova runs"), "{note}");
+        assert!(
+            note.contains("the person works from: ") || note.contains("the person works from.")
+        );
+    }
 }
 
 /// Links that only record what `carry_thread` was asked.

@@ -535,6 +535,17 @@ pub(crate) fn carried_messages(rows: &[String]) -> Vec<HistoryMessage> {
     out
 }
 
+/// `handoff` with what was written to the thread and waited its turn.
+fn with_unread(handoff: String, unread: &[String]) -> String {
+    if unread.is_empty() {
+        return handoff;
+    }
+    format!(
+        "{handoff}\n\nWritten since and not answered yet:\n{}",
+        unread.join("\n\n")
+    )
+}
+
 /// Why a moved thread takes nothing more here.
 pub fn moved_error(to: &InboxMovedTo) -> OrchestratorError {
     OrchestratorError::request(
@@ -548,8 +559,10 @@ pub fn moved_error(to: &InboxMovedTo) -> OrchestratorError {
 
 impl Engine {
     /// A moved thread is closed and one on its way is held (see the module
-    /// docs): refused, naming the computer it continues on.
+    /// docs): refused, naming the computer it continues on. So is Nova's
+    /// where she does not run (`crate::device_roles`).
     pub async fn refuse_moved(&self, thread: &ThreadId) -> Result<()> {
+        self.refuse_nova_turn(thread).await?;
         let (moved, entry) = self.store.move_status(thread).await?;
         if let Some(to) = moved {
             return Err(moved_error(&to));
@@ -605,7 +618,10 @@ impl Engine {
                 "Its subagents are still working. Send it once they finish.",
             ));
         }
-        if !self.store.queue(&thread.thread_id, false).await?.is_empty() {
+        let waiting = self.store.queue(&thread.thread_id, false).await?;
+        // Nova left this computer: words she did not get to go with her chat.
+        let left = thread.host_tools_only() && !self.nova_lives_here().await?;
+        if !waiting.is_empty() && !left {
             return Err(OrchestratorError::request(
                 "messages_queued",
                 "It has queued messages. Send or remove them first, then send the thread.",
@@ -640,6 +656,8 @@ impl Engine {
             MOVE_REASON,
             budget,
         );
+        let unread: Vec<String> = waiting.into_iter().map(|item| item.text).collect();
+        let handoff = with_unread(handoff, &unread);
         let profile = self.store.thread_profile(&thread.thread_id).await?;
         let folder = match self.thread_work_dir(&thread.thread_id).await {
             Ok(Some(dir)) => Some(dir.display().to_string()),
@@ -757,6 +775,12 @@ impl Engine {
             (self.default_runtime.clone(), None, None)
         };
         let owner = ProfileOwner::from(scope);
+        // Hers is made when she is first opened, which may not have been here.
+        if header.profile_id.as_deref()
+            == Some(ironclaw_product_contracts::profiles::NOVA_PROFILE_ID)
+        {
+            self.store.ensure_nova_profile(&owner).await?;
+        }
         let profile_id = match header
             .profile_id
             .as_deref()

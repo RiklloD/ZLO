@@ -11,7 +11,7 @@ use ironclaw_product_contracts::peer::{AgentRequestKind, AgentRequestStatus};
 use crate::cli_approvals::CliApprovalRecord;
 use crate::error::OrchestratorError;
 use crate::inbox::AwaitingKind;
-use crate::model::{Millis, ProfileId, TaskStatus};
+use crate::model::{Millis, TaskStatus};
 use crate::profiles::ProfileOwner;
 use crate::store::{Cols, Store, s};
 use crate::telemetry::{ThreadTelemetryRecord, TurnTelemetry};
@@ -459,23 +459,6 @@ impl Store {
                     error: c.otext()?,
                 })
             },
-        )
-        .await
-    }
-
-    /// Find the owner's persistent Nova thread, if one exists.
-    pub async fn nova_thread_id(&self, owner: &ProfileOwner) -> Result<Option<ThreadId>> {
-        let nova_id = ProfileId::new(ironclaw_product_contracts::profiles::NOVA_PROFILE_ID)?;
-        self.row(
-            "SELECT thread_id FROM orch_threads \
-             WHERE tenant_id = ?1 AND user_id = ?2 AND profile_id = ?3 \
-             ORDER BY created_at ASC LIMIT 1",
-            vec![
-                s(owner.tenant_id.as_str()),
-                s(owner.user_id.as_str()),
-                s(nova_id.as_str()),
-            ],
-            |r| Ok(ThreadId::new(Cols::new(r).text()?)?),
         )
         .await
     }
