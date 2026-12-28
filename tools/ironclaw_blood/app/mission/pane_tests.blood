@@ -463,13 +463,18 @@ fn said_there(s: zlo.State) -> Vec<str> {
 fn tell(mut s: zlo.State, words: str) { zlo.mission.sheet.tell(mut s, words) }
 fn waiting_words(s: zlo.State) -> Vec<str> { [h.text.clone() for h in zlo.mission.held.all(s)] }
 
-test "a linked computers thread opens there, or it is said why not" {
+test "a linked computers whole thread opens where the person is, or it is said why not" {
     provide { std.sys.Random.Fixed } {
         let s = afar(true)
         zlo.mission.sheet.on(mut s, .There)
-        assert !zlo.mission.sheet.shown(s)
+        // Its card stays, for nobody left it.
+        assert zlo.mission.sheet.shown(s) && !zlo.mission.sheet.full(s)
         let .Some(toast) = s.mission.toast else { assert false; return }
         assert toast.text == "This subagent runs on Fedora, which is not added in this app. Add it under Settings → Computers to open its thread."
+        // Added here, it is read from there.
+        s.computers.registry.environments = [zlo.computers.tests.env("fedora", "Fedora")]
+        zlo.mission.sheet.on(mut s, .There)
+        assert zlo.mission.sheet.full(s) && zlo.mission.sheet.thread(s) == .Some("box-bench") && !zlo.computers.focus.remote(s)
         // Work that is here has nowhere to go.
         zlo.mission.open_project(mut s, "zlo-map")
         zlo.mission.sheet.on(mut s, .There)
