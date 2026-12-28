@@ -91,6 +91,10 @@ priv fn to_line(s: zlo.State, mut v: ui.View<zlo.Msg>, to: zlo.mission.bar.Addre
             let help = if place.away { "${place.label} is away: it starts as soon as it is back" } else { "Choose the computer it runs on" }
             part(s, mut v, "mc-bar-on", "on", place.label, "On ${place.label}. Choose another computer", help, msg(.ChoosePlace))
         }
+        if zlo.mission.bar.worktree(s) is .Some(own) {
+            let (name, help) = if own { ("a new worktree", "It gets a branch and folder of its own. Press to work in the profile's folder") } else { ("the folder itself", "It works in the profile's folder. Press for a branch and folder of its own") }
+            part(s, mut v, "mc-bar-in", "in", name, "In $name. $help", help, msg(.TurnWorktree))
+        }
     }
 }
 

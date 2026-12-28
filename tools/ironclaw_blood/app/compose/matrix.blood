@@ -126,7 +126,7 @@ pub fn level(p: zlo.compose.model.Picker) -> Option<str> {
         let all = p.levels()
         if all.len() >= 2 { return all[std.f32.round(at * (all.len() - 1).to_f32()).to_u64()].clone() }
     }
-    p.effort.clone()
+    p.level()
 }
 
 /// The level `c` would run at if it were picked now; none keeps Auto.

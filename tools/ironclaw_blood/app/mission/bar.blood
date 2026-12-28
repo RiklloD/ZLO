@@ -35,6 +35,8 @@ pub struct Bar {
     pub place: str = ""
     /// The person asked which other computer it could start on.
     pub placing: bool = false
+    /// Where the next project works, once the person said: a worktree of its own, or the folder.
+    pub own_worktree: Option<bool> = .None
     /// Escape tucks away a draft until the next explicit edit.
     pub dismissed: bool = false
     /// A draft put aside while a question is answered on the same line.
@@ -53,6 +55,8 @@ pub enum Msg {
     ChoosePlace
     Pick { profile_id: str }
     PickPlace { who: str }
+    /// A worktree of its own for what starts next, or the profile's folder: the other one.
+    TurnWorktree
 }
 
 /// The field keeps a draft visible after it lost the keys until explicitly dismissed.
@@ -83,6 +87,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Choose => { s.mission.bar.choosing = !s.mission.bar.choosing; s.mission.bar.placing = false; s.mission.bar.input.focused = true }
         .ChoosePlace => { s.mission.bar.placing = !s.mission.bar.placing; s.mission.bar.choosing = false; s.mission.bar.input.focused = true }
         .Pick { profile_id } => pick(mut s, profile_id)
+        .TurnWorktree => { if worktree(s) is .Some(own) { s.mission.bar.own_worktree = .Some(!own) }; s.mission.bar.input.focused = true }
         .PickPlace { who } => { s.mission.bar.place = who; s.mission.bar.placing = false; s.mission.bar.input.focused = true }
     }
 }
@@ -131,6 +136,14 @@ pub fn place(s: zlo.State) -> Option<zlo.mission.live.Place> {
     let all = zlo.mission.live.places(s, id)
     if all.is_empty() { return .None }
     .Some(all[all.find_index({ x => x.who == s.mission.bar.place }) ?? 0].clone())
+}
+
+/// Whether what is written would start in a git worktree of its own; none where there is no choice.
+pub fn worktree(s: zlo.State) -> Option<bool> {
+    let .Profile { id, .. } = address(s) else { return .None }
+    let who = if place(s) is .Some(p) { p.who.clone() } else { "" }
+    let unasked = zlo.mission.live.own_worktree(s, who, id) ?? return .None
+    .Some(s.mission.bar.own_worktree ?? unasked)
 }
 
 /// The computers it could start on, while the person picks one.
@@ -275,7 +288,7 @@ pub fn dismiss(mut s: zlo.State) {
     s.mission.bar.choosing = false
     s.mission.bar.placing = false
     s.mission.bar.dismissed = true
-    if s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None; s.mission.bar.place = "" }
+    if s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None; s.mission.bar.place = ""; s.mission.bar.own_worktree = .None }
 }
 
 /// Why the files in `said` cannot go where the line is addressed. It keeps them, and its words.
@@ -305,6 +318,7 @@ pub fn submit(mut s: zlo.State) {
     if zlo.compose.files.pending(s, zlo.compose.files.LINE) { zlo.mission.notice(mut s, "Still reading files. Send once they appear."); return }
     let to = address(s)
     let at = place(s)
+    let own_worktree: Option<bool> = if worktree(s).is_some() { s.mission.bar.own_worktree } else { .None }
     let said = held(s)
     if !said.files.is_empty() && cannot_take(s, to, at, said) is .Some(why) { zlo.mission.notice(mut s, why); return }
     if to is .Answer { source_ref } {
@@ -330,6 +344,7 @@ pub fn submit(mut s: zlo.State) {
     }
     s.mission.bar.input.focused = false
     s.mission.bar.place = ""
+    s.mission.bar.own_worktree = .None
     let target: Option<str> = match to { .Profile { id, .. } => .Some(id.clone()), .Task { thread_id, .. } => s.mission.store.home_of(thread_id), _ => .None }
     let id = zlo.mission.next_action(mut s)
     match to {
@@ -337,7 +352,7 @@ pub fn submit(mut s: zlo.State) {
             let out = zlo.compose.inline.outgoing(said)
             // Named after what was asked, not after the files.
             let title = if out.files.is_empty() { words.clone() } else { zlo.compose.inline.beside(said) }
-            let start = zlo.client.mission.MissionStartRequest { profile_id: profile_id.clone(), prompt: out.text.clone(), goal: .Some(title.clone()), origin: .Person, confirmed: true, client_action_id: .Some(id) }
+            let start = zlo.client.mission.MissionStartRequest { profile_id: profile_id.clone(), prompt: out.text.clone(), goal: .Some(title.clone()), origin: .Person, confirmed: true, client_action_id: .Some(id), own_worktree }
             if at is .Some(p) {
                 if p.away && !p.who.is_empty() {
                     zlo.mission.held.keep_start(mut s, p.who, start)

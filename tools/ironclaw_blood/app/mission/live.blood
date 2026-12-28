@@ -694,6 +694,17 @@ pub fn places(s: zlo.State, profile_id: str) -> Vec<Place> {
     all
 }
 
+/// Whether new work of `profile_id` on `who` gets a git worktree of its own unasked; none where it cannot have one.
+pub fn own_worktree(s: zlo.State, who: str, profile_id: str) -> Option<bool> {
+    for x in s.mission.live.sources {
+        if x.who != who { continue }
+        if x.map is .Some(m) { for f in m.profiles { if f.profile_id == profile_id { return f.own_worktree } } }
+    }
+    // The one in use, before it has a map of its own beside the garden's.
+    if who.is_empty() { for f in s.mission.store.map.profiles { if f.profile_id == profile_id { return f.own_worktree } } }
+    .None
+}
+
 /// The computers to ask for something every one of them has a part of.
 pub fn answering(s: zlo.State) -> Vec<str> {
     let out: Vec<str> = [""]
@@ -825,8 +836,10 @@ fn answered(mut s: zlo.State, who: str, move request: Request, move got: Result<
             // The engine wants the person's word first (a start Nova asked for): Nova asks.
             if reply is .Some(.Started(r)) {
                 if r.needs_confirmation {
-                    let start = zlo.client.mission.MissionPendingStart { profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone(), computer: if who.is_empty() { .None } else { .Some(who.clone()) } }
+                    let start = zlo.client.mission.MissionPendingStart { profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone(), computer: if who.is_empty() { .None } else { .Some(who.clone()) }, effort: start.effort.clone(), own_worktree: start.own_worktree }
                     zlo.mission.queue.propose(mut s, start, r.confirmation_reason)
+                } else if start.own_worktree == .Some(true) && r.worktree_branch is .None {
+                    zlo.mission.notice(mut s, "It works in the folder itself: a new worktree could not be made there.")
                 }
             }
         }

@@ -62,7 +62,7 @@ in the shared preferences file.
 | Setting or scene | Why |
 |---|---|
 | Check spelling | Only Classic's composer and draft screen read it |
-| New threads in their own worktree | Only Classic's screen for a new thread reads it |
+| New threads in their own worktree | Only Classic's screen for a new thread read this preference. "New projects in their own worktree" (THR-05) took its place: the engine keeps it, so it holds for what Nova starts too |
 | Home screen: Mission Control or Classic | There is one home screen |
 | Thread details: which rows show, Reset | Classic's card beside a conversation |
 | Open in editor | Same card |
