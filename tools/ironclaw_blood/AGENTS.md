@@ -290,6 +290,9 @@ when you have driven it live against an isolated backend. Say what does not matc
 - The toolkit answers an event by drawing only the containers around the handler. A handler that needs what its own body
   works out as it is drawn asks for the body first (`View.probe_whole`, patch 0037; `zlo.kit.look_under` for text). An
   uncaptured move reaches the handlers around the one under the pointer too, innermost first.
+- `v.measure_text` of words the window never measured answers a guess (too wide) and asks for a redraw; an event gets four
+  draws and then takes what it has. Ask for every width at once, never one after the other as a search does
+  (`nearest` in `kit/prose.blood`: a press used to land words to the left).
 - A page under
   the computer banner has another node path: `zlo.pages.place.of`. `??` on a borrowed `Option` gives a view.
 - Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.

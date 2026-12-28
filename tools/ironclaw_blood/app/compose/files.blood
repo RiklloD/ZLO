@@ -6,6 +6,10 @@
 /// macOS. Windows has them for any program (`zlo.host.win_choose`, `win_clip`).
 namespace zlo.compose.files
 
+/// Stands for a thread where the files are for the garden's writing line (`zlo.mission.bar`), which has none yet: who they
+/// go to is known only once they are sent.
+pub const LINE: str = "mission:line"
+
 /// What staging one file gave.
 pub enum Staged { File(zlo.client.attachments.StagedFile), No { why: str } }
 
@@ -161,7 +165,8 @@ fn pasted(mut s: zlo.State, thread: str, text: str, sheet: Option<str> = .None) 
 }
 
 priv fn paste_text(mut s: zlo.State, thread: str, sheet: Option<str>, text: str) {
-    if sheet is .Some(on) { zlo.mission.sheet.received(mut s, thread, on, [], text) } else { insert(mut s, thread, text) }
+    if thread == LINE { zlo.mission.bar.received(mut s, [], text) }
+    else if sheet is .Some(on) { zlo.mission.sheet.received(mut s, thread, on, [], text) } else { insert(mut s, thread, text) }
 }
 
 /// `text` where the caret of `thread`'s composer stands.
@@ -250,7 +255,8 @@ fn on(mut s: zlo.State, move msg: Msg) {
         .Picked { thread, all } => stage(mut s, thread, move all)
         .Staged { thread, sheet, all } => {
             finished(mut s, thread, sheet)
-            if sheet is .Some(on) { zlo.mission.sheet.received(mut s, thread, on, move all, "") } else { stage(mut s, thread, move all) }
+            if thread == LINE { zlo.mission.bar.received(mut s, move all, "") }
+            else if sheet is .Some(on) { zlo.mission.sheet.received(mut s, thread, on, move all, "") } else { stage(mut s, thread, move all) }
         }
         .Gone { thread, keys } => {
             let .Some(i) = zlo.compose.at(s, thread) else { return }

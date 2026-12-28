@@ -186,11 +186,8 @@ pub fn switched(mut s: zlo.State, was: str, now: str) {
     let _ = zlo.mission.sheet.close(mut s)
     if s.mission.queue.writing.clone() is .Some(asked) { let _ = zlo.mission.bar.let_go(mut s, asked) }
     // Words Nova has not been given yet go back to the line they were written on.
-    let unsent = std.mem.take(mut s.mission.talk.waiting)
-    if !unsent.is_empty() {
-        let typed = s.mission.bar.input.text.clone()
-        s.mission.bar.input.set(if typed.is_empty() { unsent } else { "$unsent\n$typed" })
-    }
+    let unsent = std.mem.replace(mut s.mission.talk.waiting, zlo.compose.inline.Held {})
+    if !unsent.is_empty() { zlo.mission.bar.back(mut s, unsent) }
     let old = std.mem.replace(mut s.mission, Part {})
     let Part { seed, actions, cache_dir, store, live, peers, sky, rig, size, picture, focus, section, toast, back, loaded, bar, afar, desk, .. } = move old
     s.mission.seed = move seed

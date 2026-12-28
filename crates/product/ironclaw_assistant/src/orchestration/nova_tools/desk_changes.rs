@@ -8,7 +8,8 @@ use ironclaw_orchestrator::inbox::InboxThread;
 use ironclaw_orchestrator::model::{Millis, ProfileId, now_ms};
 use ironclaw_orchestrator::profiles::ProfileRecord;
 use ironclaw_product_contracts::inbound_requests::{
-    ProductCancelRunRequest, ProductResolveGateRequest, ProductSubmitTurnRequest,
+    ProductCancelRunRequest, ProductInboundAttachment, ProductResolveGateRequest,
+    ProductSubmitTurnRequest,
 };
 use ironclaw_product_contracts::inbox::{
     INBOX_MUTATE_COMMAND_ID, InboxAction, InboxMutationRequest,
@@ -108,24 +109,14 @@ fn existing_folder(raw: &str) -> Result<String> {
 impl Call<'_> {
     /// The person's own message starts it; any other run only proposes it
     /// (`ConfirmStart` on their screen).
-    pub(super) async fn start(
-        &self,
-        profile_id: String,
-        prompt: String,
-        goal: String,
-        work: MissionWork,
-    ) -> Result<Value> {
+    pub(super) async fn start(&self, start: MissionStartRequest) -> Result<Value> {
         self.invoke(
             "Starting it",
             MISSION_START_COMMAND_ID,
             MissionStartRequest {
-                work,
-                profile_id,
-                prompt,
-                goal: Some(goal),
                 origin: MissionOrigin::Nova,
                 confirmed: !self.unattended,
-                client_action_id: None,
+                ..start
             },
         )
         .await
@@ -203,7 +194,13 @@ impl Call<'_> {
     /// message into a turn that waits at any other gate would answer that (a
     /// CLI takes it as the decline), and no permission is Nova's to give:
     /// those words wait, or the person answers first.
-    pub(super) async fn tell(&self, given: &str, message: String, after: bool) -> Result<Told> {
+    pub(super) async fn tell(
+        &self,
+        given: &str,
+        message: String,
+        after: bool,
+        files: Vec<ProductInboundAttachment>,
+    ) -> Result<Told> {
         if message.trim().is_empty() {
             return Err(OrchestratorError::invalid("message is empty"));
         }
@@ -224,6 +221,7 @@ impl Call<'_> {
                 };
             }
         }
+        let carried = files.len();
         let running = self
             .engine
             .owned_thread(&id, &self.scope)
@@ -239,7 +237,7 @@ impl Call<'_> {
                     item_id: None,
                     text: Some(message),
                     before_id: None,
-                    attachments: Vec::new(),
+                    attachments: files,
                     mention_roots: Vec::new(),
                 },
             )
@@ -247,6 +245,7 @@ impl Call<'_> {
             return Ok(Told {
                 how: Delivered::Queued,
                 answered: false,
+                files: carried,
             });
         }
         let sent = self
@@ -257,6 +256,7 @@ impl Call<'_> {
                     client_action_id: Some(uuid::Uuid::new_v4().to_string()),
                     thread_id: Some(id.to_string()),
                     content: Some(message),
+                    attachments: files,
                     ..Default::default()
                 },
             )
@@ -276,6 +276,7 @@ impl Call<'_> {
         Ok(Told {
             how,
             answered: false,
+            files: carried,
         })
     }
 
@@ -324,6 +325,7 @@ impl Call<'_> {
         Ok(Told {
             how: Delivered::Steered,
             answered: true,
+            files: 0,
         })
     }
 

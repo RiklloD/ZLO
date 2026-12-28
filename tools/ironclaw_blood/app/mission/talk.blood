@@ -40,7 +40,7 @@ pub struct Part {
     /// The place Nova was last told, when, and on which connection.
     told: Option<(zlo.client.mission.GardenPlace, i64, u64)> = .None
     /// Words on their way to Nova before its conversation shows them.
-    pub waiting: str = ""
+    pub waiting: zlo.compose.inline.Held = zlo.compose.inline.Held {}
     /// The connection Nova's thread is being asked for on.
     finding: Option<u64> = .None
     /// Talk mode's claim on those words.
@@ -218,19 +218,18 @@ pub fn arrived(mut s: zlo.State, thread_id: str) {
         zlo.mission.thread.open(mut s, thread_id)
         deliver(mut s)
     } else if !s.mission.talk.waiting.is_empty() {
-        let words = std.mem.take(mut s.mission.talk.waiting)
+        let said = std.mem.replace(mut s.mission.talk.waiting, zlo.compose.inline.Held {})
         // Nobody here will see the answer come in.
         let claim = std.mem.replace(mut s.mission.talk.claim, .None)
         zlo.voice.submission_silent(mut s, claim)
-        zlo.mission.live.send(mut s, .NovaMessage(words))
+        zlo.mission.live.send(mut s, .NovaMessage(said))
     }
 }
 
-/// `words` sent without the conversation did not reach Nova: they wait again, ahead of any said
+/// What was sent without the conversation did not reach Nova: it waits again, ahead of anything said
 /// since.
-pub fn unsaid(mut s: zlo.State, words: str, why: str) {
-    let since = s.mission.talk.waiting.clone()
-    s.mission.talk.waiting = if since.is_empty() { words.clone() } else { "$words\n\n$since" }
+pub fn unsaid(mut s: zlo.State, said: zlo.compose.inline.Held, why: str) {
+    s.mission.talk.waiting = zlo.compose.inline.join(said, s.mission.talk.waiting)
     unreachable(mut s, why)
 }
 
@@ -242,8 +241,8 @@ pub fn unreachable(mut s: zlo.State, why: str) {
     if !s.mission.talk.waiting.is_empty() || showing(s) { s.mission.talk.failed = why.clone() } else { zlo.mission.notice(mut s, why) }
 }
 
-/// Says `words` to Nova. `claim`: talk mode said them, and waits for the answer.
-pub fn say(mut s: zlo.State, words: str, claim: Option<zlo.voice.turn.Submission> = .None) {
+/// Says `said` to Nova. `claim`: talk mode said it, and waits for the answer.
+pub fn say(mut s: zlo.State, said: zlo.compose.inline.Held, claim: Option<zlo.voice.turn.Submission> = .None) {
     if claim is .Some(_) { s.mission.talk.claim = claim }
     s.mission.talk.asked_at = .Some(s.wall_ms)
     s.mission.talk.held = false
@@ -252,8 +251,7 @@ pub fn say(mut s: zlo.State, words: str, claim: Option<zlo.voice.turn.Submission
     s.mission.talk.owed = false
     s.mission.talk.failed = ""
     // Words that did not get through go with the new ones.
-    let before = s.mission.talk.waiting.clone()
-    s.mission.talk.waiting = if before.is_empty() { words.clone() } else { "$before\n\n$words" }
+    s.mission.talk.waiting = zlo.compose.inline.join(s.mission.talk.waiting, said)
     pass_on(mut s)
 }
 
@@ -267,22 +265,22 @@ priv fn pass_on(mut s: zlo.State) {
     if s.mission.talk.waiting.is_empty() { return }
     let id = thread(s)
     if id.is_empty() { find(mut s) }
-    else if s.fixture { zlo.mission.live.send(mut s, .NovaMessage(s.mission.talk.waiting.clone())) }
+    else if s.fixture { zlo.mission.live.send(mut s, .NovaMessage(zlo.compose.inline.join(s.mission.talk.waiting, zlo.compose.inline.Held {}))) }
     else { zlo.mission.thread.open(mut s, id); deliver(mut s) }
 }
 
 /// Hands the waiting words to the hosted conversation: its own path steers a running turn,
 /// queues, or starts one.
 priv fn deliver(mut s: zlo.State) {
-    let words = std.mem.take(mut s.mission.talk.waiting)
-    if words.is_empty() { return }
+    let said = std.mem.replace(mut s.mission.talk.waiting, zlo.compose.inline.Held {})
+    if said.is_empty() { return }
     let id = thread(s)
-    if s.fixture { s.mission.live.sent.push(.NovaMessage(words)); return }
+    if s.fixture { s.mission.live.sent.push(.NovaMessage(said)); return }
     // A send the engine refused left its words in the conversation's composer.
-    let left = if zlo.mission.thread.trouble(s, id).is_empty() { "" } else { zlo.compose.draft_of(s, id).trim() }
+    let left = if zlo.mission.thread.trouble(s, id).is_empty() { zlo.compose.inline.Held {} } else { zlo.compose.held_of(s, id) }
     let claim = std.mem.replace(mut s.mission.talk.claim, .None)
     zlo.voice.hand_on(mut s, claim, id)
-    zlo.compose.send_text(mut s, id, if left.is_empty() { words } else { "$left\n\n$words" })
+    zlo.compose.send_held(mut s, id, zlo.compose.inline.join(left, said))
 }
 
 priv fn again(mut s: zlo.State, retry: Retry) {
@@ -296,12 +294,12 @@ priv fn again(mut s: zlo.State, retry: Retry) {
     match retry {
         // The conversation's own way: what goes wrong is said under these words, not somewhere else.
         .Run { id: run } => if zlo.chat.find(s, id) is .Some(i) { let no = s.chat.talks[i].no; zlo.chat.on(mut s, .At { no, say: .Retry { run: run.clone() } }) }
-        .Ask { words } => say(mut s, words)
+        .Ask { words } => say(mut s, zlo.compose.inline.words(words))
         .Send => {
             zlo.chat.forget_error(mut s, id)
             zlo.compose.set_error(mut s, id, "")
-            let words = zlo.compose.draft_of(s, id).trim()
-            if !words.is_empty() { zlo.compose.send_text(mut s, id, words) }
+            let left = zlo.compose.held_of(s, id)
+            if !left.is_empty() { zlo.compose.send_held(mut s, id, left) }
         }
     }
 }
@@ -565,7 +563,7 @@ fn lines(s: zlo.State) -> Vec<Line> {
         if !why.is_empty() { out.push(.Failed { key: "failed-send", words: why, retry: .Some(.Send), accounts: false }) }
     }
     let t = s.mission.talk
-    if !t.waiting.is_empty() { out.push(.Said { key: "waiting", words: t.waiting.clone(), by: .None }); busy = t.failed.is_empty() }
+    if !t.waiting.is_empty() { out.push(.Said { key: "waiting", words: t.waiting.text.clone(), by: .None }); busy = t.failed.is_empty() }
     if !t.failed.is_empty() { out.push(.Failed { key: "failed-nova", words: t.failed.clone(), retry: .Some(.Send), accounts: false }) }
     // What the conversation went on from is over: only the last can be tried again.
     for i in 0..out.len() {

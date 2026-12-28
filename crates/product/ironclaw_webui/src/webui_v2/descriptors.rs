@@ -1981,6 +1981,9 @@ fn profile_route_descriptor(
         WEBUI_V2_ROUTE_SCHEDULE_CREATE
         | WEBUI_V2_ROUTE_SCHEDULE_UPDATE
         | WEBUI_V2_ROUTE_SCHEDULE_PREVIEW => 512,
+        // A start's first message carries files as a message does
+        // (`session_channel_message_descriptor`).
+        WEBUI_V2_ROUTE_MISSION_START => 14 * 1024,
         _ => 64,
     };
     mutation_route(route_id, method, pattern, max_kib)

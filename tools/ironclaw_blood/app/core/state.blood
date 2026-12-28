@@ -425,7 +425,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Pasted { to, text } => match to {
             .Composer => zlo.compose.pasted(mut s, text)
             .Chat => zlo.chat.pasted(mut s, text)
-            .Bar => zlo.mission.on(mut s, .Bar(.Say(.Edit(.Insert { text }))))
+            .Bar => zlo.compose.files.pasted(mut s, zlo.compose.files.LINE, text)
             .Sheet => zlo.mission.on(mut s, .Sheet(.Pasted { text }))
             .History => zlo.mission.on(mut s, .Ledger(.Pasted { text }))
             .Address => zlo.mission.on(mut s, .Desk(.Browser(.Pasted { text })))

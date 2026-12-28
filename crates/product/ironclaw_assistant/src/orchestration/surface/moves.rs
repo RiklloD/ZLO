@@ -46,6 +46,7 @@ use ironclaw_product_contracts::thread_move::*;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+use super::super::cli_attachments::{SAVED_AT, saved_files, saved_folders};
 use super::{OrchestratedProductSurface, answer, decode, to_json};
 use crate::reborn_services::{ATTACHMENT_READ_COMMAND, TIMELINE_VIEW};
 
@@ -64,7 +65,6 @@ const FOLDER_WALK_MAX_DEPTH: usize = 6;
 const TIMELINE_PAGES_MAX: usize = 200;
 const LABEL_MAX: usize = 200;
 const HANDOFF_MAX: usize = 256 * 1024;
-const SAVED_AT: &str = " is saved at: ";
 /// The workspace patch's `named_by` (no row names it).
 const WORKSPACE_PATCH_REF: &str = "zlo-workspace-patch:";
 /// Sends one backend serves at once (each holds its frozen plan).
@@ -98,50 +98,6 @@ const SKIP_DIR_NAMES: &[&str] = &[
 
 fn invalid(reason: impl Into<String>) -> OrchestratorError {
     OrchestratorError::invalid(reason)
-}
-
-/// `[Attached image/file "a.png" is saved at: /path]` references in `text`:
-/// (name, path). Folders are returned by [`saved_folders`].
-fn saved_files(text: &str) -> Vec<(String, String)> {
-    saved_entries(text, false)
-}
-
-/// `[Attached folder "src" is saved at: /path]` references in `text`:
-/// (name, path).
-fn saved_folders(text: &str) -> Vec<(String, String)> {
-    saved_entries(text, true)
-}
-
-fn saved_entries(text: &str, want_folders: bool) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for (start, _) in text.match_indices("[Attached ") {
-        let Some((reference, _)) = text
-            .get(start + "[Attached ".len()..)
-            .and_then(|rest| rest.split_once(']'))
-        else {
-            continue;
-        };
-        let is_folder = reference.starts_with("folder ");
-        if is_folder != want_folders {
-            continue;
-        }
-        let Some((named, path)) = reference.rsplit_once(SAVED_AT) else {
-            continue;
-        };
-        let name = named
-            .split_once(' ')
-            .map(|(_, quoted)| quoted)
-            .and_then(|quoted| serde_json::from_str::<String>(quoted).ok())
-            .unwrap_or_else(|| {
-                if want_folders {
-                    "folder".to_string()
-                } else {
-                    "attachment".to_string()
-                }
-            });
-        out.push((name, path.to_string()));
-    }
-    out
 }
 
 /// A user row as the person wrote it: the handoff an arrival put in front

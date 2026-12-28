@@ -23,6 +23,7 @@ use ironclaw_product_contracts::surface::{
 };
 
 use super::super::ahead;
+use super::super::cli_attachments::take_local;
 use super::super::outcomes::{in_words, read_ask_and_final_answer};
 use super::super::profiles::ProfileHome;
 use super::super::surface::scope_of;
@@ -231,7 +232,19 @@ pub(in crate::orchestration) async fn start_project(
             profile_id: request.profile_id,
             needs_confirmation: true,
             confirmation_reason: Some(reason),
+            attached: 0,
         });
+    }
+
+    // Checked before a thread is made for them: a start is refused whole.
+    let attached = u32::try_from(request.attachments.len()).unwrap_or(u32::MAX);
+    if attached > 0 {
+        let mut probe = ProductSubmitTurnRequest {
+            attachments: request.attachments.clone(),
+            ..Default::default()
+        };
+        take_local(&mut probe, &[]).await?;
+        crate::DecodeInboundAttachments::decode_attachments(&probe)?;
     }
 
     // The thread and its first message are one start's: sent again, they
@@ -301,7 +314,8 @@ pub(in crate::orchestration) async fn start_project(
     }
     // Never expand local files or transfer the profile's private context
     // into a hosted task. The destination gets a self-contained brief.
-    let work = if prompt.contains("[@") || request.origin == MissionOrigin::Schedule {
+    let work = if prompt.contains("[@") || attached > 0 || request.origin == MissionOrigin::Schedule
+    {
         MissionWork::Local
     } else {
         request.work
@@ -318,6 +332,7 @@ pub(in crate::orchestration) async fn start_project(
         client_action_id: Some(format!("{action}-words")),
         thread_id: Some(thread_id_str.clone()),
         content: Some(prompt.to_string()),
+        attachments: request.attachments,
         ..Default::default()
     };
     let submission = surface
@@ -352,6 +367,7 @@ pub(in crate::orchestration) async fn start_project(
         profile_id: request.profile_id,
         needs_confirmation: false,
         confirmation_reason: None,
+        attached,
     })
 }
 

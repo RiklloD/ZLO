@@ -558,7 +558,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-talk-fold" => { talking(mut s, zlo.scenes.data.day(), exchange(), false); zlo.mission.talk.go(mut s, .Profile("thesis"), zlo.mission.talk.line_naming(s, BRIEFING, .Profile("thesis"))); s.mission.rig.still() }
         "mission-error" => {
             talking(mut s, zlo.scenes.data.day(), exchange(), false)
-            s.mission.talk.waiting = "Yes, start it."
+            s.mission.talk.waiting = zlo.compose.inline.words("Yes, start it.")
             s.mission.talk.failed = "ZLO's engine isn't answering."
         }
         "mission-listen" => listen(mut s)

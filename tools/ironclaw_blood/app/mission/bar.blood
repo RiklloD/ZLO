@@ -25,6 +25,8 @@ pub fn Address.label(a: Address) -> str {
 
 pub struct Bar {
     pub input: zlo.kit.Editor = zlo.kit.Editor.of("")
+    /// The files whose chips stand in it. One whose chip was taken out stays, for undo brings the chip back.
+    pub files: Vec<zlo.client.attachments.StagedFile> = []
     /// A profile picked with `@` or a number key; none follows the camera.
     pub picked: Option<str> = .None
     /// The person asked who else the words could go to.
@@ -36,7 +38,7 @@ pub struct Bar {
     /// Escape tucks away a draft until the next explicit edit.
     pub dismissed: bool = false
     /// A draft put aside while a question is answered on the same line.
-    pub aside: Option<str> = .None
+    pub aside: Option<zlo.compose.inline.Held> = .None
 }
 
 pub enum Msg {
@@ -143,7 +145,42 @@ pub fn take_up(mut s: zlo.State, profile_id: str, who: str, words: str) {
     pick(mut s, profile_id)
     s.mission.bar.place = who.clone()
     let written = s.mission.bar.input.text.trim()
-    s.mission.bar.input.set(if written.is_empty() { words } else { "$words\n\n$written" })
+    if written.is_empty() { s.mission.bar.input.set(words) } else { back(mut s, zlo.compose.inline.words(words)) }
+}
+
+/// Puts what was to be sent back on the line, over what is written there since.
+pub fn back(mut s: zlo.State, was: zlo.compose.inline.Held) {
+    let now = held(s)
+    zlo.compose.inline.fill(mut s.mission.bar.input, mut s.mission.bar.files, zlo.compose.inline.join(was, now))
+}
+
+/// The line's words and the files that are in them.
+fn held(s: zlo.State) -> zlo.compose.inline.Held {
+    let h = zlo.compose.inline.held(s.mission.bar.input, s.mission.bar.files)
+    zlo.compose.inline.prune(h.pills.clone(), mut h.files)
+    h
+}
+
+fn clear(mut s: zlo.State) {
+    s.mission.bar.input.clear()
+    s.mission.bar.files.clear()
+}
+
+/// Whether files let go over the garden have a line to go to.
+pub fn takes_files(s: zlo.State) -> bool { s.page is .Mission && s.mission.loaded && !zlo.mission.setup.here(s) && !zlo.mission.sheet.shown(s) && s.mission.pictures.open is .None && zlo.mission.queue.writing(s) is .None }
+
+/// What a paste or a drop gave: words, or files, each a chip where the caret stands.
+pub fn received(mut s: zlo.State, move all: Vec<zlo.compose.files.Staged>, text: str) {
+    if !text.is_empty() { on(mut s, .Say(.Edit(.Insert { text: text.clone() }))); return }
+    if all.is_empty() { return }
+    if zlo.mission.queue.writing(s) is .Some(_) { zlo.mission.notice(mut s, "This question takes a text answer."); return }
+    let there = held(s)
+    let (fresh, why) = zlo.compose.files.accepted(move all, there.files, zlo.compose.files.limits(s), zlo.compose.files.backend(s))
+    if !why.is_empty() { zlo.mission.notice(mut s, why) }
+    if fresh.is_empty() { return }
+    zlo.compose.inline.place(mut s.mission.bar.input, mut s.mission.bar.files, fresh)
+    input_changed(mut s)
+    s.mission.bar.input.focused = true
 }
 
 /// Addresses the bar to a profile or Nova (from `@`, a press on its planet).
@@ -152,7 +189,11 @@ pub fn pick(mut s: zlo.State, profile_id: str) {
     if text.starts_with("@") {
         let at: u64 = 1
         while at < text.len() && !std.text.is_ascii_space(text.byte(at)) { at += 1 }
-        s.mission.bar.input.set(if at < text.len() { text[at + 1..text.len()].clone() } else { "" })
+        // Only the name goes: files behind it keep their chips.
+        s.mission.bar.input.replace(0, (if at < text.len() { at + 1 } else { at }).to_u32(), "")
+        let end = s.mission.bar.input.text.len().to_u32()
+        s.mission.bar.input.caret = end
+        s.mission.bar.input.anchor = end
     }
     s.mission.bar.picked = .Some(profile_id.clone())
     s.mission.bar.choosing = false
@@ -183,8 +224,8 @@ pub fn focus(mut s: zlo.State, typed: str) {
 /// Makes room on the line for an answer: the draft waits until it is given.
 pub fn put_aside(mut s: zlo.State) {
     if s.mission.bar.aside is .None && !s.mission.bar.input.text.is_empty() {
-        s.mission.bar.aside = .Some(s.mission.bar.input.text.clone())
-        s.mission.bar.input.set("")
+        s.mission.bar.aside = .Some(held(s))
+        clear(mut s)
     }
 }
 
@@ -199,8 +240,8 @@ pub fn rest(mut s: zlo.State) {
 
 /// The answer was given or given up: the draft is back, tucked away.
 fn take_back(mut s: zlo.State) {
-    let draft = std.mem.replace(mut s.mission.bar.aside, .None) ?? ""
-    s.mission.bar.input.set(draft)
+    let draft = std.mem.replace(mut s.mission.bar.aside, .None) ?? zlo.compose.inline.Held {}
+    zlo.compose.inline.fill(mut s.mission.bar.input, mut s.mission.bar.files, move draft)
     s.mission.bar.input.focused = false
     s.mission.bar.dismissed = true
 }
@@ -213,8 +254,8 @@ pub fn let_go(mut s: zlo.State, source_ref: str) -> bool {
     let typed = s.mission.bar.input.text.trim()
     take_back(mut s)
     if typed.is_empty() { return false }
-    let draft = s.mission.bar.input.text.clone()
-    s.mission.bar.input.set(if draft.is_empty() { typed } else { "$draft\n$typed" })
+    let draft = s.mission.bar.input.text.len().to_u32()
+    s.mission.bar.input.replace(draft, draft, if draft == 0 { typed } else { "\n$typed" })
     true
 }
 
@@ -237,6 +278,17 @@ pub fn dismiss(mut s: zlo.State) {
     if s.mission.bar.input.text.is_empty() { s.mission.bar.picked = .None; s.mission.bar.place = "" }
 }
 
+/// Why the files in `said` cannot go where the line is addressed. It keeps them, and its words.
+fn cannot_take(s: zlo.State, to: Address, at: Option<zlo.mission.live.Place>, said: zlo.compose.inline.Held) -> Option<str> {
+    match to {
+        .Answer { .. } => .Some("This question takes a text answer.")
+        .Task { .. } => .Some("Files for this work go in its own reply field.")
+        .Profile { .. } => if at is .Some(p) && p.away { .Some("${p.label} is away, and files can't wait for it. Send this once it is back, or choose another computer.") } else { .None }
+        // Staged for another engine than the one in use now.
+        .Nova => if zlo.compose.files.backend(s) is .Remote && (try zlo.client.attachments.local_paths_for_remote(said.files)) is .Err(e) { .Some(e.message.clone()) } else { .None }
+    }
+}
+
 /// Sends what the bar holds to whom it is addressed, then returns to the overview: any sheet closes and the
 /// camera flies back out.
 pub fn submit(mut s: zlo.State) {
@@ -250,8 +302,11 @@ pub fn submit(mut s: zlo.State) {
     }
     let words = s.mission.bar.input.text.trim()
     if words.is_empty() { return }
+    if zlo.compose.files.pending(s, zlo.compose.files.LINE) { zlo.mission.notice(mut s, "Still reading files. Send once they appear."); return }
     let to = address(s)
     let at = place(s)
+    let said = held(s)
+    if !said.files.is_empty() && cannot_take(s, to, at, said) is .Some(why) { zlo.mission.notice(mut s, why); return }
     if to is .Answer { source_ref } {
         zlo.mission.asking.written(mut s, source_ref, words)
         s.mission.queue.writing = .None
@@ -260,7 +315,7 @@ pub fn submit(mut s: zlo.State) {
     }
     s.mission.bar.choosing = false
     s.mission.bar.placing = false
-    s.mission.bar.input.clear()
+    clear(mut s)
     s.mission.bar.picked = .None
     if to is .Nova {
         // The line stays open under the conversation, ready for more.
@@ -269,7 +324,7 @@ pub fn submit(mut s: zlo.State) {
         let about = s.mission.talk.about.clone()
         zlo.mission.overview(mut s)
         s.mission.talk.about = move about
-        zlo.mission.talk.say(mut s, words, claim)
+        zlo.mission.talk.say(mut s, said, claim)
         focus(mut s, "")
         return
     }
@@ -279,7 +334,10 @@ pub fn submit(mut s: zlo.State) {
     let id = zlo.mission.next_action(mut s)
     match to {
         .Profile { id: profile_id, name } => {
-            let start = zlo.client.mission.MissionStartRequest { profile_id: profile_id.clone(), prompt: words.clone(), goal: .Some(words.clone()), origin: .Person, confirmed: true, client_action_id: .Some(id) }
+            let out = zlo.compose.inline.outgoing(said)
+            // Named after what was asked, not after the files.
+            let title = if out.files.is_empty() { words.clone() } else { zlo.compose.inline.beside(said) }
+            let start = zlo.client.mission.MissionStartRequest { profile_id: profile_id.clone(), prompt: out.text.clone(), goal: .Some(title.clone()), origin: .Person, confirmed: true, client_action_id: .Some(id) }
             if at is .Some(p) {
                 if p.away && !p.who.is_empty() {
                     zlo.mission.held.keep_start(mut s, p.who, start)
@@ -288,11 +346,12 @@ pub fn submit(mut s: zlo.State) {
                     return
                 }
             }
-            zlo.mission.began(mut s, profile_id, words)
+            zlo.mission.began(mut s, profile_id, title)
             let who = if at is .Some(p) { p.who.clone() } else { "" }
             let there = if at is .Some(p) { if p.who.is_empty() { "" } else { ", on ${p.label}" } } else { "" }
             zlo.mission.notice(mut s, "$name is starting on it$there.")
-            zlo.mission.live.send(mut s, .Start { on: who, start })
+            let near = who.is_empty() && zlo.compose.files.backend(s) is .Local
+            zlo.mission.live.send(mut s, .Start { on: who, start, files: out.files.clone(), near })
         }
         .Task { thread_id, title } => {
             let waits = zlo.mission.held.waits_for(s, thread_id)

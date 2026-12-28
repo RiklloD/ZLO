@@ -127,6 +127,18 @@ about everything again. It is gone when the talk closes.
 - An older engine ignores it; an older app says nothing of a place.
 - Scene: `mission-talk-about`, with `-light`.
 
+## Pictures and files, said to Nova
+
+The line takes what a composer takes: a picture or files pasted, or dropped on the garden, stand in the words as
+chips (`Bar.files`; the files of the line go under `zlo.compose.files.LINE` until it is known who they are for).
+
+- To Nova they go with the message into her thread, by its composer's own path.
+- To a profile (`@`) they go with the start (`MissionStartRequest.attachments`), and the work is called after the words
+  beside them. The computer in use, when it is this one, copies them by path; every other gets their bytes, 10 MB in all.
+- Nova hands them on: `mission_start` and `mission_tell` take along what the person just sent, or the ones she names in
+  `files` (`nova_tools/files.rs`). Only what was sent to her thread goes, never a path someone wrote in a message.
+- Files do not wait. For a computer that is away they are refused with a word, and stay on the line.
+
 ## Work that may hang
 
 An agent that is stuck looks like one that works: it was only found by opening it. It is now an ember in the garden, its line says why,

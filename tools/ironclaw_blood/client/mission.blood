@@ -622,6 +622,19 @@ pub fn start(c: zlo.client.Client, req: MissionStartRequest) -> MissionStartResp
     zlo.client.post_document(c, "${zlo.client.V2}/mission/start", req)?
 }
 
+@derive(std.Json)
+priv struct StartWithFiles {
+    @std.Json(flatten: true) pub start: MissionStartRequest
+    pub attachments: Vec<zlo.client.threads.InboundAttachment>
+}
+
+/// The same with files for its first message (`zlo.client.attachments.carried`).
+pub fn start_with(c: zlo.client.Client, req: MissionStartRequest, move attachments: Vec<zlo.client.threads.InboundAttachment>) -> MissionStartResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    if attachments.is_empty() { return start(c, req)? }
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/start", StartWithFiles { start: req.clone(), attachments })?
+}
+
 /// Nova's thread, made on the first call with its hidden profile. `from` is what the person has before them as
 /// they turn to her; none says nothing of it, an empty place that it is the whole garden.
 pub fn nova_thread(c: zlo.client.Client, from: Option<GardenPlace> = .None) -> MissionNovaThreadResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {

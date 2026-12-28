@@ -24,7 +24,8 @@ struct Setting { pt: f32, lines: u64, most: u64 }
 /// takes over. Measured, for the garden makes room by it.
 fn setting(s: zlo.State, width: f32) -> Setting {
     let p = s.l.p
-    let words = s.mission.bar.input.text
+    // A chip stands wider than its words: its plate and its sign.
+    let words = "${s.mission.bar.input.text}${"mmm".repeat(s.mission.bar.input.pills.len())}"
     let most = if s.mission.size.h < zlo.mission.nova.LOW { LINES_LOW } else { LINES }
     let steps: [(f32, u64); 2] = [(zlo.mission.optics.title(p).pt, 2), (zlo.mission.optics.lead(p).pt, 4)]
     for x in steps {

@@ -39,7 +39,7 @@ fn read(s: zlo.State) -> Vec<str> {
 fn write(mut s: zlo.State, words: str) { s.mission.bar.input.set(words) }
 fn say(mut s: zlo.State, words: str) { zlo.mission.bar.focus(mut s, ""); write(mut s, words); zlo.mission.bar.submit(mut s) }
 /// The words last handed over to Nova.
-fn to_nova(s: zlo.State) -> str { if zlo.mission.driving.last(s) is .NovaMessage(words) { words.clone() } else { "" } }
+fn to_nova(s: zlo.State) -> str { if zlo.mission.driving.last(s) is .NovaMessage(said) { said.text.clone() } else { "" } }
 fn sent(s: zlo.State) -> u64 { s.mission.live.sent.len() }
 fn answered(s: zlo.State) -> u64 {
     let n: u64 = 0
@@ -554,8 +554,8 @@ test "words for nova go even with a sheet open and wait again when refused" {
         assert zlo.mission.sheet.shown(s)
         zlo.mission.talk.arrived(mut s, "nova")
         assert to_nova(s) == "One"
-        zlo.mission.talk.unsaid(mut s, "One", "No.")
-        assert s.mission.talk.waiting == "One"
+        zlo.mission.talk.unsaid(mut s, zlo.compose.inline.words("One"), "No.")
+        assert s.mission.talk.waiting.text == "One"
     }
 }
 
@@ -834,5 +834,66 @@ test "a run that stopped goes on by the conversation's own way" {
         assert !zlo.mission.thread.trouble(s, id).is_empty()
         zlo.on(mut s, .Mission(.Talk(.Again { retry: .Send })))
         assert zlo.mission.thread.trouble(s, id).is_empty()
+    }
+}
+
+// ── files on the line ──
+
+fn picture(name: str) -> zlo.client.attachments.StagedFile needs { std.sys.Random } { zlo.client.attachments.StagedFile { filename: name.clone(), ..zlo.client.attachments.StagedFile.from_bytes("a.png", "image/png", [1u8, 2u8]) } }
+fn pasted(mut s: zlo.State, f: zlo.client.attachments.StagedFile) { zlo.compose.files.on(mut s, .Staged { thread: zlo.compose.files.LINE.clone(), sheet: .None, all: [.File(f.clone())] }) }
+
+test "a picture pasted on the line goes to nova with the words round it" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk")
+        zlo.mission.bar.focus(mut s, "Look at ")
+        // The clipboard holds no words: what else is there is read for the line.
+        zlo.on(mut s, .Pasted { to: .Bar, text: "" })
+        assert zlo.compose.files.pending(s, zlo.compose.files.LINE)
+        zlo.mission.bar.submit(mut s)
+        assert s.mission.bar.input.text == "Look at "
+        pasted(mut s, picture("Pasted image.png"))
+        assert s.mission.bar.input.text == "Look at Pasted image.png " && s.mission.bar.input.pills.len() == 1
+        zlo.mission.bar.on(mut s, .Say(.Edit(.Insert { text: "please" })))
+        zlo.mission.bar.submit(mut s)
+        let .NovaMessage(said) = zlo.mission.driving.last(s) else { assert false; return }
+        let out = zlo.compose.inline.outgoing(said)
+        assert out.text == "Look at {{attachment:0}} please" && out.files.len() == 1 && out.files[0].filename == "Pasted image.png"
+        assert s.mission.bar.input.text.is_empty() && s.mission.bar.files.is_empty()
+        // It did not get there: it waits whole, and goes again whole.
+        zlo.mission.talk.unsaid(mut s, said, "No.")
+        zlo.mission.talk.on(mut s, .Again { retry: .Send })
+        assert zlo.mission.driving.last(s) is .NovaMessage(again) && zlo.compose.inline.outgoing(again).files.len() == 1
+    }
+}
+
+test "files for a profile start its work, named after the words" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-rest")
+        zlo.mission.bar.focus(mut s, "@")
+        pasted(mut s, picture("plan.png"))
+        zlo.mission.bar.on(mut s, .Say(.Edit(.Insert { text: "is wrong" })))
+        // Picking whom it is for keeps the picture.
+        let who = s.mission.store.map.profiles[0].profile_id.clone()
+        s.mission.bar.input.replace(0, 1, "@x ")
+        zlo.mission.bar.pick(mut s, who)
+        assert s.mission.bar.input.text == "plan.png is wrong" && s.mission.bar.input.pills.len() == 1
+        zlo.mission.bar.submit(mut s)
+        let .Start { start, files, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert start.profile_id == who && start.prompt == "{{attachment:0}} is wrong" && start.goal == .Some("is wrong")
+        assert files.len() == 1 && files[0].filename == "plan.png"
+    }
+}
+
+test "a question takes no files, and the draft that waits keeps its own" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        zlo.mission.bar.focus(mut s, "See ")
+        pasted(mut s, picture("a.png"))
+        zlo.mission.asking.write(mut s, question().source_ref)
+        assert s.mission.bar.input.text.is_empty()
+        pasted(mut s, picture("b.png"))
+        assert s.mission.bar.input.text.is_empty() && s.mission.toast is .Some(_)
+        zlo.mission.bar.put_answer_away(mut s)
+        assert s.mission.bar.input.text == "See a.png " && s.mission.bar.files.len() == 1 && s.mission.bar.input.pills.len() == 1
     }
 }

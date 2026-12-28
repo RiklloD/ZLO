@@ -102,3 +102,37 @@ test "the caret walks from right to left through such words, and each step is on
     }
     assert drawn
 }
+
+/// A host whose letters are narrower than the guess (7.8 at 13 points) and not alike.
+priv layer NarrowLetters: ui.engine.MeasureTextHost {
+    fn measure(_handle: u64, text: [u8], _size_pt: f32, _face: u32) -> f32 {
+        let w: f32 = 0.0
+        for b in text { w += if b == 'i' || b == 't' || b == ' ' { 3.0 } else { 7.0 } }
+        w
+    }
+}
+
+test "a press far along a line finds its letter in the few draws an event is given" {
+    let w = ui.Scene.open<Nothing>(64, 400.0, 200.0)
+    defer w.close()
+    w.slab.v.sync_measure_host(ui.engine.HostText { handle: 7u64, ..ui.engine.HostText.headless() })
+    let text = "there must be a mismatch somewhere because when i try to update it from the macbook it says so"
+    let spans = [span(text)]
+    let l = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false)) }
+    provide { NarrowLetters } {
+        // What was painted: the words are measured, nothing within them is.
+        let _ = zlo.kit.lay(mut w.slab.v, l, spans, 0.0, 22.0)
+        let _ = w.slab.v.resolve_pending_measure()
+        let o = zlo.kit.lay(mut w.slab.v, l, spans, 0.0, 22.0)
+        for want in [3u64, 27, 58, 90] {
+            let x: f32 = 0.0
+            for b in std.bytes.of_str(text[0..want].clone()) { x += if b == 'i' || b == 't' || b == ' ' { 3.0 } else { 7.0 } }
+            let hit: u32 = 0
+            for pass in 0..ui.engine.MAX_MEASURE_PASSES.to_u64() {
+                hit = o.hit(mut w.slab.v, spans, x + 0.5, 11.0)
+                if pass + 1 < ui.engine.MAX_MEASURE_PASSES.to_u64() { let _ = w.slab.v.resolve_pending_measure() }
+            }
+            assert hit.to_u64() == want
+        }
+    }
+}

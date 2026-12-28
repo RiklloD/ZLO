@@ -117,6 +117,24 @@ pub fn outgoing(h: Held) -> Outgoing {
     Outgoing { text: out.trim().clone(), files }
 }
 
+/// Words alone, as something to send.
+pub fn words(text: str) -> Held { Held { text: text.clone() } }
+
+/// What was written beside the files, to call the work by; their names when there is nothing else.
+pub fn beside(h: Held) -> str {
+    let out = ""
+    let last: u64 = 0
+    for p in h.pills {
+        if !h.files.any({ f => f.key == p.id }) || p.from.to_u64() < last || p.to.to_u64() > h.text.len() { continue }
+        out.push(h.text[last..p.from.to_u64()].trim().clone())
+        out.push(" ")
+        last = p.to.to_u64()
+    }
+    out.push(h.text[last..].trim().clone())
+    let said = out.trim().clone()
+    if said.is_empty() { std.text.join([f.filename.clone() for f in h.files], ", ") } else { said }
+}
+
 /// Fills a composer with what was held, as a draft or a sent message comes back.
 pub fn fill(mut edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.StagedFile>, move h: Held) {
     let pills = [zlo.kit.Pill { icon: icon_of(p.id, h.files), ..p.clone() } for p in h.pills]

@@ -219,6 +219,18 @@ pub fn send_text(mut s: zlo.State, thread: str, words: str) {
     zlo.compose.send.send(mut s, thread, false)
 }
 
+/// The same for words with files in them.
+pub fn send_held(mut s: zlo.State, thread: str, move h: zlo.compose.inline.Held) {
+    let .Some(i) = at(s, thread) else { return }
+    zlo.compose.inline.fill(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, move h)
+    zlo.compose.send.send(mut s, thread, false)
+}
+
+/// What an unsent message of `thread` holds, its files too.
+pub fn held_of(s: zlo.State, thread: str) -> zlo.compose.inline.Held {
+    if at(s, thread) is .Some(i) { zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files) } else { zlo.compose.inline.Held {} }
+}
+
 /// Gives the keyboard to the composer of `thread`, now or once it is drawn.
 pub fn focus(mut s: zlo.State, thread: str) {
     let .Some(i) = at(s, thread) else { return }

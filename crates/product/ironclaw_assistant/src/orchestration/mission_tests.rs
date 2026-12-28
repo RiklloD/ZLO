@@ -618,6 +618,7 @@ async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_acces
             origin: MissionOrigin::Nova,
             confirmed: false,
             client_action_id: None,
+            attachments: Vec::new(),
         },
     )
     .await;
@@ -636,6 +637,7 @@ async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_acces
             origin: MissionOrigin::Nova,
             confirmed: true,
             client_action_id: None,
+            attachments: Vec::new(),
         },
     )
     .await;
@@ -966,6 +968,7 @@ async fn threads_and_turns_the_server_starts_itself_carry_an_action_id() {
         origin: MissionOrigin::Person,
         confirmed: true,
         client_action_id: None,
+        attachments: Vec::new(),
     })
     .unwrap();
     for (operation, input) in [

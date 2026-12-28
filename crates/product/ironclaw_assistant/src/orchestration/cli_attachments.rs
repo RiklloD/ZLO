@@ -30,6 +30,8 @@ use ironclaw_product_contracts::inbound_requests::{
 };
 use ironclaw_product_contracts::surface::{ProductSurfaceError, ProductSurfaceValidationCode};
 
+/// Before the path in a file's line ([`reference`]).
+pub(super) const SAVED_AT: &str = " is saved at: ";
 /// T3 Code's cap on the prompt once attachment context is added.
 const MAX_PROMPT_CHARS: usize = 120_000;
 /// The companion text file of a SnapShot (app, window title, AX tree).
@@ -376,12 +378,56 @@ pub(super) fn reference(name: &str, mime: &str, path: Option<&Path>) -> String {
     };
     match path {
         Some(path) => format!(
-            "[Attached {kind} {} is saved at: {}]",
+            "[Attached {kind} {}{SAVED_AT}{}]",
             quoted(name),
             path.display()
         ),
         None => format!("[Attached {kind} {}]", quoted(name)),
     }
+}
+
+/// `[Attached image/file "a.png" is saved at: /path]` references in `text`:
+/// (name, path). Folders are returned by [`saved_folders`].
+pub(super) fn saved_files(text: &str) -> Vec<(String, String)> {
+    saved_entries(text, false)
+}
+
+/// `[Attached folder "src" is saved at: /path]` references in `text`:
+/// (name, path).
+pub(super) fn saved_folders(text: &str) -> Vec<(String, String)> {
+    saved_entries(text, true)
+}
+
+fn saved_entries(text: &str, want_folders: bool) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (start, _) in text.match_indices("[Attached ") {
+        let Some((reference, _)) = text
+            .get(start + "[Attached ".len()..)
+            .and_then(|rest| rest.split_once(']'))
+        else {
+            continue;
+        };
+        let is_folder = reference.starts_with("folder ");
+        if is_folder != want_folders {
+            continue;
+        }
+        let Some((named, path)) = reference.rsplit_once(SAVED_AT) else {
+            continue;
+        };
+        let name = named
+            .split_once(' ')
+            .map(|(_, quoted)| quoted)
+            .and_then(|quoted| serde_json::from_str::<String>(quoted).ok())
+            .unwrap_or_else(|| {
+                if want_folders {
+                    "folder".to_string()
+                } else {
+                    "attachment".to_string()
+                }
+            });
+        out.push((name, path.to_string()));
+    }
+    out
 }
 
 /// A JSON-quoted name, so a quote in a filename cannot end the marker early.

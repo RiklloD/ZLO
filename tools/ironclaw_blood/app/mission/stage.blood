@@ -523,6 +523,7 @@ fn hands(s: zlo.State, move e: ui.InputEvent) -> ui.Reply<zlo.Msg> {
         .Pinch { by } => .Pinch { by }
         .Key { key, .. } => if zlo.mission.input.hears(s, key, e.mods) { .Key { key, mods: e.mods } } else { return .Pass }
         .Text { text } => .Typed { text: text.clone() }
+        .File { path } => return if zlo.mission.bar.takes_files(s) { .Send(.Compose(.Files(.DroppedOne { thread: zlo.compose.files.LINE.clone(), path: path.clone() }))) } else { .Pass }
         _ => return .Pass
     }
     .Send(.Mission(.Stage(move msg)))

@@ -181,7 +181,7 @@ pub fn stage(path: str, limits: AttachmentLimits, backend: Backend, remaining: O
 
 /// Reads a file for upload; one over `max` is refused before it is read, and
 /// again when it grew since.
-priv fn read_bounded(path: str, filename: str, len: u64, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { AttachError } {
+fn read_bounded(path: str, filename: str, len: u64, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { AttachError } {
     if len > max { fail too_big(filename, len, max) }
     let bytes = std.sys.Fs.read_regular_bounded(path, max) catch {
         e => fail if e.kind is .Invalid { too_big(filename, max + 1, max) } else { no("$filename: ${e.kind.message()}") }

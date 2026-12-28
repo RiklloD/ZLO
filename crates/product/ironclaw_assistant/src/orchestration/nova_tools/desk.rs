@@ -21,6 +21,7 @@ use ironclaw_orchestrator::mission_desk::MissionDesk;
 use ironclaw_orchestrator::model::{Millis, ThreadRecord, ThreadScope};
 use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_orchestrator::rules::RuleRecord;
+use ironclaw_product_contracts::inbound_requests::ProductInboundAttachment;
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID;
 use ironclaw_product_contracts::surface::{
@@ -59,6 +60,9 @@ pub(super) enum NovaOp {
         profile_id: String,
         prompt: String,
         goal: String,
+        /// Files of the person's message that go with it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ProductInboundAttachment>,
     },
     /// [`Opened`]: a profile for something none of them is for.
     Open(NewArea),
@@ -71,6 +75,9 @@ pub(super) enum NovaOp {
         /// Once its running turn is over, instead of into it.
         #[serde(default)]
         after: bool,
+        /// Files of the person's message that go with it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ProductInboundAttachment>,
     },
     /// [`Stopped`].
     Stop { project: String },
@@ -85,6 +92,16 @@ pub(super) enum NovaOp {
 }
 
 impl NovaOp {
+    /// Whether it names a file by where it lies on a disk.
+    fn names_a_path(&self) -> bool {
+        match self {
+            Self::Start { files, .. } | Self::Tell { files, .. } => {
+                files.iter().any(|file| file.path.is_some())
+            }
+            _ => false,
+        }
+    }
+
     /// Reading, showing and proposing: what a run the person did not start
     /// may do. (An unattended start only proposes, `Desk::start`.)
     fn is_open_to_all(&self) -> bool {
@@ -275,6 +292,10 @@ pub(super) struct Told {
     /// in [`Delivered`]: an older ZLO on the other end could not read it.
     #[serde(default)]
     pub answered: bool,
+    /// How many files went with them. An older ZLO, which passes files over,
+    /// says none.
+    #[serde(default)]
+    pub files: usize,
 }
 
 /// What became of the words sent to a project.
@@ -387,6 +408,13 @@ impl MissionDesk for Desk {
                 "This ZLO does not know that request yet.",
             )
         })?;
+        // Another computer sends what is in a file, and never has one read here.
+        if op.names_a_path() {
+            return Err(request(
+                "invalid_file",
+                "Files from another computer come with their contents.",
+            ));
+        }
         let engine = self
             .engine
             .upgrade()
@@ -442,7 +470,18 @@ impl<'a> Call<'a> {
                 prompt,
                 goal,
                 work,
-            } => self.start(profile_id, prompt, goal, work).await,
+                files,
+            } => {
+                self.start(MissionStartRequest {
+                    work,
+                    profile_id,
+                    prompt,
+                    goal: Some(goal),
+                    attachments: files,
+                    ..Default::default()
+                })
+                .await
+            }
             NovaOp::Open(area) => encode(self.open(area).await?),
             NovaOp::Keep(change) => {
                 self.invoke("Keeping that", MISSION_KEEP_COMMAND_ID, change)
@@ -452,7 +491,8 @@ impl<'a> Call<'a> {
                 project,
                 message,
                 after,
-            } => encode(self.tell(&project, message, after).await?),
+                files,
+            } => encode(self.tell(&project, message, after, files).await?),
             NovaOp::Stop { project } => encode(self.stop(&project).await?),
             NovaOp::Tidy(tidy) => encode(self.tidy(tidy).await?),
             NovaOp::Routines => self.routines().await,

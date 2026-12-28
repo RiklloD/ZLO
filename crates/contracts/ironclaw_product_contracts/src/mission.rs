@@ -14,6 +14,7 @@ use ironclaw_host_api::agent_plan::PlanEntryStatus;
 use serde::{Deserialize, Serialize};
 
 use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
+use crate::inbound_requests::ProductInboundAttachment;
 use crate::inbox::{GoalRecord, InboxEngine};
 
 /// Maximum UTF-8 character length of a stored outcome summary.
@@ -781,6 +782,10 @@ pub struct MissionStartRequest {
     /// Sent again under the same id (its answer got lost), it is one start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_action_id: Option<String>,
+    /// Files of its first message, as on a send
+    /// ([`ProductSubmitTurnRequest::attachments`](crate::inbound_requests::ProductSubmitTurnRequest)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ProductInboundAttachment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,6 +799,10 @@ pub struct MissionStartResponse {
     pub needs_confirmation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation_reason: Option<String>,
+    /// How many files its first message took. An engine from before files
+    /// went with a start says none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attached: u32,
 }
 
 /// Turning to Nova: makes her thread if there is none.

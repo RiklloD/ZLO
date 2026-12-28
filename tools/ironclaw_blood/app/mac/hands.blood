@@ -21,7 +21,9 @@ fn landing(s: zlo.State) -> Option<str> {
         if zlo.mission.sheet.hears(s) && zlo.mission.ask.takes_words(s) is .None { return zlo.mission.sheet.thread(s) }
         return .None
     }
-    zlo.mac.snaps.landing(s)
+    if zlo.mac.snaps.landing(s) is .Some(thread) { return .Some(thread) }
+    // On the garden they go to the line one writes to Nova on.
+    if s.chat.stage.is_empty() && zlo.mission.bar.takes_files(s) { .Some(zlo.compose.files.LINE.clone()) } else { .None }
 }
 
 /// `list`: the files' addresses, a line each.

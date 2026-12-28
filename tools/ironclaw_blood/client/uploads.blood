@@ -62,3 +62,25 @@ pub fn prepare(c: zlo.client.Client, thread: str, files: Vec<StagedFile>, cancel
     if cancel.is_cancelled() { fail zlo.client.Failure.of_kind(.Cancelled) }
     out
 }
+
+/// Files for a thread that is not there yet, so nothing can be uploaded to it ahead: with the request itself, by their
+/// path for the engine of this computer (`near`) and else as they are.
+pub fn carried(files: Vec<StagedFile>, near: bool) -> Vec<zlo.client.threads.InboundAttachment>
+    needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let most = AttachmentLimits {}
+    let out: Vec<zlo.client.threads.InboundAttachment> = []
+    let left = most.max_total_bytes
+    for f in files {
+        let from: Option<str> = match f.body { .Path { path } => if near { .None } else { .Some(path.clone()) }, .Transfer(src) => .Some(src.path.clone()), .Bytes { .. } => .None }
+        let filename: Option<str> = .Some(f.filename.clone())
+        if from is .Some(path) {
+            let data = read_bounded(path, f.filename, f.size, std.num.min<u64>(most.max_file_bytes, left)) catch { AttachError { message } => fail zlo.client.Failure.config(message) }
+            left -= data.len()
+            out.push(zlo.client.threads.InboundAttachment { mime_type: f.mime_type.clone(), filename, data_base64: std.enc.base64_str(data, .Standard) })
+        } else {
+            let ProductInboundAttachment { mime_type, filename, data_base64, path } = f.to_wire()
+            out.push(zlo.client.threads.InboundAttachment { mime_type, filename, data_base64, path })
+        }
+    }
+    out
+}

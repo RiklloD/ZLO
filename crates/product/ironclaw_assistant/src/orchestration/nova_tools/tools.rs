@@ -17,6 +17,7 @@ use super::desk::{
     Tidied, Tidy, TidyAction, TidyAll, Told, is_gate,
 };
 use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
+use super::files::count;
 use super::garden::{AWAY, Computer, Garden, Refusal, View};
 use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
@@ -55,6 +56,32 @@ fn unknown_there(computer: &Computer) -> Refusal {
             computer.label
         ),
     )
+}
+
+/// Files wait nowhere: a computer that is away gets the words with them or
+/// neither.
+fn files_do_not_wait(computer: &Computer) -> Refusal {
+    Refusal::new(
+        AWAY,
+        format!(
+            "Nothing was sent: {} is away, and files cannot wait for it. Say so, and that they \
+             can send them once it is back; or pass files=[] to leave the words alone for it.",
+            computer.label
+        ),
+    )
+}
+
+/// What became of the `sent` files, of which `taken` arrived.
+fn files_told(sent: usize, taken: usize, computer: &Computer) -> String {
+    match (sent, taken) {
+        (0, _) => String::new(),
+        (sent, taken) if taken >= sent => format!(" {} went with it.", count(sent)),
+        _ => format!(
+            " But the files did not go with it: {} runs an older ZLO that takes words only. Tell \
+             the person.",
+            computer.label
+        ),
+    }
 }
 
 /// A given word, unless it is blank.
@@ -475,6 +502,7 @@ struct StartArgs {
     goal: String,
     prompt: String,
     computer: Option<String>,
+    files: Option<Vec<usize>>,
 }
 
 #[derive(Deserialize, Default, PartialEq)]
@@ -492,6 +520,7 @@ struct TellArgs {
     message: String,
     #[serde(default)]
     when: When,
+    files: Option<Vec<usize>>,
 }
 
 #[derive(Deserialize)]
@@ -505,28 +534,38 @@ impl Garden<'_> {
         let goal = given(Some(args.goal)).ok_or_else(|| missing("a goal"))?;
         let prompt = given(Some(args.prompt)).ok_or_else(|| missing("a prompt"))?;
         let computers = self.recall().await?;
+        // Read before anything is made: a file that cannot go stops it all.
+        let wanted = args.files.as_deref();
+        let files;
         let (computer, profile_id, opened) = match (args.profile, args.new_profile) {
             (Some(profile), None) => {
                 let named = args.computer.as_deref();
                 let (computer, id) = self.place(&computers, named, &profile)?;
+                files = self.files(wanted, !computer.is_here()).await?;
                 (computer, id, None)
             }
             (None, Some(area)) => {
                 let named = args.computer.as_deref().unwrap_or("this");
                 let computer = self.computer(&computers, named)?;
                 let name = area.name.clone();
+                files = self.files(wanted, !computer.is_here()).await?;
                 let opened = self.ask::<Opened>(computer, NovaOp::Open(area)).await?;
                 (computer, opened.profile_id, Some(name))
             }
             _ => return Err(missing("either a profile or a new_profile")),
         };
+        let sent = files.len();
         let op = NovaOp::Start {
             work: args.work,
             profile_id: profile_id.clone(),
             prompt: prompt.clone(),
             goal: goal.clone(),
+            files,
         };
         let started = match self.ask::<MissionStartResponse>(computer, op).await {
+            Err(refusal) if refusal.code == AWAY && !self.unattended && sent > 0 => {
+                return Err(files_do_not_wait(computer));
+            }
             Err(refusal) if refusal.code == AWAY && !self.unattended => {
                 let start = MissionPendingStart {
                     profile_id,
@@ -551,6 +590,7 @@ impl Garden<'_> {
         match started.thread_id {
             Some(id) => {
                 let place = opened.map(|name| format!("Opened {name}, which is new. "));
+                let carried = files_told(sent, started.attached as usize, computer);
                 if let Some(route) = started.placement {
                     let status = if route.queued {
                         "Queued, waiting for capacity"
@@ -568,7 +608,7 @@ impl Garden<'_> {
                         None => "on the model set there, not picked by ZLO".to_string(),
                     };
                     return Ok(format!(
-                        "{}{status} on {} [{}], {location}, runtime {}, {model}.",
+                        "{}{status} on {} [{}], {location}, runtime {}, {model}.{carried}",
                         place.unwrap_or_default(),
                         computer.label,
                         computer.reference(&id),
@@ -576,7 +616,7 @@ impl Garden<'_> {
                     ));
                 }
                 Ok(format!(
-                    "{}Started on {}: [{}]. It is working now.",
+                    "{}Started on {}: [{}]. It is working now.{carried}",
                     place.unwrap_or_default(),
                     computer.label,
                     computer.reference(&id)
@@ -593,6 +633,10 @@ impl Garden<'_> {
         let message = given(Some(args.message)).ok_or_else(|| missing("a message"))?;
         let computers = self.recall().await?;
         let (computer, project) = self.find(&computers, &args.project)?;
+        let files = self
+            .files(args.files.as_deref(), !computer.is_here())
+            .await?;
+        let carried = files.len();
         let sent = self
             .ask::<Told>(
                 computer,
@@ -600,24 +644,40 @@ impl Garden<'_> {
                     project: project.clone(),
                     message: message.clone(),
                     after: args.when == When::After,
+                    files,
                 },
             )
             .await;
         let told = match sent {
+            Err(refusal) if refusal.code == AWAY && !self.unattended && carried > 0 => {
+                return Err(files_do_not_wait(computer));
+            }
             Err(refusal) if refusal.code == AWAY && !self.unattended => {
                 return self.hold(&computers, computer, &project, message).await;
             }
             sent => sent?,
         };
         if told.answered {
-            return Ok("That was its answer: it asked, and goes on with this.".into());
+            let files = match carried {
+                0 => "",
+                _ => {
+                    " The files did not go with it, for an answer is words only: send them with \
+                      another mission_tell if it needs them."
+                }
+            };
+            return Ok(format!(
+                "That was its answer: it asked, and goes on with this.{files}"
+            ));
         }
-        Ok(match told.how {
+        let how = match told.how {
             Delivered::Started => "Delivered. It was idle and is working on it now.",
             Delivered::Steered => "Delivered. It is working and reads this at its next step.",
             Delivered::Queued => "Left for it: it gets this once its current turn is over.",
-        }
-        .to_string())
+        };
+        Ok(format!(
+            "{how}{}",
+            files_told(carried, told.files, computer)
+        ))
     }
 
     /// Its computer is away: the words wait in the person's app, in line with

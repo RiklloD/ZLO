@@ -1628,7 +1628,7 @@ fn expected_table() -> Vec<Expected> {
             auth_schemes: &[IngressAuthScheme::BearerToken],
             scope_source: IngressScopeSource::AuthenticatedCaller,
             body_limit: BodyLimitPolicy::Limited {
-                max_bytes: std::num::NonZeroU64::new(65_536).unwrap(),
+                max_bytes: std::num::NonZeroU64::new(14 * 1024 * 1024).unwrap(),
             },
             rate_limit_max: 60,
             rate_limit_window_seconds: 60,

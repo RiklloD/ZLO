@@ -7,6 +7,7 @@
 //! - [`desk`]: a request carried out where the work is, here or for a linked
 //!   computer's Nova. The boundaries live there.
 //! - [`code`]: what a result changed in the code.
+//! - [`files`]: the files of the person's message, handed on with work.
 //! - [`digest`]: the state of things put before each message.
 //! - [`routing`]: what speaks for each profile when work has to go somewhere.
 //! - [`kept`]: how each linked computer last was, for when it is away.
@@ -25,6 +26,7 @@ mod desk;
 mod desk_changes;
 mod desk_reads;
 pub(super) mod digest;
+mod files;
 mod garden;
 mod kept;
 mod routines;
@@ -56,6 +58,7 @@ use self::desk::Desk;
 use self::garden::Garden;
 pub(super) use self::garden::Refusal;
 use self::kept::Memory;
+use super::ProfileHome;
 
 pub const MISSION_READ_TOOL: &str = "mission_read";
 pub const MISSION_START_TOOL: &str = "mission_start";
@@ -83,6 +86,8 @@ pub struct NovaSurfaceHandle {
     operator: Option<UserId>,
     /// This installation's `config.toml`, once composition has said where.
     config_file: OnceLock<PathBuf>,
+    /// Whose attachments folder is read, where that is not `$HOME`'s.
+    home: OnceLock<ProfileHome>,
 }
 
 impl NovaSurfaceHandle {
@@ -107,6 +112,17 @@ impl NovaSurfaceHandle {
 
     pub(super) fn config_file(&self) -> Option<&PathBuf> {
         self.config_file.get()
+    }
+
+    /// Files sent to Nova are read back from `home` instead of `$HOME`.
+    pub fn lives_in(&self, home: ProfileHome) {
+        if self.home.set(home).is_err() {
+            tracing::debug!("the home folder was said before");
+        }
+    }
+
+    fn home(&self) -> Option<ProfileHome> {
+        self.home.get().cloned().or_else(ProfileHome::from_env)
     }
 
     pub(super) fn is_operator(&self, user: &UserId) -> bool {
@@ -142,6 +158,7 @@ pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
 /// Each tool's name, description and input schema.
 pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
     let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
+    let files = json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "Which files (pictures too) of the person's message go with it, counted from 1 in the order they sent them. Leave it out and all of them go. [] sends none. With no files in this message, the numbers are of the last ones they sent."});
     [
         (
             MISSION_READ_TOOL,
@@ -182,6 +199,7 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
                     },
                     "goal": {"type": "string", "description": "The project's name: what will be true when it is done, under 60 characters."},
                     "prompt": {"type": "string", "description": "The brief. The agent sees only this, so it must stand alone."},
+                    "files": files,
                     "computer": {"type": "string", "description": "Leave out unless the person named one, or what it needs is on one alone."}
                 },
                 "required": ["goal", "prompt"],
@@ -196,7 +214,8 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
                 "properties": {
                     "project": {"type": "string", "description": reference},
                     "message": {"type": "string", "description": "What to tell it, complete in itself. To a question: the person's own answer (the choice they named, or their words), nothing added."},
-                    "when": {"type": "string", "enum": ["now", "after"], "description": "now (default), or after: once its current turn is over."}
+                    "when": {"type": "string", "enum": ["now", "after"], "description": "now (default), or after: once its current turn is over."},
+                    "files": files
                 },
                 "required": ["project", "message"],
                 "additionalProperties": false
