@@ -86,8 +86,8 @@ test "another model opens the thread with the choice of one" {
     }
 }
 
-/// The Tech Club's question, but its work runs on Studio: the app goes there first.
-test "a press on work of another computer goes on once the app is there" {
+/// The Tech Club's question, but its work runs on Studio.
+test "a press on work of another computer goes on in its conversation, read from there" {
     provide { std.sys.Random.Fixed } {
         let s = waits(.SignIn, "gate:auth-1", "open_sign_in")
         let t = zlo.computers.tests.two()
@@ -101,7 +101,7 @@ test "a press on work of another computer goes on once the app is there" {
             } }
         })
         let thread = press(mut s)
-        assert s.computers.focus.key == studio && zlo.mission.sheet.thread(s) == .Some(thread.clone())
+        assert s.computers.focus.key == zlo.peers.THIS && zlo.mission.sheet.thread(s) == .Some(thread.clone()) && zlo.mission.sheet.full(s)
         // After the next turn it is asked of the conversation there.
         let _ = zlo.hand.window(mut s)
         card(mut s, thread, "gate:auth-1", "2099-01-01T00:00:00Z")
