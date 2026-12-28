@@ -112,6 +112,73 @@ impl Engine {
         Ok(Some((rt, Some(p.provider), model)))
     }
 
+    /// The provider and model the person means by `said` ("opus 5.6",
+    /// "codex"), among what they can pick here. A provider alone keeps its
+    /// own default model.
+    pub async fn named_model(
+        &self,
+        scope: &ThreadScope,
+        said: &str,
+    ) -> Result<(String, Option<String>)> {
+        fn words(text: &str) -> Vec<String> {
+            text.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect()
+        }
+        let wanted = words(said);
+        let catalog = self.routable_catalog(scope).await?;
+        let mut exact = Vec::new();
+        let mut providers = Vec::new();
+        let mut models = Vec::new();
+        for (_, p) in &catalog {
+            let own = words(&format!("{} {}", p.name, p.provider));
+            if !wanted.is_empty() && wanted.iter().all(|w| own.contains(w)) {
+                providers.push((p.provider.clone(), None));
+            }
+            for model in &p.models {
+                let found = (p.provider.clone(), Some(model.clone()));
+                let mut all = own.clone();
+                all.extend(words(model));
+                if model.eq_ignore_ascii_case(said)
+                    || format!("{}/{model}", p.provider).eq_ignore_ascii_case(said)
+                {
+                    exact.push(found);
+                } else if !wanted.is_empty() && wanted.iter().all(|w| all.contains(w)) {
+                    models.push(found);
+                }
+            }
+        }
+        let mut hits = [exact, providers, models]
+            .into_iter()
+            .find(|hits| !hits.is_empty())
+            .unwrap_or_default();
+        if hits.len() == 1 {
+            return Ok(hits.remove(0));
+        }
+        let shown = |(provider, model): &(String, Option<String>)| match model {
+            Some(model) => format!("{provider}/{model}"),
+            None => provider.clone(),
+        };
+        let (code, why, among) = if hits.is_empty() {
+            let all = catalog.iter().map(|(_, p)| p.provider.clone()).collect();
+            (
+                "unknown_model",
+                "Nothing here is called that. There is",
+                all,
+            )
+        } else {
+            let hits: Vec<String> = hits.iter().map(shown).collect();
+            ("ambiguous", "That could be any of", hits)
+        };
+        let among: Vec<String> = among.into_iter().take(12).collect();
+        Err(OrchestratorError::request(
+            code,
+            format!("{why}: {}.", among.join(", ")),
+        ))
+    }
+
     /// Reject defaults no runtime offers, so a saved profile never falls
     /// back to another model without a word. An empty catalog (no runtime
     /// answered) checks nothing, and neither does a save that leaves the

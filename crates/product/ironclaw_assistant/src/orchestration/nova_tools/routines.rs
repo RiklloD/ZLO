@@ -166,6 +166,21 @@ impl Call<'_> {
         Ok(serde_json::to_value(stored.unwrap_or(changed))?)
     }
 
+    /// How many routines of a profile were running, now paused.
+    pub(super) async fn pause_routines_of(&self, profile_id: &str) -> Result<usize> {
+        let mut running = self.routine_rows().await?;
+        running.retain(|r| r.enabled && r.profile_id == profile_id);
+        for routine in &running {
+            self.mutate(OrchestratorScheduleMutationRequest {
+                schedule_id: Some(routine.id.clone()),
+                enabled: Some(false),
+                ..blank(OrchestratorScheduleAction::Update)
+            })
+            .await?;
+        }
+        Ok(running.len())
+    }
+
     async fn mutate(&self, request: OrchestratorScheduleMutationRequest) -> Result<Value> {
         self.invoke(
             "The routine",

@@ -5,8 +5,7 @@ use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::InboxThread;
-use ironclaw_orchestrator::model::{Millis, ProfileId, now_ms};
-use ironclaw_orchestrator::profiles::ProfileRecord;
+use ironclaw_orchestrator::model::{Millis, now_ms};
 use ironclaw_product_contracts::inbound_requests::{
     ProductCancelRunRequest, ProductInboundAttachment, ProductResolveGateRequest,
     ProductSubmitTurnRequest,
@@ -18,15 +17,11 @@ use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::orchestration::{
     ORCHESTRATOR_QUEUE_MUTATE_COMMAND_ID, OrchestratorQueueMutationRequest,
 };
-use ironclaw_product_contracts::profiles::{
-    DEFAULT_PROFILE_ID, MAX_ABOUT_CHARS, PROFILE_CREATE_COMMAND_ID, ProfileSettings,
-    ProfileWriteRequest,
-};
 use serde_json::{Value, json};
 
 use super::desk::{
-    Call, Delivered, NewArea, Opened, Result, Stopped, Tidied, Tidy, TidyAction, TidyAll, Told,
-    holds, is_gate, profile_of, projects, request,
+    Call, Delivered, Result, Stopped, Tidied, Tidy, TidyAction, TidyAll, Told, holds, is_gate,
+    profile_of, projects, request,
 };
 use super::words::{decision_ref, kind_word, line};
 use crate::reborn_services::{
@@ -54,6 +49,19 @@ fn was_read(project: &MapProject, now: Millis) -> bool {
     }
 }
 
+/// Whether `p` or a task of it works, is about to, or waits for the person.
+pub(super) fn busy(map: &MissionMap, p: &MapProject) -> bool {
+    let mut gates = map.attention.iter();
+    gates.any(|a| a.root_thread_id == p.project_id && is_gate(a.kind))
+        || p.working_since.is_some()
+        || p.tasks.iter().any(|t| {
+            matches!(
+                t.state,
+                MapTaskState::Working | MapTaskState::Queued | MapTaskState::NeedsYou
+            )
+        })
+}
+
 /// The run and the field a question takes its answer at, when a line of
 /// words can answer it.
 fn question(gate: &AttentionItem) -> Option<(&str, &str)> {
@@ -66,44 +74,6 @@ fn question(gate: &AttentionItem) -> Option<(&str, &str)> {
 fn bare(words: &str) -> String {
     let edges = |c: char| !c.is_alphanumeric();
     words.trim_matches(edges).to_lowercase()
-}
-
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// A profile's id from its name: "Spring Fête 2027" is `spring-f-te-2027`.
-fn slug(name: &str) -> String {
-    let plain = |c: char| {
-        let c = c.to_ascii_lowercase();
-        if c.is_ascii_alphanumeric() { c } else { '-' }
-    };
-    let spaced: String = name.chars().map(plain).collect();
-    let words: Vec<&str> = spaced.split('-').filter(|w| !w.is_empty()).collect();
-    let id: String = words.join("-").chars().take(48).collect();
-    let id = id.trim_end_matches('-');
-    if id.is_empty() {
-        "area".to_string()
-    } else {
-        id.to_string()
-    }
-}
-
-/// A folder the person named, when it is there: `~` is their home.
-fn existing_folder(raw: &str) -> Result<String> {
-    let path = match (raw.strip_prefix("~/"), std::env::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => std::path::PathBuf::from(raw),
-    };
-    if path.is_absolute() && path.is_dir() {
-        return Ok(path.to_string_lossy().into_owned());
-    }
-    Err(request(
-        "no_folder",
-        format!(
-            "There is no folder {raw} on this computer. Leave it out, or ask for the right one."
-        ),
-    ))
 }
 
 impl Call<'_> {
@@ -120,72 +90,6 @@ impl Call<'_> {
             },
         )
         .await
-    }
-
-    /// A new profile, with the engine and the access of the default one: the
-    /// place this work would run in otherwise.
-    pub(super) async fn open(&self, area: NewArea) -> Result<Opened> {
-        let (name, about) = (one_line(&area.name), one_line(&area.about));
-        if name.is_empty() || about.is_empty() {
-            return Err(OrchestratorError::invalid(
-                "a new profile needs a name and what it is for",
-            ));
-        }
-        let folder = area.folder.as_deref().map(str::trim);
-        let folder = folder.filter(|f| !f.is_empty()).map(existing_folder);
-        let known = self.engine.store().profiles(&self.owner()).await?;
-        let called =
-            |p: &&ProfileRecord| p.settings.display_name.to_lowercase() == name.to_lowercase();
-        if let Some(there) = known.iter().find(called) {
-            return Err(request(
-                "exists",
-                format!(
-                    "There is a profile called {name} already: start it there ({}).",
-                    there.profile_id
-                ),
-            ));
-        }
-        let usual = known
-            .iter()
-            .find(|p| p.profile_id.as_str() == DEFAULT_PROFILE_ID)
-            .map(|p| p.settings.clone())
-            .unwrap_or_default();
-        let about: String = about.chars().take(MAX_ABOUT_CHARS).collect();
-        let settings = ProfileSettings {
-            display_name: name.clone(),
-            about: Some(about.trim_end().to_string()),
-            soul: area.soul.unwrap_or_default().trim().to_string(),
-            working_folder: folder.transpose()?,
-            default_provider: usual.default_provider,
-            default_model: usual.default_model,
-            approval_mode: usual.approval_mode,
-            ..ProfileSettings::default()
-        };
-        let write = ProfileWriteRequest {
-            profile_id: self.free_id(&name).await?,
-            settings,
-            fresh: true,
-        };
-        self.invoke("Opening it", PROFILE_CREATE_COMMAND_ID, &write)
-            .await?;
-        Ok(Opened {
-            profile_id: write.profile_id,
-        })
-    }
-
-    /// An id no profile has or had: the files of a removed one stay its own.
-    async fn free_id(&self, name: &str) -> Result<String> {
-        let base = slug(name);
-        let mut id = base.clone();
-        for n in 2.. {
-            let taken = ProfileId::new(&id)?;
-            let store = self.engine.store();
-            if store.profile(&self.owner(), &taken, true).await?.is_none() {
-                break;
-            }
-            id = format!("{base}-{n}");
-        }
-        Ok(id)
     }
 
     /// Words from the person to a project, as if they typed them there.
@@ -398,21 +302,6 @@ impl Call<'_> {
     pub(super) async fn tidy(&self, tidy: Tidy) -> Result<Tidied> {
         let map = self.raw_map().await?;
         let now = now_ms();
-        let waiting = |p: &MapProject| {
-            map.attention
-                .iter()
-                .any(|a| a.root_thread_id == p.project_id && is_gate(a.kind))
-        };
-        let busy = |p: &MapProject| {
-            waiting(p)
-                || p.working_since.is_some()
-                || p.tasks.iter().any(|t| {
-                    matches!(
-                        t.state,
-                        MapTaskState::Working | MapTaskState::Queued | MapTaskState::NeedsYou
-                    )
-                })
-        };
         let mut out = Tidied::default();
         // (thread, title or None when it stays unnamed)
         let mut chosen: Vec<(String, Option<String>)> = Vec::new();
@@ -430,7 +319,7 @@ impl Call<'_> {
                     .profile_id
                     .as_ref()
                     .is_some_and(|id| *id != profile.profile_id)
-                    || (tidy.action == TidyAction::PutAway && (p.keep || busy(p)))
+                    || (tidy.action == TidyAction::PutAway && (p.keep || busy(&map, p)))
                 {
                     continue;
                 }
@@ -449,7 +338,7 @@ impl Call<'_> {
             let (id, threads) = self.resolve(given).await?;
             // A task is tidied with its project.
             if let Some((profile, p)) = projects(&map).find(|(_, p)| holds(p, id.as_str())) {
-                if tidy.action == TidyAction::PutAway && busy(p) {
+                if tidy.action == TidyAction::PutAway && busy(&map, p) {
                     out.left_out.extend(named(profile, p));
                     continue;
                 }

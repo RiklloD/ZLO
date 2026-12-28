@@ -144,6 +144,7 @@ async fn novas_session_has_her_tools_and_nothing_else() {
             "mission_tidy",
             "mission_schedule",
             "mission_keep",
+            "mission_profile",
             "mission_present"
         ]
     );

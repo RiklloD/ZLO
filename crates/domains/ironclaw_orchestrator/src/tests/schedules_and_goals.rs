@@ -659,6 +659,30 @@ async fn model_picker_prefs_persist_deduplicated_and_ride_the_route_view() {
     );
 }
 
+/// What a person calls an agent or a model names one, or says which it may be.
+#[tokio::test]
+async fn a_model_is_found_by_what_the_person_calls_it() {
+    let h = harness().await;
+    for name in ["cli-pro", "codex"] {
+        h.engine.register_runtime(Arc::new(FakeRuntime {
+            name: Some(name),
+            ..Default::default()
+        }));
+    }
+    let named = async |said: &str| h.engine.named_model(&scope(), said).await;
+    let m2 = ("codex".to_string(), Some("m2".to_string()));
+    assert_eq!(named("Codex M2").await.unwrap(), m2);
+    assert_eq!(named("codex/m2").await.unwrap(), m2);
+    assert_eq!(named("CLI").await.unwrap(), ("cli-pro".into(), None));
+    let either = named("m2").await.unwrap_err().to_string();
+    assert!(
+        either.contains("cli-pro/m2") && either.contains("codex/m2"),
+        "{either}"
+    );
+    assert!(named("gemini").await.is_err());
+    assert!(named(" ").await.is_err());
+}
+
 #[tokio::test]
 async fn profile_defaults_must_name_an_offered_provider_and_model() {
     use crate::profiles::{ProfileOwner, parse_profile_slug};

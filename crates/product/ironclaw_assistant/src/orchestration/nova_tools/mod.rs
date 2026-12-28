@@ -6,6 +6,7 @@
 //! - [`garden`]: every computer's work, and which one a reference is on.
 //! - [`desk`]: a request carried out where the work is, here or for a linked
 //!   computer's Nova. The boundaries live there.
+//! - [`areas`]: profiles made and deleted, set up as the person's others.
 //! - [`code`]: what a result changed in the code.
 //! - [`files`]: the files of the person's message, handed on with work.
 //! - [`digest`]: the state of things put before each message.
@@ -21,6 +22,7 @@
 //!   person asks for in their own message runs as if they had done it
 //!   themselves, at the target profile's own access mode.
 
+mod areas;
 mod code;
 mod desk;
 mod desk_changes;
@@ -67,6 +69,7 @@ pub const MISSION_STOP_TOOL: &str = "mission_stop";
 pub const MISSION_TIDY_TOOL: &str = "mission_tidy";
 pub const MISSION_SCHEDULE_TOOL: &str = "mission_schedule";
 pub const MISSION_KEEP_TOOL: &str = "mission_keep";
+pub const MISSION_PROFILE_TOOL: &str = "mission_profile";
 pub const MISSION_PRESENT_TOOL: &str = "mission_present";
 
 fn nova_capability_id(tool_name: &str) -> String {
@@ -156,7 +159,7 @@ pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
 }
 
 /// Each tool's name, description and input schema.
-pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
+pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
     let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
     let files = json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "Which files (pictures too) of the person's message go with it, counted from 1 in the order they sent them. Leave it out and all of them go. [] sends none. With no files in this message, the numbers are of the last ones they sent."});
     [
@@ -279,6 +282,28 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
                     "what": {"type": "string", "description": "keep: what is on that day, as in a calendar, at most six words, with the time when they said one (Statistics exam, 9:00). Else what holds, in one sentence of their words, said to an agent that heard nothing of it (The club's texts are in German)."},
                     "known": {"type": "string", "description": "The reference of one that is kept, like d-1a2b3c or w-1a2b3c: the one to drop, or that this takes the place of."},
                     "computer": {"type": "string", "description": "keep: leave out unless the person named one."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_PROFILE_TOOL,
+            "The person's profiles themselves. create a new one without starting work in it, or delete one. What they did not say about a new one is set up as in their other profiles (agent and model, access, tools, skills); the answer says what it got. delete takes a profile off the garden, on every computer unless one is named, and pauses its routines; its projects and files are kept.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["create", "delete"]},
+                    "profile": {"type": "string", "description": "delete: its id."},
+                    "name": {"type": "string", "description": "create: what the person calls it, in a word or three."},
+                    "about": {"type": "string", "description": "create: what it is for, in one line of their words, under 160 characters."},
+                    "soul": {"type": "string", "description": "create: written to the agent there, in 3 to 6 plain sentences, from what they said: its field, what they are after, how they want things done. Leave it out when they said nothing of that."},
+                    "folder": {"type": "string", "description": "create: only when they said where its files are."},
+                    "section": {"type": "string", "description": "create: the section it goes under, when they named one or it plainly belongs in one that is there."},
+                    "like": {"type": "string", "description": "create: only when they want it set up like one certain profile: its id."},
+                    "model": {"type": "string", "description": "create: only when they named an agent or model, as they said it."},
+                    "access": {"type": "string", "enum": ["full_access", "ask_first"], "description": "create: only when they said whether it may act without asking them."},
+                    "computer": {"type": "string", "description": "Leave out unless the person named one."}
                 },
                 "required": ["action"],
                 "additionalProperties": false

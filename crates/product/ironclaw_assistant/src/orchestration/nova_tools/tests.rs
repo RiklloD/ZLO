@@ -1048,6 +1048,146 @@ async fn a_start_runs_where_its_profile_is_at_its_own_access() {
     );
 }
 
+/// "Make me a profile for the gym": set up as most of the others are, with
+/// no work in it, and what the person did say goes before that.
+#[tokio::test]
+async fn a_profile_is_made_the_way_the_others_are_set_up() {
+    let here = house().await;
+    let engine = |s: &mut ProfileSettings, provider: &str, access| {
+        s.default_provider = Some(provider.into());
+        s.default_model = Some(format!("{provider}-big"));
+        s.approval_mode = Some(access);
+    };
+    for id in ["uni", "flats"] {
+        here.profile(id, id, |s| {
+            engine(s, "claude-cli", ApprovalMode::FullAccess);
+            s.hidden_skills = vec!["poems".into()];
+            s.soul = "Not for others.".into();
+            s.working_folder = Some("/srv/other".into());
+        })
+        .await;
+    }
+    here.profile("shop", "Shop", |s| {
+        engine(s, "codex", ApprovalMode::AskFirst);
+        s.section = Some("Work".into());
+        s.private_to_nova = true;
+    })
+    .await;
+    let folder = here._dir.path().to_str().unwrap();
+    let make = |name: &str, more: Value| {
+        let mut input = json!({"action": "create", "name": name, "about": "Training",
+                               "folder": folder});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        input
+    };
+    let kept = async |id: &str| {
+        let id = ProfileId::new(id).unwrap();
+        let store = here.engine.store();
+        let owner = ProfileOwner::from(&scope());
+        let found = store.profile(&owner, &id, false).await;
+        found.unwrap().unwrap().settings
+    };
+
+    let app = here.hints.subscribe_for_caller(&House::caller());
+    let said = here
+        .said(MISSION_PROFILE_TOOL, make("Gym", json!({})))
+        .await;
+    assert!(
+        said.contains("its id is gym")
+            && said.contains("runs on claude-cli, model claude-cli-big, acts without asking"),
+        "{said}"
+    );
+    let heard = tokio::time::timeout(std::time::Duration::from_secs(5), app.next());
+    let heard = format!("{:?}", heard.await.expect("the garden is told"));
+    assert!(heard.contains("structure"), "{heard}");
+    assert_eq!(
+        kept("gym").await,
+        ProfileSettings {
+            display_name: "Gym".into(),
+            about: Some("Training".into()),
+            working_folder: Some(folder.into()),
+            default_provider: Some("claude-cli".into()),
+            default_model: Some("claude-cli-big".into()),
+            approval_mode: Some(ApprovalMode::FullAccess),
+            hidden_skills: vec!["poems".into()],
+            ..ProfileSettings::default()
+        }
+    );
+    assert!(here.asked(SUBMIT_TURN_COMMAND_ID).is_empty());
+
+    // Its section's own way, one profile's, and the person's word over both.
+    here.said(
+        MISSION_PROFILE_TOOL,
+        make("Office", json!({"section": "work"})),
+    )
+    .await;
+    let office = kept("office").await;
+    assert_eq!(office.section.as_deref(), Some("Work"));
+    assert_eq!(office.default_provider.as_deref(), Some("codex"));
+    here.said(
+        MISSION_PROFILE_TOOL,
+        make("Stall", json!({"like": "Shop", "access": "full_access"})),
+    )
+    .await;
+    let stall = kept("stall").await;
+    assert_eq!(stall.default_provider.as_deref(), Some("codex"));
+    assert_eq!(stall.approval_mode, Some(ApprovalMode::FullAccess));
+    assert!(!stall.private_to_nova);
+    let refusal = here
+        .refused(MISSION_PROFILE_TOOL, make("Boat", json!({"like": "Moon"})))
+        .await;
+    assert_eq!(refusal.code, "unknown_profile", "{refusal:?}");
+    let unattended = here
+        .run(MISSION_PROFILE_TOOL, make("Boat", json!({})), true)
+        .await;
+    assert_eq!(unattended.unwrap_err().code, "not_the_persons_message");
+}
+
+/// A deleted profile leaves the garden of every computer it is on, never
+/// from under running work, and no routine of it goes on unseen.
+#[tokio::test]
+async fn a_profile_is_deleted_wherever_it_is() {
+    let (here, there, _) = two(PeerLinkAccess::Full, false).await;
+    let delete = |profile: &str| json!({"action": "delete", "profile": profile});
+    here.works(FLATS).await;
+    let busy = here.refused(MISSION_PROFILE_TOOL, delete("flats")).await;
+    assert!(busy.message.contains("Compare the three flats"), "{busy:?}");
+    here.said(MISSION_STOP_TOOL, json!({"project": "97fe1a5b"}))
+        .await;
+
+    here.said(
+        MISSION_SCHEDULE_TOOL,
+        json!({"action": "create", "profile": "uni", "title": "Daily plan",
+               "prompt": "Plan.", "at": "08:00"}),
+    )
+    .await;
+    let unattended = here.run(MISSION_PROFILE_TOOL, delete("uni"), true).await;
+    assert_eq!(unattended.unwrap_err().code, "not_the_persons_message");
+    let said = here.said(MISSION_PROFILE_TOOL, delete("Uni")).await;
+    assert!(
+        said.starts_with("Deleted Uni on ") && said.contains("were paused: 1"),
+        "{said}"
+    );
+    for house in [&here, &there] {
+        let map = house.map().await;
+        assert!(map.profiles.iter().all(|p| p.profile_id != "uni"));
+    }
+    let list = here
+        .said(MISSION_SCHEDULE_TOOL, json!({"action": "list"}))
+        .await;
+    assert!(list.contains(", paused"), "{list}");
+    let thread = there.engine.store().thread(&tid(THESIS)).await.unwrap();
+    assert!(thread.is_some(), "its work is kept");
+
+    let default = here
+        .refused(MISSION_PROFILE_TOOL, delete(DEFAULT_PROFILE_ID))
+        .await;
+    assert!(default.message.contains("cannot be deleted"), "{default:?}");
+}
+
 /// Something new in the person's life gets its own profile, with the engine
 /// and the access its work would have had in the default one.
 #[tokio::test]

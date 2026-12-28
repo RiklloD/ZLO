@@ -1154,6 +1154,19 @@ impl ProductSurface for OrchestratedProductSurface {
             .orchestrator_command(&caller, &operation, request.input.clone(), &scope)
             .await?
         {
+            // The garden has a planet for each: it shows the change at once,
+            // whoever made it.
+            if [
+                PROFILE_CREATE_COMMAND_ID,
+                PROFILE_UPDATE_COMMAND_ID,
+                PROFILE_DELETE_COMMAND_ID,
+            ]
+            .contains(&operation.as_str())
+            {
+                self.inbox_hints.notify_caller(&caller, None);
+                self.mission_hints
+                    .notify_caller(&caller, MissionHintKind::Structure, None);
+            }
             return Ok(ProductSurfaceInvokeResponse { output });
         }
         if operation == crate::reborn_services::PROJECT_FS_READ_COMMAND_ID {

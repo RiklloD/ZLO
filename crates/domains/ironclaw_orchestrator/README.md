@@ -119,7 +119,8 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   gets on this computer (provider and model by the same `starting_route` a
   thread takes, whether that is signed in, access, own files, worktrees). Nova
   reads it before she hands work out (`mission_read` what=place); it places
-  nothing.
+  nothing. `Engine::named_model` finds the provider and model a person means
+  by "opus 5.6" or "codex", for a profile she makes (`mission_profile`).
 - `runtime::TurnRuntime` — the runtime seam (create thread, start turn,
   steer, cancel, history, optional native fork, catalog, and
   `thread_action` for runtime-native operations — Codex review and

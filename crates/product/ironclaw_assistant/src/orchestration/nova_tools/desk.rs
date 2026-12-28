@@ -23,7 +23,7 @@ use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_orchestrator::rules::RuleRecord;
 use ironclaw_product_contracts::inbound_requests::ProductInboundAttachment;
 use ironclaw_product_contracts::mission::*;
-use ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID;
+use ironclaw_product_contracts::profiles::{ApprovalMode, DEFAULT_PROFILE_ID};
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceQueryRequest,
@@ -66,6 +66,8 @@ pub(super) enum NovaOp {
     },
     /// [`Opened`]: a profile for something none of them is for.
     Open(NewArea),
+    /// [`Closed`]: a profile is deleted. Its projects and files are kept.
+    Close { profile_id: String },
     /// What the person wants kept, or no longer.
     Keep(MissionKeepRequest),
     /// [`Told`].
@@ -124,6 +126,7 @@ impl NovaOp {
                     | MissionPresentAction::OpenChange
             ),
             Self::Open(_)
+            | Self::Close { .. }
             | Self::Keep(_)
             | Self::Tell { .. }
             | Self::Stop { .. }
@@ -278,11 +281,41 @@ pub(super) struct NewArea {
     /// Where its files are already, when the person said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    // What of its settings the person named; the rest is as in their other
+    // profiles (`super::areas`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// The profile whose settings it gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub like: Option<String>,
+    /// An agent or a model, in their words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<ApprovalMode>,
 }
 
+/// A profile that was made, and how it is set up. An older ZLO says its id
+/// alone.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Opened {
     pub profile_id: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub access: Option<ApprovalMode>,
+    #[serde(default)]
+    pub section: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Closed {
+    pub name: String,
+    /// Routines of it that ran until then.
+    #[serde(default)]
+    pub paused: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -483,6 +516,7 @@ impl<'a> Call<'a> {
                 .await
             }
             NovaOp::Open(area) => encode(self.open(area).await?),
+            NovaOp::Close { profile_id } => encode(self.close(&profile_id).await?),
             NovaOp::Keep(change) => {
                 self.invoke("Keeping that", MISSION_KEEP_COMMAND_ID, change)
                     .await

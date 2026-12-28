@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 use ironclaw_host_api::agent_plan::PlanEntryStatus;
 use ironclaw_orchestrator::model::{Millis, now_ms};
 use ironclaw_product_contracts::mission::*;
+use ironclaw_product_contracts::profiles::ApprovalMode;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::code::{ChangeView, change_text};
 use super::desk::{
-    Delivered, Found, NewArea, NovaOp, Opened, ProjectView, Search, SearchPage, SearchRow, Stopped,
-    Tidied, Tidy, TidyAction, TidyAll, Told, is_gate,
+    Closed, Delivered, Found, NewArea, NovaOp, Opened, ProjectView, Search, SearchPage, SearchRow,
+    Stopped, Tidied, Tidy, TidyAction, TidyAll, Told, is_gate,
 };
 use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
 use super::files::count;
@@ -26,8 +27,9 @@ use super::words::{
     quote, span, word_ref,
 };
 use super::{
-    MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL,
-    MISSION_START_TOOL, MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
+    MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_PROFILE_TOOL, MISSION_READ_TOOL,
+    MISSION_SCHEDULE_TOOL, MISSION_START_TOOL, MISSION_STOP_TOOL, MISSION_TELL_TOOL,
+    MISSION_TIDY_TOOL,
 };
 use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
@@ -101,6 +103,7 @@ impl Garden<'_> {
             MISSION_TIDY_TOOL => self.tidy(arguments(input)?).await,
             MISSION_SCHEDULE_TOOL => self.schedule(arguments(input)?).await,
             MISSION_KEEP_TOOL => self.keep_this(arguments(input)?).await,
+            MISSION_PROFILE_TOOL => self.profile(arguments(input)?).await,
             MISSION_PRESENT_TOOL => self.present(arguments(input)?).await,
             _ => Err(Refusal::new("unknown_tool", "There is no such tool.")),
         }
@@ -963,6 +966,136 @@ impl Garden<'_> {
         let mut said = format!("It holds {place} from now on, for work that runs already too.");
         if !missed.is_empty() {
             said.push_str(&format!(" Not on every computer. {}", missed.join(" ")));
+        }
+        Ok(said)
+    }
+}
+
+// ── mission_profile ─────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProfileAction {
+    Create,
+    Delete,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileArgs {
+    action: ProfileAction,
+    profile: Option<String>,
+    name: Option<String>,
+    about: Option<String>,
+    soul: Option<String>,
+    folder: Option<String>,
+    section: Option<String>,
+    like: Option<String>,
+    model: Option<String>,
+    access: Option<ApprovalMode>,
+    computer: Option<String>,
+}
+
+/// How a new profile is set up, in words.
+fn set_up(opened: &Opened) -> String {
+    let engine = match (&opened.provider, &opened.model) {
+        (Some(provider), Some(model)) => format!("runs on {provider}, model {model}"),
+        (Some(only), None) | (None, Some(only)) => format!("runs on {only}"),
+        (None, None) => "runs on the usual agent".to_string(),
+    };
+    let access = match opened.access {
+        Some(ApprovalMode::FullAccess) => "acts without asking",
+        Some(ApprovalMode::AskFirst) => "asks before it acts",
+        None => "asks as set for all of ZLO",
+    };
+    let section = opened.section.as_ref();
+    let section = section.map(|s| format!(", under {}", line(s, 40)));
+    format!("It {engine}, {access}{}.", section.unwrap_or_default())
+}
+
+impl Garden<'_> {
+    async fn profile(&self, args: ProfileArgs) -> Said {
+        let computers = self.recall().await?;
+        let on = given(args.computer);
+        if matches!(args.action, ProfileAction::Delete) {
+            let profile = given(args.profile).ok_or_else(|| missing("a profile"))?;
+            return self
+                .delete_profile(&computers, on.as_deref(), &profile)
+                .await;
+        }
+        let computer = self.computer(&computers, on.as_deref().unwrap_or("this"))?;
+        let area = NewArea {
+            name: given(args.name).ok_or_else(|| missing("a name"))?,
+            about: given(args.about).ok_or_else(|| missing("what it is for (about)"))?,
+            soul: args.soul,
+            folder: args.folder,
+            section: args.section,
+            like: args.like,
+            model: args.model,
+            access: args.access,
+        };
+        let name = line(&area.name, 80);
+        let opened: Opened = self.ask(computer, NovaOp::Open(area)).await?;
+        Ok(format!(
+            "Made {name} on {}: its id is {}. {} The person can change all of it in its settings.",
+            computer.label,
+            opened.profile_id,
+            set_up(&opened)
+        ))
+    }
+
+    /// One profile is one planet, on however many computers it is: without a
+    /// computer named it goes from all of them.
+    async fn delete_profile(
+        &self,
+        computers: &[Computer],
+        named: Option<&str>,
+        profile: &str,
+    ) -> Said {
+        let (first, profile_id) = self.place(computers, named, profile)?;
+        let has = |c: &&Computer| {
+            let mut there = c.state().into_iter().flat_map(|s| &s.map.profiles);
+            there.any(|p| p.profile_id == profile_id)
+        };
+        let on: Vec<&Computer> = match named {
+            Some(_) => vec![first],
+            None => computers.iter().filter(has).collect(),
+        };
+        let mut gone: Vec<&str> = Vec::new();
+        let mut name = profile_id.clone();
+        let mut paused = 0;
+        let mut refusals: Vec<(&Computer, Refusal)> = Vec::new();
+        for computer in on {
+            let close = NovaOp::Close {
+                profile_id: profile_id.clone(),
+            };
+            match self.ask::<Closed>(computer, close).await {
+                Ok(closed) => {
+                    gone.push(&computer.label);
+                    name = closed.name;
+                    paused += closed.paused;
+                }
+                Err(refusal) => refusals.push((computer, refusal)),
+            }
+        }
+        if gone.is_empty()
+            && let Some((_, first)) = refusals.first()
+        {
+            return Err(first.clone());
+        }
+        let mut said = format!(
+            "Deleted {} on {}. Its projects and files are kept.",
+            line(&name, 80),
+            gone.join(" and ")
+        );
+        if paused > 0 {
+            said.push_str(&format!(" Routines of it that were paused: {paused}."));
+        }
+        for (computer, refusal) in refusals {
+            said.push_str(&format!(
+                " It is still on {}: {}",
+                computer.label, refusal.message
+            ));
         }
         Ok(said)
     }
