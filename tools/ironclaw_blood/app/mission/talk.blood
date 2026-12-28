@@ -780,7 +780,9 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Line], ix: u64, width:
     let p = s.l.p
     let reading = zlo.mission.optics.reading(p)
     // The first words start under the fade.
-    let above: f32 = if ix == 0 { TOP_FADE * 0.6 } else if all[ix] is .Said { .. } { 34.0 } else { 10.0 }
+    // Where she is stands apart from her last answer, for it is not her who says it.
+    let apart = all[ix] is .Said { .. } || (ix > 0 && all[ix] is .Where { .. } && !(all[ix - 1] is .Said { .. }))
+    let above: f32 = if ix == 0 { TOP_FADE * 0.6 } else if apart { 34.0 } else { 10.0 }
     v.col("in", ui.Box { style: if s.mission.talk.feed.fresh(ix) { v.style(s.l.rise(ui.Style {}, 8.0)) } else { ui.StyleId.none() }, w: .Fill, h: .Hug, pad: ui.Insets { left: hang, top: above, right: hang } }) { mut v =>
         match all[ix] {
             .Said { key, words, by } => zlo.mission.picking.area(s, mut v, "said", .Line { key: key.clone() }, .Talk) { mut v, mut r => let _ = zlo.kit.words(mut v, s.l, "t", by ?? words, zlo.mission.optics.name(p).tint(p.muted), width, mut r) }

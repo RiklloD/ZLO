@@ -92,8 +92,11 @@ test "with two computers that stay on, only the person can say where she runs" {
         assert zlo.computers.devices.asks(s)
         zlo.mission.talk.on(mut s, .Open)
         assert zlo.mission.talk.has_words(s) && zlo.mission.talk.passages(s, "where").len() == 1
+        s.computers.focus.descriptor = .Some(zlo.computers.tests.descriptor(HERE, "Tower"))
         zlo.mission.talk.on(mut s, .Run { id: STUDIO.clone() })
         assert !zlo.computers.devices.asks(s) && zlo.mission.talk.thread(s) == "nova-studio"
+        // Chosen while sitting at the other one: that is where the person works from.
+        assert zlo.computers.devices.roles(s).shell == .Some(HERE.clone())
     }
 }
 

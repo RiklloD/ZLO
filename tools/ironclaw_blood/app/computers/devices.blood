@@ -222,7 +222,10 @@ pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
         .Nova { id } => {
             if !candidates(s).any({ c => c.id == id }) { s.computers.devices.error = "${name_of(s, id)} isn't answering. Nova can move there once it is back."; return }
-            let shell = roles(s).shell
+            let now = roles(s)
+            // The first choice, made at another computer: that one is what the person works from.
+            let own = if now.term == 0 && zlo.computers.runs_here(s) { zlo.computers.here_id(s) } else { .None }
+            let shell = if now.shell is .None && own != .Some(id.clone()) { own } else { now.shell.clone() }
             choose(mut s, .Some(id.clone()), shell)
             raise(mut s, id)
         }

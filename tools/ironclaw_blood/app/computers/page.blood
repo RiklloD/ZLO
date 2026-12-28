@@ -12,6 +12,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         zlo.computers.map.draw(s, mut v)
 
         zlo.pages.group(mut v, l, "Computers")
+        zlo.computers.cards.roles_rows(s, mut v)
         v.col("cards", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             if !c.app_only { zlo.computers.cards.here(s, mut v) }
             // The access levels are explained once, on the first card that shows any.
@@ -22,7 +23,6 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
                 zlo.computers.cards.saved(s, mut v, env, first)
             }
         }
-        zlo.computers.cards.roles_rows(s, mut v)
         zlo.computers.cards.main_row(s, mut v)
 
         let connected = c.focus.client is .Some(_) || s.fixture

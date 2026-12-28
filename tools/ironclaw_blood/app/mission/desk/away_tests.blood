@@ -196,9 +196,9 @@ test "a row on a computer the garden does not hear goes there and opens its thre
         zlo.on(mut s, .Mission(.Desk(.Visit { computer: MINI.clone(), thread: "far", title: "Far away" })))
         assert s.page is .Mission && zlo.computers.focus.switching_to(s) == MINI
         assert s.computers.open_there == .Some((MINI.clone(), "far"))
-        // One that is connected takes over in the same turn.
+        // One that is connected is read from here.
         zlo.on(mut s, .Mission(.Desk(.Visit { computer: STUDIO.clone(), thread: "there", title: "There" })))
-        assert s.computers.focus.key == STUDIO && zlo.mission.sheet.thread(s) == .Some("there")
+        assert s.computers.focus.key == zlo.peers.THIS && zlo.mission.sheet.thread(s) == .Some("there")
     }
 }
 
