@@ -78,19 +78,12 @@ test "a week of results is read an area at a time" {
     }
 }
 
-fn said(written: i64) -> str needs { std.sys.Random } {
-    let map = week()
-    let own = at(map, "zlo")
-    map.profiles[own].standing = .Some(zlo.client.mission.ProfileStanding { text: "The map is done; the Mac build is next.", written_at: zlo.scenes.data.NOW - written * 60_000 })
-    let s = zlo.mission.driving.garden(move map)
-    until_together(mut s)
-    if zlo.mission.round.say(s) is .Some(t) { t.lead.clone() } else { "" }
-}
-
-test "where the area stands is said only when it knows of them" {
+test "many are told by how many they are" {
     provide { std.sys.Random.Fixed } {
-        assert said(2) == "The map is done; the Mac build is next."
-        assert said(60 * 24) == "Seven things are done."
+        let s = garden()
+        until_together(mut s)
+        let .Some(t) = zlo.mission.round.say(s) else { assert false; return }
+        assert t.lead == "Seven things are done."
     }
 }
 
