@@ -204,3 +204,36 @@ work, median of five runs in turns:
 | The garden in view: frames a second | 60 | 59 |
 
 A conversation that is being answered asks for its own frames, so there only the chip is spared.
+
+## What it takes from the battery (2026-12-28)
+
+`dev/power`, on an M5 with the built-in 120 Hz screen: a real window of 1352x849 points in front, its scene alone, the graphics chip's
+power beyond what the computer takes without it. Power, not time: the chip slows its clock when there is little to do, and
+milliseconds then say the opposite of what the battery feels.
+
+| Scene | Graphics before, mW | Now | Processor before, ms a second | Now |
+|---|---|---|---|---|
+| Mission Control at rest (`mission-overview`) | 1,846 | 0 | 260 | 0 |
+| Agents at work in the garden (`mission-live`) | 4,903 | 524 | 182 | 101 |
+| The same close to a planet (`mission-live-profile`) | 8,752 | 629 | 181 | 103 |
+| Nova thinks (`mission-talk-busy`) | 4,850 | 1,456 | 194 | 114 |
+| A conversation that is being answered (`chat-running`) | 1,013 | 155 | 250 | 38 |
+| A conversation or a settings page at rest | 0 | 0 | 0 | 0 |
+
+These are with the screen locked and nothing else drawing, which repeats to a few per cent. On an unlocked desktop in use, on mains, with
+another ZLO and a browser drawing, the chip runs at a high clock and the same work takes more: the garden at work 10.8 W before and 1.1 to
+2.7 W now, close to a planet 13.1 to 13.3 W before and 1.8 to 3.4 W now, once 6.9 W. At rest it is 0 there too.
+
+- **At rest.** The pixels per point were put into the garden's numbers only as they were painted, so on any screen but one with a single
+  pixel a point what had just been painted was taken for due: the window was drawn 120 times a second for as long as any of it was
+  seen, also behind another app. The tests and the Linux screens have one pixel a point (`resting_tests.blood`).
+- **What breathes or turns** held the screen's refresh. Each now asks for its next picture at a time of its own, 10 to 30 times a second,
+  and for none where it cannot be seen (`patches/0041`).
+- **A garden at work** is painted in the tiles where something moves (`orrery/part.blood`, `patches/0042`), about 7 % of it in
+  `mission-live`, and where only light runs and planets turn, thirty times a second. The camera, the hand and lights on their way go at the pace they had.
+  `dev/power --check` paints the whole beside each part: in 22 scenes, themes and sizes none of 3,700 parts differed by a pixel.
+- **The keys** were asked for with every frame by a garden that a conversation had taken the place of.
+
+What Nova's thinking takes is the rings of light over all of the floor: every tile changes. Drawing only what changed of the *window*
+as well would save another 0.1 to 0.2 W in the middle rows, for a renderer that has to know what every shadow and pane of glass
+reaches; it was left at that. On Linux (Wayland, headless) the running conversation shows 20 frames a second, the garden at work 30, and at rest none.

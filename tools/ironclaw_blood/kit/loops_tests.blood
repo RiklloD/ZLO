@@ -1,0 +1,66 @@
+/// What an indicator that moves costs the window it stands in.
+namespace zlo.kit
+
+priv const MS: u64 = 1_000_000
+
+/// A window `at_ms` after it opened, with the three dots of work in it: in sight, or scrolled far below it.
+priv fn dots(mut w: ui.Scene<u8>, at_ms: u64, in_sight: bool) {
+    let shell = ui.FakeShell {}
+    let seen = in_sight
+    let _ = ui.Tape { steps: [.Tick { now_ns: at_ms * MS }] }.run_with(mut w, mut seen, mut shell, ui.OutlineText {}, { seen, mut v =>
+        v.scroll("page", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 100.0 } }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                if !seen { gap_h(mut v, "far", 900.0) }
+                pulse_dots(mut v, "dots", WHITE)
+                gap_h(mut v, "under", 900.0)
+            }
+        }
+    }, { mut _s, move _m, move c => c })
+}
+
+priv fn window() -> ui.Scene<u8> {
+    let w = ui.Scene.open<u8>(64, 400.0, 300.0)
+    dots(mut w, 1, true)
+    dots(mut w, 1_000, true)
+    w
+}
+
+test "work that breathes asks for twenty pictures a second and leaves the screen alone between them" {
+    let w = window()
+    assert !w.wants_frame_now()
+    assert w.next_deadline_ns() == .Some(1_050 * MS)
+    // A turn for something else comes too early, one at its time does not.
+    w.now_ns = 1_030 * MS
+    assert !w.wants_frame_now()
+    w.now_ns = 1_050 * MS
+    assert w.wants_frame_now()
+    dots(mut w, 1_050, true)
+    assert !w.wants_frame_now() && w.next_deadline_ns() == .Some(1_100 * MS)
+}
+
+test "what breathes out of sight asks for nothing" {
+    let w = ui.Scene.open<u8>(64, 400.0, 300.0)
+    dots(mut w, 1, false)
+    dots(mut w, 1_000, false)
+    assert !w.wants_frame_now() && w.next_deadline_ns() is .None
+}
+
+test "nothing breathes in a window that nobody can see" {
+    let w = window()
+    w.rest_drift(std.u64.MAX)
+    assert w.next_deadline_ns() is .None
+    // Seen again, its picture is long due.
+    w.rest_drift(0)
+    w.now_ns = 9_000 * MS
+    assert w.wants_frame_now() && w.next_deadline_ns() == .Some(1_050 * MS)
+    // Where the system does not say when, it is looked after now and then.
+    w.rest_drift(400 * MS)
+    assert w.next_deadline_ns() == .Some(1_400 * MS)
+}
+
+test "a slow breath asks more seldom, a turn as often as a film" {
+    assert ui.canvas.Drift.Breathe { period_ns: 2_400 * MS, low: 0.2, phase_ns: 0 }.every_ns() == 100 * MS
+    assert ui.canvas.Drift.Breathe { period_ns: 300 * MS, low: 0.2, phase_ns: 0 }.every_ns() == 33 * MS
+    assert ui.canvas.Drift.Spin { rad_per_s: 5.7 }.every_ns() == 33 * MS
+    assert ui.canvas.Drift.Still.every_ns() == std.u64.MAX
+}

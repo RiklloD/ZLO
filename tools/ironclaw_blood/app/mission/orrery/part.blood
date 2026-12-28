@@ -1,0 +1,146 @@
+/// What of the garden has to be painted again. While agents work little of it changes: light runs along the inlays, the
+/// planets turn, a few small lights go round. The sand between them, most of the page, stays as it is; painted anew with
+/// every step it took more of the battery than the agents' own work.
+///
+/// The shader works in screen tiles already, and what a tile shows follows from four things only: the vectors it is given
+/// (`Scene.block`), the bodies its list names, the inlays that cross it, and where it is. So a tile is told by a print of
+/// the bodies it names, and is due when that has changed, or when it holds something the light or the turn moves. Any other
+/// change is painted whole.
+namespace zlo.mission.orrery
+
+/// Where the light's run and the planets' turn stand in the block: all that moves without the camera.
+const FLOW_AT: u64 = 46
+const SPIN_AT: u64 = 51
+
+/// A picture as it was painted, or is about to be.
+struct Print {
+    block: Vec<f32> = []
+    /// One number for the bodies each tile names.
+    tiles: Vec<u64> = []
+    /// One for the inlays: each reaches over more tiles than name its planet.
+    inlays: u64 = 0
+}
+
+fn stir(h: u64, v: u64) -> u64 { let x = (h ^ v).wrapping_mul(0x9E3779B97F4A7C15); x ^ (x >> 29) }
+
+/// The print of the last painting and of the one that is due, and the tiles between them.
+pub struct Painted { was: Print = Print {}, now: Print = Print {}, pub part: Vec<u8> = [] }
+
+/// What has to be painted to get to `s`: all of it, or some, which `part` then names a byte a tile, or nothing. `there`:
+/// the last painting is still to be had, as large as this one.
+@derive(Copy, Eq, Show)
+pub enum Due { All, Some, Nothing }
+
+pub fn Painted.due(mut p: Painted, s: Scene, there: bool) -> Due {
+    s.print(mut p.now)
+    if !there || !s.part(p.was, p.now, mut p.part) { p.part.clear(); return .All }
+    if p.part.any({ t => t != 0 }) { .Some } else { .Nothing }
+}
+
+/// It was painted.
+pub fn Painted.done(mut p: Painted) { std.mem.swap(mut p.was, mut p.now) }
+
+/// The print of what `s` would paint now.
+fn Scene.print(s: Scene, mut out: Print) {
+    out.block.clear()
+    out.block.append_copy(s.block)
+    let px = s.sheet.px
+    let bodies: Vec<u64> = []
+    for slot in 0..s.sheet.order.len() {
+        let h: u64 = 1
+        for n in slot * STRIDE..(slot + 1) * STRIDE { h = stir(h, texel(px, n)) }
+        bodies.push(h)
+    }
+    out.tiles.clear()
+    for t in 0..TILES_X * TILES_Y {
+        let h: u64 = 1
+        for k in 0..PER_TILE {
+            let slot = s.sheet.lists[t * PER_TILE + k]
+            if slot == NONE { break }
+            h = stir(h, bodies[slot.to_u64()])
+        }
+        out.tiles.push(h)
+    }
+    out.inlays = 1
+    for bin in 0..BEARINGS {
+        let slot = px[(SPOKES + bin) * 4]
+        if slot == NONE { out.inlays = stir(out.inlays, 0); continue }
+        // Where its planet is and how large, and how the inlay itself is laid.
+        let n = slot.to_u64() * STRIDE
+        for k in [n, n + 2, n + 3, n + 9] { out.inlays = stir(out.inlays, texel(px, k)) }
+    }
+}
+
+fn texel(px: [u8], n: u64) -> u64 { (px[n * 4].to_u64() << 16) | (px[n * 4 + 1].to_u64() << 8) | px[n * 4 + 2].to_u64() }
+
+/// Marks in `out`, a byte for each tile, row by row, what has to be painted to get from `was` to `now`. False when that is
+/// all of it.
+fn Scene.part(s: Scene, was: Print, now: Print, mut out: Vec<u8>) -> bool {
+    out.clear()
+    if was.block.len() != now.block.len() || was.tiles.len() != now.tiles.len() || was.inlays != now.inlays { return false }
+    for i in 0..now.block.len() { if i != FLOW_AT && i != SPIN_AT && was.block[i] != now.block[i] { return false } }
+    let runs = was.block[FLOW_AT] != now.block[FLOW_AT]
+    let turns = was.block[SPIN_AT] != now.block[SPIN_AT]
+    for t in 0..now.tiles.len() {
+        let moved = s.sheet.moved[t]
+        out.push(if was.tiles[t] != now.tiles[t] || (runs && moved & RUNS != 0) || (turns && moved & TURNS != 0) { 1u8 } else { 0u8 })
+    }
+    true
+}
+
+/// What moves in a tile while the camera and the bodies stand: the light on an inlay, the glaze of a planet.
+const RUNS: u8 = 1
+const TURNS: u8 = 2
+
+/// Notes which tiles of a `w` by `h` page the light and the turn change.
+fn Sheet.mark(mut s: Sheet, bodies: Vec<Body>, lens: Lens, w: f32, h: f32) {
+    let tiles = TILES_X * TILES_Y
+    if s.moved.len() == tiles { for i in 0..tiles { s.moved[i] = 0 } } else { s.moved = Vec.filled<u8>(tiles, 0) }
+    let works = false
+    for slot in 0..s.order.len() {
+        let b = bodies[s.order[slot].at]
+        if b.matter is .Glaze(_) {
+            // The disc and its rim, which a lens near by draws a little larger than a ball's radius. (As `touches` has it.)
+            if lens.see(b.pos) is .Some(seen) { s.stain(seen.at, b.r * seen.scale * 1.15 + 3.0, w, h, TURNS) }
+        }
+        if b.inlay is .Working { s.along(b, lens, w, h); works = true }
+    }
+    // The light sets out on the ring all inlays start from, as far round as the nearest one is at work.
+    if works { for i in 0u64..RING_STEPS { let (sin, cos) = std.f32.sin_cos(std.f32.TAU * i.to_f32() / RING_STEPS.to_f32()); let _ = s.lit(START_RING, sin, cos, lens, w, h) } }
+}
+
+/// Steps round that ring: under two units each, so none passes a corner of a tile by.
+const RING_STEPS: u64 = 256
+
+/// The spiral from under Nova to the body `b`, as `spoke` in the shader lays it.
+fn Sheet.along(mut s: Sheet, b: Body, lens: Lens, w: f32, h: f32) {
+    let far = std.f32.max(std.f32.hypot(b.pos[0], b.pos[2]), 1.0)
+    let bearing = std.f32.atan2(b.pos[2], b.pos[0]) - SWEEP * std.f32.ln(far)
+    let end = far - b.r * 0.5
+    let rad: f32 = 56.0
+    while rad < end + 1.0 {
+        let (sin, cos) = std.f32.sin_cos(bearing + SWEEP * std.f32.ln(rad))
+        // Steps of four points on the page.
+        let scale = s.lit(rad, sin, cos, lens, w, h)
+        rad += if scale > 0.0 { std.f32.max(4.0 / scale, 0.5) } else { 8.0 }
+    }
+}
+
+/// Marks where the light passes a point of the floor, `rad` out on a bearing, and answers how large a unit is on the page
+/// there; 0 for one behind the lens. As much is marked round it as lies between two steps: no corner of a tile is passed by.
+/// A line is under two units wide, and never less than a pixel.
+fn Sheet.lit(mut s: Sheet, rad: f32, sin: f32, cos: f32, lens: Lens, w: f32, h: f32) -> f32 {
+    let .Some(seen) = lens.see([rad * cos, 0.0, rad * sin]) else { return 0.0 }
+    s.stain(seen.at, 5.0 + 1.6 * seen.scale, w, h, RUNS)
+    seen.scale
+}
+
+/// Marks the tiles within `r` points of `at`.
+fn Sheet.stain(mut s: Sheet, at: [f32; 2], r: f32, w: f32, h: f32, with: u8) {
+    let (sx, sy) = (std.f32.max(w, 1.0) / TILES_X.to_f32(), std.f32.max(h, 1.0) / TILES_Y.to_f32())
+    if at[0] + r < 0.0 || at[1] + r < 0.0 || at[0] - r >= w || at[1] - r >= h { return }
+    let (x0, y0) = (std.f32.max((at[0] - r) / sx, 0.0).to_u64(), std.f32.max((at[1] - r) / sy, 0.0).to_u64())
+    let x1 = std.f32.min((at[0] + r) / sx, (TILES_X - 1).to_f32()).to_u64()
+    let y1 = std.f32.min((at[1] + r) / sy, (TILES_Y - 1).to_f32()).to_u64()
+    for y in y0..y1 + 1 { for x in x0..x1 + 1 { s.moved[y * TILES_X + x] = s.moved[y * TILES_X + x] | with } }
+}

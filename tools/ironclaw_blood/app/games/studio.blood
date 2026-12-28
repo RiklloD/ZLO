@@ -641,7 +641,7 @@ pub fn bind(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let again = zlo.games.screen.settle(mut s, scene)
-    if s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && s.over.confirm is .None && scene.focused().is_none() { s.focus = .Some(zlo.games.screen.viewport()); s.later("games-hands", 0, .Wake) }
+    if scene.rect_of(zlo.games.screen.viewport()) is .Some(_) && s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && s.over.confirm is .None && scene.focused().is_none() { s.focus = .Some(zlo.games.screen.viewport()); s.later("games-hands", 0, .Wake) }
     again
 }
 

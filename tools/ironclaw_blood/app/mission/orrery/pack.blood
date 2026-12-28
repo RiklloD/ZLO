@@ -97,6 +97,8 @@ pub struct Sheet {
     /// look further.
     least: Vec<f32> = []
     laid: Vec<Bears> = []
+    /// What moves by itself in each tile (`part.blood`).
+    moved: Vec<u8> = []
 }
 
 fn byte(v: f32) -> u8 { std.f32.round(clamp(v, 0.0, 1.0) * 255.0).to_u8() }
@@ -216,6 +218,7 @@ pub fn Sheet.pack(mut s: Sheet, bodies: Vec<Body>, lens: Lens, w: f32, h: f32, l
         }
         s.put(SPOKES + bin, best, 0, 0)
     }
+    s.mark(bodies, lens, w, h)
 }
 
 /// Names the body in `slot`, `r` large, in tile `t`. A full one drops its smallest for it, or keeps it out.

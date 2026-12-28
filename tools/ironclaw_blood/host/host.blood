@@ -180,11 +180,12 @@ pub fn Line.close(l: Line) needs { Pipe } {
 /// Pictures the window's host paints with a fragment shader of ZLO's own (`patches/0003-ui-shader-element.patch`,
 /// `0011-ui-mac-shader-element.patch`;
 /// `pkg/ui/ui_shader.h` there says what each call does and what a host needs to have them). A host without
-/// them answers 0.
+/// them answers 0. `part`: a byte for each tile of `columns` in a row, row by row; only what is not 0 is painted, over the
+/// picture as it was. Empty: all of it.
 pub extern service Shader {
     fn compile(host: u64, slot: u64, src: [u8]) -> u64 = "blood_ui_shader_compile";
     fn state(host: u64, slot: u64) -> u64 = "blood_ui_shader_state";
-    fn paint(host: u64, slot: u64, image: u64, w: u64, h: u64, block: [f32], data: [u8], data_w: u64, data_h: u64) -> u64 = "blood_ui_shader_paint";
+    fn paint(host: u64, slot: u64, image: u64, w: u64, h: u64, block: [f32], data: [u8], data_w: u64, data_h: u64, part: [u8], columns: u64) -> u64 = "blood_ui_shader_paint";
     fn shown(host: u64) -> u64 = "blood_ui_window_shown";
 }
 

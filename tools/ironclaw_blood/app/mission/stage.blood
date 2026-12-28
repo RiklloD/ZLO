@@ -28,6 +28,9 @@ const UNSEEN_MS: u64 = 400
 /// was last on it, one step at most every so often. (A little less than a sixtieth, to make the next one.)
 const STEERED_NS: u64 = 2_000_000_000
 const PACE_MS: u64 = 15
+/// Where only light runs and planets turn, thirty times, whoever is at the window: from one step to the next that is
+/// under two points, softly edged, and it goes on for as long as agents work.
+const AMBLE_MS: u64 = 32
 /// What a small graphics chip paints within a sixtieth of a second, up close, in pixels.
 const IN_TIME: f32 = 2_200_000.0
 /// What covers the garden has come all the way (`l.reveal`, a picture's flight), and what was under way in the
@@ -77,6 +80,8 @@ pub struct Picture {
     h: f32 = 0.0
     block: Vec<f32> = []
     px: Vec<u8> = []
+    /// Which tiles of it are due.
+    painting: zlo.mission.orrery.Painted = zlo.mission.orrery.Painted {}
     /// Nobody can see the window: nothing moves.
     unseen: bool = false
     /// Since when something stands over all of the garden.
@@ -312,16 +317,19 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         if size.w != s.mission.size.w || size.h != s.mission.size.h { s.mission.size = size; s.mission.rig.still() }
     }
     // With no line to write on the garden has the keys: they never fall to whichever button was pressed last.
-    // A line that was just given them and is not drawn yet is still to get them.
-    if s.conn is .Ready && s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) {
+    // A line that was just given them and is not drawn yet is still to get them. A garden that is not laid out itself (a
+    // conversation has the window) does not ask: it would never get them, ask again, and have the window drawn all the while.
+    if scene.rect_of(viewport()) is .Some(_) && s.conn is .Ready && s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) {
         s.focus = .Some(viewport())
         // It is given with the next message.
         s.later("mission-hands", 0, .Wake)
     }
     if s.mission.size.w < 1.0 || s.mission.picture.unseen { return false }
     // A garden at rest waits for nothing: a wake set here brings a turn, which would set the next one.
-    let next = s.mission.picture.stepped_ns + PACE_MS * 1_000_000
-    if s.mission.rig.moves && s.now_ns < next && s.now_ns >= s.quiet.touched_ns + STEERED_NS {
+    // What the person just did is seen at once.
+    let ambles = s.mission.rig.ambles && s.quiet.touched_ns <= s.mission.picture.stepped_ns
+    let next = s.mission.picture.stepped_ns + (if ambles { AMBLE_MS } else { PACE_MS }) * 1_000_000
+    if s.mission.rig.moves && s.now_ns < next && (ambles || s.now_ns >= s.quiet.touched_ns + STEERED_NS) {
         s.forget("mission-next")
         s.timers.push(zlo.Timer { name: "mission-next", at_ns: next, msg: .Wake })
         return false
@@ -373,6 +381,7 @@ fn frame(mut s: zlo.State) -> bool {
     let sky = std.mem.replace(mut s.mission.sky, zlo.mission.sky.Sky {})
     let moving = s.mission.rig.frame(sky, look, now)
     s.mission.sky = move sky
+    s.mission.rig.scene.at(sharpness(s, s.mission.size.w, s.mission.size.h + zlo.frame.BAND))
     let before = s.mission.hover.clone()
     point(mut s)
     if s.mission.hover != before { changed = true }
@@ -432,13 +441,16 @@ pub fn paint(mut s: zlo.State, host: u64) -> bool needs { zlo.host.Shader } {
     }
     if !(s.mission.picture.state is .Ready) || s.mission.rig.scene.block.is_empty() { return again }
     let (w, h) = (s.mission.size.w, s.mission.size.h + zlo.frame.BAND)
-    let scale = sharpness(s, w, h)
-    s.mission.rig.scene.block[50] = scale
+    let scale = s.mission.rig.scene.scale
     if s.mission.rig.scene.block == s.mission.picture.block && s.mission.rig.scene.sheet.px == s.mission.picture.px { return again }
-    let id = zlo.host.Shader.paint(host, SLOT, s.mission.picture.image.raw.to_u64(), std.f32.round(w * scale).to_u64(), std.f32.round(h * scale).to_u64()
-        s.mission.rig.scene.block.view_of(), s.mission.rig.scene.sheet.px.view_of(), zlo.mission.orrery.WIDTH, zlo.mission.orrery.ROWS)
-    if id == 0 { return again }
-    s.mission.picture.image = ui.ImageId { raw: id.to_u32() }
+    let due = s.mission.picture.painting.due(s.mission.rig.scene, !s.mission.picture.image.is_none() && s.mission.picture.w == w && s.mission.picture.h == h)
+    if !(due is .Nothing) {
+        let id = zlo.host.Shader.paint(host, SLOT, s.mission.picture.image.raw.to_u64(), std.f32.round(w * scale).to_u64(), std.f32.round(h * scale).to_u64()
+            s.mission.rig.scene.block.view_of(), s.mission.rig.scene.sheet.px.view_of(), zlo.mission.orrery.WIDTH, zlo.mission.orrery.ROWS, s.mission.picture.painting.part.view_of(), zlo.mission.orrery.TILES_X)
+        if id == 0 { return again }
+        s.mission.picture.image = ui.ImageId { raw: id.to_u32() }
+    }
+    s.mission.picture.painting.done()
     s.mission.picture.w = w
     s.mission.picture.h = h
     s.mission.picture.block.clear()

@@ -42,12 +42,25 @@ pub struct Scene {
     /// Twelve vectors, then the page's size, its pixels per point and the planets' own turn, then a vector the shader finds the
     /// picture's corner in (always the first texel).
     pub block: Vec<f32> = []
+    /// Pixels per point the picture is painted at (`at`).
+    pub scale: f32 = 1.0
     /// Counts every writing: what was painted last is told from what is due by it.
     pub written: u64 = 0
 }
 
+/// Where the pixels per point stand in the block.
+const SCALE_AT: u64 = 50
+
 fn Scene.row(mut s: Scene, a: f32, b: f32, c: f32, d: f32) { s.block.push(a); s.block.push(b); s.block.push(c); s.block.push(d) }
 fn Scene.with(mut s: Scene, v: [f32; 3], w: f32) { s.row(v[0], v[1], v[2], w) }
+
+/// Has the picture painted at `scale` pixels a point. Said right after each writing: whoever compares what is due with
+/// what was painted finds the scale in both. (Put in only when it was painted, it made a garden at rest look new after
+/// every turn on any screen with more than one pixel a point, and the window was drawn without end.)
+pub fn Scene.at(mut s: Scene, scale: f32) {
+    s.scale = scale
+    if s.block.len() > SCALE_AT { s.block[SCALE_AT] = scale }
+}
 
 /// Shows `bodies` through `lens` on a `w` by `h` page.
 pub fn Scene.write(mut s: Scene, bodies: Vec<Body>, lens: Lens, w: f32, h: f32, air: Air) {
@@ -65,7 +78,7 @@ pub fn Scene.write(mut s: Scene, bodies: Vec<Body>, lens: Lens, w: f32, h: f32, 
     s.with(air.beam, air.foot)
     s.row(air.orbits[0], air.orbits[1], air.orbits[2], air.orbits[3])
     s.row(air.rake, air.haze, air.flow, air.ring)
-    s.row(w, h, 1.0, air.spin)
+    s.row(w, h, s.scale, air.spin)
     s.row(0.0, 0.0, 0.0, 0.0)
     s.written += 1
 }

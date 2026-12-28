@@ -1,0 +1,315 @@
+ui: a shader picture can be painted in part
+
+`blood_ui_shader_paint` takes a byte for each tile of the picture and paints only those that are not 0, with the same
+triangle through a scissor for each run of them: a pixel comes out as it does when all is painted. ZLO's garden changes in a
+few tiles while agents work, and painting all of it took ten times the energy. Metal and wgpu; Windows still has no shader
+pictures. With `BLOOD_UI_PART_CHECK` set, Metal paints the whole picture beside it each time and says how many pixels differ.
+
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index b4021ea..5e777f0 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -1893,12 +1893,13 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
+ 
+ uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
+                                const float *block, uint64_t block_n,
+-                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h) {
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h,
++                               const uint8_t *part, uint64_t part_n, uint64_t columns) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->gpu || slot >= UI_MAX_SHADERS || image > UINT32_MAX || w > UINT32_MAX || h > UINT32_MAX ||
+         data_w > UINT32_MAX || data_h > UINT32_MAX) return 0;
+     return ui_gpu_shader_paint(s->gpu, (uint32_t)slot, (uint32_t)image, (uint32_t)w, (uint32_t)h, block, block_n,
+-                               data, data_len, (uint32_t)data_w, (uint32_t)data_h);
++                               data, data_len, (uint32_t)data_w, (uint32_t)data_h, part, part_n, columns);
+ }
+ 
+ uint64_t blood_ui_window_shown(uint64_t host) {
+@@ -2723,9 +2724,10 @@ uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *sr
+ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) { (void)host; (void)slot; return UI_SHADER_NONE; }
+ uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
+                                const float *block, uint64_t block_n,
+-                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h) {
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h,
++                               const uint8_t *part, uint64_t part_n, uint64_t columns) {
+     (void)host; (void)slot; (void)image; (void)w; (void)h; (void)block; (void)block_n;
+-    (void)data; (void)data_len; (void)data_w; (void)data_h;
++    (void)data; (void)data_len; (void)data_w; (void)data_h; (void)part; (void)part_n; (void)columns;
+     errno = ENOSYS;
+     return 0;
+ }
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index 45d8d4c..f1baa6d 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -286,7 +286,8 @@ bool     ui_gpu_shader_compile(UiGpu *g, uint32_t slot, const uint8_t *src, uint
+ uint32_t ui_gpu_shader_state(UiGpu *g, uint32_t slot);
+ uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
+                              const float *block, uint64_t block_n,
+-                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h);
++                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h,
++                             const uint8_t *part, uint64_t part_n, uint64_t columns);
+ // Headless only: the last frame as an 8-bit straight-alpha sRGB PNG.
+ UiText  *ui_gpu_text(UiGpu *g);
+ bool     ui_gpu_save_png(UiGpu *g, const char *path);
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 6d77f40..1db6418 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -1230,7 +1230,8 @@ static bool shader_data(UiGpu *g, AppShader *a, const uint8_t *rgba, uint32_t w,
+ 
+ uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
+                              const float *block, uint64_t block_n,
+-                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h) {
++                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h,
++                             const uint8_t *part, uint64_t part_n, uint64_t columns) {
+     if (ui_gpu_shader_state(g, slot) != UI_SHADER_READY) return 0;
+     if (w == 0 || h == 0 || w > g->max_dim / 2u || h > g->max_dim / 2u) return 0;
+     if (!block || block_n == 0 || block_n % 4u != 0 || block_n * sizeof(float) > UI_SHADER_BLOCK_MAX) return 0;
+@@ -1240,20 +1241,31 @@ uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w
+     if (image == 0) while (at < MAX_IMAGES && g->images[at].tex) at++;
+     if (at == UINT32_MAX || (image == 0 && at == MAX_IMAGES)) return 0;
+     AppShader *a = &g->shaders[slot];
++    // Only over a picture that was painted before can some of it be.
++    uint64_t rows = g->images[at].tex && g->images[at].w == w && g->images[at].h == h && image ? ui_shader_rows(part, part_n, columns) : 0u;
+     if (!shader_data(g, a, data, data_w, data_h) || !shader_target(g, &g->images[at], w, h)) return 0;
+     wgpuQueueWriteBuffer(g->queue, a->block, 0, block, (size_t)block_n * sizeof(float));
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g->device, NULL);
+     if (!enc) return 0;
+     WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+     ca.view = g->images[at].view;
+-    ca.loadOp = WGPULoadOp_Clear;
++    ca.loadOp = rows ? WGPULoadOp_Load : WGPULoadOp_Clear;
+     ca.storeOp = WGPUStoreOp_Store;
+     WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+     rd.colorAttachmentCount = 1; rd.colorAttachments = &ca;
+     WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
+     wgpuRenderPassEncoderSetPipeline(rp, a->pso);
+     wgpuRenderPassEncoderSetBindGroup(rp, 0, a->group, 0, NULL);
+-    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++    if (rows) {
++        UiShaderRun run;
++        uint64_t next = 0;
++        while (ui_shader_next_run(part, columns, rows, w, h, &next, &run)) {
++            wgpuRenderPassEncoderSetScissorRect(rp, run.x, run.y, run.w, run.h);
++            wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++        }
++    } else {
++        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++    }
+     wgpuRenderPassEncoderEnd(rp);
+     wgpuRenderPassEncoderRelease(rp);
+     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, NULL);
+@@ -2524,9 +2536,10 @@ uint32_t ui_gpu_shader_state(UiGpu *g, uint32_t slot) { (void)g; (void)slot; ret
+ 
+ uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
+                              const float *block, uint64_t block_n,
+-                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h) {
++                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h,
++                             const uint8_t *part, uint64_t part_n, uint64_t columns) {
+     (void)g; (void)slot; (void)image; (void)w; (void)h; (void)block; (void)block_n;
+-    (void)data; (void)data_len; (void)data_w; (void)data_h;
++    (void)data; (void)data_len; (void)data_w; (void)data_h; (void)part; (void)part_n; (void)columns;
+     errno = ENOSYS;
+     return 0;
+ }
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index 88f3a53..2933c95 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -2073,9 +2073,52 @@ uint32_t ui_metal_shader_state(UiMetal *m, uint32_t slot) {
+     return tex;
+ }
+ 
++// With BLOOD_UI_PART_CHECK: paints all of the picture once more beside the one of which only some was painted, and says how
++// many pixels differ. None may.
++static void app_shader_check(UiMetal *m, UiAppShader *a, id<MTLCommandBuffer> cb, id<MTLTexture> made, id<MTLTexture> numbers, const float *all, size_t all_len) {
++    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:made.pixelFormat width:made.width height:made.height mipmapped:NO];
++    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++    td.storageMode = MTLStorageModePrivate;
++    id<MTLTexture> whole = [m->device newTextureWithDescriptor:td];
++    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++    pass.colorAttachments[0].texture = whole;
++    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
++    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
++    [enc setRenderPipelineState:a.pso];
++    [enc setFragmentBytes:all length:all_len atIndex:0];
++    [enc setFragmentTexture:numbers atIndex:0];
++    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    [enc endEncoding];
++    NSUInteger w = made.width, h = made.height, row = w * 4u;
++    id<MTLBuffer> one = [m->device newBufferWithLength:row * h options:MTLResourceStorageModeShared];
++    id<MTLBuffer> two = [m->device newBufferWithLength:row * h options:MTLResourceStorageModeShared];
++    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
++    MTLSize size = MTLSizeMake(w, h, 1);
++    [blit copyFromTexture:made sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:size toBuffer:one destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row * h];
++    [blit copyFromTexture:whole sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:size toBuffer:two destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row * h];
++    [blit endEncoding];
++    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
++        (void)done;
++        const uint32_t *p = one.contents, *q = two.contents;
++        uint64_t off = 0, most = 0, first = 0;
++        for (uint64_t i = 0; i < (uint64_t)w * h; i++) {
++            if (p[i] == q[i]) continue;
++            if (!off++) first = i;
++            for (int k = 0; k < 24; k += 8) {
++                int d = abs((int)((p[i] >> k) & 255u) - (int)((q[i] >> k) & 255u));
++                if ((uint64_t)d > most) most = (uint64_t)d;
++            }
++        }
++        fprintf(stderr, "ui metal: part check: %llu of %llu pixels differ, by %llu at most, first at %llu,%llu\n",
++                (unsigned long long)off, (unsigned long long)(w * h), (unsigned long long)most, (unsigned long long)(first % w), (unsigned long long)(first / w));
++    }];
++}
++
+ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
+                                const float *block, uint64_t block_n,
+-                               const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h) {
++                               const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h,
++                               const uint8_t *part, uint64_t part_n, uint64_t columns) {
+     enum { MOST = 8192 };
+     if (ui_metal_shader_state(m, slot) != UI_SHADER_READY || !m->queue) return 0;
+     if (w == 0 || h == 0 || w > MOST || h > MOST || image > MAX_IMAGES) return 0;
+@@ -2090,6 +2133,9 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
+     // still read it and before the one that shows it, all of them on one queue. One that was
+     // uploaded cannot be painted into and is replaced.
+     id<MTLTexture> target = m->images[at];
++    // Only over a picture that was painted before can some of it be.
++    uint64_t rows = image && target && target.width == w && target.height == h && (target.usage & MTLTextureUsageRenderTarget)
++        ? ui_shader_rows(part, part_n, columns) : 0u;
+     if (!target || target.width != w || target.height != h || !(target.usage & MTLTextureUsageRenderTarget)) {
+         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
+         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+@@ -2101,8 +2147,8 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
+     if (!cb) return 0;
+     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+     pass.colorAttachments[0].texture = target;
+-    // Every pixel is written.
+-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
++    // Every pixel is written, or those of some tiles.
++    pass.colorAttachments[0].loadAction = rows ? MTLLoadActionLoad : MTLLoadActionDontCare;
+     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+     if (!enc) return 0;
+@@ -2112,8 +2158,18 @@ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32
+     memcpy(all, block, (size_t)block_n * sizeof(float));
+     [enc setFragmentBytes:all length:sizeof(all) atIndex:0];
+     [enc setFragmentTexture:numbers atIndex:0];
+-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    if (rows) {
++        UiShaderRun run;
++        uint64_t next = 0;
++        while (ui_shader_next_run(part, columns, rows, w, h, &next, &run)) {
++            [enc setScissorRect:(MTLScissorRect){ run.x, run.y, run.w, run.h }];
++            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++        }
++    } else {
++        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    }
+     [enc endEncoding];
++    if (rows && getenv("BLOOD_UI_PART_CHECK")) app_shader_check(m, a, cb, target, numbers, all, sizeof(all));
+     [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+         double took = done.GPUEndTime - done.GPUStartTime;
+         @synchronized(a) {
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index e5457d7..ab7a725 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -3791,13 +3791,14 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
+ 
+ uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
+                                const float *block, uint64_t block_n,
+-                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h) {
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h,
++                               const uint8_t *part, uint64_t part_n, uint64_t columns) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->metal || slot >= UI_MAX_SHADERS || image > UINT32_MAX || w > UINT32_MAX || h > UINT32_MAX ||
+         data_w > UINT32_MAX || data_h > UINT32_MAX) return 0;
+     @autoreleasepool {
+         return ui_metal_shader_paint(s->metal, (uint32_t)slot, (uint32_t)image, (uint32_t)w, (uint32_t)h, block, block_n,
+-                                     data, data_len, (uint32_t)data_w, (uint32_t)data_h);
++                                     data, data_len, (uint32_t)data_w, (uint32_t)data_h, part, part_n, columns);
+     }
+ }
+ 
+diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
+index 9fe1a6b..a3486b4 100644
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -115,7 +115,8 @@ bool     ui_metal_shader_compile(UiMetal *m, uint32_t slot, const uint8_t *src,
+ uint32_t ui_metal_shader_state(UiMetal *m, uint32_t slot);
+ uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
+                                const float *block, uint64_t block_n,
+-                               const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h);
++                               const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h,
++                               const uint8_t *part, uint64_t part_n, uint64_t columns);
+ bool     ui_metal_set_external(UiMetal *m, uint32_t slot, uint32_t kind, void *object, uint32_t flags);
+ bool     ui_metal_upload_external(UiMetal *m, uint32_t slot, const uint8_t *px, uint64_t len, uint32_t w, uint32_t h, uint64_t row_bytes, uint32_t order);
+ bool     ui_metal_clear_external(UiMetal *m, uint32_t slot);
+diff --git a/pkg/ui/ui_shader.h b/pkg/ui/ui_shader.h
+index b114752..24b252d 100644
+--- a/pkg/ui/ui_shader.h
++++ b/pkg/ui/ui_shader.h
+@@ -24,6 +24,7 @@
+ //            image id shows; a new one when the size changes, the same one otherwise. The frame
+ //            that shows it is encoded later on the same queue, which orders the two.
+ #pragma once
++#include <stdbool.h>
+ #include <stdint.h>
+ 
+ #define UI_MAX_SHADERS      4u
+@@ -37,9 +38,35 @@ uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *sr
+ // One of the four states above.
+ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot);
+ // Runs `slot` into `image` (0 makes a new one) and answers the image's id, or 0: not ready.
++// `part` cuts the picture into tiles, `columns` in a row and a byte for each: only those that are not 0 are painted, the
++// rest stays as it was. With `part_n` 0, or an image that is new or of another size, all of it is painted.
+ uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
+                                const float *block, uint64_t block_n,
+-                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h);
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h,
++                               const uint8_t *part, uint64_t part_n, uint64_t columns);
++typedef struct { uint32_t x, y, w, h; } UiShaderRun;
++
++static inline uint64_t ui_shader_rows(const uint8_t *part, uint64_t part_n, uint64_t columns) {
++    return part && columns && columns <= 512u && part_n % columns == 0 && part_n / columns <= 512u ? part_n / columns : 0u;
++}
++
++// The next tiles in a row to paint of a picture of `w` by `h` pixels, from tile `*at` on; false after the last. A pixel is
++// its tile's by its middle, as `floor(uv * tiles)` has it; what an edge halves is painted by both, which come to the same.
++static inline bool ui_shader_next_run(const uint8_t *part, uint64_t columns, uint64_t rows, uint32_t w, uint32_t h, uint64_t *at, UiShaderRun *run) {
++    uint64_t n = columns * rows, i = *at;
++    while (i < n && !part[i]) i++;
++    if (i >= n) return false;
++    uint64_t row = i / columns, from = i % columns, to = from;
++    while (to < columns && part[row * columns + to]) to++;
++    *at = row * columns + to;
++    uint32_t x1 = (uint32_t)((to * w + columns - 1u) / columns), y1 = (uint32_t)(((row + 1u) * h + rows - 1u) / rows);
++    run->x = (uint32_t)(from * w / columns);
++    run->y = (uint32_t)(row * h / rows);
++    run->w = (x1 < w ? x1 : w) - run->x;
++    run->h = (y1 < h ? y1 : h) - run->y;
++    return true;
++}
++
+ // 1 while what the window draws can be seen, 0 while it is hidden, minimised or covered, when
+ // drawing on would be work for nobody. (Metal: `window.occlusionState`.)
+ uint64_t blood_ui_window_shown(uint64_t host);
+diff --git a/pkg/ui/ui_shader_none.c b/pkg/ui/ui_shader_none.c
+index 322ce34..b52598f 100644
+--- a/pkg/ui/ui_shader_none.c
++++ b/pkg/ui/ui_shader_none.c
+@@ -13,9 +13,11 @@ uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
+ 
+ uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
+                                const float *block, uint64_t block_n,
+-                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h) {
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h,
++                               const uint8_t *part, uint64_t part_n, uint64_t columns) {
+     (void)host; (void)slot; (void)image; (void)w; (void)h;
+     (void)block; (void)block_n; (void)data; (void)data_len; (void)data_w; (void)data_h;
++    (void)part; (void)part_n; (void)columns;
+     return 0u;
+ }
+ 

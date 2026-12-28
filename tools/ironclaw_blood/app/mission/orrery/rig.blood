@@ -15,6 +15,7 @@
 /// | `labels` | which names have room to be read |
 /// | `pack` | the bodies as numbers in a small picture, and the screen tiles |
 /// | `scene` | the shader's inputs |
+/// | `part` | which tiles have to be painted again |
 /// | `assets/shaders/orrery.wgsl` | the scene, per pixel |
 namespace zlo.mission.orrery
 
@@ -226,6 +227,10 @@ pub struct Rig {
     clock: Option<f64> = .None
     /// The last frame left something in motion.
     moves: bool = false
+    /// Something in it goes on without end, or swells and fades: light and the planets' turn. `ambles`: nothing but that
+    /// moves, no camera and no body on its way.
+    runs: bool = false
+    ambles: bool = false
     /// The next frame lands everything: the first one, a resize, a still.
     snap: bool = true
     /// The opening, while it plays.

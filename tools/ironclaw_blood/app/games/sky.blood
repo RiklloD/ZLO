@@ -8,6 +8,8 @@ namespace zlo.games.sky
 
 /// Motion nobody steers is drawn sixty times a second at most.
 priv const PACE_MS: u64 = 15
+/// As in Mission Control: where only light runs.
+priv const AMBLE_MS: u64 = 32
 priv const STEERED_NS: u64 = 2_000_000_000
 priv const UNSEEN_MS: u64 = 400
 /// The garden's shader paints this sky too (`zlo.mission.stage.prepare`).
@@ -32,6 +34,8 @@ pub struct Part {
     image_h: f32 = 0.0
     block: Vec<f32> = []
     px: Vec<u8> = []
+    /// Which tiles of it are due.
+    painting: zlo.mission.orrery.Painted = zlo.mission.orrery.Painted {}
     unseen: bool = false
     stepped_ns: u64 = 0
     /// Where the pointer is, where it went down, and how far it was dragged since.
@@ -138,6 +142,7 @@ pub fn changed(mut s: zlo.State) {
     if s.games.sky.sky == sky { return }
     s.games.sky.rig.wear(sky.planets, worn)
     s.games.sky.sky = move sky
+    s.games.sky.rig.scene.at(s.window.scale)
     if s.games.sky.focus is .Some(id) { if !s.games.list.any({ g => g.id == id }) { s.games.sky.focus = .None } }
 }
 
@@ -303,10 +308,11 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         let size = ui.Size { w: r.w, h: std.f32.max(r.h - zlo.frame.BAND, 0.0) }
         if size.w != s.games.sky.size.w || size.h != s.games.sky.size.h { s.games.sky.size = size; s.games.sky.rig.still() }
     }
-    if s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !s.games.maker.open && scene.focused().is_none() { s.focus = .Some(viewport()); s.later("games-hands", 0, .Wake) }
+    if scene.rect_of(viewport()) is .Some(_) && s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !s.games.maker.open && scene.focused().is_none() { s.focus = .Some(viewport()); s.later("games-hands", 0, .Wake) }
     if s.games.sky.size.w < 1.0 || s.games.sky.unseen { return false }
-    let next = s.games.sky.stepped_ns + PACE_MS * 1_000_000
-    if s.games.sky.rig.moves && s.now_ns < next && s.now_ns >= s.quiet.touched_ns + STEERED_NS {
+    let ambles = s.games.sky.rig.ambles && s.quiet.touched_ns <= s.games.sky.stepped_ns
+    let next = s.games.sky.stepped_ns + (if ambles { AMBLE_MS } else { PACE_MS }) * 1_000_000
+    if s.games.sky.rig.moves && s.now_ns < next && (ambles || s.now_ns >= s.quiet.touched_ns + STEERED_NS) {
         s.forget("games-next")
         s.timers.push(zlo.Timer { name: "games-next", at_ns: next, msg: .Wake })
         return false
@@ -338,13 +344,16 @@ pub fn paint(mut s: zlo.State, host: u64) -> bool needs { zlo.host.Shader } {
     }
     if !(s.mission.picture.state is .Ready) || s.games.sky.rig.scene.block.is_empty() { return again }
     let (w, h) = (s.games.sky.size.w, s.games.sky.size.h + zlo.frame.BAND)
-    let scale = s.window.scale
-    s.games.sky.rig.scene.block[50] = scale
+    let scale = s.games.sky.rig.scene.scale
     if s.games.sky.rig.scene.block == s.games.sky.block && s.games.sky.rig.scene.sheet.px == s.games.sky.px { return again }
-    let id = zlo.host.Shader.paint(host, SLOT, s.games.sky.image.raw.to_u64(), std.f32.round(w * scale).to_u64(), std.f32.round(h * scale).to_u64()
-        s.games.sky.rig.scene.block.view_of(), s.games.sky.rig.scene.sheet.px.view_of(), zlo.mission.orrery.WIDTH, zlo.mission.orrery.ROWS)
-    if id == 0 { return again }
-    s.games.sky.image = ui.ImageId { raw: id.to_u32() }
+    let due = s.games.sky.painting.due(s.games.sky.rig.scene, !s.games.sky.image.is_none() && s.games.sky.image_w == w && s.games.sky.image_h == h)
+    if !(due is .Nothing) {
+        let id = zlo.host.Shader.paint(host, SLOT, s.games.sky.image.raw.to_u64(), std.f32.round(w * scale).to_u64(), std.f32.round(h * scale).to_u64()
+            s.games.sky.rig.scene.block.view_of(), s.games.sky.rig.scene.sheet.px.view_of(), zlo.mission.orrery.WIDTH, zlo.mission.orrery.ROWS, s.games.sky.painting.part.view_of(), zlo.mission.orrery.TILES_X)
+        if id == 0 { return again }
+        s.games.sky.image = ui.ImageId { raw: id.to_u32() }
+    }
+    s.games.sky.painting.done()
     s.games.sky.image_w = w
     s.games.sky.image_h = h
     s.games.sky.block.clear()
