@@ -606,8 +606,13 @@ async fn the_computer_the_person_works_from_is_spared() {
             "{said:?}"
         );
         assert!(state.contains("the one the person works from"), "{state}");
-        assert!(state.contains("You run on this one."), "{state}");
+        assert!(!state.contains("You run on this one."), "{state}");
     }
+    // Where she runs elsewhere, she is told whose "this computer" is.
+    let apart = both.next(Some(id(FEDORA)), Some(id(MAC)), 20);
+    assert!(fedora.offer(&apart).await);
+    let state = fedora.briefing(false).await;
+    assert!(state.contains("You run on this one."), "{state}");
 }
 
 /// An agent gives a part by a computer's name, once the person allowed it.

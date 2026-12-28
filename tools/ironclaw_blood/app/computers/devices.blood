@@ -45,7 +45,7 @@ fn said(s: zlo.State, who: str) -> Option<zlo.client.device_roles.MapDevices> { 
 
 /// The roles as they stand: the latest choice any computer knows of.
 pub fn roles(s: zlo.State) -> zlo.client.device_roles.DeviceRoles {
-    let best = s.computers.devices.chosen ?? zlo.client.device_roles.DeviceRoles {}
+    let best = s.computers.devices.chosen.clone() ?? zlo.client.device_roles.DeviceRoles {}
     for x in s.mission.live.sources { if x.map is .Some(m) { if m.devices is .Some(d) { let r = d.roles(); if r.supersedes(best) { best = r } } } }
     best
 }
@@ -198,7 +198,7 @@ fn spread(mut s: zlo.State) {
     for (key, client) in due {
         s.computers.devices.told.insert(key.clone(), now.term)
         s.computers.devices.out += 1
-        s.run("", .Computers(.Devices(.Write { key, client, roles: now.clone() })))
+        s.run("", .Computers(.Devices(.Write { key: key.clone(), client: client.clone(), roles: now.clone() })))
     }
 }
 
