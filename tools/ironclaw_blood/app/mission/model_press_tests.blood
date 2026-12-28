@@ -1,0 +1,73 @@
+/// The model sheet over a whole conversation, used with the pointer.
+namespace zlo.mission.model_press_tests
+
+const ID: str = "thesis-ch3"
+
+/// The sheet, opened with a press on its pill.
+fn opened(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
+    zlo.mission.sheet.widen(mut s, ID)
+    zlo.hand.wake(mut s, mut w)
+    let .Some(i) = zlo.compose.model.at(s, ID) else { assert false; return }
+    s.compose.pickers[i] = zlo.compose.model.Picker { thread: ID.clone(), ..zlo.scenes.compose.large() }
+    zlo.hand.look(mut s, mut w)
+    zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["model", "hit"]))
+    zlo.hand.look(mut s, mut w)
+    assert zlo.compose.model.is_open(s, ID)
+}
+
+fn rail(s: zlo.State) -> zlo.compose.model.Rail { if zlo.compose.model.at(s, ID) is .Some(i) { s.compose.pickers[i].rail.clone() } else { .All } }
+
+test "a press on a provider shows its models" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        opened(mut s, mut w)
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["t-antigravity", "hit"]))
+        assert rail(s) == .Provider { id: "antigravity" }
+    }
+}
+
+test "a press on favorites shows them" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        opened(mut s, mut w)
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["t-favorites", "hit"]))
+        assert rail(s) == .Favorites
+    }
+}
+
+test "a press on a model picks it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        opened(mut s, mut w)
+        zlo.hand.press(mut s, mut w, zlo.hand.said(w, "Claude Fable 5.2"))
+        assert !zlo.compose.model.is_open(s, ID)
+        assert zlo.compose.model.at(s, ID) is .Some(i) && s.compose.pickers[i].busy
+    }
+}
+
+test "a hand that slips a little still clicks, a provider first and then its model" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        opened(mut s, mut w)
+        slip(mut s, mut w, zlo.hand.find(w, ["t-antigravity", "hit"]))
+        assert rail(s) == .Provider { id: "antigravity" }
+        zlo.hand.look(mut s, mut w)
+        slip(mut s, mut w, zlo.hand.find(w, ["m-antigravity-antigravity-gemini-4-neon", "hit"]))
+        assert !zlo.compose.model.is_open(s, ID)
+    }
+}
+
+/// Presses `id` with the pointer two points lower as it lets go.
+fn slip(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, id: ui.Id) {
+    let r = w.rect_of(id) ?? ui.Rect.zero()
+    let (x, y) = (r.x + 12.0, r.y + 12.0)
+    zlo.hand.act(mut s, mut w, [.Move { x, y }, .Down { x, y }, .Move { x: x + 1.0, y: y + 2.0 }, .Up { x: x + 1.0, y: y + 2.0 }])
+}
