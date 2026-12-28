@@ -158,8 +158,9 @@ priv fn follow(mut s: zlo.State, child: str) {
 // ── asking ───────────────────────────────────────────────────────────────
 
 /// Nova was asked about one project: the question goes on there in the person's own words, wherever they
-/// are, and its side chat opens for it in the garden.
-pub fn carried(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) {
+/// are, and its side chat opens for it in the garden. `revision` is the hint's: with the app open twice on her
+/// computer both ask under one id, which the engine takes once.
+pub fn carried(mut s: zlo.State, revision: u64, d: zlo.client.mission.MissionPresentDirective) {
     let (Option.Some(thread), Option.Some(words)) = (d.thread_id.clone(), d.message.clone()) else { return }
     let front = !s.window.active || s.page is .Mission
     if front && zlo.mission.live.node_for(s, thread) is .Some(id) {
@@ -169,15 +170,17 @@ pub fn carried(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) 
         // What Nova says to it herself is read under the garden.
         if answers { zlo.mission.talk.led(mut s, s.mission.focus.clone()) }
     }
-    ask(mut s, thread, words)
+    ask_as(mut s, thread, words, zlo.mission.held.same_id(revision, thread, words))
 }
 
 /// Asks `words` in the side chat of `parent`.
-pub fn ask(mut s: zlo.State, parent: str, words: str) {
+pub fn ask(mut s: zlo.State, parent: str, words: str) { let id = zlo.mission.next_action(mut s); ask_as(mut s, parent, words, id) }
+
+priv fn ask_as(mut s: zlo.State, parent: str, words: str, id: str) {
     if too_old(s, parent) is .Some(there) { zlo.mission.notice(mut s, update_first(there)); return }
     let c = chat(s, parent)
     c.why = ""
-    c.waiting.push(Question { id: zlo.mission.next_action(mut s), words: words.trim() })
+    c.waiting.push(Question { id: id.clone(), words: words.trim() })
     s.mission.aside.chats.insert(parent.clone(), c)
     go_on(mut s, parent)
 }

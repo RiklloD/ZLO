@@ -13,7 +13,13 @@ fn asked(s: zlo.State) -> Vec<(str, str)> { s.mission.aside.asked.clone() }
 
 /// Nova hands the question `words` about `thread` on.
 fn hands_on(mut s: zlo.State, thread: str, words: str) {
-    zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenSideChat), thread_id: .Some(thread.clone()), message: .Some(words.clone()) })
+    hint(mut s, "", thread, words)
+}
+
+/// The same, as the hint of `who`'s stream that it comes in.
+fn hint(mut s: zlo.State, who: str, thread: str, words: str) {
+    let d = zlo.client.mission.MissionPresentDirective { action: .Known(.OpenSideChat), thread_id: .Some(thread.clone()), message: .Some(words.clone()) }
+    zlo.mission.live.on_hint(mut s, who, zlo.client.mission.MissionHintEvent { revision: 1, kind: .Known(.Present), present: .Some(d) })
 }
 
 test "a question from the card goes to the side chat and the card is one step back" {
@@ -153,6 +159,11 @@ test "a project on a linked computer is asked there and an old one is not asked"
         assert zlo.mission.aside.trouble(s, "box-bench") == "Fedora isn't answering." && s.mission.sheet.reply.text == "still there?"
         s.mission.live.sources[ix].gone = false
         assert zlo.mission.aside.trouble(s, "box-bench").is_empty() && s.mission.sheet.reply.text == "still there?"
+
+        // The Nova of another computer asked: its own app puts the question, not this one too.
+        let n = asked(s).len()
+        hint(mut s, "fedora", "box-bench", "why?")
+        assert asked(s).len() == n
 
         let old = far(false)
         zlo.mission.sheet.on(mut old, .Aside)
