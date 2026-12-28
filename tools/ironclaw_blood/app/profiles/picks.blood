@@ -18,6 +18,8 @@ pub struct Picks {
     pub approval: Option<zlo.client.Maybe<zlo.client.profile.ApprovalMode>> = .None
     /// Nova sees that it works, and never what came of it.
     pub private: bool = false
+    /// Nova does not see its projects through.
+    pub by_hand: bool = false
 }
 
 /// `all` in order, each once.
@@ -43,7 +45,7 @@ pub fn Picks.of(s: zlo.client.profile.ProfileSettings) -> Picks {
     Picks {
         provider: s.default_provider.clone(), model: s.default_model.clone(), folder: s.working_folder.clone()
         memory: if s.supermemory is .Some(m) { .Some(m.container.clone()) } else { .None }
-        tools: set_of(tools), hidden_skills: set_of(s.hidden_skills), mcp: set_of(mcp), approval: s.approval_mode.clone(), private: s.private_to_nova
+        tools: set_of(tools), hidden_skills: set_of(s.hidden_skills), mcp: set_of(mcp), approval: s.approval_mode.clone(), private: s.private_to_nova, by_hand: s.managed_by_hand
     }
 }
 
@@ -64,6 +66,7 @@ pub fn Picks.write(p: Picks, mut out: zlo.client.profile.ProfileSettings, base: 
     out.working_folder = p.folder.clone()
     out.approval_mode = p.approval.clone()
     out.private_to_nova = p.private
+    out.managed_by_hand = p.by_hand
 }
 
 /// The approval mode and allowlists the person did not change since `origin` (the picks the form
@@ -73,6 +76,7 @@ pub fn Picks.write(p: Picks, mut out: zlo.client.profile.ProfileSettings, base: 
 pub fn Picks.keep_untouched(p: Picks, origin: Picks, mut out: zlo.client.profile.ProfileSettings, now: zlo.client.profile.ProfileSettings) {
     if p.approval == origin.approval { out.approval_mode = now.approval_mode.clone() }
     if p.private == origin.private { out.private_to_nova = now.private_to_nova }
+    if p.by_hand == origin.by_hand { out.managed_by_hand = now.managed_by_hand }
     if p.tools == origin.tools { out.allowed_capabilities = now.allowed_capabilities.clone() }
     if p.mcp == origin.mcp { out.enabled_mcp_servers = now.enabled_mcp_servers.clone() }
 }

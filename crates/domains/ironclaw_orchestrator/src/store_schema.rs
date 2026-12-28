@@ -28,7 +28,8 @@ use crate::store::{Result, SCHEMA, Store, s};
 /// 10: scripts of automations (`orch_schedules.script`, `uses`, `input`,
 /// `script_failures`), their runs (`orch_script_runs`) and what they keep
 /// (`orch_script_state`).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 10;
+/// 11: the projects Nova looks after (`orch_care`, `orch_care_steps`).
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -109,6 +110,7 @@ impl Store {
                 crate::dates::DATES_SCHEMA,
                 crate::rules::RULES_SCHEMA,
                 crate::scripts::SCRIPTS_SCHEMA,
+                crate::care::CARE_SCHEMA,
             ] {
                 conn.execute_batch(schema).await?;
             }
@@ -145,8 +147,8 @@ mod tests {
     /// SHA-256 over every `orch_*` object of a new database. A change here is
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
-        10,
-        "365da2ba4dadd283aa810dace2d5b52dd3cb345364da0bb89fe0fbf9d45ed3f4",
+        11,
+        "0eaa3c9af12104d428313fb5871edaa98a2becfc6369a1206c05cfafce76728b",
     );
 
     const QUEUE_INDEXES: [&str; 3] = ["orch_queue_position", "orch_queue_seq", "orch_queue_thread"];

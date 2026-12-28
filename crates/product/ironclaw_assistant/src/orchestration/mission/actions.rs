@@ -590,7 +590,7 @@ pub(in crate::orchestration) async fn present(
     if directive.nova_suggestion.is_some()
         && let Some(ref attn_ref) = directive.attention_ref
     {
-        let map = mission_map(engine, caller, None, gate_sources, mission_hints).await?;
+        let map = mission_map(engine, caller, None, gate_sources, mission_hints, true).await?;
         let forbidden = map
             .attention
             .iter()
@@ -629,11 +629,12 @@ pub(in crate::orchestration) async fn dispatch_query(
 ) -> Result<Option<serde_json::Value>, ProductSurfaceError> {
     Ok(Some(match view_id {
         MISSION_MAP_VIEW_ID => {
-            let map = mission_map(engine, caller, home, gates, hints).await?;
+            let whole = input.get("whole").and_then(serde_json::Value::as_bool) == Some(true);
+            let map = mission_map(engine, caller, home, gates, hints, whole).await?;
             encode_mission_output(map)?
         }
         MISSION_ATTENTION_VIEW_ID => {
-            let map = mission_map(engine, caller, home, gates, hints).await?;
+            let map = mission_map(engine, caller, home, gates, hints, false).await?;
             encode_mission_output(MissionAttentionResponse {
                 revision: map.revision,
                 items: map.attention,

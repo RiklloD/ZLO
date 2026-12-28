@@ -207,6 +207,9 @@ fn action_columns(action: InboxAction) -> &'static [(&'static str, &'static str)
         InboxAction::Visit => &[("visited_at", "?4")],
         InboxAction::MarkSideChat => &[("side_chat_of", "?5")],
         InboxAction::UnmarkSideChat => &[("side_chat_of", "NULL")],
+        // What she sees through is out in the garden.
+        InboxAction::HandToNova => &[("settled_at", "NULL")],
+        InboxAction::TakeFromNova => &[("visited_at", "?4")],
     }
 }
 

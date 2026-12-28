@@ -1236,6 +1236,9 @@ impl Garden<'_> {
             TidyAction::BringBack => "Brought back",
             TidyAction::Keep => "Kept out",
             TidyAction::Unkeep => "Let go",
+            // arch-exempt: large_file, two words for two new actions; what they do lives in care.rs, plan #0000
+            TidyAction::LookAfter => "Yours to see through until finished",
+            TidyAction::LeaveToPerson => "Left to the person",
         };
         let names: Vec<String> = done.titles.iter().take(8).map(|t| line(t, 60)).collect();
         let mut out = match done.count() {

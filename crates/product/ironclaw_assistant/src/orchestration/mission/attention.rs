@@ -87,6 +87,37 @@ fn choice(id: &str, label: &str) -> AttentionChoice {
     }
 }
 
+/// Begins the reference of a project Nova gave back.
+const HANDED_BACK: &str = "care:";
+
+/// Whether an item is Nova's own word that only the person can go on, and no
+/// gate an agent waits at: whatever they write there answers it.
+pub(in crate::orchestration) fn is_handed_back(source_ref: &str) -> bool {
+    source_ref.starts_with(HANDED_BACK)
+}
+
+/// A project Nova looked after and gave back, with what is to do. It is
+/// answered in its thread, so it names no field.
+pub(super) fn handed_back(
+    thread: &str,
+    profile_id: String,
+    title: String,
+    note: &str,
+    at: Millis,
+) -> AttentionItem {
+    AttentionItem {
+        source_ref: format!("{HANDED_BACK}{thread}:{at}"),
+        thread_id: thread.to_string(),
+        root_thread_id: thread.to_string(),
+        profile_id,
+        project_title: title,
+        question: note.to_string(),
+        choices: vec![choice("open_sheet", "Open")],
+        raised_at: at,
+        ..blank(AttentionKind::Question)
+    }
+}
+
 /// `item` (which says who asks) with what `form` asks. One question, answered
 /// with one pick or in words, can be answered without its whole form.
 fn question_item(form: QuestionForm, item: AttentionItem) -> Option<AttentionItem> {

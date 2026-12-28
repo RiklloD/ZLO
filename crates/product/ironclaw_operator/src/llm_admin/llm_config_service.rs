@@ -45,7 +45,7 @@ use ironclaw_product_contracts::operator_llm::{
 };
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use ironclaw_product_contracts::task_models::{
-    TaskCompletionRequest, TaskCompletionResult, TaskModels,
+    TaskCompletionRequest, TaskCompletionResult, TaskModelChoice, TaskModels, TaskRoute,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -777,9 +777,20 @@ impl LlmConfigService for RebornLlmConfigService {
 
     async fn complete_task(
         &self,
-        _caller: ProductSurfaceCaller,
-        request: TaskCompletionRequest,
+        caller: ProductSurfaceCaller,
+        mut request: TaskCompletionRequest,
     ) -> Result<TaskCompletionResult, LlmConfigServiceError> {
+        if request.on == TaskRoute::Active {
+            let active = self.build_snapshot(&caller).await?.active;
+            let choice = active.and_then(|active| {
+                Some(TaskModelChoice {
+                    provider_id: active.provider_id,
+                    model: active.model?,
+                    effort: None,
+                })
+            });
+            request.on = choice.map_or(TaskRoute::Own, TaskRoute::Model);
+        }
         let home = self.boot.home();
         task_models::complete(
             home.path(),

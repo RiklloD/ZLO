@@ -88,6 +88,10 @@ pub struct ProfileSettings {
     /// its outcomes and answers are never sent to Nova's model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private_to_nova: bool,
+    /// The person sees projects of this profile through themselves. Else Nova
+    /// looks after each one they start until it is finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed_by_hand: bool,
 }
 
 /// Per-profile approval mode. Hard safety floors (actions the policy always

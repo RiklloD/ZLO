@@ -163,6 +163,7 @@ pub fn orchestrate(
     );
     let scan_after = inbox::STARTUP_SCAN_AFTER;
     inbox::title_on_completion(engine, &surface, Some(inbox_hints), scan_after);
+    nova_tools::care::Keeper::start(engine, &surface, Some(Arc::clone(&mission_hints)));
     outcomes::outcomes_on_completion(engine, &surface, workspace, Some(mission_hints));
     surface
 }

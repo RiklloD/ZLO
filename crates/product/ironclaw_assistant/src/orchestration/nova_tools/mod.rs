@@ -23,6 +23,7 @@
 //!   themselves, at the target profile's own access mode.
 
 mod areas;
+pub(super) mod care;
 mod code;
 mod desk;
 mod desk_changes;
@@ -240,11 +241,11 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 9] {
         ),
         (
             MISSION_TIDY_TOOL,
-            "Tidy the garden: mark projects read, put them away, bring them back, keep them out for good, or let them go again. Name projects, or say all: read (everything already looked at) or finished (everything over, looked at or not). Work that runs or waits for the person stays out.",
+            "Tidy the garden: mark projects read, put them away, bring them back, keep them out for good, or let them go again. Name projects, or say all: read (everything already looked at) or finished (everything over, looked at or not). Work that runs or waits for the person stays out. look_after: you see these projects through until they are finished (merged and pushed, for code); leave_to_person: you no longer do.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["mark_read", "put_away", "bring_back", "keep", "unkeep"]},
+                    "action": {"type": "string", "enum": ["mark_read", "put_away", "bring_back", "keep", "unkeep", "look_after", "leave_to_person"]},
                     "projects": {"type": "array", "items": {"type": "string"}, "description": "References."},
                     "all": {"type": "string", "enum": ["read", "finished"], "description": "With mark_read or put_away, instead of projects."},
                     "profile": {"type": "string", "description": "With all: only this profile (its id)."}

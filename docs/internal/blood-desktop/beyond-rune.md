@@ -274,3 +274,20 @@ the whole, so work done on another one was missing from it.
   counted: …". The page fails only when none answers.
 - **Two engines on one home folder** (dev and installed) send the same `homeId` and count once. An engine from before sends none and is counted.
 - Scene: `usage-computers`.
+
+## A project left to Nova
+
+The person starts a project and does not come back to it before it is finished: merged and pushed, for code. Whoever starts it, by hand
+or through Nova, she looks after it from its first message on (`orch_care`; `nova_tools/care.rs`, `prompts/looking_after.md`).
+
+- When its agent stops or asks something, her model gets what the person said, the last answer, what git says and what she did so far, and
+  decides one thing: tell it to go on, answer, wait, finished, or back to the person. Fifteen seconds pass first, and three minutes when
+  the person has just opened it: theirs is the first word. Her own conversation has none of it.
+- She decides on the model she speaks with; where that cannot be asked, on the one that tells results.
+- What she calls finished while git shows it is not out goes on once more. After thirty words of hers it is the person's to look at.
+- Until then it is "Nova is seeing to it": no result, no question and no notice. At the end comes one result, in her words. What only
+  the person can do waits for them as a question; whatever they write in it makes it hers again.
+- Permissions, sign-ins and secrets stay the person's. Stop stays Stop. Her words go out under her name, and no answer of hers is kept as
+  a decision of theirs.
+- Off: "Nova finishes your projects" in a profile (`managed_by_hand`), or "Take back from Nova" on one project. Never in a profile kept from
+  Nova, for work in a vendor's cloud, or for what was there before, unless it is handed over ("Leave to Nova", or a word to her).

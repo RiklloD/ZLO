@@ -27,6 +27,7 @@ mod admission;
 mod admission_tests;
 pub mod agent_requests;
 pub mod attention_marks;
+pub mod care;
 mod child_settle;
 pub mod cli_approvals;
 mod code_changes;

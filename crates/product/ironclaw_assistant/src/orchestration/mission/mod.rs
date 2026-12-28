@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_host_api::turn::TurnScope;
+use ironclaw_orchestrator::care::CareState;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::{InboxRecord, InboxThread, classify};
@@ -314,6 +315,7 @@ mod attention;
 
 pub(in crate::orchestration) use actions::{dispatch_command, dispatch_query, name_project};
 use attention::collect_attention;
+pub(in crate::orchestration) use attention::is_handed_back;
 
 fn compute_heat(
     telemetry: Option<&ironclaw_orchestrator::telemetry::ThreadTelemetryRecord>,
@@ -335,12 +337,15 @@ fn compute_heat(
 }
 
 /// Build the full `MissionMap` read model for `caller`.
+/// `whole`: with what waits in the projects Nova looks after, which else is
+/// not shown to the person.
 pub(in crate::orchestration) async fn mission_map(
     engine: &Engine,
     caller: &ProductSurfaceCaller,
     home: Option<&ProfileHome>,
     gate_sources: &MissionGateSources,
     mission_hints: &MissionHintBus,
+    whole: bool,
 ) -> Result<MissionMap, ProductSurfaceError> {
     let owner = ProfileOwner::from(&scope_of(caller));
     let store = engine.store();
@@ -387,6 +392,7 @@ pub(in crate::orchestration) async fn mission_map(
         .await
         .map_err(map_orch_error)?;
     let moved = store.thread_moves(&owner).await.map_err(map_orch_error)?;
+    let cares = store.care_for_owner(&owner).await.map_err(map_orch_error)?;
     let nova_thread_id = store
         .nova_thread_id(&owner)
         .await
@@ -396,7 +402,7 @@ pub(in crate::orchestration) async fn mission_map(
     let (tasks, freed) = without_hidden_parents(tasks);
     let index = ThreadIndex::build(&threads, &tasks, &freed);
 
-    let attention = collect_attention(
+    let mut attention = collect_attention(
         engine,
         caller,
         &owner,
@@ -411,6 +417,35 @@ pub(in crate::orchestration) async fn mission_map(
         now,
     )
     .await?;
+
+    // What a project left to Nova asks, and where it stops, is hers first.
+    let looking = |root: &str| {
+        cares
+            .get(root)
+            .is_some_and(|c| c.state == CareState::Looking)
+    };
+    attention.retain(|a| {
+        whole
+            || !matches!(a.kind, AttentionKind::Question | AttentionKind::Broken)
+            || !looking(&a.root_thread_id)
+    });
+    for (root, care) in &cares {
+        let Some(note) = care.note.as_ref().filter(|_| {
+            care.state == CareState::HandedBack
+                && attention.iter().all(|a| a.root_thread_id != *root)
+                && records.get(root).is_none_or(|r| r.settled_at.is_none())
+                && !moved.contains_key(root)
+        }) else {
+            continue;
+        };
+        attention.push(attention::handed_back(
+            root,
+            index.profile_id(root),
+            index.title_of(root, &records),
+            note,
+            care.updated_at,
+        ));
+    }
 
     let attention_threads: HashSet<&str> = attention.iter().map(|a| a.thread_id.as_str()).collect();
     let attention_roots: HashSet<&str> = attention
@@ -722,7 +757,10 @@ pub(in crate::orchestration) async fn mission_map(
         }
 
         let lead_running = thread.facts.running || thread.facts.live_children;
-        let is_live = lead_running || any_task_live || has_attention;
+        let care = cares.get(tid).filter(|c| c.state != CareState::TakenBack);
+        // Between two turns it is not over: Nova has it.
+        let with_nova = looking(tid) && !thread.facts.stopped;
+        let is_live = lead_running || any_task_live || has_attention || with_nova;
         let visited_at = rec.and_then(|r| r.visited_at);
         let seen_cutoff = visited_at.unwrap_or(epoch);
         let lead_unread = thread
@@ -779,7 +817,11 @@ pub(in crate::orchestration) async fn mission_map(
             goal: goals.get(tid).cloned(),
             keep,
             state: project_state,
-            outcome: outcome.map(in_words),
+            // What came of it all, where she saw it through.
+            outcome: care
+                .filter(|c| c.state == CareState::Done && !running)
+                .and_then(|c| c.note.clone())
+                .or_else(|| outcome.map(in_words)),
             outcome_source: outcome.map(|o| o.source),
             earlier: unseen
                 .iter()
@@ -833,6 +875,14 @@ pub(in crate::orchestration) async fn mission_map(
             total_subagents: total_subs,
             activity_seq,
             heat: compute_heat(telemetry_map.get(tid), thread.facts.running),
+            nova: care.map(|c| NovaCare {
+                state: match c.state {
+                    CareState::Done => NovaCareState::Done,
+                    CareState::HandedBack => NovaCareState::HandedBack,
+                    CareState::Looking | CareState::TakenBack => NovaCareState::Looking,
+                },
+                note: c.note.clone(),
+            }),
             tasks: project_tasks,
         };
 

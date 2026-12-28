@@ -54,6 +54,8 @@ pub enum Request {
     AnswerQuestion { thread_id: str, run_id: str, call_id: str, field_id: str, value: zlo.client.wire.QuestionValue }
     /// "Keep": pin a project to the map, or let it go.
     Keep { thread_id: str, keep: bool }
+    /// Nova sees it through from now on, or no longer.
+    Nova { thread_id: str, hers: bool }
     /// A secret or link request, declined (its value is typed in the sheet).
     DeclineAgentAsk { request_id: str }
     /// "Retry check" on a failed goal check.
@@ -73,6 +75,7 @@ pub fn Request.thread(r: Request) -> Option<str> {
         .ResolveGate { gate, .. } => .Some(gate.thread_id.clone())
         .AnswerQuestion { thread_id, .. } => .Some(thread_id.clone())
         .Keep { thread_id, .. } => .Some(thread_id.clone())
+        .Nova { thread_id, .. } => .Some(thread_id.clone())
         .RunGoalCheck { thread_id, .. } => .Some(thread_id.clone())
         .Continue { thread_id, .. } => .Some(thread_id.clone())
         .Message { thread_id, .. } | .Upload { thread_id, .. } => .Some(thread_id.clone())
@@ -920,6 +923,7 @@ fn ask(c: zlo.client.Client, channel: str, request: Request, cancel: std.tasks.C
             zlo.client.threads.answer_question(c, gate, .Some(zlo.client.wire.QuestionAnswer { values }))?
         }
         .Keep { thread_id, keep } => { let _ = zlo.client.inbox.mutate(c, thread_id, if keep { .Pin } else { .Unpin })? }
+        .Nova { thread_id, hers } => { let _ = zlo.client.inbox.mutate(c, thread_id, if hers { .HandToNova } else { .TakeFromNova })? }
         .DeclineAgentAsk { request_id } => { let _ = zlo.client.environment_calls.answer_agent_request(c, request_id, .Decline)? }
         .RunGoalCheck { thread_id, revision } => { let _ = zlo.client.inbox.goal_check_action(c, thread_id, .RunNow, revision)? }
         .Continue { thread_id, run_id } => match run_id {

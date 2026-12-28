@@ -269,8 +269,31 @@ pub struct MapProject {
     pub activity_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heat: Option<TaskHeat>,
+    /// `None`: the person sees to it themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nova: Option<NovaCare>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<MapTask>,
+}
+
+/// Nova's part in a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NovaCare {
+    pub state: NovaCareState,
+    /// What came of it, or what the person has to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NovaCareState {
+    /// She sees it through: what it asks and where it stops is hers.
+    Looking,
+    /// She saw it finished.
+    Done,
+    /// Only the person can go on from here.
+    HandedBack,
 }
 
 /// What came of a turn that others followed.
@@ -1020,6 +1043,7 @@ mod tests {
                     live_subagents: 1,
                     total_subagents: 2,
                     activity_seq: 9,
+                    nova: None,
                     heat: None,
                     tasks: vec![],
                 }],

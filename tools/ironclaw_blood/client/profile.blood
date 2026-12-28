@@ -70,6 +70,8 @@ pub struct ProfileSettings {
     /// The profile stays on the map, but its outcomes and answers are never sent
     /// to Nova's model.
     pub private_to_nova: bool = false
+    /// The person sees its projects through themselves; else Nova looks after each one they start.
+    pub managed_by_hand: bool = false
 }
 
 pub fn ProfileSettings.auto_approve(s: ProfileSettings, global_auto_approve: bool) -> bool {

@@ -20,6 +20,7 @@ use ironclaw_product_contracts::orchestration::{
 };
 use serde_json::{Value, json};
 
+use super::super::mission::is_handed_back;
 use super::desk::{
     Call, Delivered, Result, Stopped, Tidied, Tidy, TidyAction, TidyAll, Told, holds, is_gate,
     profile_of, projects, request,
@@ -65,7 +66,7 @@ pub(super) fn busy(map: &MissionMap, p: &MapProject) -> bool {
 
 /// The run and the field a question takes its answer at, when a line of
 /// words can answer it.
-fn question(gate: &AttentionItem) -> Option<(&str, &str)> {
+pub(super) fn question(gate: &AttentionItem) -> Option<(&str, &str)> {
     let asks = gate.kind == AttentionKind::Question;
     let (run, field) = (gate.run_id.as_deref()?, gate.question_field_id.as_deref()?);
     asks.then_some((run, field))
@@ -116,11 +117,10 @@ impl Call<'_> {
         }
         let (id, threads) = self.resolve(given).await?;
         if !after {
-            let map = self.raw_map().await?;
-            let gate = map
-                .attention
-                .iter()
-                .find(|a| a.thread_id == id.as_str() && is_gate(a.kind));
+            let map = self.whole_map().await?;
+            let gate = map.attention.iter().find(|a| {
+                a.thread_id == id.as_str() && is_gate(a.kind) && !is_handed_back(&a.source_ref)
+            });
             if let Some(gate) = gate {
                 let profile = profile_of(&threads, &id);
                 return match question(gate) {
@@ -192,7 +192,7 @@ impl Call<'_> {
 
     /// Pass the person's answer on to the question at `gate`: the choice
     /// their words name, else the words themselves.
-    async fn answer(
+    pub(super) async fn answer(
         &self,
         gate: &AttentionItem,
         run: &str,
@@ -220,7 +220,7 @@ impl Call<'_> {
             "Passing on the answer",
             RESOLVE_GATE_COMMAND_ID,
             ProductResolveGateRequest {
-                client_action_id: Some(uuid::Uuid::new_v4().to_string()),
+                client_action_id: Some(self.action_id()),
                 thread_id: Some(gate.thread_id.clone()),
                 run_id: Some(run.to_string()),
                 gate_ref: Some(gate_ref),
@@ -378,17 +378,21 @@ impl Call<'_> {
                     .await?;
                 }
             }
-            TidyAction::Keep | TidyAction::Unkeep => {
+            TidyAction::Keep
+            | TidyAction::Unkeep
+            | TidyAction::LookAfter
+            | TidyAction::LeaveToPerson => {
                 for (thread_id, _) in &chosen {
                     self.invoke(
                         "Keeping it",
                         INBOX_MUTATE_COMMAND_ID,
                         InboxMutationRequest {
                             thread_id: thread_id.clone(),
-                            action: if tidy.action == TidyAction::Keep {
-                                InboxAction::Pin
-                            } else {
-                                InboxAction::Unpin
+                            action: match tidy.action {
+                                TidyAction::Keep => InboxAction::Pin,
+                                TidyAction::LookAfter => InboxAction::HandToNova,
+                                TidyAction::LeaveToPerson => InboxAction::TakeFromNova,
+                                _ => InboxAction::Unpin,
                             },
                             until: None,
                             side_chat_of: None,

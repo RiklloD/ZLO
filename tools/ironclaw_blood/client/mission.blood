@@ -129,6 +129,18 @@ pub struct MapTask {
     pub heat: Option<TaskHeat> = .None
 }
 
+/// Nova's part in a project: she sees it through, saw it finished, or gave it back.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum NovaCareState { Looking, Done, HandedBack }
+
+@derive(std.Json, std.Eq)
+pub struct NovaCare {
+    pub state: zlo.client.Maybe<NovaCareState>
+    /// What came of it, or what the person has to do.
+    pub note: Option<str> = .None
+}
+
 /// What came of a turn that others followed.
 @derive(std.Json, std.Eq)
 pub struct EarlierResult { pub text: str, pub at: i64 }
@@ -171,8 +183,13 @@ pub struct MapProject {
     pub total_subagents: u32 = 0
     pub activity_seq: u64 = 0
     pub heat: Option<TaskHeat> = .None
+    /// Nothing: the person sees to it themselves.
+    pub nova: Option<NovaCare> = .None
     pub tasks: Vec<MapTask> = []
 }
+
+/// Nova sees it through: what it asks and where it stops is hers.
+pub fn MapProject.with_nova(p: MapProject) -> bool { if p.nova is .Some(n) { n.state is .Known(.Looking) } else { false } }
 
 /// A question an agent asked and the person's answer.
 @derive(std.Json, std.Eq, std.Show)

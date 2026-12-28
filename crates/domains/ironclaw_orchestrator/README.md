@@ -115,6 +115,12 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   `profile_runtime::UserTurn` is the typed delivery (started / steered /
   queued / restarted); `Engine::user_turn_once` answers a retried client
   action id without reaching the runtime again.
+- `care`: the projects Nova sees through until they are merged and pushed
+  (`orch_care`, her steps in `orch_care_steps`), how her decision is read, and
+  `Engine::landing`, what git says of how far a thread's work is out. A
+  decision is kept only for the round it was made in
+  (`Store::care_decided`): the person's word meanwhile drops it. The product
+  tier asks and acts (`ironclaw_assistant::orchestration::nova_tools::care`).
 - `profile_reach::ProfileReach` — read-only: what a new thread of a profile
   gets on this computer (provider and model by the same `starting_route` a
   thread takes, whether that is signed in, access, own files, worktrees). Nova

@@ -73,7 +73,7 @@ pub fn project_standing(p: zlo.client.mission.MapProject, sign: zlo.mission.sky.
         .Broken => "Stopped on an error ${span(last, now)} ago"
         .Working => for_since("Working", first_start(p), now)
         .News => "Finished ${span(last, now)} ago"
-        .Still => if zlo.mission.engines.waits_for_cloud(p) { NOT_YET } else { match state {
+        .Still => if zlo.mission.engines.waits_for_cloud(p) { NOT_YET } else if p.with_nova() { NOVAS } else { match state {
             .CompleteRead | .CompleteUnread => "Finished ${span(last, now)} ago"
             .Parked => "Idle for ${span(last, now)}"
             _ => if away(p.runs_on) { heard_of(last, now) } else { "Nothing is running" }
@@ -230,6 +230,9 @@ pub fn task_line(map: zlo.client.mission.MissionMap, t: zlo.client.mission.MapTa
     on(move line, t.runs_on, zlo.mission.engines.task_cloud(t))
 }
 
+/// Between two turns of a project she sees through.
+priv const NOVAS: str = "Nova is seeing to it"
+
 /// The line under a project's name.
 pub fn project_line(map: zlo.client.mission.MissionMap, p: zlo.client.mission.MapProject, sign: zlo.mission.sky.Sign, now: i64) -> Option<str> {
     let line: Option<str> = match sign {
@@ -244,7 +247,7 @@ pub fn project_line(map: zlo.client.mission.MissionMap, p: zlo.client.mission.Ma
             .Some(if said.is_empty() { "New result" } else { said })
         }
         .Working => .Some(working(zlo.mission.sky.far_of(p), live_verb(p), first_start(p), project_snag(p, now), now))
-        .Still => if zlo.mission.engines.waits_for_cloud(p) { .Some(NOT_YET) } else if zlo.mission.model.project_state(p) is .Parked { .Some("Idle") } else if p.outcome is .Some(o) { filled(brief(o)) } else { .None }
+        .Still => if zlo.mission.engines.waits_for_cloud(p) { .Some(NOT_YET) } else if p.with_nova() { .Some(NOVAS) } else if zlo.mission.model.project_state(p) is .Parked { .Some("Idle") } else if p.outcome is .Some(o) { filled(brief(o)) } else { .None }
     }
     on(move line, p.runs_on, if sign is .Working { zlo.mission.engines.project_cloud(p) } else { .None })
 }

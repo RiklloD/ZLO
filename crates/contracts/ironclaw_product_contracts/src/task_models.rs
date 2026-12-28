@@ -55,10 +55,24 @@ impl TaskModels {
     }
 }
 
+/// Which model a task's completion runs on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskRoute {
+    /// The one chosen for the task ([`TaskModels::get`]).
+    #[default]
+    Own,
+    /// The one ZLO's own agent runs on; the task's own when there is none.
+    Active,
+    Model(TaskModelChoice),
+}
+
 /// One short completion on a task's model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCompletionRequest {
     pub task: BackgroundTask,
+    #[serde(default)]
+    pub on: TaskRoute,
     pub system: String,
     pub prompt: String,
     pub max_tokens: u32,

@@ -12,6 +12,7 @@ use ironclaw_orchestrator::store::Store;
 use ironclaw_product_contracts::inbound_requests::ProductResolveGateRequest;
 
 use super::mission::MissionGateSources;
+use super::nova_tools::care::HER_ACTION;
 
 /// A question or an answer longer than this is no decision but a text.
 const WORDS_MAX: usize = 300;
@@ -34,6 +35,10 @@ impl Deciding {
         let read = async {
             let body: ProductResolveGateRequest = serde_json::from_value(input.clone()).ok()?; // silent-ok: the command itself refuses it
             let answer = body.answer.as_ref()?;
+            // What Nova answers for them is no word of theirs.
+            if is_hers(body.client_action_id.as_deref()) {
+                return None;
+            }
             let thread = ThreadId::new(body.thread_id.as_deref()?).ok()?;
             let gate_ref = body.gate_ref.clone()?;
             let run = body.run_id.as_deref()?;
@@ -63,6 +68,11 @@ impl Deciding {
         }
         Ok(())
     }
+}
+
+/// Whether an action is Nova's own on a project left to her.
+pub(super) fn is_hers(action: Option<&str>) -> bool {
+    action.is_some_and(|id| id.starts_with(HER_ACTION))
 }
 
 async fn asked(

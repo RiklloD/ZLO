@@ -10,7 +10,7 @@ use ironclaw_config::LlmSlotSelection;
 use ironclaw_llm::{ChatMessage, CompletionRequest};
 use ironclaw_product_contracts::operator_llm::LlmConfigServiceError;
 use ironclaw_product_contracts::task_models::{
-    TaskCompletionRequest, TaskCompletionResult, TaskModelChoice, TaskModels,
+    TaskCompletionRequest, TaskCompletionResult, TaskModelChoice, TaskModels, TaskRoute,
 };
 
 use crate::llm_admin::LlmKeyStore;
@@ -99,7 +99,12 @@ pub(crate) async fn complete(
     request: TaskCompletionRequest,
 ) -> Result<TaskCompletionResult, LlmConfigServiceError> {
     let models = load(&file_path(home)).await?;
-    let Some(choice) = models.get(request.task) else {
+    let choice = match &request.on {
+        TaskRoute::Model(choice) => Some(choice),
+        // The caller knows which that is; without one, the task's own.
+        TaskRoute::Active | TaskRoute::Own => models.get(request.task),
+    };
+    let Some(choice) = choice else {
         return Ok(TaskCompletionResult::default());
     };
     if let Some(runtime) = CliTaskRuntime::from_runtime_id(&choice.provider_id) {
@@ -130,8 +135,8 @@ pub(crate) async fn complete(
             LlmConfigServiceError::Unavailable
         })?;
     let mut call = CompletionRequest::new(vec![
-        ChatMessage::system(request.system),
-        ChatMessage::user(request.prompt),
+        ChatMessage::system(request.system.clone()),
+        ChatMessage::user(request.prompt.clone()),
     ])
     .with_model(choice.model.clone());
     call.max_tokens = Some(token_limit(request.max_tokens));

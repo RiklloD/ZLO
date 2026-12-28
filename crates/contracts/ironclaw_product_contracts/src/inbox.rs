@@ -172,6 +172,10 @@ pub enum InboxAction {
     /// owner). An older server refuses the unknown action.
     MarkSideChat,
     UnmarkSideChat,
+    /// Nova sees the project through from now on.
+    HandToNova,
+    /// The person sees to it themselves again.
+    TakeFromNova,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

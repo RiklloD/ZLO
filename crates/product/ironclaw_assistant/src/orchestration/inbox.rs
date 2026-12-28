@@ -40,7 +40,7 @@ use super::profiles::{self, ProfileHome};
 use super::surface::scope_of;
 use ironclaw_product_contracts::task_models::{
     BackgroundTask, RETITLE_EVERY_REPLIES, TASK_COMPLETE_COMMAND, TaskCompletionRequest,
-    TaskCompletionResult,
+    TaskCompletionResult, TaskRoute,
 };
 
 use crate::inbox_hints::InboxHintBus;
@@ -553,6 +553,14 @@ pub(super) async fn mutate(
                 .await
         }
         action => {
+            let cared = match action {
+                InboxAction::HandToNova => store.care_begin(&thread, now_ms()).await,
+                InboxAction::TakeFromNova => store.care_end(&thread, now_ms()).await,
+                _ => Ok(()),
+            };
+            if let Err(error) = cared {
+                return Ok(Err(error));
+            }
             store
                 .inbox_mark(&owner, &thread, action, request.until, now_ms())
                 .await
@@ -712,6 +720,7 @@ async fn generate_title(
 ) -> Result<Option<String>, ProductSurfaceError> {
     let completion = TaskCompletionRequest {
         task: BackgroundTask::ThreadTitles,
+        on: TaskRoute::Own,
         system: TITLE_SYSTEM_PROMPT.to_string(),
         prompt: title_prompt(recent, current),
         max_tokens: TITLE_MAX_TOKENS,

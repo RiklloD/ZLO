@@ -139,6 +139,11 @@ fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         zlo.pages.setting_in(mut v, l, tight, "Approvals", "Whether tool calls run on their own or wait for you.") { mut v => picker(s, mut v, .Approval) }
         zlo.pages.rule(mut v, l, "r2")
         zlo.pages.setting(mut v, l, "Keep from Nova", "Nova sees that it works, and never what it says or finds.") { mut v => zlo.pages.toggle(mut v, l, "private", "Keep from Nova", p.picks.private, .Profiles(.Private)) }
+        // She cannot look after what she may not read.
+        if !p.picks.private {
+            zlo.pages.rule(mut v, l, "r3")
+            zlo.pages.setting(mut v, l, "Nova finishes your projects", "You start one, and she sees it through: answers its questions, has it merged and pushed.") { mut v => zlo.pages.toggle(mut v, l, "by-hand", "Nova finishes your projects", !p.picks.by_hand, .Profiles(.ByHand)) }
+        }
     }
 
     cloud_group(s, mut v)
