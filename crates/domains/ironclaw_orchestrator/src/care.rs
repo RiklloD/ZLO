@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use ironclaw_host_api::ids::ThreadId;
 use libsql::Value;
+use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
 use crate::error::OrchestratorError;
@@ -101,7 +102,8 @@ pub struct CareStep {
 }
 
 /// What she decided.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Verdict {
     Tell(String),
     Answer(String),

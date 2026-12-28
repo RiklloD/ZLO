@@ -203,7 +203,7 @@ impl Store {
         Ok(changed)
     }
 
-    async fn profile_owners(&self) -> Result<Vec<ProfileOwner>> {
+    pub async fn profile_owners(&self) -> Result<Vec<ProfileOwner>> {
         self.rows(
             "SELECT DISTINCT tenant_id, user_id FROM orch_profiles",
             Vec::new(),

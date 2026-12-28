@@ -16,6 +16,7 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::model::{Millis, now_ms};
+use ironclaw_product_contracts::device_roles::MapDevices;
 use ironclaw_product_contracts::environment_access::PeerLinkAccess;
 use ironclaw_product_contracts::mission::MapProfile;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
@@ -106,6 +107,28 @@ impl Computer {
         } else {
             format!("{short}@{}", self.at)
         }
+    }
+
+    /// Whether it is the computer with this environment id.
+    pub(super) fn is(&self, environment_id: &str) -> bool {
+        match &self.environment_id {
+            Some(id) => id == environment_id,
+            None => self
+                .devices()
+                .is_some_and(|devices| devices.here.as_str() == environment_id),
+        }
+    }
+
+    /// Who does what, as this computer says it.
+    pub(super) fn devices(&self) -> Option<&MapDevices> {
+        self.state()?.map.devices.as_ref()
+    }
+
+    /// It said just now that it is short of room.
+    fn is_full(&self) -> bool {
+        self.state()
+            .and_then(|state| state.capacity.as_ref())
+            .is_some_and(|capacity| capacity.pressure)
     }
 
     pub(super) fn is_here(&self) -> bool {
@@ -408,7 +431,8 @@ impl Garden<'_> {
     }
 
     /// The computer called `name`; without one, where `profile` is, this one
-    /// first. `profile` is an id, or a name only one profile has.
+    /// first. The one the person works from is spared: it comes after every
+    /// other that has room. `profile` is an id, or a name only one profile has.
     pub(super) fn place<'c>(
         &self,
         computers: &'c [Computer],
@@ -457,7 +481,17 @@ impl Garden<'_> {
         let (away, near): (Vec<_>, Vec<_>) = computers
             .iter()
             .partition(|c: &&Computer| c.away_since().is_some());
-        near.into_iter()
+        let roles = computers.iter().find(|c| c.is_here());
+        let shell = roles.and_then(|c| c.devices()?.roles.shell.as_ref());
+        let is_shell = |c: &&Computer| shell.is_some_and(|shell| c.is(shell.as_str()));
+        let (shell, workers): (Vec<_>, Vec<_>) = near.into_iter().partition(is_shell);
+        // A full one goes after the shell, when there is one to go before.
+        let (full, room): (Vec<_>, Vec<_>) = workers
+            .into_iter()
+            .partition(|c| !shell.is_empty() && c.is_full());
+        room.into_iter()
+            .chain(shell)
+            .chain(full)
             .chain(away)
             .find_map(|c| has(c).map(|id| (c, id)))
             .ok_or_else(|| {
@@ -510,6 +544,16 @@ pub(super) async fn read_state(
 ) -> Result<Box<NovaState>, Refusal> {
     let state = ask(engine, thread, environment_id, unattended, NovaOp::State).await?;
     Ok(Box::new(decode(state)?))
+}
+
+/// One request that no turn of Nova's makes, to a linked computer.
+pub(super) async fn ask_there<T: DeserializeOwned>(
+    engine: &Engine,
+    thread: &ThreadId,
+    environment_id: &str,
+    op: NovaOp,
+) -> Result<T, Refusal> {
+    decode(ask(engine, thread, environment_id, true, op).await?)
 }
 
 /// One request to a linked computer, its refusals told apart.

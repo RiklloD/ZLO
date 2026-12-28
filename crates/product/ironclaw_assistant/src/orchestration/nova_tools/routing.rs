@@ -443,6 +443,18 @@ struct Answer<'a, 'c> {
     now: Millis,
 }
 
+/// The computers `place` may be on: the one it names; an app that names none
+/// is older, and the work may be anywhere.
+pub(super) fn where_they_were<'c>(
+    computers: &'c [Computer],
+    place: &GardenPlace,
+) -> impl Iterator<Item = &'c Computer> {
+    let named = place.computer.clone();
+    computers
+        .iter()
+        .filter(move |c| named.as_deref().is_none_or(|id| c.is(id)))
+}
+
 impl Garden<'_> {
     /// What speaks for each profile as the place of `work`; of `profile`
     /// alone when one is named.
@@ -492,7 +504,7 @@ impl Garden<'_> {
         let Some(thread) = looked.place.thread_id.as_deref() else {
             return looked.place.profile_id.clone();
         };
-        let maps = computers.iter().filter_map(Computer::state);
+        let maps = where_they_were(computers, &looked.place).filter_map(Computer::state);
         let mut all = maps.flat_map(|s| super::desk::projects(&s.map));
         all.find(|(_, p)| holds(p, thread))
             .map(|(f, _)| f.profile_id.clone())
