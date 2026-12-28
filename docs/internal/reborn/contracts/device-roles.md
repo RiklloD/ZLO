@@ -1,0 +1,152 @@
+# Device roles: shell, COO, workers
+
+Status: contract, written 2026-12-28. How several linked computers act as one
+ZLO. Code follows this file.
+
+## The rule everything rests on
+
+**Every conversation lives on exactly one computer, and every app reads and
+writes it there directly.** Nothing is copied between computers and merged, so
+there is nothing to conflict.
+
+| Conversation | Lives on | How an app elsewhere shows it |
+| --- | --- | --- |
+| Nova's chat | the COO | streamed from the COO over the app's own connection |
+| A project, a task | the computer it was started on | streamed from there |
+| A project's side chat | the computer of its project | streamed from there |
+
+What *is* the same on every computer (profiles, settings, skills, memory, keys)
+travels by configuration sync, as before. Supermemory is one store for all.
+
+## The roles
+
+| Role | How many | What it means |
+| --- | --- | --- |
+| **COO** | at most one | The only computer where Nova runs: her chat, her decisions about projects she looks after, her routines. From there she reaches every other computer. It also runs normal projects. |
+| **Shell** | at most one | The computer the person works from. It is spared: new work goes there only when it is named, when the profile is nowhere else, or when every other computer is full. |
+| **Worker** | the rest | Runs projects. |
+
+One computer can be both COO and shell (a single computer is, without anyone
+choosing). An app always works from the computer it runs on, whatever the
+roles are; it opens Nova on the COO. The person never picks a backend.
+
+## The record
+
+`DeviceRoles { coo, shell, term, set_at }` (`ironclaw_product_contracts::device_roles`),
+one register, replaced as a whole. `coo` and `shell` are environment ids or
+nothing.
+
+- **Order.** `term` counts up by one with every change; the higher term wins
+  everywhere, then the later `set_at`, then the larger ids. Clocks of two
+  computers may disagree, so time alone never decides.
+- **Kept** per installation beside the sync notes (`/system/settings/config-sync/roles`).
+  No table, no schema version.
+- **Written** by an operator of any computer: the app, or the settings tool
+  after the person approved that very change. A write that does not supersede
+  the held record is refused with the held one.
+- **Spread** three ways, all taking only a superseding record: the app writes
+  it to every computer it reaches; the engine that took it pushes it over its
+  `Full` links at once; configuration sync carries it like the main computer
+  (manifest and apply), which reaches a computer that was off.
+- **Seen** in every mission map (`MissionMap.devices`), so an app learns of it
+  on the read it makes anyway. A change is a structure hint.
+
+An engine that knows nothing of roles has no `devices` in its map and no
+`roles` in its manifest, and is never sent one.
+
+## Who becomes COO
+
+1. One computer, or none linked: it is the COO. Nothing is stored.
+2. Several, `term` 0: every engine keeps its own Nova, as before, until the app
+   decides. It does so when every saved computer has answered: exactly one that
+   is not portable (no battery) becomes COO, exactly one portable becomes the
+   shell, and the person is told in one line. Otherwise Nova's pane asks, with
+   the computers as buttons.
+3. Later: Settings → Computers, "Nova runs on" and "You work from". A portable
+   COO is allowed and says that Nova rests while it sleeps.
+
+## What the COO does, and what the others do not
+
+`nova_lives_here = coo is this computer, or nothing is stored`.
+
+| | COO | Others |
+| --- | --- | --- |
+| `mission.nova.thread` | her thread, made on first use | refused: `nova_elsewhere`, naming the COO |
+| A turn in a thread of the `nova` profile | runs | refused: `nova_elsewhere`. The old chat stays readable in the history |
+| `MissionMap.nova_thread_id` | hers | absent |
+| Deciding about a project Nova looks after | decides | builds the question where the project is, asks the COO (`NovaOp::Decide`), carries the answer out here |
+
+So there is one mind and many hands: git, the transcript and the answer to a
+question stay on the computer with the project; the judgement and the model
+sign-in are the COO's alone. While the COO is away nothing is decided in its
+place. The project waits, and is looked at again when it answers.
+
+**The fence.** A request of Nova's (`NovaOp`) from another computer is taken
+only when the sender is the COO this computer knows, or none is stored. A
+refusal (`not_the_coo`) carries the record held. Whichever side has the older
+record takes the newer one, and the sender tries once more if it still is the
+COO. So a former COO that was cut off stops at the first computer it reaches.
+
+## When the COO does not answer
+
+There is **no automatic failover**. With two computers a laptop on a train
+cannot tell "fedora is off" from "I am offline"; if it promoted itself there
+would be two Novas deciding on the same projects. Instead:
+
+- Nova's pane keeps what was read and says that her computer is not answering
+  and since when. Words written to her wait on this computer and go out, once
+  and in order, when it is back.
+- Everything else goes on: projects on computers that answer, the garden,
+  settings.
+- One press, **Run Nova here**, moves the role (`term` + 1). The former COO
+  hears of it from the first computer it reaches and stops.
+
+## Moving Nova
+
+When the role goes from A to B, A carries her chat to B with the thread move
+that projects use (`t3_thread move`): it is closed on A, whole on B. This runs
+from A, on hearing the new record and again on every background tick until it is
+done; a turn under way is let finish first.
+
+- B's live chat is the one that arrived, unless the person has already written
+  to Nova on B under the new term. Then B's goes on and the arrived one is in
+  the history.
+- A chat Nova had on B from an earlier time is never deleted. It is in the
+  history.
+- The first assignment (from `term` 0) moves nothing: the COO's own chat goes
+  on, every other computer's stays in its history.
+- What is Nova's besides the chat needs no move: her memory is synced, days and
+  words kept for the person are with the profiles, and projects she looks after
+  are asked about by the computer they are on.
+
+## Trust
+
+- Linked computers already trust each other by link access and device tokens;
+  roles add no new secret and no new door. The COO needs a `Full` link to every
+  computer it is to manage, and every computer one to the COO. Choosing a COO in
+  the app makes the links that are missing (it is signed in to both ends).
+- A role never widens what a link allows. A computer linked `read_only` or
+  `operate` is shown to Nova as not in view, as before.
+- Stream slots are counted per paired device, not per person: several apps of
+  one person watch the COO at once.
+
+## In the app
+
+- **Home.** The app talks to the engine of the computer it runs on. Without one
+  (ZLO Light, engine switched off) it talks to the COO, else to the first saved
+  computer. A pick saved by an older version is dropped.
+- **Settings** pages about one computer keep their line of computers. Looking at
+  another one's settings is a visit: back in the garden the app is home again.
+- **Nova's chat** is a conversation with `Talk.on` = the COO, the same way a side
+  chat on a linked computer is shown. Her directives (`present`, held words,
+  proposed starts) are taken from the COO's hint stream and from no other.
+- **"This"**: what the person has before them is told to the COO with the
+  computer it is on (`GardenPlace.computer`).
+- **New work** from the writing line goes to the COO when the profile is there,
+  unless a computer is picked.
+
+## Not covered
+
+- More than one person on the same computers.
+- The phone and the browser client: `nova_elsewhere` tells them where she is;
+  following it is theirs to add.
