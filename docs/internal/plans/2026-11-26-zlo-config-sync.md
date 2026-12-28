@@ -876,7 +876,8 @@ no files are kept in sync after that. Code: `config_sync/profiles.rs`,
 - **What is in it.** When there is nothing at that place: the checkout of the
   same `origin` already on the computer (in the home folder or one below it,
   the one used last), else a clone, else a copy of the files. A clone that
-  fails falls back to the copy. A folder with something in it is never touched.
+  fails, or that a restart cuts off, falls back to the copy; it is made aside
+  and moved in when whole. A folder with something in it is never touched.
 - **The copy** is the itemized domain `profile_files`. A computer notes that
   it waits for a folder; only those notes make the domain's digest. Files
   gather in `<data folder>/arriving-folders/<profile>` and move to the folder

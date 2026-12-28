@@ -535,9 +535,14 @@ async fn prepare_folder(
         return copy_later(ctx, &id, &path).await;
     };
     let ctx = ctx.clone();
+    // Cloned aside, so one cut short is never taken for the folder.
+    let aside = super::profile_files::cloning(&ctx, &id).await?;
     tokio::spawn(async move {
-        if clone(&remote, &path).await {
-            return;
+        if clone(&remote, &aside).await {
+            match super::profile_files::cloned(&ctx, &id, aside, path.clone()).await {
+                Ok(()) => return,
+                Err(error) => tracing::debug!(%error, "config sync: clone not moved to its folder"),
+            }
         }
         if let Err(error) = copy_later(&ctx, &id, &path).await {
             tracing::debug!(%error, "config sync: profile folder not asked for");

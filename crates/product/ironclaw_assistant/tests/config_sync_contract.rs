@@ -822,4 +822,74 @@ async fn an_interrupted_folder_goes_on_and_a_clone_that_fails_is_copied() {
     assert!(std::fs::read(there.join("a.bin")).expect("a") == vec![7u8; 4_000_000]);
     assert_eq!(read(&there.join("z.txt")), "last");
     assert!(there.join(".git/config").exists());
+
+    // A copy given up half way leaves nothing behind.
+    let folder = format!("{}/Dev/big", mac.home);
+    put(&folder, "a.bin", &vec![7u8; 4_000_000]);
+    save(&mac, "big", &profile("Big", "", Some(folder))).await;
+    let mut memo = SyncMemo::new();
+    let (_, settled) = sync_pair(&mac, &boxed, memo, PassOptions::default())
+        .await
+        .expect("profiles");
+    memo = settled;
+    assert!(!memo.contains_key(&ConfigSyncDomain::ProfileFiles));
+    let marker = format!("big/{}", '\u{10FFFF}');
+    let mut page = mac
+        .export(&json!({ "domains": ["profile_files"], "have": { marker.clone(): "wanted:" } }))
+        .await
+        .expect("page");
+    let end = json!({ "key": marker, "hash": "left:it grew", "files": [] });
+    page["domains"]["profile_files"]["items"]
+        .as_array_mut()
+        .expect("items")
+        .push(end);
+    let body = json!({ "snapshot": page, "domains": ["profile_files"] });
+    let report = boxed.apply(&body).await.expect("apply");
+    assert!(report.to_string().contains("it grew"));
+    let there = Path::new(&boxed.home).join("Dev/big");
+    assert_eq!(std::fs::read_dir(&there).expect("folder").count(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_clone_arrives_whole() {
+    let mac = store_host(MAC).await;
+    let boxed = store_host(BOX).await;
+    let folder = format!("{}/Dev/app", mac.home);
+    put(&folder, "main.rs", b"fn main() {}");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args([
+                "-C",
+                &folder,
+                "-c",
+                "user.name=a",
+                "-c",
+                "user.email=a@example.com",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .status()
+            .expect("git");
+        assert!(done.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "main.rs"]);
+    git(&["-c", "commit.gpgsign=false", "commit", "-qm", "first"]);
+    git(&["remote", "add", "origin", &format!("file://{folder}")]);
+    put(&folder, "scratch.txt", b"not committed");
+    save(&mac, "app", &profile("App", "", Some(folder.clone()))).await;
+    settle(&mac, &boxed).await;
+    let there = Path::new(&boxed.home).join("Dev/app");
+    for _ in 0..200 {
+        if there.join("main.rs").exists() && there.join(".git/HEAD").exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(read(&there.join("main.rs")), "fn main() {}");
+    assert!(there.join(".git/HEAD").exists());
+    assert!(!there.join("scratch.txt").exists(), "cloned, not copied");
 }

@@ -40,6 +40,9 @@ const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::ProfileFiles;
 const END: &str = "\u{10FFFF}";
 const PIECE: char = '\u{1}';
 const WANTED: &str = "wanted:";
+/// In a note: this run of ZLO clones the folder. From an earlier run it means
+/// the clone was cut off, and the files are waited for instead.
+const CLONING: &str = "cloning:";
 const LEFT: &str = "left:";
 const DONE: &str = "done";
 const FILE: &str = "file";
@@ -67,13 +70,48 @@ fn note(id: &str) -> [&str; 2] {
 
 /// Remember that this computer waits for the files of profile `id`.
 pub(super) async fn wait_for(ctx: &ConfigSyncContext, id: &str) -> Result<(), ConfigSyncError> {
-    let staged = staged(ctx, id);
-    if let Err(error) = tokio::fs::remove_dir_all(&staged).await
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(io(error));
-    }
+    clear(staged(ctx, id)).await?;
+    clear(staged(ctx, &format!("{id}.clone"))).await?;
     ctx.notes.write(&note(id), WANTED.as_bytes()).await
+}
+
+/// This run of ZLO, as its notes name it.
+fn this_run() -> &'static str {
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        format!(
+            "{CLONING}{}-{}",
+            std::process::id(),
+            super::stamps::now_ms()
+        )
+    })
+}
+
+/// Remember that the folder of profile `id` is being cloned. Returns where
+/// the clone gathers.
+pub(super) async fn cloning(ctx: &ConfigSyncContext, id: &str) -> Result<PathBuf, ConfigSyncError> {
+    ctx.notes.write(&note(id), this_run().as_bytes()).await?;
+    let aside = staged(ctx, &format!("{id}.clone"));
+    clear(aside.clone()).await?;
+    Ok(aside)
+}
+
+/// The clone at `aside` is whole: it goes to `folder`.
+pub(super) async fn cloned(
+    ctx: &ConfigSyncContext,
+    id: &str,
+    aside: PathBuf,
+    folder: PathBuf,
+) -> Result<(), ConfigSyncError> {
+    blocking(move || settle(&aside, &folder)).await?;
+    ctx.notes.write(&note(id), &[]).await
+}
+
+async fn clear(folder: PathBuf) -> Result<(), ConfigSyncError> {
+    match tokio::fs::remove_dir_all(&folder).await {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io(error)),
+        _ => Ok(()),
+    }
 }
 
 /// Where an arriving folder gathers.
@@ -134,6 +172,8 @@ impl ProfileFilesDomainHandler {
             let hash = String::from_utf8_lossy(&bytes);
             if hash.starts_with(WANTED) {
                 wanted.push(end_item(id, hash.into_owned(), None));
+            } else if hash.starts_with(CLONING) && hash != this_run() {
+                wanted.push(end_item(id, WANTED.to_string(), None));
             }
         }
         wanted.sort_by(|a, b| a.key.cmp(&b.key));
@@ -180,7 +220,15 @@ fn walk(root: &Path) -> std::io::Result<Result<Vec<Found>, String>> {
     let mut bytes = 0u64;
     let mut open = vec![(root.to_path_buf(), String::new())];
     while let Some((folder, below)) = open.pop() {
-        let entries: Vec<_> = std::fs::read_dir(&folder)?.collect::<Result<_, _>>()?;
+        let entries: Vec<_> = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries.flatten().collect(),
+            Err(error) if below.is_empty() => return Err(error),
+            // Gone or closed to ZLO: the others still arrive.
+            Err(error) => {
+                tracing::debug!(%error, "config sync: a folder in a profile folder was left out");
+                continue;
+            }
+        };
         // Cargo's build folder, next to its manifest.
         let cargo = entries.iter().any(|e| e.file_name() == "Cargo.toml");
         for entry in entries {
@@ -196,11 +244,13 @@ fn walk(root: &Path) -> std::io::Result<Result<Vec<Found>, String>> {
                 continue;
             }
             let path = format!("{below}{name}");
-            let kind = entry.file_type()?;
+            let Ok(meta) = entry.metadata() else {
+                continue; // silent-ok: gone since it was listed
+            };
+            let kind = meta.file_type();
             if kind.is_dir() {
                 open.push((entry.path(), format!("{path}/")));
             } else if kind.is_file() {
-                let meta = entry.metadata()?;
                 bytes += meta.len();
                 found.push(Found {
                     path,
@@ -578,14 +628,17 @@ impl ConfigSyncDomainHandler for ProfileFilesDomainHandler {
             }
             if let Some(record) = records.iter().find(|r| r.profile_id.as_str() == id) {
                 let (from, folder) = (staged(ctx, id), folder_of(ctx, record));
-                blocking(move || settle(&from, &folder)).await?;
                 if let Some(why) = why {
+                    // What came before it stopped is not the folder.
+                    clear(from).await?;
                     warnings.push(format!(
                         "the files of {} were not copied to {}: {}",
                         record.settings.display_name,
                         ctx.here,
                         why.chars().take(200).collect::<String>()
                     ));
+                } else {
+                    blocking(move || settle(&from, &folder)).await?;
                 }
             }
             ctx.notes.write(&note(id), &[]).await?;
