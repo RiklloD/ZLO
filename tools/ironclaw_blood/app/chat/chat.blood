@@ -162,7 +162,9 @@ pub fn tend_far(mut s: zlo.State, shown: [str]) {
     if s.fixture { return }
     for i in 0..s.chat.talks.len() {
         if s.chat.talks[i].on.is_empty() { continue }
-        if !shown.contains(s.chat.talks[i].thread_id) {
+        let wanted = false
+        for id in shown { if id == s.chat.talks[i].thread_id { wanted = true } }
+        if !wanted {
             if s.chat.talks[i].lane is .Some(n) { s.stop("chat-stream-$n"); s.chat.talks[i].lane = .None }
             continue
         }

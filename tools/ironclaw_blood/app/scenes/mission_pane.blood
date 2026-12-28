@@ -399,7 +399,7 @@ fn in_a_repository(mut s: zlo.State) {
 /// The MacBook is linked and asleep; what is written for ZLO starts there.
 fn on_the_macbook(mut s: zlo.State) {
     zlo.mission.live.stand_in(mut s, "macbook", "MacBook Pro", true, calm())
-    s.mission.bar.place = "macbook"
+    s.mission.bar.place = .Some("macbook")
 }
 
 /// Two projects wait for the MacBook, in Activity.

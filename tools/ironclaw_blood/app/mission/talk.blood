@@ -639,7 +639,8 @@ fn lines(s: zlo.State) -> Vec<Line> {
         }
         busy = zlo.mission.thread.running(s, id) is .Some(_)
         let why = zlo.mission.thread.trouble(s, id)
-        if !why.is_empty() { out.push(.Failed { key: "failed-send", words: why, retry: .Some(.Send), accounts: false }) }
+        // That her computer is away is said once, below.
+        if !why.is_empty() && zlo.computers.devices.nova_away(s).is_empty() { out.push(.Failed { key: "failed-send", words: why, retry: .Some(.Send), accounts: false }) }
     }
     let t = s.mission.talk
     if !t.waiting.is_empty() { out.push(.Said { key: "waiting", words: t.waiting.text.clone(), by: .None }); busy = t.failed.is_empty() }
@@ -668,7 +669,7 @@ fn where_she_is(s: zlo.State) -> Option<Line> {
     }
     let here = zlo.computers.devices.id_of(s, "")
     let able = zlo.computers.devices.candidates(s)
-    let ways = [Way { id: c.id.clone(), label: "Run Nova on ${c.label}" } for c in able if .Some(c.id.clone()) == here]
+    let ways = [Way { id: c.id.clone(), label: "Run Nova on ${c.label}" } for c in able if here == .Some(c.id.clone())]
     if zlo.computers.devices.nova(s) is .None { return .Some(.Where { words: "Nova runs on a computer that is not added to this app. Add it under Settings, Computers.", ways }) }
     .Some(.Where { words: "Nova runs on $away, which isn't answering. What you write goes to her once it is back.", ways })
 }

@@ -27,7 +27,7 @@ pub fn profile_name(s: zlo.State, id: str) -> str {
 
 /// Sends `words` about a game to its agent.
 pub fn send(mut s: zlo.State, game: str, words: str, ask: str = "") {
-    let .Some(channel) = zlo.compose.send.channel(s) else {
+    let .Some(channel) = zlo.compose.send.channel(s, "") else {
         zlo.games.studio.gave_up(mut s, "hand")
         zlo.games.studio.gave_up(mut s, "ask_taken")
         zlo.pop.tell(mut s, zlo.pop.Toast { text: "The agent could not be reached", detail: "ZLO is not connected to its engine yet.", tone: .Bad })

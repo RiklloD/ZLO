@@ -11,7 +11,7 @@ fn says(id: str, portable: Option<bool>, r: zlo.client.device_roles.DeviceRoles)
 fn nova_on(id: str, term: u64) -> zlo.client.device_roles.DeviceRoles { zlo.client.device_roles.DeviceRoles { coo: .Some(id.clone()), shell: .Some(HERE.clone()), term, set_at: 1 } }
 
 fn map_of(id: str, portable: Option<bool>, r: zlo.client.device_roles.DeviceRoles, nova: Option<str>) -> zlo.client.mission.MissionMap {
-    zlo.client.mission.MissionMap { devices: .Some(says(id, portable, r)), nova_thread_id: nova, ..zlo.mission.driving.calm() }
+    zlo.client.mission.MissionMap { devices: .Some(says(id, portable, r)), nova_thread_id: nova.clone(), ..zlo.mission.driving.calm() }
 }
 
 /// The garden on a laptop with Studio beside it; both know the roles `r`, and each engine has a Nova thread of its own.

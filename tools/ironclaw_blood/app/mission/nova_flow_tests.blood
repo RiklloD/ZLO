@@ -33,6 +33,7 @@ fn read(s: zlo.State) -> Vec<str> {
         .Busy(words) => "busy: $words"
         .Failed { words, .. } => "failed: $words"
         .Past { sign, gap } => zlo.chat.past.words(sign, gap)
+        .Where { words, .. } => "where: $words"
     } for x in zlo.mission.talk.lines(s)]
 }
 
