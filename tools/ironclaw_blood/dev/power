@@ -1,0 +1,31 @@
+#!/bin/bash
+# dev/power [--check] [SCENE...]: what ZLO's window takes from the battery: the graphics chip's power beyond what the computer
+# takes without it, and the processor's work. macOS on Apple silicon only. Each scene stands ten seconds in a real window that takes no focus
+# and shows 40 points of itself at the edge of the screen; the scenes touch no data and no engine.
+#   --check   paints the whole garden beside every part of it that is painted, and says whether a pixel differs
+# Close what draws by itself first (a video, a ZLO that works): its power moves the figures. ZLO_BIN names another program.
+set -eu; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/power is for macOS" >&2; exit 2; }
+bin=${ZLO_BIN:-build/zlo}; tool=build/power; calm=build/power.dylib
+[ -x "$bin" ] || { echo "build it first: blood build zlo.main -o build/zlo" >&2; exit 1; }
+[ "$tool" -nt dev/power.m ] || clang -fobjc-arc -O2 -DPOWER_TOOL dev/power.m -framework AppKit -lIOReport -o "$tool"
+[ "$calm" -nt dev/power.m ] || clang -fobjc-arc -O2 -dynamiclib dev/power.m -framework AppKit -framework QuartzCore -o "$calm"
+check=; [ "${1:-}" != --check ] || { check=1; shift; }
+[ $# -gt 0 ] || set -- mission-overview mission-live mission-live-profile mission-talk-busy chat-running chat-long appearance
+home=$(mktemp -d); pid=; bad=0
+trap '[ -z "$pid" ] || kill $pid 2>/dev/null; rm -rf "$home"' EXIT
+for scene in "$@"; do
+  read -r without _ < <("$tool" 0 2)
+  env HOME="$home" DYLD_INSERT_LIBRARIES="$PWD/$calm" ${check:+BLOOD_UI_PART_CHECK=1} "$bin" --scene "$scene" --size 1352x849 > "$home/log" 2>&1 &
+  pid=$!; sleep 4
+  read -r with cpu < <("$tool" $pid 4)
+  kill $pid; wait $pid 2>/dev/null || true; pid=
+  if [ -n "$check" ]; then
+    all=$(grep -c 'part check' "$home/log" || true); same=$(grep -c 'part check: 0 of' "$home/log" || true)
+    [ "$all" = "$same" ] || bad=1
+    printf '%-22s %4d parts painted, %d as the whole\n' "$scene" "$all" "$same"
+  else
+    printf '%-22s graphics %5d mW, processor %4d ms a second\n' "$scene" $((with > without ? with - without : 0)) "$cpu"
+  fi
+done
+exit $bad

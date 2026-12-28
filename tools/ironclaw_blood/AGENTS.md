@@ -162,6 +162,8 @@ Fill it; you rarely need to touch a shared file. An area has:
 - Workers may use only thread-safe services: `Wire`, `Fs`, `Process`, `Pipe`. The environment
   (`std.sys.Env`) is read at startup, on the main thread.
 - Nothing wakes the app on a standing timer. Ask for one wake at the next deadline.
+- What moves without end is paid for all day: `dev/power SCENE` (macOS) says what a screen takes from the battery. A screen at rest takes
+  0 mW. Look at it after changing the garden, a loop, or anything that answers `true` from a `settle`.
 - Nothing decorative may move a layout: loops are strokes with a `Drift` (`kit/loops.blood`).
 
 - **Systems.** What differs between Linux and macOS goes behind `zlo.host` or an `if std.os.macos()` in one place,

@@ -18,6 +18,7 @@ pub fn Rig.frame(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, clock: f64) -
     let snap = r.snap
     r.snap = false
     if !r.woken { r.woken = true; r.wake = Glide { x: 0.0, v: 0.0, to: 1.0 } }
+    r.runs = false
     let moving = r.pulled is .Some(_)
     if r.wake.step(dt, WAKE, 0.002) { moving = true }
     if go(mut r.dusk, snap, dt, WAKE, 0.002) { moving = true }
@@ -39,8 +40,9 @@ pub fn Rig.frame(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, clock: f64) -
     r.write(sky, look, lens, set.bodies)
     if r.name(look, mut set, dt, snap) { moving = true }
     r.set = move set
-    r.moves = moving
-    moving
+    r.ambles = r.runs && !moving
+    r.moves = moving || r.runs
+    r.moves
 }
 
 /// The camera's own springs.
@@ -130,8 +132,9 @@ fn Rig.follow(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap: b
     if go(mut r.beam_at, snap, dt, TURN, 0.002) { moving = true }
     if go(mut r.ripple, snap, dt, 0.6, 0.004) { moving = true }
     if meet_aim { r.meet_aim = true }
-    if go(mut r.flare, snap, dt, 0.5, 0.004) { moving = true }
-    if r.ripple.x > 0.004 && !look.covered { r.phase += dt * 5.2; moving = true }
+    // Light that swells and fades.
+    if go(mut r.flare, snap, dt, 0.5, 0.004) { r.runs = true }
+    if r.ripple.x > 0.004 && !look.covered { r.phase += dt * 5.2; r.runs = true }
     let i: u64 = 0
     while i < r.sparks.len() {
         r.sparks[i].t += dt / (if r.sparks[i].back { 1.3 } else { 0.85 })
@@ -265,13 +268,13 @@ fn Rig.populate(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap:
     r.pace.to = if busy && look.ambient { 1.0 } else { 0.0 }
     // Covered, it stands where it is and keeps its pace, so it goes on from there the moment it is seen.
     if look.covered { r.pace.snap(); return moving }
-    if go(mut r.pace, snap || !look.ambient, dt, 1.2, 0.004) { moving = true }
+    if go(mut r.pace, snap || !look.ambient, dt, 1.2, 0.004) { r.runs = true }
     if r.pace.x > 0.0 {
         let gone = dt * r.pace.x
         r.drift = std.f32.fract(r.drift + gone * 0.3)
         r.flow = std.f32.fract(r.flow + gone * 0.32)
         r.spin = std.f32.fract(r.spin + gone * 0.012)
-        moving = true
+        r.runs = true
     }
     moving
 }

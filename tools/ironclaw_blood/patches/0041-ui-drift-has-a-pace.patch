@@ -1,0 +1,234 @@
+ui: what drifts asks for its next picture at a deadline
+
+A stroke with a `Drift` counted as motion under way: for as long as one stood in a view the host's display link ran, and the
+whole window was drawn with every refresh of the screen, a hundred and twenty times a second on a fast one, for three dots
+that breathe once in 1.2 seconds. Each drift now says how long a picture of it stands (`Drift.every_ns`: a breath is cut into
+24, everything else moves thirty times a second), and the scene waits for that as it waits for a timer
+(`Scene.drift_due_ns`, part of `next_deadline_ns`). What is scrolled out of sight, clipped away or invisible asks for nothing,
+and an app can have all of it stand still in a window nobody can see (`Scene.rest_drift`). While something else moves,
+drifts go on with every frame, as before.
+Test: `kit/loops_tests.blood` of ZLO; `canvas_tests.blood` and `kit/checkbox_tests.blood` expected a picture with every frame.
+
+diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
+index fd39c88..f4aad3d 100644
+--- a/pkg/ui/app/runner.blood
++++ b/pkg/ui/app/runner.blood
+@@ -2142,7 +2142,10 @@ priv fn queue_due_timer_ticks<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, host
+         }
+         let s_now = r.live[wi].session.now_ns()
+         let eff_now = if host_now > s_now { host_now } else { s_now }
+-        if latest_due_at_or_before(r.live[wi].session.scene.later, eff_now) is .Some(max_due) {
++        let latest = latest_due_at_or_before(r.live[wi].session.scene.later, eff_now)
++        // The next picture of what drifts is due like a timer.
++        if r.live[wi].session.scene.drift_due_ns() is .Some(at) { if at <= eff_now && !(latest is .Some(l) && l >= at) { latest = .Some(at) } }
++        if latest is .Some(max_due) {
+             let seq = r.live[wi].seq
+             let cover_ns = if s_now > max_due { s_now } else { max_due }
+             if !has_tick_covering(r, seq, polled_n, cover_ns) && r.ev_n < r.ev_buf.len() {
+diff --git a/pkg/ui/canvas.blood b/pkg/ui/canvas.blood
+index 113da10..986a1f8 100644
+--- a/pkg/ui/canvas.blood
++++ b/pkg/ui/canvas.blood
+@@ -187,6 +187,28 @@ pub enum Drift {
+     Breathe { period_ns: u64, low: f32, phase_ns: u64 = 0u64 }
+ }
+ 
++/// The shortest and the longest time between two pictures of what drifts.
++/// (A little less than a thirtieth, to make the fourth refresh of a fast screen and the second of a common one.)
++priv const DRIFT_LEAST_NS: u64 = 33_000_000u64
++priv const DRIFT_MOST_NS: u64 = 100_000_000u64
++/// Into how many pictures a breath is cut: between two of them its ink changes by a twentieth at the most, which nobody
++/// sees as a step.
++priv const BREATH_STEPS: u64 = 24u64
++
++/// How long a picture of a stroke that moves like this stands before the next one is due. What drifts tells that something
++/// runs, for as long as that takes: drawn with every refresh of a fast screen it costs more than the work it tells of.
++@budget(max_heap_allocs: 0)
++pub fn Drift.every_ns(d: ui.canvas.Drift) -> u64 {
++    match d {
++        .Still => std.u64.MAX
++        .Breathe { period_ns, .. } => {
++            let step = period_ns / BREATH_STEPS
++            if step < DRIFT_LEAST_NS { DRIFT_LEAST_NS } else if step > DRIFT_MOST_NS { DRIFT_MOST_NS } else { step }
++        }
++        _ => DRIFT_LEAST_NS
++    }
++}
++
+ /// How a stroke is drawn: its width, its ink, the visible window of its arc length (`s0`..`s1`,
+ /// normalized, the whole stroke by default), the pixel feather that fades a tail toward `s0`, a
+ /// dash period and duty, its cap bits, and how it moves with time.
+diff --git a/pkg/ui/canvas_tests.blood b/pkg/ui/canvas_tests.blood
+index 8f148bd..ffe689e 100644
+--- a/pkg/ui/canvas_tests.blood
++++ b/pkg/ui/canvas_tests.blood
+@@ -224,24 +224,24 @@ priv fn warm_status(mut w: ui.Scene<ui.canvas_tests.MeterMsg>, mut app: StatusAp
+     paints
+ }
+ 
+-test "drifting strokes repaint on 120 Hz Paint frames at each frame's time, with no draw and 0 heap allocations" {
++test "drifting strokes repaint at every fourth frame of a 120 Hz screen, at that frame's time, with no draw and 0 heap allocations" {
+     let app = StatusApp {}
+     let w = ui.Scene.open<ui.canvas_tests.MeterMsg>(64, 400.0, 200.0)
+     let shell = ui.FakeShell {}
+     let fb = ui.engine.FrameBuffers.new()
+     w.input_with(mut app, ui.Input.Tick { now_ns: 8333333u64 }, status_draw, status_on)
+     let _ = w.step_with(app, mut shell, ui.OutlineText {}, status_draw)
+-    assert warm_status(mut w, mut app, mut shell, mut fb, 2u64) == 120u64
++    assert warm_status(mut w, mut app, mut shell, mut fb, 2u64) == 30u64
+     let a = arc_of(w.slab.shown.live[0u64])
+     w.input_with(mut app, ui.Input.Tick { now_ns: 122u64 * 8333333u64 + 250000000u64 }, status_draw, status_on)
+     assert w.step_with(app, mut shell, ui.OutlineText {}, status_draw) is ui.engine.FrameKind.Paint
+     let b = arc_of(w.slab.shown.live[0u64])
+     assert a[0u64] != b[0u64]
+-    assert w.frames == 122u64 && app.seen == 0u64 && shell.presented == 122u64
++    assert w.frames == 122u64 && app.seen == 0u64 && shell.presented == 32u64
+     let a0: u64 = std.perf.heap_allocs()
+     let paints = warm_status(mut w, mut app, mut shell, mut fb, 200u64)
+     assert std.perf.heap_allocs() == a0
+-    assert paints == 120u64 && fb.strokes.len() == 5u64
++    assert paints == 30u64 && fb.strokes.len() == 5u64
+     let node = (w.slab.v.decl.find(ui.key("root").child("status")) ?? 0u32).to_u64()
+     let at = w.slab.shown.presented[node]
+     let moved = std.simd.f32x4.to_array(fb.strokes[1u64].ctrl)
+diff --git a/pkg/ui/kit/checkbox_tests.blood b/pkg/ui/kit/checkbox_tests.blood
+index 67bd57a..cba0601 100644
+--- a/pkg/ui/kit/checkbox_tests.blood
++++ b/pkg/ui/kit/checkbox_tests.blood
+@@ -292,7 +292,7 @@ test "spinner lays out at size_pt, guards non-positive sizes, and drifts on Pain
+     assert sh.core.fb.strokes.len() == 1
+ 
+     // A timer tick runs a Paint frame without rebuilding declarations.
+-    w.input_with(mut app, .Tick { now_ns: 16_666_667 }, progress_app_draw, progress_app_on)
++    w.input_with(mut app, .Tick { now_ns: 33_333_334 }, progress_app_draw, progress_app_on)
+     let kind = w.step_with(app, mut sh, text, progress_app_draw)
+     assert kind is .Paint
+ 
+diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
+index adb354f..dd65a46 100644
+--- a/pkg/ui/routing/projection.blood
++++ b/pkg/ui/routing/projection.blood
+@@ -694,6 +694,10 @@ priv fn emit_canvas_rec(decl: ui.engine.Decl, rec: ui.canvas.Rec, t_ns: u64, nod
+                     ui.engine.NO_CLIP
+                 }
+                 shown.live.push(ui.canvas.styled(moved, ix, alpha, node_ov))
++                if rec.drifts && !(decl.drift[i] is ui.canvas.Drift.Still) {
++                    let every = decl.drift[i].every_ns()
++                    if shown.drift_ns == 0u64 || every < shown.drift_ns { shown.drift_ns = every }
++                }
+             }
+         }
+     }
+@@ -1059,6 +1063,7 @@ fn refresh_hover_sidecars(decl: ui.engine.Decl, now_ns: u64, mut shown: ui.engin
+         shown.clip_slot_radii.clear()
+         shown.live.clear()
+         shown.lives.clear()
++        shown.drift_ns = 0u64
+         shown.tris.clear()
+         shown.tri_nodes.clear()
+         paint_live(decl, now_ns, mut shown)
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 5f71a05..055d64f 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -1407,6 +1407,9 @@ pub struct Shown {
+     clip_slot_radii: Vec<[f32; 4]> = []
+     live: Vec<ui.engine.StrokeInst>
+     lives: Vec<ui.canvas.Rec>
++    /// How soon the strokes in `live` that drift want their next picture (`Drift.every_ns`); 0 where none that is to be
++    /// seen does.
++    drift_ns: u64 = 0u64
+     surfaces: Vec<ui.engine.SurfacePlacement> = []
+     /// Resolved triangles in each owning node's local coordinates (base-before-overlay), shifted by
+     /// `shown.presented[node]` during `encode_gpu`.
+@@ -1517,6 +1520,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
+     s.clip_slot_radii.clear()
+     s.live.clear()
+     s.lives.clear()
++    s.drift_ns = 0u64
+     s.surfaces.clear()
+     s.tris.clear()
+     s.tri_nodes.clear()
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index 0c5835e..91aae44 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -165,6 +165,8 @@ pub struct Scene<Msg> {
+     priv cmd_pending: Vec<ui.Effect<Msg>>
+     now_ns: u64
+     shown_ns: u64
++    /// The least time between two pictures of what drifts, for a window nobody can see (`rest_drift`).
++    drift_rest_ns: u64 = 0u64
+     frames: u64
+     quit: bool
+     /// True iff the latest `Input.Key` ran a binding, was taken by an `on_input` handler or did
+@@ -360,7 +362,7 @@ pub fn Scene.set_motion_scale<Msg>(mut w: ui.Scene<Msg>, scale_milli: u32) { w.c
+ pub fn Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64 { w.clock.step(dt_ns) }
+ 
+ /// Whether the shell must request the very next display refresh immediately: a frame is pending,
+-/// a spring or scroll track is moving, or a canvas stroke drifts, or a deferred pointer-leave probe
++/// a spring or scroll track is moving, or the next picture of a stroke that drifts is due, or a deferred pointer-leave probe
+ /// is queued. Unlike `wants_frame`, this stays
+ /// false when only a future `Cmds.after` timer is queued, so hosts can wait until `next_deadline_ns`.
+ @budget(max_heap_allocs: 0)
+@@ -369,9 +371,32 @@ pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
+         || (!w.quit && w.eph.input_grip is .None && w.eph.drag is .None && w.input_pending_leave is .Some(_))
+ }
+ 
+-/// Earliest `due_ns` among queued `Cmds.after` timers, or `.None` when no timer is pending.
++/// Has strokes that drift wait at least `ns` between two pictures: for a window that is covered or put away. 0 lets them go at
++/// their own pace again, `u64.MAX` has them stand until then.
++@budget(max_heap_allocs: 0)
++pub fn Scene.rest_drift<Msg>(mut w: ui.Scene<Msg>, ns: u64) { w.drift_rest_ns = ns }
++
++/// When the strokes that drift want their next picture; `.None` where none that is to be seen does. It is a deadline and
++/// no wish for the next refresh of the screen: a small mark that breathes would keep a window of a hundred and twenty
++/// pictures a second going.
++@budget(max_heap_allocs: 0)
++pub fn Scene.drift_due_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
++    let every = w.slab.shown.drift_ns
++    if every == 0u64 || w.drift_rest_ns == std.u64.MAX { return .None }
++    .Some(w.shown_ns.saturating_add(if w.drift_rest_ns > every { w.drift_rest_ns } else { every }))
++}
++
++/// Earliest of the `due_ns` among queued `Cmds.after` timers and of `drift_due_ns`, or `.None` when nothing waits.
+ @budget(max_heap_allocs: 0)
+ pub fn Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
++    let timer = next_timer_ns(w)
++    let drift = w.drift_due_ns()
++    if timer is .Some(t) && drift is .Some(d) { return .Some(if t < d { t } else { d }) }
++    if timer is .Some(_) { timer } else { drift }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn next_timer_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
+     let n = w.later.len()
+     if n == 0u64 { return .None }
+     let best = w.later[0u64].due_ns
+@@ -383,10 +408,10 @@ pub fn Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
+ }
+ 
+ /// Whether the shell should keep its display link running: a frame is asked for, something
+-/// shown in the last one is still moving, a canvas stroke drifts, or a `Cmds.after` is still to fire.
++/// shown in the last one is still moving, a stroke that is to be seen drifts, or a `Cmds.after` is still to fire.
+ @budget(max_heap_allocs: 0)
+ pub fn Scene.wants_frame<Msg>(w: ui.Scene<Msg>) -> bool {
+-    w.wants_frame_now() || w.later.len() > 0
++    w.wants_frame_now() || w.later.len() > 0 || w.drift_due_ns() is .Some(_)
+ }
+ 
+ /// Marks app state dirty after an external mutation outside `App.on` (such as draining async I/O),
+@@ -622,9 +647,12 @@ priv fn hover_cause<Msg>(w: ui.Scene<Msg>) -> ui.engine.Cause {
+ 
+ @budget(max_heap_allocs: 0)
+ priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
+-    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting()
++    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || drift_is_due(w)
+ }
+ 
++@budget(max_heap_allocs: 0)
++priv fn drift_is_due<Msg>(w: ui.Scene<Msg>) -> bool { if w.drift_due_ns() is .Some(at) { w.now_ns >= at } else { false } }
++
+ /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
+ /// draw into `w.draft` without allocating.
+ @budget(max_heap_allocs: 0)

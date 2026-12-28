@@ -503,3 +503,88 @@ test "a ring closes as the steps are done" {
     assert ring(r, "zlo-ledger") is .None
     assert !r.frame(sky, look, 13.1)
 }
+
+/// How much of the garden is due from one step to the next, as a share of its tiles; more than 1 for all of it.
+fn due(mut p: Painted, r: Rig) -> f32 {
+    let out = match p.due(r.scene, true) {
+        .All => 2.0
+        .Nothing => 0.0
+        .Some => { let n: f32 = 0.0; for t in p.part { if t != 0 { n += 1.0 } }; n / p.part.len().to_f32() }
+    }
+    p.done()
+    out
+}
+
+/// The tile a point of a `W` by `H` page lies in.
+fn tile_of(at: [f32; 2]) -> u64 { (at[1] / H * TILES_Y.to_f32()).to_u64() * TILES_X + (at[0] / W * TILES_X.to_f32()).to_u64() }
+
+test "a garden at work is painted again only where something moves in it" {
+    for focus in [Option<str>.None, .Some("zlo")] {
+        let sky = placed(zlo.scenes.data.day_busy())
+        let look = Look { ambient: true, ..page(focus, W, H) }
+        let r = standing(sky, look)
+        // The light comes up to its pace.
+        for i in 0u64..120 { let _ = r.frame(sky, look, 4.0 + i.to_f64() / 30.0) }
+        let p = Painted {}
+        assert due(mut p, r) > 1.0
+        assert r.frame(sky, look, 8.0) && r.ambles
+        let share = due(mut p, r)
+        assert share > 0.0 && share < 0.25
+        // Every planet turns, wherever on it one looks.
+        for g in r.globes {
+            if g.tag.r < 1.0 { continue }
+            for by in [-0.7f32, 0.0, 0.7] { let at: [f32; 2] = [g.tag.at[0] + g.tag.r * by, g.tag.at[1]]; if at[0] > 0.0 && at[0] < W && at[1] > 0.0 && at[1] < H { assert p.part[tile_of(at)] != 0 } }
+        }
+        // Painted, the same is not due again.
+        assert due(mut p, r) == 0.0
+    }
+}
+
+test "what the camera or a body does is painted" {
+    let sky = placed(zlo.scenes.data.day_busy())
+    let look = page(.None, W, H)
+    let r = standing(sky, look)
+    let p = Painted {}
+    let _ = due(mut p, r)
+    assert !r.frame(sky, look, 4.0) && due(mut p, r) == 0.0
+    // Leaned, all of it is another picture.
+    r.lean(0.5, 0.2)
+    assert r.frame(sky, look, 4.1) && !r.ambles && due(mut p, r) > 1.0
+    // A planet that rises off the sand takes its shadow with it.
+    let r = standing(sky, look)
+    let _ = due(mut p, r)
+    let held = Look { hover: .Some(.Profile(sky.planets[0].profile_id.clone())), ..page(.None, W, H) }
+    assert r.frame(sky, held, 4.0) && !r.ambles && due(mut p, r) > 0.0
+    // A larger window, another floor.
+    let _ = due(mut p, r)
+    assert p.due(r.scene, false) is .All
+}
+
+/// Where the shader finds an inlay at work, there its light runs: along the spiral, and round the ring they all start from.
+test "the light on an inlay is painted along all of its spiral" {
+    let sky = placed(zlo.scenes.data.day_busy())
+    let seen: u64 = 0
+    for focus in [Option<str>.None, .Some("zlo"), .Some("thesis")] {
+        let look = page(focus, W, H)
+        let r = standing(sky, look)
+        let lens = r.pose(sky, look).lens()
+        let bodies: Vec<Body> = [Body { inlay: .Working, laid: 1.0, ..ball(260.0, 30.0, 120.0, 24.0) }]
+        let sheet = Sheet {}
+        sheet.pack(bodies, lens, W, H, lantern())
+        let far = std.f32.hypot(260.0, 120.0)
+        for i in 0u64..2_000 {
+            let part = i.to_f32() / 2_000.0
+            let rad = START_RING + (far - 12.0 - START_RING) * part
+            // Its middle and both edges.
+            for side in [-1.2f32, 0.0, 1.2] {
+                for (r, a) in [(rad + side, std.f32.atan2(120.0, 260.0) + SWEEP * std.f32.ln(rad / far)), (START_RING + side, std.f32.TAU * part)] {
+                    let .Some(at) = lens.see([r * std.f32.cos(a), 0.0, r * std.f32.sin(a)]) else { continue }
+                    let on_page = at.at[0] >= 0.0 && at.at[1] >= 0.0 && at.at[0] < W && at.at[1] < H
+                    assert !on_page || sheet.moved[tile_of(at.at)] & RUNS != 0
+                    if on_page { seen += 1 }
+                }
+            }
+        }
+    }
+    assert seen > 12_000
+}
