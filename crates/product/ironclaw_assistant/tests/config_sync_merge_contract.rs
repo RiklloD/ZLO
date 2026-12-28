@@ -429,6 +429,7 @@ async fn leg(
                         domains: Vec::new(),
                         merge_back,
                         primary: None,
+                        roles: None,
                     },
                 )
                 .await
@@ -982,6 +983,7 @@ async fn choose_main(host: &Host, from: &str, main: Option<&str>, set_at: i64) {
                     environment_id: main.map(str::to_string),
                     set_at,
                 }),
+                roles: None,
             },
         )
         .await
@@ -1128,6 +1130,7 @@ async fn an_edit_that_lands_during_a_pass_is_never_written_over() {
                 domains: Vec::new(),
                 merge_back: false,
                 primary: None,
+                roles: None,
             },
         )
         .await
@@ -1667,6 +1670,7 @@ async fn an_override_reset_on_either_computer_is_reset_on_the_other_and_a_later_
                     domains: Vec::new(),
                     merge_back: false,
                     primary: None,
+                    roles: None,
                 },
             )
             .await

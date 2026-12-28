@@ -19,6 +19,7 @@ stopping another ZLO, and the few machine facts only Windows needs code for.
 | `process` | Start a child as the leader of a group, end the group, ask whether a process runs. A Unix process group; a Windows job object. |
 | `program` | Find a program on `PATH` (with `PATHEXT` on Windows), the variables a cleared environment still needs. |
 | `shell` | The POSIX shell and how a script reaches it. On Windows the `sh` of Git for Windows, never `cmd`. |
+| `battery` | Whether the computer has a battery of its own (Linux, macOS; not known on Windows). |
 | `file` | A file's identity and link count, its real path without `\\?\`, folder links (junctions on Windows), private files, opening without following links, replacing a program that runs. |
 | `stop` | Ask another ZLO process to stop: `SIGTERM`, or a named event on Windows. |
 | `machine`, `power` | Windows only: load, memory, disk, other accounts, and staying awake. |

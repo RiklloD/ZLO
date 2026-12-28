@@ -21,7 +21,8 @@
 //! that are both not the main one carry nothing between them (each mirrors
 //! the main computer instead), and a pass with the main computer at one
 //! end has it send first, so a mirror settles a clash with it before its
-//! own changes go back.
+//! own changes go back. The roles of the computers ([`DeviceRoles`]) are
+//! handed on the same way, before anything else.
 //!
 //! Each backend keeps when every item last changed and settles a
 //! difference the same way (the later change wins), so a pass is idempotent
@@ -41,6 +42,7 @@ use serde_json::{Value, json};
 use crate::config_sync::{
     CONFIG_SYNC_FEATURE_SKILL_PARTS, CONFIG_SYNC_SCHEMA_VERSION, ConfigSyncDomain, SyncPrimary,
 };
+use crate::device_roles::DeviceRoles;
 
 /// Itemized domains carried at the same time.
 const PARALLEL_DOMAINS: usize = 3;
@@ -140,6 +142,9 @@ pub struct SyncManifest {
     /// The main computer as that backend knows it; `None`: a backend that
     /// predates main computers (it is never sent one).
     pub primary: Option<SyncPrimary>,
+    /// The roles of the computers as that backend knows them; `None`: it
+    /// predates them (and is never sent any).
+    pub roles: Option<DeviceRoles>,
     /// What the backend can do beyond the schema (empty from an older one).
     pub features: BTreeSet<String>,
 }
@@ -156,6 +161,8 @@ struct RawManifest {
     domains: BTreeMap<String, Digest>,
     #[serde(default)]
     primary: Option<SyncPrimary>,
+    #[serde(default)]
+    roles: Option<Value>,
     #[serde(default)]
     features: BTreeSet<String>,
 }
@@ -179,6 +186,11 @@ impl SyncManifest {
                 })
                 .collect(),
             primary: raw.primary,
+            // silent-ok: roles this build cannot read are left alone, as a
+            // domain it does not know is.
+            roles: raw
+                .roles
+                .and_then(|roles| serde_json::from_value(roles).ok()),
             features: raw.features,
         })
     }
@@ -601,9 +613,43 @@ async fn settle_primary<'a, E: Send>(
     Ok(newest)
 }
 
+/// The later record of the two ends' roles, handed to the one that holds an
+/// older one.
+async fn settle_roles<'a, E: Send>(
+    (here, other): (
+        &'a (dyn SyncEnd<Error = E> + 'a),
+        &'a (dyn SyncEnd<Error = E> + 'a),
+    ),
+    (ours, theirs): (&SyncManifest, &SyncManifest),
+    stop: Option<&AtomicBool>,
+) -> Result<(), PassError<E>> {
+    let (Some(held_here), Some(held_there)) = (&ours.roles, &theirs.roles) else {
+        return Ok(());
+    };
+    let (end, newest, from) = if held_here.supersedes(held_there) {
+        (other, held_here, &ours.environment_id)
+    } else if held_there.supersedes(held_here) {
+        (here, held_there, &theirs.environment_id)
+    } else {
+        return Ok(());
+    };
+    live(stop)?;
+    let mut body = empty_request(from);
+    body["roles"] = json!(newest);
+    accepted("apply", end.apply(&body).await.map_err(PassError::End)?)?;
+    Ok(())
+}
+
 /// An apply that changes only the main computer: `primary`, with an empty
 /// snapshot from `from`.
 pub fn primary_request(from: &str, primary: &SyncPrimary) -> Value {
+    let mut body = empty_request(from);
+    body["primary"] = json!(primary);
+    body
+}
+
+/// An apply from `from` that carries no domain.
+fn empty_request(from: &str) -> Value {
     json!({
         "snapshot": {
             "schema_version": CONFIG_SYNC_SCHEMA_VERSION,
@@ -613,7 +659,6 @@ pub fn primary_request(from: &str, primary: &SyncPrimary) -> Value {
             "domains": {},
         },
         "domains": [],
-        "primary": primary,
     })
 }
 
@@ -664,6 +709,7 @@ pub async fn carry<'a, E: Send>(
     if ours.environment_id == theirs.environment_id {
         return Ok((None, memo));
     }
+    settle_roles((here, other), (ours, theirs), options.stop).await?;
     let main = settle_primary((here, other), (ours, theirs), options.stop).await?;
     let main_id = main.id();
     if let Some(main_id) = main_id
@@ -747,6 +793,7 @@ mod tests {
                 .map(|(domain, hash)| (*domain, (*hash).to_string()))
                 .collect(),
             primary: None,
+            roles: None,
             features: BTreeSet::new(),
         }
     }

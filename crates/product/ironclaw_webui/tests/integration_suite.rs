@@ -16,6 +16,7 @@ mod harness;
 #[cfg(feature = "test-support")]
 mod auth_route_contract;
 mod cli_token_login_route;
+mod device_roles_routes;
 mod empty_providers_mount;
 mod games_routes;
 #[cfg(feature = "test-support")]

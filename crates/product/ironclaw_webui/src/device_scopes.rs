@@ -6,9 +6,10 @@
 //! sensible scope (reads need `orchestration:read`, other mutations
 //! `orchestration:operate`) instead of being reachable by every device.
 
+use axum::extract::Extension;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ironclaw_product_contracts::environment_access::{DeviceGrant, DeviceScope};
+use ironclaw_product_contracts::environment_access::{DeviceGrant, DeviceId, DeviceScope};
 use serde_json::json;
 
 /// The authenticated caller's device grant (`None` for non-device bearers,
@@ -21,6 +22,12 @@ impl CallerGrant {
     pub fn allows(&self, scope: DeviceScope) -> bool {
         self.0.as_ref().is_none_or(|grant| grant.allows(scope))
     }
+}
+
+/// The paired device a request comes from, if it comes from one.
+pub(crate) fn device_of(grant: &Option<Extension<CallerGrant>>) -> Option<&DeviceId> {
+    let Extension(CallerGrant(grant)) = grant.as_ref()?;
+    grant.as_ref().map(|grant| &grant.device_id)
 }
 
 const SETTINGS_FAMILIES: &[&str] = &[
@@ -45,8 +52,15 @@ const SETTINGS_FAMILIES: &[&str] = &[
 /// Operator sub-paths that change configuration rather than run maintenance.
 /// `config-sync` reads and writes configuration (and, when asked, provider
 /// keys): its `export` and `apply` are POSTs, so both need
-/// `settings:manage`; only the hash manifest is a read.
-const OPERATOR_SETTINGS: &[&str] = &["config", "config-sync", "extension-configuration", "setup"];
+/// `settings:manage`; only the hash manifest is a read. `devices` says which
+/// computer Nova runs on and which one is spared.
+const OPERATOR_SETTINGS: &[&str] = &[
+    "config",
+    "config-sync",
+    "devices",
+    "extension-configuration",
+    "setup",
+];
 
 /// The scope a device needs for `method path`, or `None` when the route
 /// checks access itself (the peer routes).

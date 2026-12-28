@@ -53,6 +53,7 @@ use ironclaw_product_contracts::config_sync::{
     ConfigSyncExportRequest, ConfigSyncManifest, DomainApplyOutcome, DomainApplyStatus,
     SyncPrimary, SyncRole,
 };
+use ironclaw_product_contracts::device_roles::{DeviceRoles, DeviceRolesError, DeviceRolesService};
 use ironclaw_product_contracts::environment_access::EnvironmentAccessService;
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
@@ -227,6 +228,8 @@ pub struct ConfigSyncService {
     data_folder: String,
     home_dir: String,
     notes: Arc<dyn notes::SyncNotes>,
+    /// Which computer does what, carried like the main computer.
+    roles: Option<Arc<dyn DeviceRolesService>>,
     handlers: BTreeMap<ConfigSyncDomain, Arc<dyn ConfigSyncDomainHandler>>,
 }
 
@@ -242,8 +245,15 @@ impl ConfigSyncService {
             data_folder: data_folder.into(),
             home_dir: home_dir.into(),
             notes,
+            roles: None,
             handlers: BTreeMap::new(),
         }
+    }
+
+    /// Carry the roles of the computers as well, on a host that keeps them.
+    pub fn with_device_roles(mut self, roles: Arc<dyn DeviceRolesService>) -> Self {
+        self.roles = Some(roles);
+        self
     }
 
     /// Register a domain handler. Replacing an existing handler for the same
@@ -312,6 +322,33 @@ impl ConfigSyncService {
         Ok(offered.clone())
     }
 
+    /// The roles as this installation knows them; `None` on a host that
+    /// keeps none, and while they cannot be read: settings still sync.
+    async fn roles(&self) -> Option<DeviceRoles> {
+        match self.roles.as_ref()?.devices().await {
+            Ok(devices) => Some(devices.roles),
+            Err(error) => {
+                tracing::debug!(%error, "config sync: roles left out of the manifest");
+                None
+            }
+        }
+    }
+
+    async fn take_roles(&self, offered: &DeviceRoles) -> Result<(), ConfigSyncError> {
+        let Some(roles) = &self.roles else {
+            return Ok(());
+        };
+        match roles.offer(offered).await {
+            Ok(_) => Ok(()),
+            Err(DeviceRolesError::Invalid(reason)) => {
+                Err(ConfigSyncError::validation("roles", reason))
+            }
+            Err(DeviceRolesError::Unavailable(reason)) => {
+                Err(ConfigSyncError::Unavailable { reason })
+            }
+        }
+    }
+
     /// Compute the per-domain manifest for every registered domain.
     pub async fn manifest(
         &self,
@@ -364,6 +401,7 @@ impl ConfigSyncService {
             os: std::env::consts::OS.to_string(),
             domains,
             primary: self.primary().await?,
+            roles: self.roles().await,
             features,
         })
     }
@@ -432,6 +470,9 @@ impl ConfigSyncService {
         self.validate_apply_request(&request)?;
 
         let (target_environment_id, here) = self.environment().await?;
+        if let Some(offered) = &request.roles {
+            self.take_roles(offered).await?;
+        }
         // A main computer chosen later is kept first: what follows is
         // settled by it.
         let primary = match &request.primary {
@@ -536,6 +577,11 @@ impl ConfigSyncService {
             primary
                 .validate()
                 .map_err(|reason| ConfigSyncError::validation("primary", reason))?;
+        }
+        if let Some(roles) = &request.roles {
+            roles
+                .validate()
+                .map_err(|reason| ConfigSyncError::validation("roles", reason))?;
         }
         if request.snapshot.schema_version != CONFIG_SYNC_SCHEMA_VERSION {
             return Err(ConfigSyncError::validation(
@@ -801,7 +847,7 @@ fn parse_raw_apply_request(raw: Value) -> Result<ConfigSyncApplyRequest, (String
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "snapshot" | "domains" | "merge_back" | "primary"
+            "snapshot" | "domains" | "merge_back" | "primary" | "roles"
         ) {
             return Err((
                 key.clone(),

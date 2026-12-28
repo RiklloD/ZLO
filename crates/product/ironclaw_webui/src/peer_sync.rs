@@ -445,6 +445,8 @@ mod tests {
         missing: std::sync::atomic::AtomicBool,
         /// The main computer it knows (`None`: predates main computers).
         primary: Mutex<Option<Value>>,
+        /// The roles of the computers it knows (`None`: predates them).
+        roles: Mutex<Option<Value>>,
         /// When it first exported, on the clock all fakes share.
         first_export: Mutex<Option<usize>>,
     }
@@ -464,6 +466,7 @@ mod tests {
                 manifests: Mutex::new(0),
                 missing: std::sync::atomic::AtomicBool::new(false),
                 primary: Mutex::new(None),
+                roles: Mutex::new(None),
                 first_export: Mutex::new(None),
             }
         }
@@ -555,6 +558,9 @@ mod tests {
             if let Some(primary) = self.primary.lock().unwrap().clone() {
                 manifest["primary"] = primary;
             }
+            if let Some(roles) = self.roles.lock().unwrap().clone() {
+                manifest["roles"] = roles;
+            }
             Ok(manifest)
         }
 
@@ -608,6 +614,13 @@ mod tests {
                 if offered["set_at"].as_i64() > held["set_at"].as_i64() {
                     *held = offered.clone();
                 }
+            }
+            if let Some(offered) = request.get("roles") {
+                let mut held = self.roles.lock().unwrap();
+                let held = held
+                    .as_mut()
+                    .expect("only a backend that knows roles is sent any");
+                *held = offered.clone();
             }
             let mut report = serde_json::Map::new();
             for domain in domains_of(request) {
@@ -748,6 +761,38 @@ mod tests {
         let (applied, _) = sync_pair(&third, &linux, SyncMemo::new()).await.unwrap();
         assert_eq!(linux.main_id(), None);
         assert_eq!(applied, vec![Config]);
+    }
+
+    /// Which computer Nova runs on reaches one that was off when it was
+    /// chosen, whichever side carries the pass, and an older one is spared it.
+    #[tokio::test]
+    async fn the_roles_of_the_computers_go_to_whoever_holds_older_ones() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000000{n:02x}");
+        let roles = |coo: u8, term: u64| json!({"coo": id(coo), "term": term, "set_at": 5});
+        let knows = |name: &'static str, roles: Value| {
+            let fake = Fake::new(name).set(Config, "same", 1);
+            *fake.roles.lock().unwrap() = Some(roles);
+            fake
+        };
+        let held = |fake: &Fake| fake.roles.lock().unwrap().clone().unwrap();
+        let mac = knows("env_mac", roles(1, 1));
+        let linux = knows("env_linux", roles(2, 2));
+        let new = knows("env_new", json!({"term": 0, "set_at": 0}));
+        sync_pair(&mac, &linux, SyncMemo::new()).await.unwrap();
+        assert_eq!(
+            held(&mac),
+            roles(2, 2),
+            "the later term, though carried from here"
+        );
+        sync_pair(&linux, &new, SyncMemo::new()).await.unwrap();
+        assert_eq!(held(&new), roles(2, 2));
+        let before = (mac.transfers(), linux.transfers());
+        sync_pair(&mac, &linux, SyncMemo::new()).await.unwrap();
+        assert_eq!((mac.transfers(), linux.transfers()), before);
+
+        let old = Fake::new("env_old").set(Config, "same", 1);
+        sync_pair(&linux, &old, SyncMemo::new()).await.unwrap();
+        assert_eq!(old.transfers(), 0);
     }
 
     #[tokio::test]

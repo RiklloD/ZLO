@@ -23,6 +23,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::descriptors::ProductSurfaceCommandDescriptor;
+use crate::device_roles::DeviceRoles;
 use crate::profiles::ProfileSettings;
 
 /// Current snapshot schema version understood by this backend.
@@ -269,6 +270,10 @@ pub struct ConfigSyncManifest {
     /// no `primary` and is never sent one).
     #[serde(default)]
     pub primary: SyncPrimary,
+    /// Which computer is Nova's and which the person works from, as this
+    /// installation knows it. A backend without it is never sent one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<DeviceRoles>,
     /// What this backend can do beyond the schema version
     /// ([`CONFIG_SYNC_FEATURE_SKILL_PARTS`]). Absent from an older one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -658,6 +663,10 @@ pub struct ConfigSyncApplyRequest {
     /// snapshot to change only this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary: Option<SyncPrimary>,
+    /// As `primary`: roles of the computers to keep when they
+    /// [`DeviceRoles::supersedes`] the receiver's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<DeviceRoles>,
 }
 
 /// Per-domain outcome status in [`ConfigSyncApplyReport`].

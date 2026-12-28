@@ -497,8 +497,13 @@ pub struct MissionMap {
     pub revision: u64,
     #[serde(default)]
     pub profiles: Vec<MapProfile>,
+    /// Which computer does what, as this one knows it. An older ZLO says
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<crate::device_roles::MapDevices>,
     #[serde(default)]
     pub attention: Vec<AttentionItem>,
+    /// Hers, on the computer she runs on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nova_thread_id: Option<String>,
     /// What the person had before them when they last turned to Nova.
@@ -514,6 +519,9 @@ pub struct GardenPlace {
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The environment id of the computer it is on. `None`: the one asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
 /// What the person had before them as they turned to Nova: what "this" is.
@@ -1077,9 +1085,18 @@ mod tests {
                 question_open: true,
                 approval: None,
             }],
+            devices: Some(crate::device_roles::MapDevices {
+                here: crate::environment_access::EnvironmentId::new(
+                    "2d9e3b80-3c4d-4e5f-a0b1-223344556677",
+                )
+                .expect("id"),
+                roles: Default::default(),
+                portable: Some(true),
+            }),
             nova_thread_id: Some("nova-root".into()),
             looked_at: Some(LookedAt {
                 place: GardenPlace {
+                    computer: None,
                     profile_id: Some("zlo".into()),
                     thread_id: Some("t-1".into()),
                 },

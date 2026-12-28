@@ -76,6 +76,10 @@ pub struct PeerToolRequest {
     /// reads as unattended ([`Self::reads_unattended`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<bool>,
+    /// Who sends it and the roles held there, on a request of Nova's
+    /// ([`crate::device_roles`]). An older ZLO says nothing and reads past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<crate::device_roles::MapDevices>,
 }
 
 impl PeerToolRequest {
@@ -100,6 +104,8 @@ pub struct PeerCaller {
     /// The calling run on the other side was unattended, or did not say
     /// ([`PeerToolRequest::reads_unattended`]).
     pub unattended: bool,
+    /// [`PeerToolRequest::devices`], as the sender says it.
+    pub devices: Option<crate::device_roles::MapDevices>,
 }
 
 /// Runs a linked environment's tool calls here. Implemented by the
