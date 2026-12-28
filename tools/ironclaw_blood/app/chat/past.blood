@@ -80,7 +80,7 @@ pub fn ask(mut s: zlo.State, i: u64, what: What) {
     s.chat.talks[i].past.turn = turn
     s.chat.talks[i].past.failed = .None
     s.chat.talks[i].past.asking = .Some(what.clone())
-    s.run("chat-past-$no", .Chat(.Past { no, thread_id, turn, what: what.clone(), cursor }))
+    if !zlo.chat.hand(mut s, i, "chat-past-$no", .Past { no, thread_id, turn, what: what.clone(), cursor }) { s.chat.talks[i].past.asking = .None; s.chat.talks[i].past.failed = .Some(what.clone()) }
 }
 
 /// Ends what is being read.

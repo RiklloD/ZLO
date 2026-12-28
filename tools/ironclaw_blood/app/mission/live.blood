@@ -738,6 +738,12 @@ pub fn reaches(s: zlo.State, thread_id: str) -> bool {
     !s.mission.live.sources[ix].gone
 }
 
+/// Whether the engine of `who` is one that a side chat can be asked on.
+pub fn takes_questions(s: zlo.State, who: str) -> bool {
+    if who.is_empty() { return true }
+    if map_of(s, who) is .Some(m) { m.side_chats } else { false }
+}
+
 /// Reads the last turns of a thread on a linked computer, for its sheet.
 pub fn read_thread(mut s: zlo.State, thread_id: str, asked: u64) {
     if zlo.mission.peers.at(s, runs_on(s, thread_id)) is .Some(at) { s.run("", .Mission(.Live(.Told { at: at.clone(), thread_id: thread_id.clone(), asked }))) }

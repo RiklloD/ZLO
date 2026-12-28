@@ -80,7 +80,7 @@ fn label_for(s: zlo.State, computer: str) -> Option<str> {
 pub fn landed(mut s: zlo.State, computer: str, page: [zlo.client.pages.ProductNotification]) {
     let fresh = s.alerts.take_new(computer, page)
     let here = computer == s.link.computer
-    let open: Option<str> = if s.window.active && s.page is .Mission && here { if zlo.mission.aside.reading(s) is .Some(child) { .Some(child) } else { zlo.mission.sheet.thread(s) } } else { .None }
+    let open: Option<str> = if !s.window.active || !(s.page is .Mission) { .None } else if zlo.mission.aside.reading(s) is .Some(child) { .Some(child) } else if here { zlo.mission.sheet.thread(s) } else { .None }
     for n in fresh {
         let thread = zlo.notices.thread_of(n)
         // What a script wrote stands nowhere in its thread.

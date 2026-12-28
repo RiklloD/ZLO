@@ -8,6 +8,7 @@ pub struct Chats {
     pub talks: Vec<Talk> = []
     /// The gateway gives a person three stream slots; Mission Control's map takes one, so two
     /// conversations are followed at once. The next one opened takes over the older slot.
+    /// Those after the first `HERE` are for conversations on linked computers.
     pub lanes: Vec<zlo.client.thread_stream.StreamLane>
     pub last_no: u64 = 0
     /// What is known of the files replies name.
@@ -25,6 +26,9 @@ pub struct Chats {
 
 pub fn Chats.new(move lanes: Vec<zlo.client.thread_stream.StreamLane>) -> Chats { Chats { lanes } }
 
+/// Stream slots for conversations of the computer in use. A linked one gives its person three as well, and
+/// its own app may hold two: one conversation is followed there.
+priv const HERE: u64 = 2
 /// Conversations kept in memory: the newest ones opened.
 priv const KEPT: u64 = 4
 /// Reads the newest messages may take to reach back to what is held already.
@@ -116,7 +120,9 @@ pub fn find(s: zlo.State, thread_id: str) -> Option<u64> {
 }
 
 /// Opens `thread_id`'s conversation and follows it, or brings the open one to the front.
-pub fn open(mut s: zlo.State, thread_id: str) {
+pub fn open(mut s: zlo.State, thread_id: str) { open_on(mut s, thread_id, "", false) }
+
+priv fn open_on(mut s: zlo.State, thread_id: str, on: str, aside: bool) {
     if thread_id.is_empty() { return }
     if find(s, thread_id) is .Some(i) {
         if i + 1 < s.chat.talks.len() {
@@ -128,20 +134,50 @@ pub fn open(mut s: zlo.State, thread_id: str) {
         return
     }
     s.chat.last_no += 1
-    s.chat.talks.push(Talk.new(s.chat.last_no, thread_id))
+    let c = Talk.new(s.chat.last_no, thread_id)
+    c.on = on.clone()
+    c.aside = aside
+    s.chat.talks.push(move c)
     while s.chat.talks.len() > KEPT { let gone = s.chat.talks[0].thread_id.clone(); close(mut s, gone) }
     let i = s.chat.talks.len() - 1
     follow(mut s, i)
     load(mut s, i)
     zlo.chat.work.refresh(mut s, i)
-    zlo.chat.asks.refresh(mut s)
+    if on.is_empty() { zlo.chat.asks.refresh(mut s) }
 }
 
-/// Opens a side chat, which is read beside the conversation it was forked from.
-pub fn open_aside(mut s: zlo.State, thread_id: str) {
-    let known = find(s, thread_id) is .Some(_)
-    open(mut s, thread_id)
-    if !known { if find(s, thread_id) is .Some(i) { s.chat.talks[i].aside = true } }
+/// Opens a side chat, which is read beside the conversation it was forked from, on the computer `on` that one
+/// is on.
+pub fn open_aside(mut s: zlo.State, thread_id: str, on: str) { open_on(mut s, thread_id, on, true) }
+
+/// After every turn: a conversation on a linked computer is followed while it is `shown` and its computer
+/// answers, on the connection there is now. Else its slot there is free, for whoever sits at that computer.
+pub fn tend_far(mut s: zlo.State, shown: str) {
+    if s.fixture { return }
+    for i in 0..s.chat.talks.len() {
+        if s.chat.talks[i].on.is_empty() { continue }
+        if s.chat.talks[i].thread_id != shown {
+            if s.chat.talks[i].lane is .Some(n) { s.stop("chat-stream-$n"); s.chat.talks[i].lane = .None }
+            continue
+        }
+        let .Some(at) = zlo.mission.peers.at(s, s.chat.talks[i].on) else { continue }
+        if s.chat.talks[i].lane is .Some(_) && s.chat.talks[i].joined == at.generation { continue }
+        zlo.chat.past.anew(mut s, i)
+        s.chat.talks[i].work.loading = false
+        follow(mut s, i)
+        load(mut s, i)
+        zlo.chat.work.refresh(mut s, i)
+    }
+}
+
+/// Gives `job` to the computer conversation `i` is on. False when that one does not answer now: a job for it is
+/// never asked of the one in use.
+pub fn hand(mut s: zlo.State, i: u64, key: str, move job: Job) -> bool {
+    if s.chat.talks[i].on.is_empty() { s.run(key, .Chat(move job)); return true }
+    let .Some(at) = zlo.mission.peers.at(s, s.chat.talks[i].on) else { return false }
+    let .Some(client) = at.client else { return false }
+    s.run(key, .Mission(.Aside(.There { client: client.clone(), job: move job })))
+    true
 }
 
 /// Whether it is known where the words of the side chat `c` begin: before that, those it was forked with
@@ -159,7 +195,7 @@ pub fn close(mut s: zlo.State, thread_id: str) {
 }
 
 /// The same engine answers at another address: the streams open there and what was missed is read.
-pub fn rejoin(mut s: zlo.State) { for i in 0..s.chat.talks.len() { if s.chat.talks[i].lane is .Some(_) { zlo.chat.past.anew(mut s, i); follow(mut s, i); load(mut s, i) } } }
+pub fn rejoin(mut s: zlo.State) { for i in 0..s.chat.talks.len() { if s.chat.talks[i].on.is_empty() && s.chat.talks[i].lane is .Some(_) { zlo.chat.past.anew(mut s, i); follow(mut s, i); load(mut s, i) } } }
 
 /// Another computer comes into use: nothing of these conversations stays.
 pub fn forget_computer(mut s: zlo.State) {
@@ -173,28 +209,39 @@ pub fn forget_computer(mut s: zlo.State) {
 /// longest ago. That one only remembers from then on, and reads again when it is opened again.
 pub fn follow(mut s: zlo.State, i: u64) {
     if s.fixture || s.chat.lanes.is_empty() { return }
+    let far = !s.chat.talks[i].on.is_empty()
+    if far {
+        let .Some(at) = zlo.mission.peers.at(s, s.chat.talks[i].on) else { return }
+        s.chat.talks[i].joined = at.generation
+    }
+    let (from, to): (u64, u64) = if far { (HERE, s.chat.lanes.len()) } else { (0, std.num.min<u64>(HERE, s.chat.lanes.len())) }
     let lane = s.chat.talks[i].lane
     if lane is .None {
-        for n in 0..s.chat.lanes.len() { if s.chat.talks.find_index({ c => c.lane == .Some(n) }) is .None { lane = .Some(n); break } }
+        for n in from..to { if s.chat.talks.find_index({ c => c.lane == .Some(n) }) is .None { lane = .Some(n); break } }
     }
     if lane is .None {
-        for k in 0..s.chat.talks.len() { if s.chat.talks[k].lane is .Some(n) { lane = .Some(n); s.chat.talks[k].lane = .None; break } }
+        for k in 0..s.chat.talks.len() { if s.chat.talks[k].on.is_empty() == !far && s.chat.talks[k].lane is .Some(n) { lane = .Some(n); s.chat.talks[k].lane = .None; break } }
     }
     let .Some(n) = lane else { return }
     s.chat.talks[i].lane = lane
     s.chat.talks[i].live = .Connecting
     let sub = s.chat.lanes[n].subscribe(s.chat.talks[i].thread_id)
-    s.run("chat-stream-$n", .Chat(.Watch { no: s.chat.talks[i].no, sub }))
+    let no = s.chat.talks[i].no
+    let _ = hand(mut s, i, "chat-stream-$n", .Watch { no, sub })
 }
 
 /// Reads the newest stored messages.
 pub fn load(mut s: zlo.State, i: u64) {
     s.chat.talks[i].asked += 1
     let c = s.chat.talks[i]
-    s.run("", .Chat(.Load { no: c.no, thread_id: c.thread_id.clone(), asked: c.asked, known: c.t.newest_stored() }))
+    let job: Job = .Load { no: c.no, thread_id: c.thread_id.clone(), asked: c.asked, known: c.t.newest_stored() }
+    let _ = hand(mut s, i, "", move job)
 }
 
-pub fn act(mut s: zlo.State, i: u64, move what: Act) { s.run("", .Chat(.Do { no: s.chat.talks[i].no, thread_id: s.chat.talks[i].thread_id.clone(), act: what })) }
+pub fn act(mut s: zlo.State, i: u64, move what: Act) {
+    let job: Job = .Do { no: s.chat.talks[i].no, thread_id: s.chat.talks[i].thread_id.clone(), act: move what }
+    if !hand(mut s, i, "", move job) { failed(mut s, i, zlo.client.Failure.of_kind(.NotThere)) }
+}
 
 /// Brings what is drawn of conversation `i` up to its transcript, and asks to be called again
 /// while words are still being let out or a run's seconds pass.
@@ -202,7 +249,9 @@ pub fn refold(mut s: zlo.State, i: u64) {
     let now = Now { ns: s.now_ns, ms: s.wall_ms, still: s.l.reduced || !s.window.active || s.fixture }
     let tail = zlo.chat.asks.waiting(s.chat.asks, s.chat.talks[i].thread_id) || zlo.compose.goals.shown(s, s.chat.talks[i].thread_id)
     let since: Option<i64> = if s.inbox.find(s.chat.talks[i].thread_id) is .Some(r) { s.inbox.rows[r].working_since } else { .None }
-    s.chat.talks[i].refold(now, since, tail, mut s.chat.known)
+    // Paths of another computer's disk stay words; those of its agent's workspace become links.
+    if s.chat.talks[i].on.is_empty() { s.chat.talks[i].refold(now, since, tail, mut s.chat.known) }
+    else { let none = zlo.chat.links.Known {}; s.chat.talks[i].refold(now, since, tail, mut none) }
     let no = s.chat.talks[i].no
     if s.chat.talks[i].pacing { s.later("chat-pace-$no", zlo.chat.pace.TICK_MS, .Chat(.At { no, say: .Pace })) }
     look(mut s)
@@ -253,6 +302,7 @@ pub fn back_in_touch(mut s: zlo.State) {
         return
     }
     for i in 0..s.chat.talks.len() {
+        if !s.chat.talks[i].on.is_empty() { continue }
         let unread = s.chat.talks[i].error_reading
         s.chat.talks[i].error_reading = false
         if s.chat.talks[i].error_silence { s.chat.talks[i].error_silence = false; s.chat.talks[i].error = "" }
@@ -264,6 +314,13 @@ pub fn back_in_touch(mut s: zlo.State) {
 
 /// Shows why something did not work, over the composer.
 pub fn failed(mut s: zlo.State, i: u64, f: zlo.client.Failure) {
+    if !s.chat.talks[i].on.is_empty() {
+        // It says nothing about the engine in use.
+        let there = zlo.mission.live.label(s, s.chat.talks[i].on)
+        fail_with(mut s, i, zlo.mission.phrase.from_computer(f.clone(), there).message)
+        s.chat.talks[i].error_silence = zlo.mission.phrase.is_unanswered(f)
+        return
+    }
     zlo.link.listen(mut s, f)
     let silent = f.kind is .NotThere | .TooLate | .CutOff
     let words = if silent { zlo.link.unanswered_by(s, f.message) ?? f.message } else { f.message.clone() }
@@ -368,8 +425,8 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                     let (thread, run) = (s.chat.talks[i].thread_id.clone(), s.chat.talks[i].t.last_settled_run())
                     zlo.voice.run_ended(mut s, thread, run, end is .Completed, news)
                 }
-                // Stopping a run is the person's own doing: nobody is told of that.
-                if done.run_ended is .Some(end) && !(end is .Cancelled) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
+                // Stopping a run is the person's own doing: nobody is told of that. A linked computer tells of its own.
+                if done.run_ended is .Some(end) && !(end is .Cancelled) && s.chat.talks[i].on.is_empty() { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
                 if done.reload_timeline || done.run_ended is .Some(_) { zlo.chat.work.refresh(mut s, i) } else { zlo.chat.work.ensure_poll(mut s, i) }
             }
             // What it said is in the stored messages once the run ends.
@@ -419,7 +476,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
         .SetUp { plugin } => { zlo.on(mut s, .Frame(.Show { page: .Extensions })); zlo.plugins.on(mut s, .OpenSetup { id: plugin }) }
         .File { chip } => {
             // A path the engine names is on its computer: only this one's own opens by it, a picture here.
-            let far = zlo.computers.focus.remote(s)
+            let far = zlo.computers.focus.remote(s) || !s.chat.talks[i].on.is_empty()
             if chip.local_path is .Some(path) && !far {
                 if zlo.mission.pictures.shows(chip.filename) { zlo.mission.pictures.show(mut s, chip.filename, .File { path: path.clone() }) } else { s.acts.push(.OpenFile { path: path.clone() }) }
                 return
@@ -473,7 +530,7 @@ priv fn follow_link(mut s: zlo.State, i: u64, href: str) {
     match zlo.chat.links.target(href, s.chat.known.home) {
         .Web { url } | .Other { url } => if !url.starts_with("#") { s.acts.push(.OpenUrl { url }) }
         // A path from another computer's engine is on that computer, not here.
-        .Local { path } => if zlo.computers.focus.remote(s) { made(mut s, i, path) } else { s.acts.push(.OpenFile { path }) }
+        .Local { path } => if zlo.computers.focus.remote(s) || !s.chat.talks[i].on.is_empty() { made(mut s, i, path) } else { s.acts.push(.OpenFile { path }) }
         .Agent { path } => made(mut s, i, path)
     }
 }
@@ -494,7 +551,8 @@ priv fn fetch(mut s: zlo.State, i: u64, id: str, kind: str, parts: [str], name: 
     }
     let last = zlo.chat.links.last_part(name)
     let plain = if last.is_empty() || last == "." || last == ".." { "file" } else { last }
-    s.run("", .Chat(.Fetch { no: s.chat.talks[i].no, id: id.clone(), source, dir: "${s.chat.downloads}/$kind-$h", name: plain }))
+    let job: Job = .Fetch { no: s.chat.talks[i].no, id: id.clone(), source: move source, dir: "${s.chat.downloads}/$kind-$h", name: plain }
+    if !hand(mut s, i, "", move job) { failed(mut s, i, zlo.client.Failure.of_kind(.NotThere)) }
 }
 
 /// Glides to the end of the list: a message was just sent, and the room kept under it makes the

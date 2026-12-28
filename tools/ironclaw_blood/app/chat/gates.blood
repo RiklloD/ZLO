@@ -199,7 +199,11 @@ priv fn paste_send(mut s: zlo.State, i: u64, gate: zlo.client.auth.TokenGate) {
         let secret = zlo.client.auth.PastedSecret.take(mut raw)
         if move secret is .Some(token) {
             resolving(mut s, i, gate.gate_ref, .Approve { always: false })
-            s.run("", .Chat(.Token { no: s.chat.talks[i].no, gate: gate.clone(), token: move token }))
+            let no = s.chat.talks[i].no
+            if !zlo.chat.hand(mut s, i, "", .Token { no, gate: gate.clone(), token: move token }) {
+                s.chat.talks[i].t.clear_gate_resolving(gate.gate_ref)
+                zlo.chat.failed(mut s, i, zlo.client.Failure.of_kind(.NotThere))
+            }
         }
     }
 }

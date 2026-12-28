@@ -457,6 +457,7 @@ pub fn poll(mut s: zlo.State) -> bool {
     mind_sleep(mut s)
     zlo.mission.bar.keep(mut s)
     let changed = zlo.mission.live.sync(mut s)
+    if s.chat.talks.any({ c => !c.on.is_empty() }) { let shown = zlo.mission.aside.reading(s) ?? ""; zlo.chat.tend_far(mut s, shown) }
     zlo.mission.quiet.poll(mut s)
     zlo.mission.herald.poll(mut s)
     if s.fixture || !(s.page is .Mission) { return changed }

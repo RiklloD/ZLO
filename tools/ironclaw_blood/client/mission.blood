@@ -347,6 +347,8 @@ pub struct MissionMap {
     pub profiles: Vec<MapProfile> = []
     pub attention: Vec<AttentionItem> = []
     pub nova_thread_id: Option<str> = .None
+    /// The engine keeps a side chat to answering, so one can be asked there from another computer.
+    pub side_chats: bool = false
 }
 
 @derive(std.Json, std.Eq)
