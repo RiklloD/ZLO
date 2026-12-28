@@ -85,13 +85,19 @@ fn recover(mut s: zlo.State, thread: str) {
 
 // ── sending ──────────────────────────────────────────────────────────────
 
-/// The channel this app's messages go through.
-fn channel(s: zlo.State) -> Option<str> { if s.link.session is .Some(i) { i.session_channel_extension_id.clone() } else { .None } }
+/// The channel this app's messages to `thread` go through, on the computer that one is on.
+fn channel(s: zlo.State, thread: str) -> Option<str> {
+    let on = zlo.chat.on_of(s, thread)
+    if !on.is_empty() { return if zlo.mission.peers.at(s, on) is .Some(at) { .Some(at.channel.clone()) } else { .None } }
+    if s.link.session is .Some(i) { i.session_channel_extension_id.clone() } else { .None }
+}
 
 /// Why `thread` cannot send now, checked before anything leaves the composer. Empty words are a
 /// silent no: the moment after Stop.
 priv fn blocked(s: zlo.State, i: u64) -> Option<str> {
-    if channel(s).is_none() { return .Some(NOT_SET_UP.clone()) }
+    let on = zlo.chat.on_of(s, s.compose.boxes[i].thread)
+    if !on.is_empty() && zlo.mission.peers.at(s, on) is .None { return .Some("${zlo.mission.live.label(s, on)} isn't answering. Your message is still here.") }
+    if channel(s, s.compose.boxes[i].thread).is_none() { return .Some(NOT_SET_UP.clone()) }
     if s.compose.boxes[i].queue.just_stopped(s.now_ns) { return .Some("") }
     .None
 }
@@ -107,7 +113,7 @@ fn send(mut s: zlo.State, thread: str, other: bool) {
     let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
     if out.text.is_empty() && out.files.is_empty() { zlo.voice.submission_refused(mut s, claim, "There was nothing to send."); return }
     // A file added by its path is on this computer, not on the one in use.
-    if zlo.computers.focus.remote(s) && (try zlo.client.attachments.local_paths_for_remote(out.files)) is .Err(e) {
+    if zlo.compose.files.backend(s, zlo.chat.on_of(s, thread)) is .Remote && (try zlo.client.attachments.local_paths_for_remote(out.files)) is .Err(e) {
         zlo.voice.submission_refused(mut s, claim, e.message)
         zlo.compose.set_error(mut s, thread, e.message)
         return
@@ -163,7 +169,7 @@ priv fn deliver(mut s: zlo.State, thread: str, sub: str, running: bool) {
     s.compose.flying[n].row = row
     if !running { zlo.inbox.note_sent(mut s, thread) }
     let roots = zlo.compose.files.roots(mut s, thread, text)
-    s.run("", .Compose(.Send(.Send { sub: sub.clone(), thread: thread.clone(), channel: channel(s) ?? "", text, files, roots })))
+    zlo.compose.ask(mut s, thread, .Send(.Send { sub: sub.clone(), thread: thread.clone(), channel: channel(s, thread) ?? "", text, files, roots }))
 }
 
 priv fn queue(mut s: zlo.State, thread: str, i: u64, sub: str) {
@@ -171,7 +177,7 @@ priv fn queue(mut s: zlo.State, thread: str, i: u64, sub: str) {
     zlo.compose.queue.hold(mut s, thread, true)
     let text = s.compose.flying[n].text.clone()
     let roots = zlo.compose.files.roots(mut s, thread, text)
-    s.run("", .Compose(.Send(.Queue { sub: sub.clone(), thread: thread.clone(), text, files: s.compose.flying[n].files.clone(), roots })))
+    zlo.compose.ask(mut s, thread, .Send(.Queue { sub: sub.clone(), thread: thread.clone(), text, files: s.compose.flying[n].files.clone(), roots }))
 }
 
 priv fn run_command(mut s: zlo.State, thread: str, line: str) {
@@ -179,7 +185,7 @@ priv fn run_command(mut s: zlo.State, thread: str, line: str) {
     s.compose.boxes[i].edit.clear()
     forgive(mut s, thread)
     zlo.compose.note(mut s, thread)
-    s.run("", .Compose(.Send(.Run { thread: thread.clone(), line: line.clone() })))
+    zlo.compose.ask(mut s, thread, .Send(.Run { thread: thread.clone(), line: line.clone() }))
 }
 
 // ── what came of it ──────────────────────────────────────────────────────

@@ -145,10 +145,10 @@ fn load(mut s: zlo.State, thread: str) {
     if g.reading || g.read_once && !g.can_move() { return }
     s.compose.boxes[i].goals.read_once = true
     s.compose.boxes[i].goals.reading = true
-    s.run("", .Compose(.Goals(.Read { thread: thread.clone(), turn: s.compose.boxes[i].turn })))
+    zlo.compose.ask(mut s, thread, .Goals(.Read { thread: thread.clone(), turn: s.compose.boxes[i].turn }))
 }
 
-priv fn ask(mut s: zlo.State, thread: str, make: |u64| -> Job) { if zlo.compose.at(s, thread) is .Some(i) { s.run("", .Compose(.Goals(make(s.compose.boxes[i].turn)))) } }
+priv fn ask(mut s: zlo.State, thread: str, make: |u64| -> Job) { if zlo.compose.at(s, thread) is .Some(i) { zlo.compose.ask(mut s, thread, .Goals(make(s.compose.boxes[i].turn))) } }
 
 priv fn set(mut s: zlo.State, thread: str, objective: Option<str>, status: Option<zlo.client.inbox.GoalStatus>) { ask(mut s, thread, { turn => .Set { thread: thread.clone(), turn, objective: objective.clone(), status } }) }
 

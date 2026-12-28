@@ -241,6 +241,12 @@ pub fn State.run(mut s: State, key: str, move job: Job) {
     s.jobs.push(Task { key: key.clone(), job })
 }
 
+/// The same on another computer than the one in use, over `client`.
+pub fn State.run_at(mut s: State, client: zlo.client.Client, key: str, move job: Job) {
+    if s.fixture { return }
+    s.jobs.push(Task { key: key.clone(), job, client: .Some(client.clone()) })
+}
+
 pub fn State.stop(mut s: State, key: str) { s.acts.push(.Stop { key: key.clone() }) }
 
 /// Asks for `msg` once `after_ms` have passed. The same name replaces an earlier ask.
@@ -359,7 +365,8 @@ pub enum Msg {
 }
 
 /// Work for a worker. `key` lets `Act.Stop` end it; empty when it cannot be stopped.
-pub struct Task { pub key: str, pub job: Job }
+/// `client`: the computer it is asked of; none for the one in use.
+pub struct Task { pub key: str, pub job: Job, pub client: Option<zlo.client.Client> = .None }
 
 pub enum Job {
     Link(zlo.link.Job)

@@ -44,8 +44,11 @@ pub fn blocker(row: Option<zlo.client.inbox.InboxRow>) -> str {
 /// The line a moved thread shows in place of its composer.
 pub fn continues_on(label: str) -> str { "This thread continues on $label. Open it there, or start a new thread here." }
 
-/// Why `thread` on the computer in use takes no message; empty when it does.
-pub fn moved_away(s: zlo.State, thread: str) -> str { if row_of(s, s.computers.focus.key, thread) is .Some(r) && r.moved_to is .Some(m) { continues_on(m.label) } else { "" } }
+/// The computer the open conversation of `thread` is on, by the app's key.
+pub fn holder(s: zlo.State, thread: str) -> str { let on = zlo.chat.on_of(s, thread); if on.is_empty() { s.computers.focus.key.clone() } else { on } }
+
+/// Why `thread` takes no message; empty when it does.
+pub fn moved_away(s: zlo.State, thread: str) -> str { if row_of(s, holder(s, thread), thread) is .Some(r) && r.moved_to is .Some(m) { continues_on(m.label) } else { "" } }
 
 /// One row of any connected computer's list.
 pub fn row_of(s: zlo.State, computer: str, thread: str) -> Option<zlo.client.inbox.InboxRow> {

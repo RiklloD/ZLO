@@ -71,7 +71,6 @@ pub struct Prefs {
     pub signal_matrix_picker: bool = false
     pub spellcheck: bool = true
     pub tuning: Map<str, f32> = Map.new()
-    pub default_computer: Option<str> = .None
     pub config_sync_off: Vec<str> = []
     pub tailnet_offer_dismissed: Vec<str> = []
     pub agent_links_declined: Vec<str> = []

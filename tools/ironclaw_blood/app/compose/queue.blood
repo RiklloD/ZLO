@@ -88,7 +88,7 @@ fn heard(mut s: zlo.State, thread: str) {
 fn act(mut s: zlo.State, thread: str, action: zlo.client.orchestration.QueueAction, words: str = "") {
     if busy(s, thread) { return }
     hold(mut s, thread, true)
-    s.run("", .Compose(.Queue(.Act { thread: thread.clone(), words: words.clone(), action: action.clone() })))
+    zlo.compose.ask(mut s, thread, .Queue(.Act { thread: thread.clone(), words: words.clone(), action: action.clone() }))
 }
 
 /// A queued message out of the queue and into the conversation. Its words never leave the engine,
@@ -159,7 +159,7 @@ fn submit_edit(mut s: zlo.State, thread: str, other: bool) {
     let item = if s.compose.boxes[i].queue.editing is .Some(e) && !e.saving && !busy(s, thread) { e.item.clone() } else { return }
     let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
     if out.text.trim().is_empty() && out.files.is_empty() { return }
-    if zlo.computers.focus.remote(s) {
+    if zlo.compose.files.backend(s, zlo.chat.on_of(s, thread)) is .Remote {
         if (try zlo.client.attachments.local_paths_for_remote(out.files)) is .Err(e) { zlo.compose.set_error(mut s, thread, e.message); return }
     }
     let q = doc(s, thread)
@@ -170,7 +170,7 @@ fn submit_edit(mut s: zlo.State, thread: str, other: bool) {
     s.compose.boxes[i].error = ""
     hold(mut s, thread, true)
     let roots = zlo.compose.files.roots(mut s, thread, out.text)
-    s.run("", .Compose(.Queue(.Save { thread: thread.clone(), turn: s.compose.boxes[i].turn, item, text: out.text.clone(), files: out.files.clone(), roots, then_send })))
+    zlo.compose.ask(mut s, thread, .Queue(.Save { thread: thread.clone(), turn: s.compose.boxes[i].turn, item, text: out.text.clone(), files: out.files.clone(), roots, then_send }))
 }
 
 priv fn set_saving(mut s: zlo.State, i: u64, on: bool) {

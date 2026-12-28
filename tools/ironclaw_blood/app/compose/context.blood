@@ -116,7 +116,7 @@ fn start(mut s: zlo.State, thread: str) {
 }
 
 /// Reads them now: a run ended.
-fn refresh(mut s: zlo.State, thread: str) { if zlo.compose.at(s, thread) is .Some(i) { s.run("", .Compose(.Context(.Figures { thread: thread.clone(), turn: s.compose.boxes[i].turn }))) } }
+fn refresh(mut s: zlo.State, thread: str) { if zlo.compose.at(s, thread) is .Some(i) { zlo.compose.ask(mut s, thread, .Context(.Figures { thread: thread.clone(), turn: s.compose.boxes[i].turn })) } }
 
 priv fn later(mut s: zlo.State, thread: str, turn: u64) { s.later(timer(thread), POLL_MS, .Compose(.Context(.Tick { thread: thread.clone(), turn }))) }
 
@@ -134,7 +134,7 @@ priv fn read(mut s: zlo.State, thread: str) {
     if s.fixture { return }
     s.compose.boxes[i].context.asked += 1
     s.compose.boxes[i].context.loading = true
-    s.run("", .Compose(.Context(.Report { thread: thread.clone(), turn: s.compose.boxes[i].turn, asked: s.compose.boxes[i].context.asked })))
+    zlo.compose.ask(mut s, thread, .Context(.Report { thread: thread.clone(), turn: s.compose.boxes[i].turn, asked: s.compose.boxes[i].context.asked }))
 }
 
 priv fn is_open(s: zlo.State, thread: str) -> bool { s.over.pop is .Some(p) && p.what is .Compose(.Context { thread: t }) && t == thread }
@@ -173,10 +173,10 @@ fn on(mut s: zlo.State, move msg: Msg) {
         .Compact { thread } => {
             let .Some(i) = zlo.compose.at(s, thread) else { return }
             let prompt = if s.compose.boxes[i].context.report is .Some(r) { (r.compact_prompt ?? "").clone() } else { "" }
-            let .Some(channel) = zlo.compose.send.channel(s) else { return }
+            let .Some(channel) = zlo.compose.send.channel(s, thread) else { return }
             if prompt.is_empty() { return }
             s.compose.boxes[i].context.busy = true
-            s.run("", .Compose(.Context(.Compact { thread: thread.clone(), turn: s.compose.boxes[i].turn, channel, prompt })))
+            zlo.compose.ask(mut s, thread, .Context(.Compact { thread: thread.clone(), turn: s.compose.boxes[i].turn, channel, prompt }))
         }
         .Compacted { thread, turn, why } => {
             let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
@@ -186,7 +186,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
         .Summarize { thread } => {
             let .Some(i) = zlo.compose.at(s, thread) else { return }
             s.compose.boxes[i].context.busy = true
-            s.run("", .Compose(.Context(.Summarize { thread: thread.clone(), turn: s.compose.boxes[i].turn })))
+            zlo.compose.ask(mut s, thread, .Context(.Summarize { thread: thread.clone(), turn: s.compose.boxes[i].turn }))
         }
         .Summarized { thread, turn, got } => {
             let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }

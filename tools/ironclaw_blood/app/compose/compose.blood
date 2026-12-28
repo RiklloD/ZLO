@@ -188,6 +188,22 @@ pub fn run_ended(mut s: zlo.State, thread: str) { zlo.compose.context.refresh(mu
 /// The queue of `thread` was read again.
 pub fn queue_read(mut s: zlo.State, thread: str) { zlo.compose.queue.heard(mut s, thread); zlo.compose.goals.load(mut s, thread) }
 
+/// Gives `job` to the computer `thread` is on. While that one does not answer nothing is asked of any other: a
+/// message is back with its person, a reading is made again when the conversation is followed anew.
+fn ask(mut s: zlo.State, thread: str, move job: Job) {
+    let on = zlo.chat.on_of(s, thread)
+    if on.is_empty() { s.run("", .Compose(move job)); return }
+    if zlo.mission.peers.at(s, on) is .Some(at) { if at.client is .Some(c) { s.run_at(c, "", .Compose(move job)); return } }
+    let gone = zlo.mission.phrase.from_computer(zlo.client.Failure.of_kind(.NotThere), zlo.mission.live.label(s, on))
+    match move job {
+        .Send(.Send { sub, .. }) => zlo.compose.send.on(mut s, .Landed { sub, answer: .Err(gone) })
+        .Send(.Queue { sub, .. }) => zlo.compose.send.on(mut s, .Queued { sub, answer: .Err(gone) })
+        // What only reads says nothing: the conversation itself says that its computer is away.
+        .Model(.Read { .. }) | .Model(.Again { .. }) | .Context(.Figures { .. }) | .Context(.Report { .. }) | .Access(.Read { .. }) | .Goals(.Read { .. }) => {}
+        _ => set_error(mut s, thread, gone.message)
+    }
+}
+
 /// Whether the running turn of `thread` is known, streamed or polled.
 pub fn running(s: zlo.State, thread: str) -> Option<str> { zlo.chat.active_run(s, thread) }
 

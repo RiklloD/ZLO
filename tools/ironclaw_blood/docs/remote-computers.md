@@ -9,6 +9,7 @@ The window itself runs on macOS and Linux (on Linux install it with `sh tools/ir
 - [Set up the backend computer](#set-up-the-backend-computer)
 - [Move your setup to another computer](#move-your-setup-to-another-computer)
 - [Connect from ZLO](#connect-from-zlo)
+- [One Nova for all your computers](#one-nova-for-all-your-computers)
 - [Pairing other devices](#pairing-other-devices)
 - [Laptop only: turning off the local backend](#laptop-only-turning-off-the-local-backend)
 - [What works on another computer](#what-works-on-another-computer)
@@ -34,7 +35,8 @@ The window itself runs on macOS and Linux (on Linux install it with `sh tools/ir
 
 - **The backend never listens on the network.** It stays on `127.0.0.1`. `tailscale serve` publishes it to your tailnet only, at `https://<machine>.<tailnet>.ts.net`, with a real certificate. It is never published to the internet; ZLO refuses Tailscale Funnel.
 - **Each device gets its own token.** Pairing turns a one-time code into a device token, stored in the macOS Keychain. Revoking one device doesn't affect the others.
-- **ZLO works on one computer at a time.** Each computer has its own threads, memory, settings, provider keys and files, because they live with its backend. Switching computers in ZLO switches all of that. Nothing is copied between computers unless you [move your setup](#move-your-setup-to-another-computer).
+- **All your computers are one ZLO.** The garden shows the work of every connected computer, and a conversation opens where you are, read straight from the computer it lives on. There is no computer to pick: the app works from the one it runs on. Settings, profiles, memory and keys are kept the same on all of them ([settings sync](#one-nova-for-all-your-computers)).
+- **Nova runs on one of them.** You choose which under **Settings → Computers → Nova runs on**; her chat is the same wherever you sit.
 - **Without Tailscale**, ZLO can reach a computer over SSH instead: it opens an SSH tunnel to the backend's loopback port when you use that computer.
 
 This follows [T3 Code](https://github.com/pingdotgg/t3code)'s remote environments, with Tailscale doing the job of its paid relay.
@@ -182,9 +184,20 @@ It prints a code like `7KQ2-M9XD-4TRA`, valid for 5 minutes and usable once, and
 - the host already known to SSH. Run `ssh user@host` once in Terminal first, because ZLO refuses unknown host keys;
 - `zlo` on the remote machine's `PATH`, or in `~/.zlo/bin/`. A machine that has not updated since the rename still pairs through its `ironclaw` command (on `PATH` or in `~/.ironclaw/bin/`).
 
-After pairing, the computer appears under **Other computers** with its state: **Connected**, **Connecting…**, **Asleep** (offline on the tailnet) or **Not connected** with the reason. Click **Connect** to work on it, or **Remove** to forget it on this Mac. Remove deletes only the local token and entry; the computer and its data are untouched.
+After pairing, the computer appears under **Computers** with its state: **Connected**, **Connecting…**, **Asleep** (offline on the tailnet) or **Not connected** with the reason. Its work shows in the garden by itself; **Connect** tries one again that doesn't answer. The settings pages that belong to one computer (Providers, Plugins, Keys and others) have a line at the top to look at another one's. **Remove** deletes only the local token and entry; the computer and its data are untouched.
 
 ZLO tries routes in order: the tailnet address first, then any direct address, then SSH.
+
+## One Nova for all your computers
+
+Two choices under **Settings → Computers** say what each computer is for:
+
+- **Nova runs on.** The one computer Nova works from. Her chat lives there and you talk to her from any of them. Best is one that stays on: she goes on while your laptop is closed. The first time all your computers are connected, ZLO picks the one without a battery and tells you; with several to choose from, Nova asks.
+- **You work from.** The computer you sit at, usually the laptop. New work goes to the others, unless you pick it on the writing line, only it has the profile, or the others are full.
+
+When Nova's computer doesn't answer, her pane says so. What you write waits and goes out once it is back. **Run Nova on ...** moves her to the computer you are at; she doesn't move by herself, because a laptop that lost its network can't tell which side is gone, and there would be two of her. Her chat follows once the old computer answers. What you talked about with a Nova on another computer before stays in that computer's history.
+
+Choosing a computer for Nova gives it full access to your other computers and them to it, so she can work there. A computer you unlinked on purpose stays unlinked.
 
 ## Pairing other devices
 
@@ -236,7 +249,7 @@ Nothing that belongs to the backend runs on your Mac: no local git, shell, file 
 
 ## Sending a thread to a linked computer
 
-Connecting (above) moves your window to another computer. Linking is different: it lets the agents of the computer you are on work on another one, while you stay where you are. Link a computer under **Settings → Computers → Agent links** with its address and a code made there (`zlo environment link <address> --pairing-code <code>` does the same from a terminal). A cloud that speaks the same protocol links the same way; Verpin does it for you with `verpin connect zlo`.
+Connecting (above) shows another computer's work in your garden. Linking is different: it lets the agents of one computer work on another one. Link a computer under **Settings → Computers → Agent links** with its address and a code made there (`zlo environment link <address> --pairing-code <code>` does the same from a terminal). A cloud that speaks the same protocol links the same way; Verpin does it for you with `verpin connect zlo`.
 
 Once a linked computer takes work (its access is Supervised or Full access), every thread's composer shows a cloud button:
 

@@ -162,18 +162,18 @@ test "a conversation on a linked computer never asks the engine in use" {
         s.jobs.clear()
         zlo.chat.open_aside(mut s, "side", "fedora")
         assert s.jobs.any({ t => t.key == "chat-stream-2" }) && s.jobs.len() >= 3
-        assert s.jobs.all({ t => t.job is .Mission(.Aside(.There { .. })) })
+        assert s.jobs.all({ t => t.job is .Chat(_) && t.client is .Some(_) })
         // Not looked at, its slot there is free; looked at again, or on a new connection, it is followed anew.
         s.jobs.clear()
-        zlo.chat.tend_far(mut s, "side")
+        zlo.chat.tend_far(mut s, ["side"])
         assert s.jobs.is_empty()
-        zlo.chat.tend_far(mut s, "")
+        zlo.chat.tend_far(mut s, [])
         assert s.chat.talks.all({ c => c.thread_id != "side" || c.lane is .None })
-        zlo.chat.tend_far(mut s, "side")
+        zlo.chat.tend_far(mut s, ["side"])
         assert s.jobs.any({ t => t.key == "chat-stream-2" })
         s.jobs.clear()
         s.mission.peers.list[0].generation = 2
-        zlo.chat.tend_far(mut s, "side")
+        zlo.chat.tend_far(mut s, ["side"])
         assert s.jobs.any({ t => t.key == "chat-stream-2" })
         // Away: nothing is asked of anybody, and it says so.
         s.mission.peers.list[0].ready = false

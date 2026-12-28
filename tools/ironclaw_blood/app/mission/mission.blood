@@ -451,13 +451,22 @@ pub fn returned(mut s: zlo.State) {
     s.mission.rig.still()
 }
 
+/// The conversations on linked computers that are followed now: Nova's while the person has it before them or waits
+/// for what she says, and the one on the pane.
+priv fn far_shown(s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = []
+    if zlo.mission.talk.followed(s) { out.push(zlo.mission.talk.thread(s)) }
+    if zlo.mission.aside.reading(s) is .Some(child) { out.push(child) } else if zlo.mission.sheet.thread(s) is .Some(x) { out.push(x) }
+    out
+}
+
 /// After every turn: what is due, once. One wake at the next deadline; none when nothing is. True when
 /// something must be drawn again.
 pub fn poll(mut s: zlo.State) -> bool {
     mind_sleep(mut s)
     zlo.mission.bar.keep(mut s)
     let changed = zlo.mission.live.sync(mut s)
-    if s.chat.talks.any({ c => !c.on.is_empty() }) { let shown = zlo.mission.aside.reading(s) ?? ""; zlo.chat.tend_far(mut s, shown) }
+    if s.chat.talks.any({ c => !c.on.is_empty() }) { let shown = far_shown(s); zlo.chat.tend_far(mut s, shown) }
     zlo.mission.quiet.poll(mut s)
     zlo.mission.herald.poll(mut s)
     if s.fixture || !(s.page is .Mission) { return changed }

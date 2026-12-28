@@ -215,7 +215,7 @@ test "each figure of a computer says more when the pointer rests on it" {
     }
 }
 
-test "what can be done about a computer is one press: go there, look again, connect, or see what it needs" {
+test "what can be done about a computer is one press: look again, connect, or see what it needs" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.computers.tests.two()
         s.page = .Mission
@@ -224,11 +224,11 @@ test "what can be done about a computer is one press: go there, look again, conn
         s.jobs.clear()
         let w = zlo.hand.window(mut s)
         let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
-        assert zlo.hand.shows(w, "Fedora") && zlo.hand.shows(w, "In use") && zlo.hand.shows(w, "Studio")
+        assert zlo.hand.shows(w, "Fedora") && zlo.hand.shows(w, "Studio")
         // It sleeps: ZLO looks for it on the tailnet and asks every computer at rest again.
         s.computers.peers[i].conn = .Asleep
         zlo.hand.look(mut s, mut w)
-        assert zlo.hand.shows(w, "Look again") && !zlo.hand.shows(w, "Switch")
+        assert zlo.hand.shows(w, "Look again")
         // The desk looked round when its computers were opened; that look is over.
         s.computers.pair.discovering = false
         s.jobs.clear()
@@ -243,8 +243,8 @@ test "what can be done about a computer is one press: go there, look again, conn
         s.page = .Mission
         s.computers.peers[i].conn = .Ready
         zlo.hand.look(mut s, mut w)
-        zlo.hand.tap(mut s, mut w, "Switch")
-        assert zlo.computers.focus.switching_to(s) == STUDIO || s.computers.focus.key == STUDIO
+        // One that answers needs nothing: all of them are worked on from here.
+        assert !zlo.hand.shows(w, "Fix") && !zlo.hand.shows(w, "Look again")
     }
 }
 

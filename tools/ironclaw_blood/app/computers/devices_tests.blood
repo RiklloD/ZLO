@@ -1,0 +1,147 @@
+/// One ZLO on several computers: where Nova is, who is told of it, and where the app is at home.
+namespace zlo.computers.devices_tests
+
+const HERE: str = "env-here"
+const STUDIO: str = "env-studio"
+
+fn says(id: str, portable: Option<bool>, r: zlo.client.device_roles.DeviceRoles) -> zlo.client.device_roles.MapDevices {
+    zlo.client.device_roles.MapDevices { here: id.clone(), coo: r.coo.clone(), shell: r.shell.clone(), term: r.term, set_at: r.set_at, portable }
+}
+
+fn nova_on(id: str, term: u64) -> zlo.client.device_roles.DeviceRoles { zlo.client.device_roles.DeviceRoles { coo: .Some(id.clone()), shell: .Some(HERE.clone()), term, set_at: 1 } }
+
+fn map_of(id: str, portable: Option<bool>, r: zlo.client.device_roles.DeviceRoles, nova: Option<str>) -> zlo.client.mission.MissionMap {
+    zlo.client.mission.MissionMap { devices: .Some(says(id, portable, r)), nova_thread_id: nova, ..zlo.mission.driving.calm() }
+}
+
+/// The garden on a laptop with Studio beside it; both know the roles `r`, and each engine has a Nova thread of its own.
+fn garden(r: zlo.client.device_roles.DeviceRoles, away: bool = false) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    s.computers.registry.environments = [zlo.computers.tests.env(STUDIO, "Studio")]
+    zlo.mission.live.stand_in(mut s, "", "Laptop", false, map_of(HERE, .Some(true), r, .Some("nova-laptop")))
+    zlo.mission.live.stand_in(mut s, STUDIO, "Studio", away, map_of(STUDIO, .Some(false), r, .Some("nova-studio")))
+    s
+}
+
+test "there is one Nova: her thread is the one on the computer she runs on" {
+    provide { std.sys.Random.Fixed } {
+        let alone = garden(zlo.client.device_roles.DeviceRoles {})
+        assert zlo.mission.talk.thread(alone) == "nova-laptop" && zlo.mission.live.runs_on(alone, "nova-laptop") == ""
+        let s = garden(nova_on(STUDIO, 1))
+        assert zlo.mission.talk.thread(s) == "nova-studio" && zlo.mission.live.runs_on(s, "nova-studio") == STUDIO
+        // What is asked of her goes there, and so does what she is to know of where the person is.
+        assert zlo.mission.live.asked_of(s, .NovaThread) == STUDIO
+        assert zlo.mission.live.asked_of(s, .TurnedToNova(zlo.client.mission.GardenPlace {})) == STUDIO
+        // The later choice counts, whoever heard of it first.
+        zlo.mission.live.stand_in(mut s, "", "Laptop", false, map_of(HERE, .Some(true), nova_on(HERE, 2), .Some("nova-laptop")))
+        assert zlo.mission.talk.thread(s) == "nova-laptop" && zlo.computers.devices.nova(s) == .Some("")
+    }
+}
+
+test "only Nova moves the screen, not a former one of another computer" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(nova_on(STUDIO, 1))
+        let fly = zlo.client.mission.MissionHintEvent { revision: 9, kind: .Known(.Present), present: .Some(zlo.client.mission.MissionPresentDirective { action: .Known(.FlyToProfile), profile_id: .Some("thesis") }) }
+        zlo.mission.live.on_hint(mut s, "", fly)
+        assert s.mission.focus is .None
+        zlo.mission.live.on_hint(mut s, STUDIO, fly)
+        assert s.mission.focus == .Some("thesis")
+        // A start she proposes for the computer in use is one here, though she names it as her engine does.
+        let start = zlo.client.mission.MissionPendingStart { profile_id: "club", prompt: "Send the emails", computer: .Some(HERE.clone()) }
+        zlo.mission.live.on_hint(mut s, STUDIO, zlo.client.mission.MissionHintEvent { revision: 10, kind: .Known(.Present), present: .Some(zlo.client.mission.MissionPresentDirective { action: .Known(.ConfirmStart), pending_start: .Some(start) }) })
+        zlo.mission.queue.confirm_start(mut s)
+        assert zlo.mission.driving.last(s) is .Start { on, .. } && on.is_empty()
+    }
+}
+
+test "the computer that stays on becomes Nova's, and everyone is told once" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.state()
+        s.computers.registry.environments = [zlo.computers.tests.env(STUDIO, "Studio")]
+        zlo.computers.tests.here_up(mut s)
+        zlo.computers.tests.peer_up(mut s, STUDIO, "Studio", [])
+        s.fixture = true
+        zlo.mission.live.stand_in(mut s, "", "Fedora", false, map_of(HERE, .Some(true), zlo.client.device_roles.DeviceRoles {}, .None))
+        s.fixture = false
+        // One has not said yet what it is: nothing is chosen.
+        zlo.computers.devices.heard(mut s)
+        assert zlo.computers.devices.roles(s).term == 0
+        s.fixture = true
+        zlo.mission.live.stand_in(mut s, STUDIO, "Studio", false, map_of(STUDIO, .Some(false), zlo.client.device_roles.DeviceRoles {}, .None))
+        s.fixture = false
+        s.jobs.clear()
+        zlo.computers.devices.heard(mut s)
+        assert zlo.computers.devices.roles(s) == zlo.client.device_roles.DeviceRoles { coo: .Some(STUDIO.clone()), shell: .Some(HERE.clone()), term: 1, set_at: s.wall_ms }
+        let told: Vec<str> = []
+        for t in s.jobs { if t.job is .Computers(.Devices(.Write { key, .. })) { told.push(key.clone()) } }
+        assert told == [zlo.peers.THIS.clone(), STUDIO.clone()]
+        s.jobs.clear()
+        zlo.computers.devices.heard(mut s)
+        assert s.jobs.is_empty()
+        // Nobody took it: it was not chosen.
+        for key in told { zlo.computers.on(mut s, .Devices(.Wrote { key, roles: zlo.computers.devices.roles(s), got: .Err(zlo.client.Failure.of_kind(.NotThere)) })) }
+        assert zlo.computers.devices.roles(s).term == 0 && !s.computers.devices.error.is_empty()
+    }
+}
+
+test "with two computers that stay on, only the person can say where she runs" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(zlo.client.device_roles.DeviceRoles {})
+        assert !zlo.computers.devices.asks(s)
+        zlo.mission.live.stand_in(mut s, "", "Tower", false, map_of(HERE, .Some(false), zlo.client.device_roles.DeviceRoles {}, .Some("nova-laptop")))
+        assert zlo.computers.devices.asks(s)
+        zlo.mission.talk.on(mut s, .Open)
+        assert zlo.mission.talk.has_words(s) && zlo.mission.talk.passages(s, "where").len() == 1
+        zlo.mission.talk.on(mut s, .Run { id: STUDIO.clone() })
+        assert !zlo.computers.devices.asks(s) && zlo.mission.talk.thread(s) == "nova-studio"
+    }
+}
+
+test "words for Nova wait while her computer is away, and one press brings her here" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(nova_on(STUDIO, 1), true)
+        assert zlo.computers.devices.nova_away(s) == "Studio"
+        zlo.mission.talk.say(mut s, zlo.compose.inline.words("What is open?"))
+        assert zlo.mission.held.all(s).len() == 1 && zlo.mission.held.all(s)[0].computer == STUDIO && zlo.mission.held.all(s)[0].thread == "nova-studio"
+        for r in s.mission.live.sent { assert !(r is .NovaMessage(_)) }
+        assert zlo.mission.talk.passages(s, "where")[0].text == "Nova runs on Studio, which isn't answering. What you write goes to her once it is back."
+        // It is back: they go out, to her.
+        zlo.mission.live.stand_in(mut s, STUDIO, "Studio", false, map_of(STUDIO, .Some(false), nova_on(STUDIO, 1), .Some("nova-studio")))
+        assert zlo.mission.driving.last(s) is .Message { thread_id, text, .. } && thread_id == "nova-studio" && text == "What is open?"
+        assert zlo.computers.devices.nova_away(s) == "" && zlo.mission.talk.passages(s, "where").is_empty()
+
+        let off = garden(nova_on(STUDIO, 1), true)
+        zlo.mission.talk.on(mut off, .Run { id: HERE.clone() })
+        let r = zlo.computers.devices.roles(off)
+        assert r.coo == .Some(HERE.clone()) && r.term == 2 && zlo.computers.devices.nova_away(off) == "" && zlo.mission.talk.thread(off) == "nova-laptop"
+        // She cannot be moved to a computer that does not answer.
+        zlo.computers.on(mut off, .Devices(.Nova { id: STUDIO.clone() }))
+        assert zlo.computers.devices.roles(off).coo == .Some(HERE.clone()) && off.computers.devices.error.contains("Studio isn't answering")
+    }
+}
+
+test "new work goes to Nova's computer, unless one is picked or hers is away" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(nova_on(STUDIO, 1))
+        zlo.mission.bar.pick(mut s, "zlo")
+        assert zlo.mission.bar.place(s) is .Some(p) && p.who == STUDIO
+        zlo.mission.bar.on(mut s, .PickPlace { who: "" })
+        assert zlo.mission.bar.place(s) is .Some(p) && p.who.is_empty()
+        let off = garden(nova_on(STUDIO, 1), true)
+        zlo.mission.bar.pick(mut off, "zlo")
+        assert zlo.mission.bar.place(off) is .Some(p) && p.who.is_empty()
+    }
+}
+
+test "the settings of another computer are a visit: in the garden the app is home" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        zlo.frame.show(mut s, .Providers)
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        assert s.computers.focus.key == STUDIO && zlo.computers.devices.visiting(s)
+        zlo.frame.show(mut s, .Skills)
+        assert s.computers.focus.key == STUDIO
+        zlo.frame.show(mut s, .Mission)
+        assert s.computers.focus.key == zlo.peers.THIS && !zlo.computers.devices.visiting(s)
+    }
+}

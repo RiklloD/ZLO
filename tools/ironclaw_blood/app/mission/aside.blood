@@ -52,8 +52,6 @@ pub enum Msg {
 pub enum Job {
     /// `far`: the linked computer it is asked on, none for the one in use.
     Ask { far: Option<zlo.client.Client>, channel: str, parent: str, child: str, id: str, words: str }
-    /// What a conversation on a linked computer needs of it.
-    There { client: zlo.client.Client, job: zlo.chat.Job }
 }
 
 priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Aside(move m)) }
@@ -263,9 +261,8 @@ pub fn take_draft(mut s: zlo.State, parent: str) -> str {
 
 // ── on a worker ──────────────────────────────────────────────────────────
 
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe, std.sys.Fs } {
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     match move job {
-        .There { client, job } => zlo.chat.run(move job, client, msgs, wake, cancel)
         .Ask { far, channel, parent, child, id, words } => {
             let there = far is .Some(_)
             let on = if far is .Some(x) { x.clone() } else if c is .Some(x) { x.clone() } else { return }

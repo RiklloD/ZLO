@@ -131,6 +131,9 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 /// Nova's thread; empty until it is known.
 pub fn thread(s: zlo.State) -> str { (s.mission.store.map.nova_thread_id ?? "").clone() }
 
+/// Whether her words are followed as they come: the conversation is open, or she is at work on an answer.
+pub fn followed(s: zlo.State) -> bool { s.mission.talk.open || s.mission.talk.owed || s.mission.talk.fold is .Some(_) || zlo.mission.nova.thinking(s) }
+
 /// Whether the page holds Nova's conversation.
 fn held(s: zlo.State) -> bool { zlo.mission.thread.held(s, thread(s)) }
 

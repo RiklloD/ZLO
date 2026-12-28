@@ -305,6 +305,7 @@ pub fn forget(mut s: zlo.State, key: str) {
 /// Removes a saved computer from this one: its entry and its token. Nothing there is touched.
 pub fn remove(mut s: zlo.State, key: str) {
     s.computers.pair.confirm_remove = ""
+    if zlo.computers.devices.parts(s, key).0 { s.computers.pair.error = "Nova runs on ${zlo.computers.peers.label_of(s, key)}. Choose another computer for her first, under “Nova runs on”."; return }
     // On purpose: no offer for it, no pairing back, no agent link made with it on its own.
     zlo.computers.offer.dismiss(mut s, key)
     zlo.computers.agents.unlinked(mut s, key)

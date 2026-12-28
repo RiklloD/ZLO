@@ -138,7 +138,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
                     live.push_linear(Live { key: task.key.clone(), stop: own.share(), tied })
                 }
                 let on = if tied { lane } else { 0 }
-                let order = zlo.crew.Order.new(move task, client.clone(), move own, on)
+                let via: Option<zlo.client.Client> = if task.client is .Some(c) { .Some(c.clone()) } else { client.clone() }
+                let order = zlo.crew.Order.new(move task, move via, move own, on)
                 match orders.try_send(move order) {
                     .Ok(_) => out[on] += 1
                     .Err(.Full { item }) => zlo.crew.Order.drop(move item)

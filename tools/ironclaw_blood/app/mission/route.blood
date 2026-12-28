@@ -227,7 +227,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Live(j) => zlo.mission.live.run(move j, c, msgs, wake, cancel)
         .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel)
         .Talk(j) => zlo.mission.talk.run(move j, c, msgs, wake, cancel)
-        .Aside(j) => zlo.mission.aside.run(move j, c, msgs, wake, cancel)
+        .Aside(j) => zlo.mission.aside.run(move j, c, msgs, wake)
         .Reader(j) => zlo.mission.reader.run(move j, c, msgs, wake, cancel)
         .Made(j) => zlo.mission.made.run(move j, c, msgs, wake, cancel)
         .Changes(j) => zlo.mission.changes.run(move j, c, msgs, wake, cancel)

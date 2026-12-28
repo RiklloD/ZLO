@@ -323,6 +323,10 @@ when you have driven it live against an isolated backend. Say what does not matc
 - A `describe`d control shows its description as a tooltip: put press areas on their own undescribed layer. Give
   text in a row of even height an even `line`, or its descenders are cut at 1x. `x ?? y` on a borrowed field is a
   view: clone it. `xclip` answers any type asked for: ask for `TARGETS` first.
+- **Several computers.** The app is at home on the computer it runs on (`zlo.computers.devices.home`); only a settings
+  page visits another one. Nova is on the COO (`devices.nova_key`), and a conversation on a linked computer has `Talk.on`:
+  hand its jobs to that one with `zlo.chat.hand`, a composer's with `zlo.compose.ask`, anything else with `s.run_at`.
+  Contract: `docs/internal/reborn/contracts/device-roles.md`.
 - A job about another computer must carry its own way to reach it (`zlo.computers.fleet.Machine`), never fall back
   to the client in use. The garden calls the computer in use by an empty key: a test of it needs
   `live.stand_in(s, "", ..)`.

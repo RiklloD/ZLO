@@ -446,7 +446,6 @@ test "an offline machine of the tailnet shows its computer asleep, without a try
 test "removing a computer drops its token and moves on to one that is connected" {
     provide { std.sys.Random.Fixed } {
         let s = two()
-        s.prefs.default_computer = .Some(STUDIO.clone())
         zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
         s.jobs.clear()
         zlo.computers.on(mut s, .Pair(.Remove { id: STUDIO.clone() }))
@@ -456,7 +455,6 @@ test "removing a computer drops its token and moves on to one that is connected"
         let dropped = false
         for t in s.jobs { if t.job is .Computers(.DropToken { key, .. }) && key == STUDIO { dropped = true } }
         assert dropped
-        assert s.prefs.default_computer is .None
         // On purpose: not offered, not paired back, no agent link made with it on its own.
         assert s.prefs.tailnet_offer_dismissed == [STUDIO.clone()] && s.prefs.agent_links_declined == [STUDIO.clone()]
         assert s.computers.registry.environments.len() == 1
@@ -569,18 +567,6 @@ test "a new name on a computer is its name here too" {
         peer_up(mut s, STUDIO, "Atelier", [])
         assert (need(s.computers.registry.get(STUDIO))).label == "Atelier"
         assert zlo.computers.here_label(s) == "Fedora"
-    }
-}
-
-test "new threads start on the named computer while it is saved" {
-    provide { std.sys.Random.Fixed } {
-        let s = state()
-        assert zlo.computers.default_computer(s) is .None
-        zlo.computers.on(mut s, .PickDefault { key: MINI.clone() })
-        assert zlo.computers.default_computer(s) == .Some((MINI.clone(), "Mac mini"))
-        assert [o.1.clone() for o in zlo.computers.default_options(s)] == ["Computer last used", "This computer", "Studio", "Mac mini"]
-        zlo.computers.on(mut s, .Pair(.Remove { id: MINI.clone() }))
-        assert zlo.computers.default_computer(s) is .None
     }
 }
 

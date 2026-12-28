@@ -181,6 +181,8 @@ fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire, std.
 /// The buttons beside the paper clip: the plugins' first, then this app's own while a computer
 /// that takes work is linked.
 fn buttons(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
+    // Of a conversation on a linked computer: which clouds that one is linked to is not known here.
+    if !zlo.chat.on_of(s, b.thread).is_empty() { return }
     let all = links(s)
     for x in s.compose.actions {
         let .Some(e) = x.environment else { continue }
@@ -208,9 +210,9 @@ priv fn cloud(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, help: 
 priv fn places(s: zlo.State, thread: str) -> Vec<(zlo.kit.Item, Option<zlo.Msg>)> {
     let out: Vec<(zlo.kit.Item, Option<zlo.Msg>)> = [
         (zlo.kit.Item.header("Run on"), .None)
-        (zlo.kit.Item { checked: true, ..zlo.kit.Item.new(zlo.computers.focus.label(s), zlo.kit.glyphs.MONITOR) }, .None)
+        (zlo.kit.Item { checked: true, ..zlo.kit.Item.new(zlo.computers.peers.label_of(s, zlo.computers.moving.holder(s, thread)), zlo.kit.glyphs.MONITOR) }, .None)
     ]
-    for (line, does) in move zlo.computers.moving.menu(s, s.computers.focus.key, thread) { out.push((move line, .Some(move does))) }
+    for (line, does) in move zlo.computers.moving.menu(s, zlo.computers.moving.holder(s, thread), thread) { out.push((move line, .Some(move does))) }
     out.push((zlo.kit.Item.new("Manage computers…"), .Some(.Frame(.Show { page: .Computers }))))
     out
 }
@@ -225,7 +227,7 @@ fn place_picked(mut s: zlo.State, thread: str, ix: u64) {
 /// In place of the composer of a thread that moved: where it goes on, and the way there. False
 /// when it is still here.
 fn closed(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) -> bool {
-    let from = s.computers.focus.key
+    let from = zlo.computers.moving.holder(s, thread)
     let .Some(live) = zlo.computers.moving.live_copy(s, from, thread) else { return false }
     let l = s.l
     let p = l.p

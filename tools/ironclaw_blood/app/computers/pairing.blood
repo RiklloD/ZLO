@@ -296,7 +296,10 @@ fn settled(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEnvir
     // Paired again under the same id: the old connection's token is no good.
     if zlo.computers.peers.at(s, id) is .Some(i) { s.computers.peers[i].conn = .Connecting; s.computers.peers[i].client = .None }
     // One in use already is reached again with its new token.
-    if s.conn is .Ready && s.computers.focus.key == id { zlo.computers.focus.cancel(mut s); zlo.computers.focus.refresh(mut s) } else { zlo.computers.focus.go(mut s, id) }
+    if s.conn is .Ready && s.computers.focus.key == id { zlo.computers.focus.cancel(mut s); zlo.computers.focus.refresh(mut s) }
+    // The app stays at its own computer, and works with the new one from there.
+    else if s.conn is .Ready && zlo.computers.runs_here(s) { zlo.computers.offer.succeeded(mut s, id); zlo.computers.peers.sync(mut s) }
+    else { zlo.computers.focus.go(mut s, id) }
 }
 
 /// A code is the way on: its field comes out and has the keyboard.

@@ -121,10 +121,15 @@ pub fn candidates(s: zlo.State) -> Vec<Candidate> {
     out
 }
 
-/// Every computer of this app answered and knows of roles.
+/// Every computer of this app that can answer now did, and knows of roles. One that sleeps or is gone is not
+/// waited for: it is not one that stays on.
 fn all_here(s: zlo.State) -> bool {
-    let n = s.computers.registry.environments.len() + if zlo.computers.runs_here(s) { 1 } else { 0 }
-    n > 1 && candidates(s).len() == n
+    let able = candidates(s)
+    if able.len() < 2 { return false }
+    for e in s.computers.registry.environments {
+        if !able.any({ c => c.id == e.environment_id }) && zlo.computers.state_of(s, e.environment_id) is .Connected | .Connecting | .Saved { return false }
+    }
+    !zlo.computers.runs_here(s) || s.fixture || able.any({ c => who_of(s, c.id) == .Some("") })
 }
 
 /// Nobody chose yet where Nova runs, and only the person can say.

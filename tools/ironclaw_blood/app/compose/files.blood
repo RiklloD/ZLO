@@ -82,14 +82,14 @@ priv fn own_folder(s: zlo.State, thread: str) -> Option<Option<str>> {
 
 /// Where the `@` files of `thread` come from.
 fn source(s: zlo.State, thread: str) -> Option<zlo.compose.menu.Source> {
-    if backend(s) is .Remote { return .Some(.Workspace { scope: zlo.compose.scope(s), thread: thread.clone() }) }
+    if backend(s, zlo.chat.on_of(s, thread)) is .Remote { return .Some(.Workspace { scope: zlo.compose.scope(s), thread: thread.clone() }) }
     if folder(s, thread) is .Some(path) { .Some(.Folder { path: path.clone() }) } else { .None }
 }
 
 /// The folder the engine may read the mentions of `text` from. A thread with none of its own takes
 /// the one its mentions came from.
 fn roots(mut s: zlo.State, thread: str, text: str) -> Vec<str> {
-    if backend(s) is .Remote || !zlo.client.mentions.needs_root(text) { return [] }
+    if backend(s, zlo.chat.on_of(s, thread)) is .Remote || !zlo.client.mentions.needs_root(text) { return [] }
     let .Some(root) = folder(s, thread) else { return [] }
     if own_folder(s, thread).is_none() && !s.fixture {
         let before = s.prefs.keys()
@@ -105,7 +105,8 @@ fn roots(mut s: zlo.State, thread: str, text: str) -> Vec<str> {
 /// Files made here (a thread as text) go through the same limits.
 pub fn stage(mut s: zlo.State, thread: str, move all: Vec<Staged>) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
-    let (fresh, why) = accepted(move all, s.compose.boxes[i].files, limits(s), backend(s))
+    let on = zlo.chat.on_of(s, thread)
+    let (fresh, why) = accepted(move all, s.compose.boxes[i].files, limits(s, on), backend(s, on))
     s.compose.boxes[i].error = why
     if fresh.is_empty() { return }
     zlo.compose.inline.place(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, fresh)
@@ -235,7 +236,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
             s.compose.reading.push((thread.clone(), sheet.clone()))
             s.run("", .Compose(.Files(.Dropped { thread, sheet: sheet.clone(), list, limits: limits(s, on), backend: backend(s, on) })))
         }
-        .Pick { thread } => s.run("pick-files", .Compose(.Files(.Pick { thread, limits: limits(s), backend: backend(s) })))
+        .Pick { thread } => { let on = zlo.chat.on_of(s, thread); s.run("pick-files", .Compose(.Files(.Pick { thread, limits: limits(s, on), backend: backend(s, on) }))) }
         .DroppedOne { thread, path } => {
             // One message a file: they are staged together, in their order, once the last is here.
             if s.compose.dropped_on != thread { s.compose.dropped_on = thread; s.compose.dropped = [] }

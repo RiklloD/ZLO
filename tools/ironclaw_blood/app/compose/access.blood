@@ -77,7 +77,7 @@ fn load(mut s: zlo.State, thread: str) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
     s.compose.boxes[i].access.turn += 1
     let profile = if s.inbox.find(thread) is .Some(n) { s.inbox.rows[n].profile_id.clone() } else { "" }
-    s.run("", .Compose(.Access(.Read { thread: thread.clone(), turn: s.compose.boxes[i].access.turn, profile })))
+    zlo.compose.ask(mut s, thread, .Access(.Read { thread: thread.clone(), turn: s.compose.boxes[i].access.turn, profile }))
 }
 
 /// An approval mode or the global switch was saved, from any page: every open pill reads again.
@@ -123,12 +123,12 @@ fn picked(mut s: zlo.State, thread: str, ix: u64) {
             s.compose.boxes[i].access.busy = true
             // A reading still out must not undo what this stores.
             s.compose.boxes[i].access.turn += 1
-            s.run("", .Compose(.Access(.Save { thread: thread.clone(), profile, mode: m })))
+            zlo.compose.ask(mut s, thread, .Access(.Save { thread: thread.clone(), profile, mode: m }))
         }
         .ReadOnly => if s.compose.boxes[i].access.hands is .Some(h) && !h.locked && !s.compose.boxes[i].access.hands_busy {
             s.compose.boxes[i].access.hands_busy = true
             s.compose.boxes[i].access.turn += 1
-            s.run("", .Compose(.Access(.SetHands { thread: thread.clone(), read_only: !h.read_only })))
+            zlo.compose.ask(mut s, thread, .Access(.SetHands { thread: thread.clone(), read_only: !h.read_only }))
         }
     }
 }

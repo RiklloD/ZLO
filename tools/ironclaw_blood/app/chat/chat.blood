@@ -26,8 +26,8 @@ pub struct Chats {
 
 pub fn Chats.new(move lanes: Vec<zlo.client.thread_stream.StreamLane>) -> Chats { Chats { lanes } }
 
-/// Stream slots for conversations of the computer in use. A linked one gives its person three as well, and
-/// its own app may hold two: one conversation is followed there.
+/// Stream slots for conversations of the computer in use. Two more are for linked ones: Nova's chat, and the
+/// conversation on the pane. An engine gives each of its devices three.
 priv const HERE: u64 = 2
 /// Conversations kept in memory: the newest ones opened.
 priv const KEPT: u64 = 4
@@ -122,8 +122,11 @@ pub fn find(s: zlo.State, thread_id: str) -> Option<u64> {
 /// Opens `thread_id`'s conversation and follows it, or brings the open one to the front.
 pub fn open(mut s: zlo.State, thread_id: str) { open_on(mut s, thread_id, "", false) }
 
-priv fn open_on(mut s: zlo.State, thread_id: str, on: str, aside: bool) {
+/// The same on the linked computer `on`; empty for the one in use.
+pub fn open_on(mut s: zlo.State, thread_id: str, on: str, aside: bool = false) {
     if thread_id.is_empty() { return }
+    // It went to another computer since it was opened here.
+    if find(s, thread_id) is .Some(i) { if s.chat.talks[i].on != on { close(mut s, thread_id) } }
     if find(s, thread_id) is .Some(i) {
         if i + 1 < s.chat.talks.len() {
             let c = s.chat.talks.remove(i) catch { std.NotFound { .. } => return }
@@ -150,13 +153,16 @@ priv fn open_on(mut s: zlo.State, thread_id: str, on: str, aside: bool) {
 /// is on.
 pub fn open_aside(mut s: zlo.State, thread_id: str, on: str) { open_on(mut s, thread_id, on, true) }
 
-/// After every turn: a conversation on a linked computer is followed while it is `shown` and its computer
+/// The linked computer the open conversation of `thread_id` is on; empty for the one in use.
+pub fn on_of(s: zlo.State, thread_id: str) -> str { if find(s, thread_id) is .Some(i) { s.chat.talks[i].on.clone() } else { "" } }
+
+/// After every turn: a conversation on a linked computer is followed while it is among `shown` and its computer
 /// answers, on the connection there is now. Else its slot there is free, for whoever sits at that computer.
-pub fn tend_far(mut s: zlo.State, shown: str) {
+pub fn tend_far(mut s: zlo.State, shown: [str]) {
     if s.fixture { return }
     for i in 0..s.chat.talks.len() {
         if s.chat.talks[i].on.is_empty() { continue }
-        if s.chat.talks[i].thread_id != shown {
+        if !shown.contains(s.chat.talks[i].thread_id) {
             if s.chat.talks[i].lane is .Some(n) { s.stop("chat-stream-$n"); s.chat.talks[i].lane = .None }
             continue
         }
@@ -176,7 +182,7 @@ pub fn hand(mut s: zlo.State, i: u64, key: str, move job: Job) -> bool {
     if s.chat.talks[i].on.is_empty() { s.run(key, .Chat(move job)); return true }
     let .Some(at) = zlo.mission.peers.at(s, s.chat.talks[i].on) else { return false }
     let .Some(client) = at.client else { return false }
-    s.run(key, .Mission(.Aside(.There { client: client.clone(), job: move job })))
+    s.run_at(client, key, .Chat(move job))
     true
 }
 
@@ -425,8 +431,9 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                     let (thread, run) = (s.chat.talks[i].thread_id.clone(), s.chat.talks[i].t.last_settled_run())
                     zlo.voice.run_ended(mut s, thread, run, end is .Completed, news)
                 }
-                // Stopping a run is the person's own doing: nobody is told of that. A linked computer tells of its own.
-                if done.run_ended is .Some(end) && !(end is .Cancelled) && s.chat.talks[i].on.is_empty() { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
+                // Stopping a run is the person's own doing: nobody is told of that. A linked computer tells of its own
+                // projects, but Nova speaks to whoever asked her, wherever she runs.
+                if done.run_ended is .Some(end) && !(end is .Cancelled) && (s.chat.talks[i].on.is_empty() || s.chat.talks[i].thread_id == zlo.mission.talk.thread(s)) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
                 if done.reload_timeline || done.run_ended is .Some(_) { zlo.chat.work.refresh(mut s, i) } else { zlo.chat.work.ensure_poll(mut s, i) }
             }
             // What it said is in the stored messages once the run ends.
