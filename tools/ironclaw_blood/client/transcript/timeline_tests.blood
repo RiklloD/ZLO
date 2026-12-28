@@ -298,6 +298,19 @@ test "a_native_fork_side_chat_hides_what_it_copied_from_its_parent" {
     assert shape(t) == all
 }
 
+/// Asked as the side chat opens, before anything of it is read: the parent's copied prompt does not take the
+/// question's place, its calls do not show, and the clock is the question's.
+test "a_question_asked_before_the_side_chat_is_read_stays" {
+    let t = Transcript.new()
+    t.set_beside()
+    let id = t.push_pending_user("side question", [], 1300)
+    t.ack_pending_user(id)
+    load(mut t, "[${msg("m1", 1, "user", RUN, "parent question", ",'created_at':1000")},${msg("p1", 2, "capability_display_preview", RUN, preview("i1", "Read a"), ",'created_at':1010")}]")?
+    t.set_hide_before_ms(.Some(1060))
+    assert shape(t) == "user:side question"
+    assert t.last_prompt_sent_ms() == .Some(1300)
+}
+
 priv fn steer_of(t: Transcript, nth: u64) -> Option<SteerMark> {
     let seen: u64 = 0
     for r in t.rows() {

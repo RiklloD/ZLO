@@ -158,6 +158,7 @@ priv fn survey(t: Transcript) -> Order {
 priv fn order_rows(t: Transcript) -> Vec<Slot> {
     let o = survey(t)
     let active = active_no(t)
+    if t.hide_before_ms is .Some(cutoff) { for i in 0..t.live.len() { if t.live[i].journal && t.live[i].at < cutoff { o.drawn[i] = true } } }
     // The fork's source comes before its first message, once that is there.
     if t.earlier.is_none() { for i in 0..t.prefix.len() { o.slots.push(Slot { src: .Prefix(i) }) } }
     // Notices a Stop left on a run's last row (stored or not) show after the
@@ -176,7 +177,8 @@ priv fn order_rows(t: Transcript) -> Vec<Slot> {
             o.slots.append_move(std.mem.take(mut owed))
             order_gap(t, ix, active, mut o)
         }
-        if t.hide_before_ms is .Some(cutoff) { if (s.at ?? cutoff) < cutoff { continue } }
+        // The work of a hidden turn is hidden with it.
+        if is_copied(t, s) { if s.run is .Some(no) { o.done[no] = true }; continue }
         if !s.visible {
             owe(s, ix, mut owed)
             continue
