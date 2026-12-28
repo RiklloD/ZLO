@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.head_ref || github.sha }}
+  group: windows-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 env:
