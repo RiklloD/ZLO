@@ -190,6 +190,8 @@ pub struct Transcript {
     /// Stored messages older than this are hidden (an embedded side chat whose
     /// parent sits beside it).
     priv hide_before_ms: Option<i64> = .None
+    /// It is a side chat: what is stored may begin with a copy of its parent's conversation.
+    priv beside: bool = false
     /// Forks merged back into this thread, each shown where it arrived.
     priv merges: Vec<Merge> = []
     /// Moves with `prefix` and `merges`.

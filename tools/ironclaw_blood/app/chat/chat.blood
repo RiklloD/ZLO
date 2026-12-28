@@ -140,6 +140,7 @@ pub fn open_on(mut s: zlo.State, thread_id: str, on: str, aside: bool = false) {
     let c = Talk.new(s.chat.last_no, thread_id)
     c.on = on.clone()
     c.aside = aside
+    if aside { c.t.set_beside() }
     s.chat.talks.push(move c)
     while s.chat.talks.len() > KEPT { let gone = s.chat.talks[0].thread_id.clone(); close(mut s, gone) }
     let i = s.chat.talks.len() - 1

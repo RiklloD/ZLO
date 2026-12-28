@@ -206,6 +206,12 @@ pub fn Transcript.set_hide_before_ms(mut t: Transcript, cutoff_ms: Option<i64>) 
     touch(mut t)
 }
 
+/// It is a side chat, known before the engine has said where its own words begin.
+pub fn Transcript.set_beside(mut t: Transcript) { t.beside = true }
+
+/// Whether stored message `s` is from before a side chat's own words.
+priv fn is_copied(t: Transcript, s: Stored) -> bool { if t.hide_before_ms is .Some(cutoff) { (s.at ?? cutoff) < cutoff } else { false } }
+
 /// The forks merged back into this thread, in the order they arrived.
 pub fn Transcript.set_merges(mut t: Transcript, merges: Vec<MergedFork>) {
     let next: Vec<Merge> = []
@@ -279,8 +285,9 @@ priv fn stand_in(t: Transcript, p: PendingUser, claimed: Vec<bool>) -> Option<u6
         if any.is_none() { any = .Some(i) }
     }
     // Once accepted, any newer message of the person stands for it: the gateway
-    // may reword.
-    if p.acked && p.steer.is_none() { any } else { .None }
+    // may reword. One sent before a side chat was read may meet its parent's copied messages first: only its
+    // own words are its.
+    if p.acked && p.steer.is_none() && !(t.beside && p.after.is_none()) { any } else { .None }
 }
 
 priv fn pending_key(id: u64) -> str { "pending:$id" }
@@ -375,7 +382,7 @@ pub fn Transcript.last_prompt_sent_ms(t: Transcript) -> Option<i64> {
     let i = t.stored.len()
     while i > 0 {
         i -= 1
-        if t.stored[i].role is .User { return t.stored[i].at }
+        if t.stored[i].role is .User { return if is_copied(t, t.stored[i]) { .None } else { t.stored[i].at } }
     }
     .None
 }
